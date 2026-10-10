@@ -1,0 +1,4 @@
+.pge/
+.build/
+*.img
+*.o

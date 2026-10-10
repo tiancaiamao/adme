@@ -1,0 +1,372 @@
+# adme — tinyactor 实现的键盘优先编辑器
+
+> 状态：v2 —— 已吸收 GLM-5.3 独立审查（报告：/tmp/acme-ta/design-review.md），待确认。前作（Go 版 adme，归档于 `/tmp/archived/adme-old-20261010`）是一次失败尝试，
+> 其死因作为本设计的直接输入（见 §1.2）。
+> 探索报告：`/tmp/acme-ta/explorer/{tinyactor,ad,edwood}.md`。
+
+## 0. Goals / Non-Goals
+
+**Goals**
+- G1: 一个**日常可用**的键盘/vim 模态编辑器，达到 ad 的日常水线（用户以 ad 为基准）
+- G2: **验证 tinyactor** 在真实长驻交互程序中的实用性；发现的 bug 单开 PR 修复（tinyactor 仓库政策）
+- G3: 吸收 acme 三个灵魂：Execute dot（文本即命令）、一切皆文本可编程（文件接口）、可组合的外部性（管道/plumb 式消息）
+
+**Non-Goals**
+- 不是 acme 的 1:1 复刻：三键 chording 不是核心（用户键盘优先）；无 GUI（不做 devdraw 类图形层）
+- 不追求 acme(4) 完整兼容（edwood 已做这件事）
+- 早期不做 LSP / tree-sitter（ad 已覆盖该需求，将来需要再加）
+- 不改 tinyactor 的语言语法来迁就编辑器；语言层问题走 tinyactor 的 PR 流程
+
+---
+
+## 1. 现状（起点长什么样）
+
+### 1.1 tinyactor 能力现状（2026-10，main @ f141699）
+
+- 语言：ML/Rust 风格语法 + actor 运行时；**无 record**，数据用 cons pair + ADT（`type List { Nil; Cons(a, List(a)) }`）；模式匹配；HM 推断（宽松模式）；int48；**字符串不可变、字节语义**
+- GC：每进程 copying semispace，**分配时收集** → 大且长期可变的数据必须放 C 侧（TA 字符串每轮 GC 被 memcpy）
+- `send` 深拷贝消息 → actor 间禁止传大文本，传 C handle + 小消息
+- 已知坑：tight send loop 有消息丢失 bug（benchmark/README:38）；`process`/`buffer` 模块多 actor 并发调用 v1-unsafe；dylib 缺失时静默返回 nil
+- 标准库：`str`(23 函数) / `file`（整文件读写，无 seek）/ `process`（管道 spawn，Go os/exec 形状）/ `mpc` 解析组合子 / `dict`(AVL) / `json` / `bufio` / `log`；`regexp`/`unicode` 在 tinyactor-pkgs（纯 TA）
+- C module 机制成熟：`lib/demo.c` 模板 + `docs/c-module.md` 契约；net.c:715-745 的 poller retry 协议是异步 fd 的现成范本
+- **终端能力为零**：无 termios、无 raw mode、无 ANSI 输出、无鼠标
+- VM 正在 tavm→lispvm 迁移，两者共享 C 层（`LISPVM_OBJ = $(OBJ)`），FFI 面稳定
+
+### 1.2 旧 adme 失败复盘（Go + tcell + 9p，review/final-summary.md）
+
+任务完成率 74-89%，但三个致命问题：
+
+1. **UI 从未建成**：`pkg/ui/` 是空目录。自底向上盖楼（buffer → 9p → editor），永远没到屏幕那一层，没有"每天用它"的反馈循环
+2. **client/daemon 双份状态**：editor 持有一份 buffer，daemon 持有另一份 → undo 是占位符没接线、编辑不同步到 9p、多客户端同步无从谈起
+3. **协议层零测试**：9p server/client、plumbing 各 0 测试，wire 层 bug 不可见
+
+### 1.3 参照物分工
+
+| 项目 | 角色 |
+|---|---|
+| edwood (Go, 19.5k 行) | **主参照**：语义忠实 + 模块切分（frame/file/sam/edit/fsys ≈ 6.4k 行干净核心）+ 测试策略（mock Display → SVG golden） |
+| ad (Rust, ~38k 行) | **终端层参照**：raw termios+ANSI 无框架可行性已验证；chording/Execute dot 语义（`editor/actions.rs:711/861`）；NORMAL/INSERT 模型 |
+| plan9port C (15k 行) | **语义仲裁**：拿不准时读原版 + `man/man4/acme.4` |
+
+---
+
+## 2. 为什么做（具体痛点）
+
+1. ad 是 Rust 写的，不是"我的编辑器"——用户无法把它当作自己的语言实验田演进去
+2. tinyactor 的 benchmark 全是批处理（fib/collatz），**没有任何长驻交互式程序验证过它**：raw 输入延迟、逐帧渲染、actor 拓扑、C 模块契约、解析组合子、进程管道，全部没被真实负载打过。编辑器恰好是覆盖面最全的试金石
+3. 旧 adme 的失败模式明确且可避免（§1.2），重试成本低、教训已付费
+
+---
+
+## 3. 关键设计决策与取舍
+
+### D1 渲染：TA 纯函数 Screen model + 全量重绘（自绘 ANSI，无框架）
+
+| 候选 | 评价 |
+|---|---|
+| A. 移植/使用 TUI 框架 | TA 生态没有；为此自建框架 = 过度投资 |
+| B. C 侧 cell-buffer 双缓冲 diff | 性能最优，但 C 面积大、UI 调试更黑盒，违背 TA-first |
+| **C. TA Screen model → 纯函数 renderer，脏标记门控全量重绘** ✅ | ad 验证过的路线 |
+
+选 C：**牺牲**每次全屏重建输出串（~百 KB 级，走 C memcpy，单帧 ms 级）；**换来**渲染是纯函数 → golden 测试、离线调试、回放比对全部可行。diff 渲染留作实测需要时的升级点（接口不变，只换 renderer 内部）。
+
+> 已确认：**基于 terminal**（ANSI 转义序列 + alt-screen，跑在终端模拟器/tmux 中），非 GUI。
+
+### D2 状态所有权：单进程 actor 拓扑（对旧 adme 死因的直接回应）
+
+| 候选 | 评价 |
+|---|---|
+| A. client-daemon 分离（旧 adme） | 双份状态 = undo 断连、同步缺失的死因 |
+| B. edwood 式全局单例 + owner-letter 锁 | C 移植包袱；TA 有 actor，不需要锁 |
+| **C. buffer actor 唯一持有 C text handle** ✅ | 单一事实源；9p/fs 只是 actor 之上的视图；所有变更经 editor actor 串行化 |
+
+### D3 C 模块边界：只有两个，其余全 TA
+
+- `term.c`（~150-250 行）：raw mode；fd0 接入 VM poller（照抄 net.c:715-745 的 listen-fd 注册 retry 协议，语义以源码为准）；write；TIOCGWINSZ；atexit 兜底还原终端；**SIGWINCH→Resize**：handler 内 `write(selfpipe_w, "x", 1)`，self-pipe 读端注册进 poller，读到字节后 ioctl TIOCGWINSZ → 发 `Resize` 事件。**M0 第一周核实任务**：VM poller 是否接受 C module 注册的外部 fd（看 net.c listen fd 的注册路径能否复用）；若不能，退路 = input actor 每事件后 poll WINSZ + 100ms timer 兜底（妥协方案，需在实现记录注明）
+- `text.c`（~250 行）：可变文本存储 + 行索引（必须 C 侧：TA 拷贝 GC 扛不住大 buffer）+ `char_width(rune)`（wcwidth 区间表，只读全局无并发问题——宽度查询进 C 是审查 M4/M9 的对策，unicode pkg 逐字符查宽度跑解释器是已知热点）
+
+理由：硬件邻近 + GC 不可持有的大可变数据，除此之外没有第二个理由把逻辑放 C。TA 面积最大化 = dogfooding 最大化。
+
+### D4 9p 边界：unix socket wire protocol 先行
+
+已核实：`9fans.net/go/plan9/client` 的 `NewConn(rwc)` 可对 socket 直连（Go 生态零依赖接入）；真挂载需 macFUSE + plan9port `9pfuse`。协议兼容 → 将来要 plan9port CLI 生态时是加法不是重写。M3 才做，M0-M2 不需要它。
+
+### D5 地址语言：文法全量，命令集最小
+
+sam 地址文法（`.` `$` `n` `/re/` `+`/`-` 后缀、`,` 复合）用 `mpc` 全量实现——它是 `/`、`:s`、execute 共用的底层查询语言。命令集只做 `a/i/d/p` + execute；`s///` M2；`x/g/v` 模板语法推迟（ad 的 2k 行 exec 大头是模板引擎，不是命令本身）。
+
+### D6 交付顺序：UI 竖切优先
+
+每个里程碑结束时都有一个**能开屏使用**的编辑器。直接对着旧 adme"永远没到 UI"的死因。
+
+### D7 键位站位
+
+- NORMAL / INSERT 两档起步（ad 成熟模型），命令行 `:` 与 `/` 是 minibuffer 式覆盖层
+- **`@` = ExecuteDot**（ad 的既有绑定，`src/mode/normal.rs:235`；用户日常肌肉记忆优先）。vim 里 `@` 是宏寄存器，但宏使用频率低，冲突可接受
+- `K` 保留给 look/plumb 光标下词（M4）——恰好对应 vim `K` 的"查词"原生语义，与 `@`（执行）形成干净分工
+
+---
+
+## 4. 怎么做
+
+### 4.1 Actor 拓扑
+
+```
+[term.c raw mode] ──bytes──▶ input actor（转义序列解码状态机，ADT+match）
+                                 │ Event
+                                 ▼
+                            editor actor（布局/焦点/键位分发；唯一 mutation 入口）
+                                 │                    │
+                        commands │                    │ Screen
+                                 ▼                    ▼
+                       buffer actor ×N          renderer（纯函数）
+                       （唯一持有 text.c handle      │ String(ANSI)
+                         undo log、dirty）           ▼
+                                               term.write
+外部：fs actor（M3，unix socket 9p）──作为 editor 消息进入（单一入口原则）
+shell：exec actor（M1+，唯一允许 spawn 壳命令的 actor，规避 process 模块并发不安全）
+```
+
+所有状态变更经 editor actor 串行化 → 全程无锁。renderer 是 editor 的下游纯函数。
+
+### 4.2 核心类型草图（TA）
+
+```ta
+type Event {
+  KeyCh(ch: string)                        // 可打印字符
+  Key(name: string)                        // "esc" | "enter" | "bspace" | "left" | ...
+  Ctrl(code: int)
+  Paste(text: string)
+  Resize(rows: int, cols: int)
+  Mouse(btn: int, x: int, y: int, kind: string)   // M4，SGR
+}
+
+// Screen 是「行串 + style-run」，不是 per-cell 网格——200×80 = 1.6 万 ADT 节点/帧的
+// 分配压力在 copying GC 下不可接受（审查 M4）。golden 测试主对象是 Screen 结构本身，
+// ANSI 输出串只留少量代表性快照（style 编码顺序一变纯字节 golden 就误报）。
+type StyleRun { StyleRun(col: int, len: int, st: Style) }   // Style: fg/bg/attrs 的 ADT 编码
+type Row     { Row(text: string, runs: list) }
+type Screen  { Screen(rows: int, cols: int, body: list, cmdline: string, cursor: Cursor) }
+
+// buffer actor 的消息协议（小消息 + handle，绝不传整文件）
+type BufMsg {
+  BInsert(pos: int, text: string)
+  BDelete(pos: int, len: int)
+  BView(from_line: int, count: int, epoch: int, reply: Pid)  // 渲染专用：单次快照往返
+  BSlice(pos: int, len: int, reply: Pid)
+  BSave(path: string, reply: Pid)
+}
+```
+
+### 4.3 text.c API（C 模块）
+
+```
+new() -> h                      insert(h, pos, bytes) -> new_len
+free(h)                         delete(h, pos, len) -> removed_string
+length(h) -> int                slice(h, pos, len) -> string
+line_of(h, pos) -> int          pos_of_line(h, n) -> int     // 惰性行索引缓存
+dirty(h) -> 0|1                 set_clean(h)
+```
+
+text.c 契约：**无模块级可变全局、全部状态在 handle 内**（demo.c 契约，process 模块的教训）。已知限制：TA actor 死亡不跑 finalizer → buffer actor 崩溃会泄漏 handle，接受 + M1 在 supervisor 层补 free 路径。
+
+undo 不进 C：TA 侧扁平 transaction log，`{kind, pos, text}`；删除时 text.c 返回被删文本存入 undo 记录。
+**合并规则**：相邻同方向 insert 且光标位置连续 → 合并为一个事务；INSERT 退出（Esc）或光标跳转（移动键）→ 切新事务。
+
+### 4.4 渲染管线（含异步取行协议——审查 H1：原稿的同步流程在 actor 模型下不成立）
+
+```
+editor 状态 {windows, focused, dirty, render_epoch, pending_events}
+  → 布局：每窗 = tag/header 行（文件名+标志） + body 可见行 + 底部命令行/消息行（M0 就有）
+  → 单次快照请求 BView(from_line, count, epoch, reply)：一次往返取整个可见区；
+    buffer actor 串行处理消息 → 天然一致快照。禁止逐行 BLine 往返（每帧 40-100 次
+    actor 往返 + 每行一次深拷贝，16ms 预算必挂——瓶颈是往返次数不是字符串拼接）
+  → Screen 构造（行串 + style-run）→ renderer(Screen) -> String（纯函数）
+  → term.write(String) 一次写
+```
+
+**帧一致性语义**（本设计唯一显式状态机，异步点全在此收口）：
+- 键盘事件到达 → 更新状态、标 dirty；若无 in-flight BView 则发起新请求（epoch+1）
+- in-flight 期间到达的输入**只入队**，不触发新请求
+- BView reply 到达 → epoch 校验（不符丢弃）→ 构造 Screen → 渲染 → 统一处理 pending_events；若处理中又产生变更 → 再走一轮
+- P0 验收场景 6 用 replay 覆盖此路径：渲染往返中注入按键，最终 Screen 与串行输入一致
+
+### 4.5 Debug 设施（P0，第一天就有 —— 回应"最麻烦的是 debug UI"）
+
+| 设施 | 机制 | 对应痛点 |
+|---|---|---|
+| **VirtualTerm** | term 接口的 TA 侧实现：write 收集到 string、事件从队列喂入；`adme --virtual` 时完全无 termios | 无 TTY 环境（CI/tmux）跑编辑器 |
+| **Record/Replay** | `--record case.jsonl` 记 Event 流 + 每帧 Screen 摘要 + **t0=term.read 返回时刻（C 侧打点）/ t1=term.write 调用时刻**；`--replay` 重放并断言帧一致 | 用户操作触发的 bug → 自动变回归测试；按键延迟有客观测量点（审查 M12） |
+| **Golden 测试** | renderer 是纯函数：Screen fixture → **Screen 结构比对为主**，ANSI 串只留少量代表性快照 | 渲染回归不用人眼看终端，且不被 style 编码顺序变化误报（审查 L3） |
+| **Headless 命令通道** | `--headless`：fs/ctl 逻辑照常，命令从 stdin 喂（旧 adme `sendkeys` 的正确化） | tmux 一条命令复现场景 |
+| **ADME_TRACE=1** | actor 消息流经 lib/log 写文件 | 观测 TA send 丢消息类 bug |
+
+这套设施本身就是 M2 session dump/restore 的种子，不是纯测试开销。
+
+### 4.6 仓库布局
+
+```
+adme/
+  design.md  AGENTS.md  Makefile  README.md
+  src/term.c  src/text.c                  # 两个 C 模块（docs/c-module.md 契约）
+  app/main.ta        # 入口、CLI flag、actor 装配；启动时对 term/text 两 dylib 做 smoke 调用，nil 则报可读错误退出（审查 L1）
+  app/editor.ta      # editor actor：布局/焦点/键位分发
+  app/buffer.ta      # buffer actor：text.c handle + undo log
+  app/view.ta        # buffer+viewport → 可见行（dot/滚动/clamp）
+  app/screen.ta      # Screen model + 布局 → Screen
+  app/renderer.ta    # Screen → ANSI String（纯函数）
+  app/input.ta       # 转义序列/UTF-8 解码状态机
+  app/term.ta        # term 接口 + C 模块封装
+  app/vterm.ta       # VirtualTerm（测试/headless）
+  app/cmd.ta         # 命令行（: 命令）
+  app/addr.ta        # sam 地址语言（mpc）
+  test/              # golden/ replay/ *.ta
+```
+
+### 4.7 里程碑（每级都有可用屏幕）
+
+| 里程碑 | 内容 | 验收线 |
+|---|---|---|
+| **M0 竖切** | 单窗；open/edit/save；NORMAL/INSERT **封闭键位清单（§5.1，清单外一律 backlog）**；基础 `u`（undo；redo 归 M1）；`:` `/` 命令行 + 单行消息/错误显示；文件 I/O 语义（§4.8）；VirtualTerm+golden+replay 骨架；dylib 启动自检；poller 外部 fd 核实（D3） | 已确认：单手键盘完成 打开→编辑→保存，`:w/:q/:/搜索` 全可用，KB 级文件无卡顿。行数预估 **~1600-2400 TA + ~350 C**（±2×，原估偏乐观，审查 L4）。内部三步：①开屏+按键上屏 → ②编辑+保存+undo → ③`:`/`/`+debug 设施收口 |
+| **M1 日常级单窗** | 多 buffer 切换；redo；`? N` `dd yy p x o A`；命令行扩充；`+Output`（shell 输出进 scratch，**开工前先读 lib/process.c 确认管道读是否流式（审查 L6）**）；yank→系统剪贴板（OSC 52，exec actor pbcopy 兜底，审查 M8） | 验收命令化：`adme --virtual --replay test/replay/m1-daily.jsonl` 全帧一致 + 一周 dogfood 记录（原验收「用户肯挪过来」不可测，审查文档质量 3） |
+| **M2 acme 灵魂** | `@` ExecuteDot；tag 行；多窗/列；`s///` | Execute dot 工作流成立（验收：buffer 内 `@` 执行 `date`，输出出现在 +Output） |
+| **M3 可编程** | fs actor（unix socket 9p：ctl/body/addr/event 子集）；`adme -9p` CLI；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器 + 9p golden 测试全绿 |
+| **M4 润色** | 语法高亮（tokenizer 风格）；`K` look/plumb；SGR 鼠标（选择/滚动）；session dump；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题） | 对标 ad 日常全功能 |
+
+### 4.8 文件 I/O 语义（审查 M7，原稿完全缺失）
+
+| 项 | 裁决 |
+|---|---|
+| CRLF | 打开时检测并记忆；内部统一 LF；保存按原格式写回 |
+| 尾换行 | 不自动补——字节保真优先 |
+| 非法 UTF-8 | TA 字节串天然保真；view 层显示 U+FFFD 占位；保存写回原字节 |
+| 原子写 | `:w` = temp 文件 + rename（M0） |
+| mtime 冲突 | `:w` 时比对磁盘 mtime，不一致要求 `:w!`（M1） |
+| 脏缓冲保护 | `:q` 有未保存修改 → 状态行提示不退出；`:q!` 强退（M0） |
+| `/` 语义 | M0 字面量子串匹配；M1 升级 regexp pkg 正则（审查 L8） |
+| 长行 | 截断显示，不做软换行；极小窗口 view 层 clamp 不 panic（审查 L7） |
+
+### 4.9 终端支持矩阵与模式启用清单（审查 M10）
+
+- **启用**：alt-screen(`?1049`)、光标隐藏(`?25l`)、bracketed paste(`?2004`——Event 有 Paste 就必须启用)；M4 才加 SGR mouse(`?1002;?1006`)
+- **明确不启用**：kitty CSI-u、modifyOtherKeys——键编码变化会使解码表复杂化，键盘优先不需要
+- **基线**：xterm / iTerm2 / Terminal.app / kitty / tmux；启动时 cols<80 或 rows<24 仍可用（clamp），rows<3 报错退出
+- input.ta 解码表以 ad `src/key.rs` 的转义序列表为准（实现时照抄全表，锚点见附录 A）
+
+---
+
+## 5. 验收场景（P0）
+
+### 5.1 M0 键位封闭清单（审查 M6）
+
+- **NORMAL**：`h j k l` 移动；`w b` 词移动；`0 $` 行首尾；`gg G` 文件首尾；`x` 删字符；`i a` 进 INSERT；`u` undo；`n` 下一匹配；`:` `/` 进命令行/搜索
+- **INSERT**：可打印字符、Enter、Backspace、Esc
+- **命令行**：`:` 后接 `w` `q` `q!` `wq`；`/` 后接模式 Enter 跳转、Esc 取消
+- 清单外一律 backlog。ESC 与转义序列消歧超时 **40ms**（input.ta 状态机参数）
+
+### P0 Feature: M0 编辑竖切
+**Acceptance Scenarios:**
+1. `adme file.txt` → alt-screen 显示内容；§5.1 清单内键位全部生效；`i` 进 INSERT 输入可见；Esc 回 NORMAL
+2. `:w` 写回磁盘（temp+rename 原子写）；`:q` 退出且终端完全还原（raw mode/alt screen/光标），异常路径也还原（term.c atexit 兜底）
+3. `/pattern` 跳到首个匹配（字面量子串，§4.8）；`n` 下一个
+4. `:q` 有未保存修改 → 状态行提示且不退出；`:q!` 退出
+5. 失败路径：只读文件 `:w` → 消息行显示错误、缓冲内容不丢；`adme 不存在文件` → 报错、退出码非 0
+6. **异步渲染一致性**（审查 H1）：replay 用例在渲染往返进行中注入按键序列 → 最终 Screen 与同一序列串行输入的结果逐帧一致
+7. 性能（测量点客观化，审查 M12）：t0=term.read 返回（C 侧打点）→ t1=term.write 调用，均进 record jsonl；`adme --virtual --replay test/replay/bench-1mb.jsonl --bench`：1MB 打开 ≤200ms、按键 t0→t1 ≤16ms
+8. 压测清单：10MB 文件 open/save 各 10 次记录耗时（审查 L5）；input 突发（按住键连发）无消息丢失
+9. `--virtual` + replay：给定事件 jsonl，最终 Screen 与 golden 逐帧一致
+
+### P0 Feature: buffer actor + undo（M0 基础 undo；redo/`dd` 归 M1——审查 H2，原稿此处与里程碑表矛盾）
+**Acceptance Scenarios:**
+1. INSERT 内连续输入 n 字符 → 单次 `u` 整段撤销
+2. `x` 删字符后 `u` → 文本恢复且光标回原位（`dd` 同理，M1）
+3. undo 记录不持有 text.c handle，只有数据 → buffer 关闭重开后 undo 栈语义仍自洽（M1 多 buffer 时验证）
+
+### P0 Feature: 调试设施
+**Acceptance Scenarios:**
+1. 无 TTY 环境（CI）跑 `--virtual --replay case.jsonl` 产生确定性最终 Screen 并 exit 0/1
+2. renderer golden 测试进入常规测试套件（`tinyactor run` 可执行）
+3. `--record` 产生的 jsonl 手工可读（事件与人操作一一对应）
+
+---
+
+## 6. 边界条件与特殊情况
+
+- **resize 竞争**：Resize 是事件，串行进 editor，不与帧渲染并发；渲染中 resize 下一帧自然生效
+- **大文件（10MB）**：text.c 侧持有，渲染只 slice 可见行；大删除的 undo 记录是单条大 string——已知限制，接受
+- **CJK/宽字符**：text.c 全字节偏移；**基本 wcwidth 在 M0/M1 必达**（`char_width` 进 text.c 区间表——审查 M9：用户是中文日常用户，CJK 对齐坏四个里程碑 = G1 不成立，正是旧失败模式复发条件）；M4 只收长尾（组合字符/ZWJ emoji）
+- **send 深拷贝**：actor 间只传小消息 + handle id；渲染取行走 BView 单次快照，不传整屏文本（审查 M4）
+- **input 突发**（按住键、快速滚动）：M0 第一周专项压测；若复现 TA send 丢消息 bug → 停下修 tinyactor（PR），这是 G2 的一部分，不是绕开它
+- **process 并发不安全**：架构上只有 exec actor 允许 spawn（约束优先于修库）
+- **TA 库 handle 所有权**（审查 M5）：`buffer.ta` 等含 C 全局态的模块与 `process` 同一约束——handle 单 actor 独占（editor actor）；M0 第一周读 `lib/buffer.c` 确认 unsafe 是模块级还是 handle 级，结论写回本节
+- **崩溃时终端还原**：term.c atexit + TA 侧 supervisor；最坏情况文档写明 `reset`
+- **VM 迁移**：只依赖共享 C 层接口，不碰 VM 内部；tinyactor 侧修复保持 tavm/lispvm 同步（其仓库政策）
+
+---
+
+## 7. Completeness Checklist 对照
+
+以 edwood 的 acme 表面清单 + ad 模块清单 + tinyactor 能力清单为基准逐项回应：
+
+### edwood（acme 表面）
+| 项 | 处置 |
+|---|---|
+| 9P root files（cons/index/log/new…） | 🔀 merged → M3 fs actor 精简子集（ctl/log/index）；单进程无 per-window proc fs 需求 |
+| per-window files（addr/body/ctl/data/event/rdsel/wrsel/tag/xdata） | 🔀 merged → M3 提供 body/addr/tag/event；rdsel/wrsel 由 exec actor 管道替代（不需要 9p 往返） |
+| Button command table（Cut/Put/Get/…） | 🔀 merged → vim 键位 + `:` 命令行承载同一命令集 |
+| Sam 命令集 | ⏸️ 地址文法+`a/i/d/p` M1；`s///` M2；`x/g/v` 模板推迟（用户反馈驱动） |
+| 3-button chording | ⏸️ deferred——用户明确键盘优先；M4 SGR 鼠标做选择/滚动，chord 若要则做成 drag-argument 形式 |
+| 500ms tag commit timer / Dump/Load | ⏸️ M4 session dump |
+| Plumber | 🔀 merged → M3 进程内规则引擎（actor 消息，ad plumb.rs 同路线） |
+| zerox clones / 全局 seq undo | ⏸️ 单 buffer actor 天然无 clone；多 view 共享一 buffer 在 M2 |
+
+### ad（模块清单）
+| ad 模块 | 处置 |
+|---|---|
+| buffer/（gap buffer+undo） | ✅ buffer actor + text.c + TA undo log |
+| dot/（selection model） | ✅ view.ta 的 dot/range/text-object |
+| editor/（event loop/chording/minibuffer） | ✅ editor actor；chording 按 edwood 项 deferred |
+| exec/（sam 语言） | ✅ addr.ta + exec actor（D5 最小命令集） |
+| fsys/（9p） | ✅ M3 fs actor |
+| mode/（NORMAL/INSERT + trie keymap） | ✅ editor actor 内键表（TA 侧用 dict/match 而非 trie，规模小） |
+| regex/（3.4k 自研引擎） | 🔀 merged → tinyactor-pkgs `regexp`（不重写引擎） |
+| syntax/（tree-sitter+fallback） | ⏸️ M4 自写 tokenizer 风格（lib/bootstrap/tokenizer.ta 为模板）；tree-sitter 明确 non-goal |
+| ui/（layout+renderer） | ✅ screen.ta + renderer.ta |
+| lsp/ | ⏸️ non-goal until 需要时 |
+| plumb.rs | ✅ M3 规则 actor |
+| system/（剪贴板/外部命令） | 🔀 merged → OSC 52 + exec actor pbcopy（M1，审查 M8——原稿漏项） |
+| config/ | ⏸️ deferred → 键位重映射/主题在 M4（M0-M3 硬编码；审查文档质量 4——原稿漏项） |
+
+### tinyactor（能力清单）
+mpc / file / process / dict / log / C-module / poller / json / bufio：✅ 全部进入设计（§4 对应模块）；
+regexp/unicode：✅ 来自 tinyactor-pkgs；termios/raw-mode：✅ 新 C 模块 term.c；**语言层无缺口需先补**——所有已知缺口都是运行时 bug 类（send 丢失、process 并发），按 G2 边做边修。
+
+---
+
+## 8. Risks
+
+| 风险 | 影响 | 对策 |
+|---|---|---|
+| R1: TA send 丢消息 bug 在 input 高频路径复现 | 高 | M0 第一周专项压测；复现即修（tinyactor PR），不绕 |
+| R2: 渲染性能不达标 | 中 | 已按审查 M4 改造：Screen 为行串+style-run 非 cell 网格；行构造走 C 字符串拼接（handle 单 actor 独占，见 §6）；wcwidth 进 text.c；瓶颈认知修正：**actor 往返次数 > 字符串拼接**；以 --record t0/t1 数据说话 |
+| R3: lispvm 迁移期运行时变动 | 低 | 只依赖共享 C 层；不碰 VM 内部 |
+| R4: 范围蔓延回 acme 克隆 | 中 | 里程碑验收线锁定；新键位/新表面一律进 M4 之后的 backlog |
+
+---
+
+## 9. 附录
+
+### A. 内联的关键外部语义（无上下文实现者/subagent 不读外部仓库也能动手）
+
+- **poller retry 协议**（tinyactor `src/net.c` listen-fd 注册路径）：fd 就绪回调可返回 nil 表示需要重试；M0 第一周核实 C module 能否走同一注册路径注册 self-pipe 读端。实现时以 net.c 源码为准
+- **undo 事务合并规则**：相邻同方向 insert 且光标位置连续 → 同一事务；INSERT 退出或光标跳转 → 切新事务；删除事务记录 {pos, 被删文本}，undo 时恢复文本并回置光标
+- **`@` ExecuteDot 语义**（ad `src/mode/normal.rs:235`）：取 dot 覆盖的文本（无选区则光标所在行），逐行把行文本当作命令执行，输出进 +Output buffer——「文本即命令」，命令就是 buffer 里的正文本身
+- **转义序列解码表**：以 ad `src/key.rs` 全表为准（ESC [ A/B/C/D=方向、ESC O P-S=F1-F4 等），input.ta 实现时照抄
+
+### B. 审查处置记录（GLM-5.3 独立审查，报告 /tmp/acme-ta/design-review.md）
+
+- H1（异步渲染协议）→ §4.4 重写 + 场景 6；H2（M0 范围矛盾）→ §4.7/§5 对齐；H3（SIGWINCH）→ D3 + M0 核实任务
+- M4→§4.2/§6；M5→§6；M6→§5.1；M7→§4.8；M8→M1/§7；M9→D3/§6/M4；M10→§4.9；M11→M3；M12→§4.5/场景 7
+- L1→§4.6；L2→§4.3；L3→§4.5；L4→§4.7 行数；L5→场景 8；L6→M1；L7/L8→§4.8
+- 文档质量项：附录 A 内联外部语义；验收命令化（M1/M2）；§7 补 system//config/；R4 乱码已清理
+- 挂起项：附录 A 的 poller 协议细节、M5 的 buffer.c 结论、L6 的 process.c 结论——均需 M0/M1 开工首周读源码核实后写回
