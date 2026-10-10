@@ -1,0 +1,255 @@
+// test/text_test.ta — unit tests for src/text.c (lib/text.dylib).
+//
+// Covers the design §4.3 / task P1-T1 acceptance list:
+//   insert/delete/slice round trips; delete's return value == the removed
+//   bytes (incl. multi-byte UTF-8 payload, bytes-not-chars semantics);
+//   lazy line index vs an independent TA-side newline count at EVERY
+//   position plus 60 pseudo-random positions; pos_of_line/line_of
+//   round trip; char_width interval-table samples; dirty/set_clean;
+//   handle isolation (two live texts); out-of-range -> -1 hard errors.
+//
+// Every check prints "ok - <label>" or "FAIL - <label>: ..." and returns
+// 1/0. PASS is printed only when ALL checks passed; any failure also
+// exits nonzero via os.exit(1) so test/run_all.sh is red either way.
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import text
+import str
+import os
+
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+  }
+  if pass { 1 } else { 0 }
+}
+
+// Independent reference: number of '\n' bytes in s[0..pos) == line_of(s, pos).
+fn newline_count(s, i, upto, n) {
+  if i >= upto {
+    n
+  } else {
+    if str.char_at(s, i) == 10 {
+      newline_count(s, i + 1, upto, n + 1)
+    } else {
+      newline_count(s, i + 1, upto, n)
+    }
+  }
+}
+
+fn ref_line_of(s, pos) {
+  newline_count(s, 0, pos, 0)
+}
+
+// line_of must agree with the reference at EVERY position 0..length.
+fn check_all_positions(h, s, i, total) {
+  if i > text.length(h) {
+    total
+  } else {
+    let got = text.line_of(h, i)
+    let want = ref_line_of(s, i)
+    let ok = if got == want { 1 } else { 0 }
+    if ok == 0 {
+      print(str.concat("FAIL - allpos ", str.concat(str.from_int(i), str.concat(": got ", str.concat(str.from_int(got), str.concat(" want ", str.from_int(want)))))))
+    }
+    check_all_positions(h, s, i + 1, total + ok)
+  }
+}
+
+fn lcg(r) {
+  // Lehmer generator: all operands < 2^23, safe in TA int48.
+  (r * 75 + 74) % 65537
+}
+
+// 60 pseudo-random positions: line_of vs reference newline count, and
+// pos_of_line(line_of(pos)) <= pos < next line start (via got >= 0).
+fn check_random_positions(h, s, r, i, total) {
+  if i >= 60 {
+    total
+  } else {
+    let r2 = lcg(r)
+    let pos = r2 % (text.length(h) + 1)
+    let got = text.line_of(h, pos)
+    let want = ref_line_of(s, pos)
+    let ok1 = if got == want { 1 } else { 0 }
+    let pstart = text.pos_of_line(h, got)
+    let ok2 = if got >= 0 && pstart <= pos { 1 } else { 0 }
+    if ok1 == 0 {
+      print(str.concat("FAIL - random ", str.concat(str.from_int(pos), str.concat(": line_of got ", str.concat(str.from_int(got), str.concat(" want ", str.from_int(want)))))))
+    }
+    if ok2 == 0 {
+      print(str.concat("FAIL - random ", str.concat(str.from_int(pos), str.concat(": pos_of_line(line_of) = ", str.from_int(pstart)))))
+    }
+    check_random_positions(h, s, r2, i + 1, total + ok1 + ok2)
+  }
+}
+
+// pos_of_line(n) must feed back into line_of == n for every valid n.
+fn check_line_roundtrip(h, n, total) {
+  let p = text.pos_of_line(h, n)
+  if p < 0 {
+    total
+  } else {
+    let got = text.line_of(h, p)
+    let ok = if got == n { 1 } else { 0 }
+    if ok == 0 {
+      print(str.concat("FAIL - roundtrip line ", str.concat(str.from_int(n), str.concat(": line_of(pos_of_line) = ", str.from_int(got)))))
+    }
+    check_line_roundtrip(h, n + 1, total + ok)
+  }
+}
+
+fn build_big(s, i, acc) {
+  if i >= 50 {
+    acc
+  } else {
+    build_big(s, i + 1, str.concat(acc, s))
+  }
+}
+
+fn main() {
+  // ---- new / empty buffer ----
+  let h = text.new()
+  let ok1 = check_int("new: length", text.length(h), 0)
+  let ok2 = check_str("new: slice(0,0)", text.slice(h, 0, 0), "")
+  let ok3 = check_int("new: dirty", text.dirty(h), 0)
+  let ok4 = check_int("new: pos_of_line(0)", text.pos_of_line(h, 0), 0)
+
+  // ---- insert / slice round trip ----
+  let ok5 = check_int("insert head", text.insert(h, 0, "hello"), 5)
+  let ok6 = check_int("dirty after insert", text.dirty(h), 1)
+  let ok7 = check_int("insert tail", text.insert(h, 5, ", world"), 12)
+  let ok8 = check_str("slice whole", text.slice(h, 0, 12), "hello, world")
+
+  // ---- middle insert/delete: delete returns the removed bytes ----
+  let ok9 = check_int("insert middle XY", text.insert(h, 5, "XY"), 14)
+  let ok10 = check_str("delete returns XY", text.delete(h, 5, 2), "XY")
+  let ok11 = check_int("length restored", text.length(h), 12)
+  let ok12 = check_str("slice restored", text.slice(h, 0, 12), "hello, world")
+  let ok13 = check_int("insert head bang", text.insert(h, 0, "!"), 13)
+  let ok14 = check_str("delete returns !", text.delete(h, 0, 1), "!")
+  let ok15 = check_str("slice after head delete", text.slice(h, 0, 12), "hello, world")
+  let ok16 = check_str("delete empty span", text.delete(h, 0, 0), "")
+  let ok17 = check_int("insert empty is no-op", text.insert(h, 0, ""), 12)
+
+  // ---- set_clean / dirty ----
+  let ok18 = check_int("set_clean returns 0", text.set_clean(h), 0)
+  let ok19 = check_int("clean after set_clean", text.dirty(h), 0)
+  let insZ = text.insert(h, 12, "Z")
+  let ok20 = check_int("insert marks dirty", text.dirty(h), 1)
+  let delZ = text.delete(h, 12, 1)
+  let ok20b = check_int("delete marks dirty", text.dirty(h), 1)
+    let back12 = check_int("Z round trip restored length", insZ + str.length(delZ) + text.length(h), 26)
+
+  // ---- UTF-8 byte fidelity on a second handle (handle isolation) ----
+  let h2 = text.new()
+  let src = str.concat(str.concat("a", "\xe4\xb8\xad"), "b") // a + 中(3 bytes) + b
+  // NOTE: lowercase \xNN hex escapes only — the bootstrap.tabc shipped with
+  // this tinyactor checkout does not decode UPPERCASE hex letters (verified:
+  // "\xE4" stays 4 literal chars). See .pge/progress.md.
+  let ok21 = check_int("h2 insert utf8", text.insert(h2, 0, src), 5)
+  let ok22 = check_str("h2 slice round trip", text.slice(h2, 0, 5), src)
+  let ok23 = check_str("delete returns utf8 bytes", text.delete(h2, 1, 3), "\xe4\xb8\xad")
+  let ok24 = check_int("h2 length after delete", text.length(h2), 2)
+  let ok25 = check_str("h2 slice after delete", text.slice(h2, 0, 2), "ab")
+  let ok26 = check_int("h length unaffected", text.length(h), 12)
+
+  // ---- line index: corpus "one\ntwo\nthree" ----
+  let corpus0 = "one\ntwo\nthree" // 13 bytes, 3 lines
+  let h3 = text.new()
+  let ok27 = check_int("h3 insert corpus", text.insert(h3, 0, corpus0), 13)
+  let ok28 = check_int("line_of(0)", text.line_of(h3, 0), 0)
+  let ok29 = check_int("line_of(3) nl belongs to line 0", text.line_of(h3, 3), 0)
+  let ok30 = check_int("line_of(4) first byte of line 1", text.line_of(h3, 4), 1)
+  let ok31 = check_int("line_of(5)", text.line_of(h3, 5), 1)
+  let ok32 = check_int("line_of(7) nl belongs to line 1", text.line_of(h3, 7), 1)
+  let ok33 = check_int("line_of(9)", text.line_of(h3, 9), 2)
+  let ok34 = check_int("line_of(length)", text.line_of(h3, 13), 2)
+  let ok35 = check_int("pos_of_line(0)", text.pos_of_line(h3, 0), 0)
+  let ok36 = check_int("pos_of_line(1)", text.pos_of_line(h3, 1), 4)
+  let ok37 = check_int("pos_of_line(2)", text.pos_of_line(h3, 2), 8)
+  let ok38 = check_int("pos_of_line past end", text.pos_of_line(h3, 3), -1)
+  let ok39 = check_int("pos_of_line negative", text.pos_of_line(h3, -1), -1)
+  let ok40 = check_int("line_of past end", text.line_of(h3, 14), -1)
+  let ok41 = check_int("line_of negative", text.line_of(h3, -1), -1)
+
+  // ---- trailing newline adds an empty last line ----
+  let corpus1 = str.concat(corpus0, "\n")
+  let ok42 = check_int("insert trailing nl", text.insert(h3, 13, "\n"), 14)
+  let ok43 = check_int("line_of(length) after trailing nl", text.line_of(h3, 14), 3)
+  let ok44 = check_int("pos_of_line(3) == length", text.pos_of_line(h3, 3), 14)
+  let ok45 = check_int("pos_of_line(4) past end", text.pos_of_line(h3, 4), -1)
+
+  // ---- edit invalidates the lazy line index ----
+  let corpus2 = str.concat("X\n", corpus1)
+  let ok46 = check_int("insert head X-nl", text.insert(h3, 0, "X\n"), 16)
+  let ok47 = check_int("line_of after head insert", text.line_of(h3, 2), 1)
+  let ok48 = check_int("pos_of_line shifted", text.pos_of_line(h3, 1), 2)
+  let ok49 = check_str("delete returns X-nl", text.delete(h3, 0, 2), "X\n")
+  let ok50 = check_int("length back to 14", text.length(h3), 14)
+  let ok51 = check_int("line_of restored", text.line_of(h3, 4), 1)
+
+  // ---- line index consistency: every position + roundtrip (buffer == corpus1) ----
+  // The two helpers return PASS SUBTOTALS; normalize each to a 1/0 check so
+  // the final total counts them as exactly 3 checks.
+  let d1raw = check_all_positions(h3, corpus1, 0, 0)
+  let d1 = check_int("all positions match reference", d1raw, text.length(h3) + 1)
+  let d2raw = check_line_roundtrip(h3, 0, 0)
+  let d2 = check_int("pos_of_line/line_of round trip", d2raw, text.line_of(h3, text.length(h3)) + 1)
+
+  // ---- random position consistency on a ~1.5KB buffer ----
+  let big = build_big("alpha beta\ngamma\ndelta epsilon\n", 0, "")
+  let hb = text.new()
+  let ok52 = check_int("big insert", text.insert(hb, 0, big), str.length(big))
+  let d3raw = check_random_positions(hb, big, 12345, 0, 0)
+  let d3 = check_int("60 random positions match reference", d3raw, 120)
+
+  // ---- char_width interval-table samples ----
+  let ok53 = check_int("cw ASCII A", text.char_width(65), 1)
+  let ok54 = check_int("cw ASCII dash", text.char_width(45), 1)
+  let ok55 = check_int("cw U+4E2D CJK", text.char_width(20013), 2)
+  let ok56 = check_int("cw U+3001 ideographic comma", text.char_width(12289), 2)
+  let ok57 = check_int("cw U+3000 ideographic space", text.char_width(12288), 2)
+  let ok58 = check_int("cw U+00E9 e-acute", text.char_width(233), 1)
+  let ok59 = check_int("cw U+FF21 fullwidth A", text.char_width(65313), 2)
+  let ok60 = check_int("cw U+0301 combining acute", text.char_width(769), 0)
+  let ok61 = check_int("cw U+200D ZWJ", text.char_width(8205), 0)
+  let ok62 = check_int("cw U+1F600 emoji", text.char_width(128512), 2)
+  let ok63 = check_int("cw U+FFFD default", text.char_width(65533), 1)
+  let ok64 = check_int("cw negative rune", text.char_width(-1), -1)
+
+  // ---- free ----
+  let ok65 = check_int("free big", text.free(hb), 1)
+  let ok66 = check_int("free h", text.free(h), 1)
+  let ok67 = check_int("free h3", text.free(h3), 1)
+  let ok68 = check_int("free h2", text.free(h2), 1)
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok20b + ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 +
+    ok30 + ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 +
+    ok40 + ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 +
+    ok50 + ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 +
+    ok60 + ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68 +
+    d1 + d2 + d3 + back12
+  if total == 73 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(73 - total), " of 73 checks failed")))
+    os.exit(1)
+  }
+}

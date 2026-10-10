@@ -1,0 +1,19 @@
+// lib/text.ta — External declarations for the text C module (src/text.c).
+// Canonical location follows docs/c-module.md §7 (decl file next to the
+// dylib in lib/). NOTE: the compiler's `import <mod>` lib/ fallback is
+// relative to the tinyactor repository (compile half runs with cwd =
+// tinyactor root), so adme-local lib/text.ta is NOT visible to `import`.
+// Each directory whose .ta files call text.* therefore carries a symlink
+// text.ta -> ../lib/text.ta (import step 1 = the importing file's own
+// directory). Verified empirically — see .pge/progress.md (P1-T1).
+external fn text.new() -> int
+external fn text.free(int) -> int
+external fn text.insert(int, int, string) -> int
+external fn text.delete(int, int, int) -> string
+external fn text.length(int) -> int
+external fn text.slice(int, int, int) -> string
+external fn text.line_of(int, int) -> int
+external fn text.pos_of_line(int, int) -> int
+external fn text.char_width(int) -> int
+external fn text.dirty(int) -> int
+external fn text.set_clean(int) -> int
