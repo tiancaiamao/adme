@@ -3,7 +3,9 @@
 // STARTUP ORDER (task spec / design D3 / spec L1):
 //   1. CLI parse (tinyactor arg module; unknown flag / missing value ->
 //      message + usage on stderr, exit 2). M0 flags: file path positional,
-//      --virtual, --headless, --replay <file>.
+//      --virtual, --headless, --replay <file>, --record <file>, --bench.
+//      --replay and --record are mutually exclusive; --bench requires
+//      --replay (both exit 2).
 //   2. C-module self-check: text.new() probe then term.init() probe. A
 //      missing dylib must be a READABLE error + non-zero exit, not a
 //      runtime nil explosion (spec L1). ENV DRIFT note: the current tavm
@@ -13,8 +15,14 @@
 //      cover the older silent-nil behavior (upstream issue #203). Both
 //      paths fail loud; scripts/adme additionally pre-flights the two
 //      lib/*.dylib files so the CLI path prints an even friendlier error.
-//   3. --replay <file>: argument slot ONLY (No-op in M0 — event replay,
-//      golden compare and --bench are task T9). Prints a notice, exits 0.
+//   3. --replay <file> (T9, app/replay.ta): the process becomes the
+//      replay driver — it runs the fixture's directives against virtual
+//      sessions (no tty), asserting frames/timing/exit behaviour, and
+//      exits with the fixture's verdict (0 = every directive held).
+//      --record <file> (T9): a NORMAL virtual session whose every stdin
+//      batch and rendered frame is captured to <file> as jsonl by a
+//      recorder actor (fixture authoring: adme --record f.jsonl --virtual
+//      < paced-input); --bench prints latency stats during a --replay run.
 //   4. Mode: --virtual / --headless -> VirtualTerm (no tty, 24x80, stdin
 //      from a pipe); otherwise term.init/enter + TIOCGWINSZ (rows<3 ->
 //      error per design §4.9; no tty -> error, suggesting --virtual).
@@ -39,22 +47,26 @@
 //      before exiting; term.c's atexit covers panics (design §5 s2).
 
 import arg
+import bool
 import buffer
 import editor
 import file
 import fileio
 import os
+import replay
 import str
 import term
 import text
 import vterm
 
-const USAGE = "usage: adme [--virtual] [--headless] [--replay <file>] [file]\n"
+const USAGE = "usage: adme [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
 
 fn main() {
   let spec = [Flag("virtual", "bool", false, "VirtualTerm: no real tty"),
               Flag("headless", "bool", false, "no tty at all (implies --virtual)"),
-              Flag("replay", "string", "", "replay an event file (T9)")]
+              Flag("replay", "string", "", "replay an event fixture (T9)"),
+              Flag("record", "string", "", "record session events to a fixture (T9)"),
+              Flag("bench", "bool", false, "print latency stats (T9, with --replay)")]
   match arg.parse(spec) {
     Err(m) -> fail(str.concat(str.concat("adme: ", m), str.concat("\n", USAGE)), 2)
     Ok(p) -> {
@@ -94,18 +106,61 @@ fn selfcheck() {
 
 // start: mode selection. The virtual branch calls only vterm no-ops
 // (+ term.read on pipe fd0); the term branch touches the real tty.
+// --replay / --record are T9 paths (both always virtual: fixtures are
+// piped/scripted, never interactive).
 fn start(p, path) {
-  let replay = flag_str(p, "replay")
-  if str.eq(replay, "") {
-    if flag_bool(p, "virtual") || flag_bool(p, "headless") {
-      run_virt(path)
-    } else {
-      run_term(path)
-    }
+  let rpl = flag_str(p, "replay")
+  let rec = flag_str(p, "record")
+  let bench = flag_bool(p, "bench")
+  if bool.not(str.eq(rpl, "")) && bool.not(str.eq(rec, "")) {
+    fail("adme: --replay and --record are mutually exclusive", 2)
   } else {
-    // --replay: argument slot only; execution logic is task P1-T9.
-    let _n = file.write("/dev/stderr", "adme: --replay is not implemented yet (P1-T9)\n")
-    os.exit(0)
+    if bench && str.eq(rpl, "") {
+      fail("adme: --bench requires --replay", 2)
+    } else {
+      if bool.not(str.eq(rpl, "")) {
+        if str.eq(path, "") {
+          run_replay(rpl, bench)
+        } else {
+          fail("adme: --replay takes no file argument", 2)
+        }
+      } else {
+        if bool.not(str.eq(rec, "")) {
+          run_record(rec, path)
+        } else {
+          if flag_bool(p, "virtual") || flag_bool(p, "headless") {
+            run_virt(path)
+          } else {
+            run_term(path)
+          }
+        }
+      }
+    }
+  }
+}
+
+// run_replay (T9): become the fixture driver — main parks inside
+// replay.run (recv_after loops receive the forwarded frames), then exits
+// with its verdict. No tty is touched; stdin is not read.
+fn run_replay(fixture, bench) {
+  let _i = vterm.init()
+  let _e = vterm.enter()
+  let rc = replay.run(fixture, bench)
+  os.exit(rc)
+}
+
+// run_record (T9): a normal virtual session, but the sink forwards each
+// frame to the recorder actor (vterm "replay" mode) and the feed loop
+// reports every stdin batch. The jsonl lands on RDone after the session
+// quiesces (typically the :q! the pipe's EOF injects).
+fn run_record(out, path) {
+  let _i = vterm.init()
+  let te = vterm.enter()
+  if te == 1 {
+    let rec = replay.rec_start(out)
+    open_and_go(path, 24, 80, "collect", rec)
+  } else {
+    fail("adme: virtual terminal init failed", 1)
   }
 }
 
@@ -115,7 +170,7 @@ fn run_virt(path) {
   let _ti = vterm.init()
   let te = vterm.enter()
   if te == 1 {
-    open_and_go(path, 24, 80, "collect")
+    open_and_go(path, 24, 80, "collect", nil)
   } else {
     fail("adme: virtual terminal init failed", 1)
   }
@@ -139,7 +194,7 @@ fn run_term(path) {
         if rows < 3 {
           fail("adme: terminal too short (rows<3)", 1)
         } else {
-          open_and_go(path, rows, cols, "term")
+          open_and_go(path, rows, cols, "term", nil)
         }
       } else {
         fail("adme: not a terminal (stdin is not a tty; use --virtual)", 1)
@@ -150,10 +205,11 @@ fn run_term(path) {
 
 // open_and_go: read the file (read-only open failure -> exit 1, spec L2),
 // seed the buffer before the editor spawns, then assemble §4.1 and feed.
-fn open_and_go(path, rows, cols, md) {
+// rec = recorder actor pid (T9 --record) or nil.
+fn open_and_go(path, rows, cols, md, rec) {
   let buf = buffer.start()
   if str.eq(path, "") {
-    go(buf, "", 0, rows, cols, md)
+    go(buf, "", 0, rows, cols, md, rec)
   } else {
     let fd = fileio.open_file(path)
     let e = fileio.fd_err(fd)
@@ -164,7 +220,7 @@ fn open_and_go(path, rows, cols, md) {
       } else {
         nil
       }
-      go(buf, path, fileio.fd_crlf(fd), rows, cols, md)
+      go(buf, path, fileio.fd_crlf(fd), rows, cols, md, rec)
     } else {
       fail(str.concat("adme: ", e), 1)
     }
@@ -174,12 +230,23 @@ fn open_and_go(path, rows, cols, md) {
 // go: sink -> editor -> input loop. Order matters: the sink must exist
 // before the editor (its initial frame goes to snk), and main stays
 // runnable until every stdin byte is queued to the editor — then waits
-// for the editor and the sink to finish (see quiesce).
-fn go(buf, path, crlf, rows, cols, md) {
-  let snk = vterm.start(md)
+// for the editor and the sink to finish (see quiesce). In record mode the
+// sink is vterm "replay" (forward frames to the recorder, never render)
+// and, after the session quiesces, the recorder is told to write the
+// jsonl and waited out before main returns (VM teardown would kill it).
+fn go(buf, path, crlf, rows, cols, md, rec) {
+  let snk = if null?(rec) { vterm.start(md, nil) } else { vterm.start("replay", rec) }
   let ed = editor.start(buf, snk, path, crlf, rows, cols)
-  feed(ed)
+  feed(ed, rec)
   quiesce(ed, snk)
+  if null?(rec) {
+    nil
+  } else {
+    send(rec, RDone)
+    let _mr = monitor(rec)
+    down_wait(1)
+    os.exit(0)
+  }
 }
 
 // quiesce: block until the editor AND the sink actors have both died.
@@ -225,24 +292,39 @@ fn down_wait(n) {
 // DRIFT #4). Short-poll with recv_after(5) instead: this parks main in
 // WAIT_RECV, which does not block deadline expiry, and adds at most 5ms
 // input latency (one pipe read syscall per wake).
-fn feed(ed) {
+fn feed(ed, rec) {
   let r = term.read()
   if r == 'eof {
-    send(ed, Bytes(":q!\n"))
+    kick(ed, rec, ":q!\n")
     nil
   } else {
     if r == -1 {
-      send(ed, Bytes(":q!\n"))
+      kick(ed, rec, ":q!\n")
       nil
     } else {
       if null?(r) {
         let _t = recv_after(5)
-        feed(ed)
+        feed(ed, rec)
       } else {
-        send(ed, Bytes(r))
-        feed(ed)
+        kick(ed, rec, r)
+        feed(ed, rec)
       }
     }
+  }
+}
+
+// kick: queue one stdin batch to the editor; in record mode the batch is
+// reported to the recorder with its send-side stamp (the term.read analog
+// of the design §P0-7 pair — recorded as dt, replayed as pacing).
+fn kick(ed, rec, s) {
+  if null?(rec) {
+    let _b = send(ed, Bytes(s))
+    nil
+  } else {
+    let t0 = term.stamp_t0()
+    let _b = send(ed, Bytes(s))
+    let _r = send(rec, RIn(s, t0))
+    nil
   }
 }
 

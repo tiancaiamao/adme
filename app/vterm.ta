@@ -35,19 +35,34 @@
 //                    frames to stdout (frames separated by a newline) and
 //                    ends the loop — the process then exits 0 on scheduler
 //                    quiescence. Golden/replay (T9) asserts on that dump.
-//   frames() — request/reply probe for tests/T9 while the editor is alive:
-//              returns the list of rendered frames (oldest first), or nil
-//              if the sink did not answer within 2s.
+//   mode "replay" — forward path (T9 --replay / --record): every Screen is
+//                    forwarded to the driver actor (vterm.start's drv) as
+//                    VFrame(screen.dump, term.stamp_t1()) instead of being
+//                    rendered/collected — the driver (app/replay.ta) owns
+//                    frame assertions, timing and the exit code.
+//   frames() — request/reply probe (Snap) for tests/T9 while the editor is
+//              alive: returns the list of rendered frames (oldest first), or
+//              nil if the sink did not answer within 2s.
 
 import editor
 import os
 import renderer
+import screen
 import str
 import term
 
 // message a test/T9 driver sends to read the collected state back
 pub type Vk {
   Snap(reply)
+}
+
+// frame forwarded to the driver actor in "replay" mode (T9): the Screen
+// STRUCTURE dump (design §4.5: replay asserts on Screen, not ANSI) plus the
+// t1 stamp taken at write time (design §P0-7 bench pair t0=term.read side).
+// Defined here (not in replay.ta) because vterm must not import replay
+// (import cycle: replay -> vterm).
+pub type VFrame_msg {
+  VFrame(summary: string, t1: int)
 }
 
 // default virtual geometry (design §4.9 baseline; no TIOCGWINSZ without tty)
@@ -69,38 +84,58 @@ pub fn isatty() { 0 }
 
 pub fn read() { term.read() }
 
-// Spawn the sink actor; mode is "term" (write through) or "collect".
-pub fn start(mode) {
-  spawn(fn { sink(mode, nil) })
+// Spawn the sink actor; mode is "term" (write through), "collect" (dump on
+// EdExit) or "replay" (forward each frame to drv as VFrame).
+pub fn start(mode, drv) {
+  spawn(fn { sink(mode, drv, nil) })
 }
 
 // Sink loop. State: frames (rendered strings, oldest first).
 // The editor sends Screen... Screen EdExit; a driver may send Snap.
-fn sink(mode, frames) {
+fn sink(mode, drv, frames) {
   match recv() {
     Snap(rp) -> {
       send(rp, frames)
-      sink(mode, frames)
+      sink(mode, drv, frames)
     }
     EdExit -> {
       end_ev(mode, frames)
     }
     scr -> {
-      let fr = renderer.render(scr)
-      sink(mode, list_append(frames, fr))
+      if str.eq(mode, "replay") {
+        // forward structure + write stamp; nothing accumulated here
+        send(drv, VFrame(screen.dump(scr), term.stamp_t1()))
+        sink(mode, drv, frames)
+            } else {
+        let fr = renderer.render(scr)
+        if str.eq(mode, "term") {
+          // real tty: write through and keep NOTHING — a long session must
+          // not grow an unbounded frames list (the frames() probe is a
+          // collect-mode tool)
+          let _w = term.write(fr)
+          sink(mode, drv, frames)
+        } else {
+          sink(mode, drv, list_append(frames, fr))
+        }
+      }
     }
   }
 }
 
 // EdExit: the term path restores and exits explicitly; the collect path
-// dumps the frames (assertable) and ends the loop (quiescence => exit 0).
+// dumps the frames (assertable) and ends the loop (quiescence => exit 0);
+// the replay path ends quietly — the driver owns assertions and exit code.
 fn end_ev(mode, frames) {
   if str.eq(mode, "term") {
     let _lv = term.leave()
     os.exit(0)
   } else {
-    let _dump = print(str.join(frames, "\n"))
-    nil
+    if str.eq(mode, "collect") {
+      let _dump = print(str.join(frames, "\n"))
+      nil
+    } else {
+      nil
+    }
   }
 }
 

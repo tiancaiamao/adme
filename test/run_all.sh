@@ -38,6 +38,38 @@ if [ "$ran" -eq 0 ]; then
     echo "error: no test/*_test.ta files found" >&2
     exit 1
 fi
+
+# ---- P1-T9 (spec L2): replay fixtures + bench entries --------------------
+# Every fixture runs in plain mode; bench-1mb additionally runs with --bench
+# (spec L2 performance verify); bench_10mb.sh is the 10MB stress entry.
+echo "== test/replay fixtures (plain)"
+for f in test/replay/*.jsonl; do
+    [ -f "$f" ] || continue
+    echo "== $f"
+    if ! ./scripts/adme --virtual --replay "$f"; then
+        echo "FAIL $f"
+        rc=1
+    fi
+done
+
+echo "== bench-1mb.jsonl --bench"
+if ! ./scripts/adme --virtual --replay test/replay/bench-1mb.jsonl --bench; then
+    echo "FAIL bench-1mb.jsonl --bench"
+    rc=1
+fi
+
+echo "== test/bench_10mb.sh"
+if ! sh test/bench_10mb.sh; then
+    echo "FAIL test/bench_10mb.sh"
+    rc=1
+fi
+
+echo "== test/tty_frame.sh"
+if ! sh test/tty_frame.sh; then
+    echo "FAIL test/tty_frame.sh"
+    rc=1
+fi
+
 if [ "$rc" -eq 0 ]; then
     echo "ALL TESTS PASS ($ran files)"
 fi

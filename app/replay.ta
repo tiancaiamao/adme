@@ -1,0 +1,1123 @@
+// app/replay.ta — record / replay / bench driver (task P1-T9; design §4.4,
+// §4.5, §5; spec L2 --replay).
+//
+// THREE ROLES, one module:
+//   --record <file>  a recorder ACTOR (rec_start) that main feeds: every
+//                    stdin batch becomes {"in": <json>, "dt": <ms since
+//                    previous in>} and every forwarded frame becomes
+//                    {"frame": <screen.dump>, "t1": <stamp_t1>}. The jsonl
+//                    is written on RDone (main quiesces the session first).
+//   --replay <file>  run(fixture, false): the directive executor. It runs
+//                    IN THE MAIN PROCESS (main parks in recv_after loops,
+//                    so self() is the frame sink the vterm "replay" sink
+//                    forwards VFrame messages to). Directives (jsonl, one
+//                    object per line; fixtures may interleave by hand what
+//                    the recorder cannot produce: create/file/exit/...):
+//                      {"open": path}               open a session (file or
+//                                                   new buffer on ""); any
+//                                                   live session first has
+//                                                   to quit cleanly
+//                      {"create": p, "content": c}  file.write(p, c) setup
+//                      {"create": p, "unit": u, "count": n}  unit*n bytes
+//                      {"file": p, "eq": c}         assert disk content
+//                      {"in": bytes, "dt": ms?}     wait dt ms, send Bytes
+//                      {"delay": ms}                sleep, no input
+//                      {"frame": dump}              next frame == dump
+//                      {"frame_next": true}         next frame, no check
+//                      {"frames": n}                session frame count
+//                      {"final_frame": d, "settle": ms?}  wait ms of frame
+//                                                   silence, then last ==
+//                                                   dump (racy bursts)
+//                      {"noframe": ms}              no frame in ms window
+//                      {"alive": true}              editor still running
+//                      {"exit": code}               session must quit
+//                                                   cleanly; run exits code
+//                    Any mismatch: readable stderr + exit 1, fail-fast.
+//                    A fixture without {"exit"} is quiesced at EOF.
+//   --bench           run(fixture, true): additionally pairs send-side
+//                    stamps with frame-write stamps (design §P0-7):
+//                    per session: open latency = first frame t1 - stamp
+//                    before fileio.open_file; per key: t0 = stamp right
+//                    before send(ed, Bytes) (the term.read analog), t1 =
+//                    sink stamp, FIFO pairing. Prints "bench: ..." lines;
+//                    thresholds (200ms open / 16ms key) mark OK|OVER but
+//                    never change the exit code (perf = acceptance item,
+//                    not a correctness gate — overruns go to state.md).
+//
+// WHY frames are the synchronization barrier: the editor emits exactly one
+// frame per settled input batch (one frame per settled editor state; a
+// paced recording is therefore the deterministic golden of that session —
+// replay follows the same chronology and asserts on the same frames. The
+// exception is a burst with dt=0: decode batches nondeterministically, so
+// burst fixtures assert only the frame COUNT mid-burst and the exact final
+// frame after a settle window (serial-equivalence per design §4.4/H1).
+//
+// ESC timing: the decoder flushes a lone ESC (0x1b) as a single key after
+// 40ms with no following bytes (input.ta); a chunk ending in ESC therefore
+// MUST be followed by >=41ms of silence or the next chunk's first byte
+// would join a "paste escape sequence". Fixtures produced by --record get
+// this from the pacer; replay additionally ENFORCES it (dt is bumped to
+// 41ms) so hand-paced fixtures cannot break it either.
+//
+// JSON: the json stdlib module is UNUSABLE from the adme root (json ->
+// buffer dylib dlopen fails: "tavm: unknown C function 'buffer.raw_new'"
+// — upstream issue #203 family), so this file hand-rolls the JSON subset
+// the fixtures need: flat objects, string / int / true / false values,
+// \" \\ \/ \b \f \n \r \t \uXXXX escapes (with surrogate pairs) on parse;
+// the writer escapes everything a screen.dump can contain. Objects are
+// (key . JV) pair lists; parse errors are nil.
+
+import bool
+import buffer
+import editor
+import file
+import fileio
+import list
+import str
+import term
+import vterm
+
+// ---- JSON value -----------------------------------------------------------
+
+type JV {
+  JS(s: string)
+  JI(n: int)
+}
+
+// ---- recorder actor -------------------------------------------------------
+
+// RIn: a stdin batch with its send-side stamp (record-mode t0); RDone:
+// main has quiesced the session — write the accumulated jsonl and end.
+pub type RMsg {
+  RIn(s: string, t0: int)
+  RDone
+}
+
+// rec_start: spawn the recorder. lines are accumulated newest-first
+// (O(1) cons) and reversed once on RDone; prev is the previous RIn t0
+// (-1 = first input: no dt key, so a hand-edited fixture's leading
+// directives stay where the author put them).
+pub fn rec_start(path) {
+  spawn(fn { rec_loop(path, nil, -1) })
+}
+
+fn rec_loop(path, lines, prev) {
+  match recv() {
+    RIn(s, t0) -> {
+      let head = if prev < 0 {
+        str.concat("{\"in\":", str.concat(jstr(s), "}"))
+      } else {
+        str.concat("{\"in\":", str.concat(jstr(s), str.concat(", \"dt\":", str.concat(str.from_int(t0 - prev), "}"))))
+      }
+      rec_loop(path, cons(head, lines), t0)
+    }
+    VFrame(s, t1) -> {
+            let l = str.concat("{\"frame\":", str.concat(jstr(s), str.concat(", \"t1\":", str.concat(str.from_int(t1), "}"))))
+      rec_loop(path, cons(l, lines), prev)
+    }
+    RDone -> {
+      let txt = str.join(list.reverse(lines), "\n")
+      let rc = file.write(path, str.concat(txt, "\n"))
+      if rc == 1 {
+        print(str.concat("record: wrote ", str.concat(path, str.concat(" (", str.concat(str.from_int(list.length(lines)), " lines)")))))
+      } else {
+        print(str.concat("record: FAILED to write ", path))
+      }
+    }
+    _other -> rec_loop(path, lines, prev)
+  }
+}
+
+// ---- fixture parsing ------------------------------------------------------
+
+// parse_line: one JSON object per line; nil on anything outside the subset
+// (multiple objects, trailing garbage, unknown escapes — fixtures are
+// machine-checked, sloppy ones must fail the run, not be guessed at).
+pub fn parse_line(s) {
+  let j = p_ws(s, 0)
+  if j >= str.length(s) || str.char_at(s, j) != 123 {
+    nil
+  } else {
+    let r = p_obj(s, j, nil)
+    if null?(r) {
+      nil
+    } else {
+      let j2 = p_ws(s, cdr(r))
+      if j2 != str.length(s) { nil } else { car(r) }
+    }
+  }
+}
+
+fn is_sp(b) { b == 32 || b == 9 || b == 10 || b == 13 }
+
+fn p_ws(s, i) {
+  if i >= str.length(s) {
+    i
+  } else {
+    if is_sp(str.char_at(s, i)) { p_ws(s, i + 1) } else { i }
+  }
+}
+
+// p_str: opening quote consumed by the caller; returns (decoded . next).
+// Raw bytes pass through one at a time (tail-recursive cons — the join at
+// the end does the bulk copy), escapes are decoded here, including \uXXXX
+// with UTF-16 surrogate pairs (astral screen content is legal UTF-8).
+fn p_str(s, i, acc) {
+  if i >= str.length(s) {
+    nil
+  } else {
+    let b = str.char_at(s, i)
+    if b == 34 {
+      cons(str.join(list.reverse(acc), ""), i + 1)
+    } else {
+      if b == 92 {
+        let e = str.char_at(s, i + 1)
+        if e == 34 || e == 92 || e == 47 {
+          p_str(s, i + 2, cons(str.chr(e), acc))
+        } else {
+          if e == 98 {
+            p_str(s, i + 2, cons(str.chr(8), acc))
+          } else {
+            if e == 102 {
+              p_str(s, i + 2, cons(str.chr(12), acc))
+            } else {
+              if e == 110 {
+                p_str(s, i + 2, cons(str.chr(10), acc))
+              } else {
+                if e == 114 {
+                  p_str(s, i + 2, cons(str.chr(13), acc))
+                } else {
+                  if e == 116 {
+                    p_str(s, i + 2, cons(str.chr(9), acc))
+                  } else {
+                    if e == 117 {
+                      let hx = p_hex4(s, i + 2, 0, 4)
+                      if null?(hx) {
+                        nil
+                      } else {
+                        p_u16(s, car(hx), cdr(hx), acc)
+                      }
+                    } else {
+                      nil
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        p_str(s, i + 1, cons(str.substr(s, i, 1), acc))
+      }
+    }
+  }
+}
+
+// p_u16: a \uXXXX value; a high surrogate must be followed by \uXXXX low
+// surrogate, otherwise the fixture is invalid UTF-16 (nil).
+fn p_u16(s, cp0, i, acc) {
+  if cp0 >= 55296 && cp0 <= 56319 {
+    if str.char_at(s, i) == 92 && str.char_at(s, i + 1) == 117 {
+      let hx = p_hex4(s, i + 2, 0, 4)
+      if null?(hx) || car(hx) < 56320 || car(hx) > 57343 {
+        nil
+      } else {
+        let cp = 65536 + (cp0 - 55296) * 1024 + (car(hx) - 56320)
+        p_str(s, cdr(hx), cons(utf8(cp), acc))
+      }
+    } else {
+      nil
+    }
+  } else {
+    if cp0 >= 56320 && cp0 <= 57343 {
+      nil
+    } else {
+      p_str(s, i, cons(utf8(cp0), acc))
+    }
+  }
+}
+
+fn utf8(cp) {
+  if cp < 128 {
+    str.chr(cp)
+  } else {
+    if cp < 2048 {
+      str.concat(str.chr(192 + cp / 64), str.chr(128 + cp % 64))
+    } else {
+      if cp < 65536 {
+        str.concat(str.chr(224 + cp / 4096), str.concat(str.chr(128 + cp / 64 % 64), str.chr(128 + cp % 64)))
+      } else {
+        str.concat(str.chr(240 + cp / 262144), str.concat(str.chr(128 + cp / 4096 % 64), str.concat(str.chr(128 + cp / 64 % 64), str.chr(128 + cp % 64))))
+      }
+    }
+  }
+}
+
+fn hexd(b) {
+  if b >= 48 && b <= 57 {
+    b - 48
+  } else {
+    if b >= 97 && b <= 102 {
+      b - 87
+    } else {
+      if b >= 65 && b <= 70 {
+        b - 55
+      } else {
+        -1
+      }
+    }
+  }
+}
+
+fn p_hex4(s, i, acc, n) {
+  if n == 0 {
+    cons(acc, i)
+  } else {
+    let d = hexd(str.char_at(s, i))
+    if d < 0 { nil } else { p_hex4(s, i + 1, acc * 16 + d, n - 1) }
+  }
+}
+
+// p_int: '-'? digits. Returns (n . next) or nil (no digits).
+fn p_int(s, i) {
+  let neg = str.char_at(s, i) == 45
+  let i0 = if neg { i + 1 } else { i }
+  let r = p_digits(s, i0, 0, 0)
+  if null?(r) {
+    nil
+  } else {
+    cons(if neg { 0 - car(r) } else { car(r) }, cdr(r))
+  }
+}
+
+// p_digits: k counts digits seen so far — a non-digit at k==0 means the
+// token was not an int at all (nil), not int 0.
+fn p_digits(s, i, acc, k) {
+  let b = str.char_at(s, i)
+  if b >= 48 && b <= 57 {
+    p_digits(s, i + 1, acc * 10 + b - 48, k + 1)
+  } else {
+    if k == 0 { nil } else { cons(acc, i) }
+  }
+}
+
+// p_obj / p_mem: '{' members '}'; acc holds (key . JV) pairs newest-first.
+fn p_obj(s, i, acc) {
+  let j = p_ws(s, i + 1)
+  if j >= str.length(s) { nil } else { p_mem(s, j, acc) }
+}
+
+fn p_mem(s, j, acc) {
+  if j >= str.length(s) {
+    nil
+  } else {
+    let c0 = str.char_at(s, j)
+    if c0 == 125 {
+      cons(list.reverse(acc), j + 1)
+    } else {
+      if c0 != 34 {
+        nil
+      } else {
+        let k = p_str(s, j + 1, nil)
+        if null?(k) {
+          nil
+        } else {
+          let j2 = p_ws(s, cdr(k))
+          if j2 >= str.length(s) || str.char_at(s, j2) != 58 {
+            nil
+          } else {
+            let j3 = p_ws(s, j2 + 1)
+            let v = p_val(s, j3)
+            if null?(v) {
+              nil
+            } else {
+              let j4 = p_ws(s, cdr(v))
+              let e = cons(car(k), car(v))
+              if j4 >= str.length(s) {
+                nil
+              } else {
+                let c1 = str.char_at(s, j4)
+                if c1 == 44 {
+                  p_mem(s, p_ws(s, j4 + 1), cons(e, acc))
+                } else {
+                  if c1 == 125 {
+                    cons(list.reverse(cons(e, acc)), j4 + 1)
+                  } else {
+                    nil
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// p_val: "string" | int | true | false (true/false land as JI 1/0 — the
+// only boolean in the subset is frame_next).
+fn p_val(s, i) {
+  if i >= str.length(s) {
+    nil
+  } else {
+    let c0 = str.char_at(s, i)
+    if c0 == 34 {
+      let r = p_str(s, i + 1, nil)
+      if null?(r) { nil } else { cons(JS(car(r)), cdr(r)) }
+    } else {
+      if c0 == 116 && p_lit(s, i, "true") {
+        cons(JI(1), i + 4)
+      } else {
+        if c0 == 102 && p_lit(s, i, "false") {
+          cons(JI(0), i + 5)
+        } else {
+          let r = p_int(s, i)
+          if null?(r) { nil } else { cons(JI(car(r)), cdr(r)) }
+        }
+      }
+    }
+  }
+}
+
+fn p_lit(s, i, lit) {
+  let j = p_lit_at(s, i, lit, 0)
+  j >= 0
+}
+
+fn p_lit_at(s, i, lit, k) {
+  if k >= str.length(lit) {
+    k
+  } else {
+    if str.char_at(s, i + k) == str.char_at(lit, k) {
+      p_lit_at(s, i, lit, k + 1)
+    } else {
+      0 - 1
+    }
+  }
+}
+
+// ---- fixture writer (record mode) -----------------------------------------
+
+// jstr: the JSON string literal for s, quotes included. Everything that
+// could confuse a JSON consumer is escaped; other bytes (incl. UTF-8
+// multibyte content) pass through raw — valid JSON, readable fixtures.
+fn jstr(s) {
+  str.concat("\"", str.concat(str.join(esc_scan(s, 0, nil), ""), "\""))
+}
+
+fn esc_scan(s, i, acc) {
+  if i >= str.length(s) {
+    list.reverse(acc)
+  } else {
+    let b = str.char_at(s, i)
+    if b == 34 {
+      esc_scan(s, i + 1, cons("\\\"", acc))
+    } else {
+      if b == 92 {
+        esc_scan(s, i + 1, cons("\\\\", acc))
+      } else {
+        if b == 10 {
+          esc_scan(s, i + 1, cons("\\n", acc))
+        } else {
+          if b == 13 {
+            esc_scan(s, i + 1, cons("\\r", acc))
+          } else {
+            if b == 9 {
+              esc_scan(s, i + 1, cons("\\t", acc))
+            } else {
+              if b == 8 {
+                esc_scan(s, i + 1, cons("\\b", acc))
+              } else {
+                if b == 12 {
+                  esc_scan(s, i + 1, cons("\\f", acc))
+                } else {
+                  if b < 32 {
+                    esc_scan(s, i + 1, cons(uesc(b), acc))
+                  } else {
+                    esc_scan(s, i + 1, cons(str.substr(s, i, 1), acc))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+const HEXD = "0123456789abcdef"
+
+fn uesc(b) {
+  str.concat("\\u00", str.concat(str.substr(HEXD, b / 16, 1), str.substr(HEXD, b % 16, 1)))
+}
+
+// ---- object access --------------------------------------------------------
+
+// oj: value of key k (JS/JI) or nil when absent — JS("") from a present
+// empty string is distinct from an absent key, which is why the raw JV
+// (not a bare string) is threaded through.
+fn oj(o, k) {
+  match o {
+    nil -> nil
+    cons(e, t) -> if str.eq(car(e), k) { cdr(e) } else { oj(t, k) }
+  }
+}
+
+// has: directive tag test for the dispatch chain below.
+fn has(o, k) {
+  bool.not(null?(oj(o, k)))
+}
+
+fn jstr_of(o, k) {
+  match oj(o, k) {
+    JS(s) -> s
+    _ -> nil
+  }
+}
+
+fn jint_of(o, k, dflt) {
+  match oj(o, k) {
+    JI(n) -> n
+    _ -> dflt
+  }
+}
+
+// ---- driver state ---------------------------------------------------------
+
+// Se: the live session. ed/snk are the actor pids (send targets), eref/
+// sref the monitors taken at open — wait_frame/quiesce recognise session
+// death by ref (proven == pattern, lib/gen_server.ta). nf counts frames
+// since open (the initial editor frame included — fixtures know this);
+// last is the newest frame dump; esc remembers whether the last "in" chunk
+// ended in a lone ESC (the 41ms rule above).
+type Se {
+  NoSess
+  Se(ed, snk, eref, sref, nf: int, last: string, esc: bool)
+}
+
+// Bs: bench accounting (nil when --bench is off). ot0 = stamp taken right
+// before fileio.open_file (-1 = consumed/none); obytes = file size; pend =
+// FIFO of send-side t0s awaiting their frame; lats/opens accumulate
+// newest-first, reversed once for the report.
+type Bs {
+  Bs(on: bool, ot0: int, obytes: int, pend, lats, opens)
+}
+
+// Wf: wait_frame/settle outcome (a typed pair — the ad-hoc cons('ok, ...)
+// protocol typechecks but leaves the inference order-fragile).
+type Wf {
+  WOk(se, bs)
+  WErr(m: string)
+}
+
+fn bs_off() { Bs(false, -1, 0, nil, nil, nil) }
+
+// ---- entry point ----------------------------------------------------------
+
+// run: execute the fixture; returns the process exit code (0 = every
+// directive held). The driver IS the main process: main parks here in
+// recv_after loops, so frames forwarded by the vterm "replay" sink arrive
+// in this process's mailbox (self() was handed to vterm.start at open).
+pub fn run(fixture, bench) -> int {
+  let txt = file.read(fixture)
+  if null?(txt) {
+    err(str.concat("cannot read fixture ", fixture))
+  } else {
+    match load_lines(str.split(txt, "\n"), 1) {
+      cons('err, ln) -> err(str.concat("fixture line ", str.concat(str.from_int(ln), ": parse error")))
+      cons('ok, nil) -> err("empty fixture")
+      cons('ok, dirs) -> loop(dirs, NoSess, if bench { Bs(true, -1, 0, nil, nil, nil) } else { bs_off() })
+    }
+  }
+}
+
+// load_lines: jsonl -> ('ok . directive list) or ('err . line number) on
+// the first unparseable non-blank line. The pair protocol keeps the error
+// channel type-safe (a bare symbol arm would not unify with a list arm).
+fn load_lines(ls, n) {
+  match ls {
+    nil -> cons('ok, nil)
+    cons(l, rest) -> {
+      let t = str.trim(l)
+      if str.length(t) == 0 {
+        load_lines(rest, n + 1)
+      } else {
+        match parse_line(t) {
+          nil -> cons('err, n)
+          o -> match load_lines(rest, n + 1) {
+            cons('err, ln) -> cons('err, ln)
+            cons('ok, more) -> cons('ok, cons(o, more))
+            _ -> cons('err, n)
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---- directive loop -------------------------------------------------------
+
+fn loop(dirs, se, bs) {
+  match dirs {
+    nil -> finish(se, bs)
+    cons(o, rest) -> {
+      if has(o, "open") {
+        d_open(o, rest, se, bs)
+      } else {
+        if has(o, "create") {
+          d_create(o, rest, se, bs)
+        } else {
+          if has(o, "file") {
+            d_file(o, rest, se, bs)
+          } else {
+            if has(o, "in") {
+              d_in(o, rest, se, bs)
+            } else {
+                            if has(o, "delay") {
+                // "wait for quiet": frames arriving during the delay are
+                // applied (the quiet window resets on each frame)
+                match settle(se, bs, jint_of(o, "delay", 0)) {
+                  WOk(se2, bs2) -> loop(rest, se2, bs2)
+                  WErr(m) -> err(m)
+                }
+              } else {
+                if has(o, "frame") {
+                  d_frame(o, rest, se, bs)
+                } else {
+                  if has(o, "frame_next") {
+                    d_frame_next(rest, se, bs)
+                  } else {
+                    if has(o, "frames") {
+                      d_frames(o, rest, se, bs)
+                    } else {
+                      if has(o, "final_frame") {
+                        d_final(o, rest, se, bs)
+                      } else {
+                        if has(o, "noframe") {
+                          d_noframe(o, rest, se, bs)
+                        } else {
+                          if has(o, "alive") {
+                            d_alive(rest, se, bs)
+                          } else {
+                            if has(o, "exit") {
+                              d_exit(o, se, bs)
+                            } else {
+                              err(str.concat("unknown directive: ", str.join(list.map(fn(kv) { car(kv) }, o), " ")))
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// d_create / d_file: setup and disk assertions. file.write returns 1 on
+// success; file.read returns the whole file or nil (missing).
+fn d_create(o, rest, se, bs) {
+  match jstr_of(o, "create") {
+    nil -> err("create: missing path")
+    p -> {
+      let c = case_content(o)
+      if file.write(p, c) == 1 {
+        loop(rest, se, bs)
+      } else {
+        err(str.concat("create: cannot write ", p))
+      }
+    }
+  }
+}
+
+fn d_file(o, rest, se, bs) {
+  match jstr_of(o, "file") {
+    nil -> err("file: missing path")
+    p -> {
+      let want = case_eq(o)
+      let got = file.read(p)
+      if null?(got) {
+        err(str.concat("file: cannot read ", p))
+      } else {
+        if str.eq(got, want) {
+          loop(rest, se, bs)
+        } else {
+          err(str.concat("file: content mismatch ", str.concat(p, str.concat(" (want ", str.concat(str.from_int(str.length(want)), str.concat(" bytes, got ", str.concat(str.from_int(str.length(got)), " bytes)")))))))
+        }
+      }
+    }
+  }
+}
+
+// case_content: the "content" string of create ("" when absent —
+// create may legitimately target an empty file). "unit"+"count" build
+// the content by repetition instead: a 1MB "content" string would need
+// ~1M cons cells to parse, which exhausts the default 64MB actor arena
+// before the session even starts (bench-1mb fixture).
+fn case_content(o) {
+  match jstr_of(o, "unit") {
+    nil -> match jstr_of(o, "content") {
+      nil -> ""
+      s -> s
+    }
+    u -> rep(u, jint_of(o, "count", 0))
+  }
+}
+
+// case_eq: the "eq" string of the file assertion ("" when absent).
+fn case_eq(o) {
+  match jstr_of(o, "eq") {
+    nil -> ""
+    s -> s
+  }
+}
+
+// rep: unit repeated n times, by doubling (O(n) total copy).
+fn rep(s, n) {
+  if n <= 0 {
+    ""
+  } else {
+    if n == 1 {
+      s
+    } else {
+      let h = rep(s, n / 2)
+      let d = str.concat(h, h)
+      if n % 2 == 1 {
+        str.concat(d, s)
+      } else {
+        d
+      }
+    }
+  }
+}
+
+// d_in: pace (dt, bumped to 41ms after a lone-ESC chunk), stamp, send.
+// The pace wait goes through settle so frames arriving during it are
+// applied to state (never dropped: a lost VFrame would corrupt both the
+// frames count and bench pairing).
+fn d_in(o, rest, se, bs) {
+  match jstr_of(o, "in") {
+    nil -> err("in: missing bytes")
+    s -> {
+      match se {
+        NoSess -> err("in: no session (put {\"open\": ...} first)")
+        Se(ed, snk, eref, sref, nf, last, esc) -> {
+          match bs {
+            Bs(on, ot0, obytes, pend, lats, opens) -> {
+              let dt = jint_of(o, "dt", 0)
+              let w = if esc && dt < 41 { 41 } else { dt }
+              if w > 0 {
+                match settle(se, bs, w) {
+                  WOk(se3, bs3) -> d_in2(s, se3, bs3, rest)
+                  WErr(m) -> err(m)
+                }
+              } else {
+                d_in2(s, se, bs, rest)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn d_in2(s, se, bs, rest) {
+  match se {
+    NoSess -> err("in: no session")
+    Se(ed, snk, eref, sref, nf, last, esc) -> {
+      match bs {
+        Bs(on, ot0, obytes, pend, lats, opens) -> {
+          let t0 = if on { term.stamp_t0() } else { 0 }
+          send(ed, Bytes(s))
+          let b2 = if on {
+            Bs(true, ot0, obytes, list.append(pend, [t0]), lats, opens)
+          } else {
+            bs
+          }
+          let n = str.length(s)
+          let esc2 = n > 0 && str.char_at(s, n - 1) == 27
+          loop(rest, Se(ed, snk, eref, sref, nf, last, esc2), b2)
+        }
+      }
+    }
+  }
+}
+
+// d_frame: the next frame must arrive and must equal the expected dump
+// exactly (strict golden — screen.dump is the Screen STRUCTURE, design
+// §4.5, so this is layout-faithful without ANSI).
+fn d_frame(o, rest, se, bs) {
+  match jstr_of(o, "frame") {
+    nil -> err("frame: missing dump")
+    want -> {
+      match wait_frame(se, bs) {
+        WOk(se2, bs2) -> {
+          if str.eq(se_last(se2), want) {
+            loop(rest, se2, bs2)
+          } else {
+            frame_err("frame", want, se_last(se2))
+          }
+        }
+        WErr(m) -> err(m)
+      }
+    }
+  }
+}
+
+fn d_frame_next(rest, se, bs) {
+  match wait_frame(se, bs) {
+    WOk(se2, bs2) -> loop(rest, se2, bs2)
+    WErr(m) -> err(m)
+  }
+}
+
+fn d_frames(o, rest, se, bs) {
+  match se {
+    NoSess -> err("frames: no session")
+    Se(_, _, _, _, nf, _, _) -> {
+      let want = jint_of(o, "frames", 0 - 1)
+      if nf == want {
+        loop(rest, se, bs)
+      } else {
+        err(str.concat("frames: want ", str.concat(str.from_int(want), str.concat(", got ", str.from_int(nf)))))
+      }
+    }
+  }
+}
+
+// d_final: racy-burst assertion — wait until the frame stream has been
+// silent for settle ms (default 200; the editor's settle window is 30ms
+// per state, so 200ms of silence means the burst fully drained), then the
+// LAST frame must equal the dump.
+fn d_final(o, rest, se, bs) {
+  match jstr_of(o, "final_frame") {
+    nil -> err("final_frame: missing dump")
+    want -> {
+      let ms = jint_of(o, "settle", 200)
+      match settle(se, bs, ms) {
+        WOk(se2, bs2) -> {
+          if str.eq(se_last(se2), want) {
+            loop(rest, se2, bs2)
+          } else {
+            frame_err("final_frame", want, se_last(se2))
+          }
+        }
+        WErr(m) -> err(m)
+      }
+    }
+  }
+}
+
+// d_noframe: a quiet window — used to assert that a refusal produced no
+// frame (editor.ta passes chg through the cmdline Enter unchanged, so a
+// dirty-buffer :q refusal renders only on the NEXT keystroke; see the
+// T9 risks note in progress.md).
+fn d_noframe(o, rest, se, bs) {
+  let r = recv_after(jint_of(o, "noframe", 0))
+  match r {
+    nil -> loop(rest, se, bs)
+    VFrame(_, _) -> err("noframe: got a frame in the window")
+    _ -> d_noframe(o, rest, se, bs)
+  }
+}
+
+// d_alive: the editor must still be running (crash-before-quit detector —
+// quit and crash are otherwise indistinguishable at quiesce time, where a
+// pid that died earlier reports noproc). A stray message consumed while
+// checking is applied, not dropped: frames update state, stale DOWNs go.
+fn d_alive(rest, se, bs) {
+  match se {
+    NoSess -> err("alive: no session")
+    Se(ed, snk, eref, sref, nf, last, esc) -> {
+      let r2 = monitor(ed)
+      match recv_after(50) {
+        nil -> loop(rest, se, bs)
+        VFrame(s, t1) -> loop(rest, Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+        ['DOWN, d, _p, _r] -> {
+          if d == r2 {
+            err("alive: editor is dead")
+          } else {
+            d_alive(rest, se, bs)
+          }
+        }
+        _ -> d_alive(rest, se, bs)
+      }
+    }
+  }
+}
+
+// d_exit: the session must end; editor + sink must die CLEANLY (reason
+// nil, or noproc when they had already exited before this quiesce). The
+// fixture's exit code is only honoured when every check held — so a
+// fixture CAN assert a non-zero exit (L2 fail paths), while the normal
+// case exits 0. Leftover directives after {"exit"} are ignored (the
+// session is gone; the run ends here).
+fn d_exit(o, se, bs) {
+  let code = jint_of(o, "exit", 0)
+  match qsess(se, "exit") {
+    'ok -> {
+      let rc = report(bs)
+      if rc != 0 {
+        rc
+      } else {
+        if code == 0 { 0 } else { err(str.concat("fixture exit code ", str.from_int(code))) }
+      }
+    }
+    cons('err, cons(m, nil)) -> err(m)
+    _ -> err("exit: internal quiesce error")
+  }
+}
+
+// se_last / se_nf: frame accessors (TA has no field projection —
+// destructure only).
+fn se_last(se) {
+  match se {
+    Se(_, _, _, _, _, last, _) -> last
+    NoSess -> ""
+  }
+}
+
+fn se_nf(se) {
+  match se {
+    Se(_, _, _, _, nf, _, _) -> nf
+    NoSess -> 0
+  }
+}
+
+// ---- session lifecycle ----------------------------------------------------
+
+// wait_frame: block for the next VFrame; session death or a 10s wedge
+// fails the run. Returns WOk with the frame applied (nf+1, last=dump,
+// bench pairing) or WErr.
+fn wait_frame(se, bs) {
+  match se {
+    NoSess -> WErr("no session")
+    Se(ed, snk, eref, sref, nf, last, esc) -> {
+      let r = recv_after(10000)
+      if null?(r) {
+        WErr("timeout waiting for frame (10s)")
+      } else {
+        match r {
+          VFrame(s, t1) -> WOk(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+          ['DOWN, d, _p, reason] -> {
+            if d == eref || d == sref {
+              WErr(str.concat("session actor died waiting for frame (reason ", str.concat(rsym(reason), ")")))
+            } else {
+              wait_frame(se, bs)
+            }
+          }
+          _ -> wait_frame(se, bs)
+        }
+      }
+    }
+  }
+}
+
+// settle: consume frames until ms of silence; unrelated messages are
+// consumed and ignored (they reset the silence window — harmless, they
+// are stale probes at most).
+fn settle(se, bs, ms) {
+  match recv_after(ms) {
+    nil -> WOk(se, bs)
+    VFrame(s, t1) -> {
+      match se {
+        Se(ed, snk, eref, sref, nf, last, esc) ->
+          settle(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1), ms)
+        NoSess -> WOk(se, fv_bs(bs, t1))
+      }
+    }
+    _ -> settle(se, bs, ms)
+  }
+}
+
+// fv_bs: a frame arrived — pair it with the oldest pending send stamp
+// (key latency) and, for the session's first frame, with the open stamp.
+fn fv_bs(bs, t1) {
+  match bs {
+    Bs(on, ot0, obytes, pend, lats, opens) -> {
+      if bool.not(on) {
+        bs
+      } else {
+        let pop = if null?(pend) { nil } else { cdr(pend) }
+        let lats2 = if null?(pend) { lats } else { cons(t1 - car(pend), lats) }
+        let opens2 = if ot0 >= 0 { cons(cons(obytes, t1 - ot0), opens) } else { opens }
+        let ot02 = if ot0 >= 0 { -1 } else { ot0 }
+        Bs(true, ot02, obytes, pop, lats2, opens2)
+      }
+    }
+  }
+}
+
+// open_sess: open a new session (design §4.1 order: buffer seeded with
+// BInsert BEFORE editor.start, so the initial frame already has the file;
+// sink before editor). The bench open stamp is taken BEFORE fileio.open_file
+// so open latency includes the read. Returns cons(se', cons(bs', nil)) or
+// cons('err, m).
+fn open_sess(path, bs) {
+  match bs {
+    Bs(on, ot0, obytes, pend, lats, opens) -> {
+      let st0 = if on { term.stamp_t0() } else { ot0 }
+      let fd = fileio.open_file(path)
+      let e = fileio.fd_err(fd)
+      if bool.not(str.eq(e, "")) {
+        cons('err, cons(str.concat("adme: ", e), nil))
+      } else {
+        let buf = buffer.start()
+        let txt = fileio.fd_text(fd)
+        if str.length(txt) > 0 {
+          send(buf, BInsert(0, txt))
+        } else {
+          nil
+        }
+        let b2 = Bs(on, st0, str.length(txt), nil, lats, opens)
+        let snk = vterm.start("replay", self())
+        let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
+        let eref = monitor(ed)
+        let sref = monitor(snk)
+        cons('ok, cons(Se(ed, snk, eref, sref, 0, "", false), cons(b2, nil)))
+      }
+    }
+  }
+}
+
+// qsess: quiesce the session — editor AND sink must die cleanly. Fresh
+// monitors are taken here on purpose: a ref monitored earlier may have
+// already delivered (and seen) its DOWN, while a fresh monitor on a dead
+// pid reports noproc immediately (no race — the same pattern main.quiesce
+// relies on).
+fn qsess(se, why) {
+  match se {
+    NoSess -> 'ok
+    Se(ed, snk, _, _, _, _, _) -> {
+      let _e = monitor(ed)
+      let _s = monitor(snk)
+      qdown(2, why)
+    }
+  }
+}
+
+fn qdown(n, why) {
+  if n == 0 {
+    'ok
+  } else {
+    match recv_after(10000) {
+      nil -> cons('err, cons(str.concat("session did not exit after ", why), nil))
+      ['DOWN, _d, _p, reason] -> {
+        if reason_clean(reason) {
+          qdown(n - 1, why)
+        } else {
+          cons('err, cons(str.concat("session actor died with reason ", str.concat(rsym(reason), str.concat(" during ", why))), nil))
+        }
+      }
+      _ -> qdown(n, why)
+    }
+  }
+}
+
+fn reason_clean(reason) {
+  if null?(reason) {
+    true
+  } else {
+    str.eq(rsym(reason), "noproc")
+  }
+}
+
+fn rsym(reason) {
+  if null?(reason) {
+    "nil"
+  } else {
+    if string?(reason) {
+      reason
+    } else {
+      let s = str.sym_to_str(reason)
+      if str.length(s) == 0 { "?" } else { s }
+    }
+  }
+}
+
+// ---- directive bodies (open/exit/finish) ----------------------------------
+
+fn d_open(o, rest, se, bs) {
+  match qsess(se, "open") {
+    'ok -> {
+      match jstr_of(o, "open") {
+        nil -> err("open: missing path")
+        p -> {
+          match open_sess(p, bs) {
+            cons('ok, cons(s2, cons(b2, nil))) -> loop(rest, s2, b2)
+            cons('err, cons(m, nil)) -> err(m)
+            _ -> err("open: internal error")
+          }
+        }
+      }
+    }
+    cons('err, cons(m, nil)) -> err(m)
+    _ -> err("open: internal quiesce error")
+  }
+}
+
+fn finish(se, bs) {
+  match qsess(se, "eof") {
+    'ok -> report(bs)
+    cons('err, cons(m, nil)) -> err(m)
+    _ -> err("eof: internal quiesce error")
+  }
+}
+
+// report: bench lines (perf marks never flip the exit code — overruns are
+// recorded in state.md Known Issues by the acceptance run, not hidden
+// behind a red suite).
+fn report(bs) -> int {
+  match bs {
+    Bs(on, ot0, obytes, pend, lats, opens) -> {
+      if bool.not(on) {
+        0
+      } else {
+        let _o = list.foldl(fn(acc, om) {
+          let _p = print_bench_open(car(om), cdr(om))
+          acc
+        }, 0, list.reverse(opens))
+        let rev = list.reverse(lats)
+        if null?(rev) {
+          0
+        } else {
+          let n = list.length(rev)
+          let sum = list.foldl(fn(a, x) { a + x }, 0, rev)
+          let mean = sum / n
+                    let lo = match list.min(fn(a, b) { a - b }, rev) {
+            Some(x) -> x
+            None -> 0
+          }
+          let hi = match list.max(fn(a, b) { a - b }, rev) {
+            Some(x) -> x
+            None -> 0
+          }
+          let _k = print(str.concat("bench: key latency over ", str.concat(str.from_int(n), str.concat(" keys: mean ", str.concat(str.from_int(mean), str.concat("ms min ", str.concat(str.from_int(lo), str.concat("ms max ", str.concat(str.from_int(hi), str.concat("ms (limit 16ms) ", if hi > 16 { "OVER" } else { "OK" }))))))))))
+          0
+        }
+      }
+    }
+  }
+}
+
+fn print_bench_open(bytes, ms) {
+  print(str.concat("bench: open ", str.concat(str.from_int(bytes), str.concat(" bytes in ", str.concat(str.from_int(ms), str.concat("ms (limit 200ms) ", if ms > 200 { "OVER" } else { "OK" }))))))
+}
+
+fn frame_err(kind, want, got) {
+  let _w = file.write("/dev/stderr", str.concat(kind, str.concat(" mismatch\n--- want ---\n", str.concat(want, str.concat("--- got ---\n", str.concat(got, "--- end ---\n"))))))
+  1
+}
+
+fn err(msg) {
+  let _w = file.write("/dev/stderr", str.concat("replay: ", str.concat(msg, "\n")))
+  1
+}

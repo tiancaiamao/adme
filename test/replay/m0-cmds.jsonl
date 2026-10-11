@@ -1,0 +1,31 @@
+{"create": "/tmp/adme-fx-cmds.txt", "content": "one\ntwo\n"}
+{"open": "/tmp/adme-fx-cmds.txt"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt\" -\nbody 3\nrow \"one\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779540807}
+{"in": ":w\n"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt\" -\nbody 3\nrow \"one\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779540870}
+{"in": ":q\n", "dt": 511}
+{"in": ":q!\n", "dt": 520}
+{"file": "/tmp/adme-fx-cmds.txt", "eq": "one\ntwo\n"}
+{"create": "/tmp/adme-fx-cmds.txt", "content": "one\ntwo\n"}
+{"open": "/tmp/adme-fx-cmds.txt"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt\" -\nbody 3\nrow \"one\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779554280}
+{"in": "ixyz\u001b"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"\" -\n", "t1": 1779554350}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"\" -\n", "t1": 1779554391}
+{"in": ":q\n", "dt": 412}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"No write since last change (:q!)\" 0:32:err\n", "t1": 1779554763}
+{"in": "j", "dt": 613}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 3\nmessage \"No write since last change (:q!)\" 0:32:err\n", "t1": 1779555376}
+{"in": ":q!\n", "dt": 411}
+{"in": ":q!\n", "dt": 512}
+{"create": "/tmp/adme-fx-cmds.txt", "content": "one\ntwo\n"}
+{"open": "/tmp/adme-fx-cmds.txt"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt\" -\nbody 3\nrow \"one\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779616952}
+{"in": "istart\u001b"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"startone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 5\nmessage \"\" -\n", "t1": 1779617001}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"startone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 5\nmessage \"\" -\n", "t1": 1779617042}
+{"in": ":wq\n", "dt": 412}
+{"open": "/tmp/adme-fx-cmds.txt"}
+{"file": "/tmp/adme-fx-cmds.txt", "eq": "startone\ntwo\n"}
+{"in": ":q!\n"}
+{"exit": 0}

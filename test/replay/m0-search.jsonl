@@ -1,0 +1,30 @@
+{"create": "/tmp/adme-fx-search.txt", "content": "foo bar foo\nbaz foo qux\nfoo end\nlast\n"}
+{"open": "/tmp/adme-fx-search.txt"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779833832}
+{"in": "/foo\n"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779833863}
+{"in": "n", "dt": 513}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 8\nmessage \"\" -\n", "t1": 1779834377}
+{"in": "n", "dt": 412}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 4\nmessage \"\" -\n", "t1": 1779834788}
+{"in": "n", "dt": 414}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 3 0\nmessage \"\" -\n", "t1": 1779835203}
+{"in": ":q!\n", "dt": 411}
+{"in": ":q!\n", "dt": 517}
+{"create": "/tmp/adme-fx-search.txt", "content": "foo bar foo\nbaz foo qux\nfoo end\nlast\n"}
+{"open": "/tmp/adme-fx-search.txt"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779873833}
+{"in": "/zzz\n"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"Pattern not found\" 0:17:err\n", "t1": 1779873888}
+{"in": ":q!\n", "dt": 512}
+{"in": ":q!\n", "dt": 514}
+{"create": "/tmp/adme-fx-search.txt", "content": "foo bar foo\nbaz foo qux\nfoo end\nlast\n"}
+{"open": "/tmp/adme-fx-search.txt"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779898622}
+{"in": "/ba"}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"/ba\"\ncursor 22 3\nmessage \"\" -\n", "t1": 1779898664}
+{"in": "\u001b", "dt": 309}
+{"frame": "screen 24 80\nheader \"/tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779899014}
+{"in": ":q!\n", "dt": 419}
+{"in": ":q!\n", "dt": 509}
+{"exit": 0}
