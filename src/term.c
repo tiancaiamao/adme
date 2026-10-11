@@ -1,0 +1,310 @@
+/*
+ * src/term.c — adme 终端 C 模块（docs/c-module.md 契约，模板 lib/demo.c）。
+ *
+ * 契约（design D3 + §4.9 + task P1-T2）：
+ *   init / enter / leave / write / read / wait_resize / size / isatty /
+ *   stamp_t0 / stamp_t1
+ *   - 任何退出路径都还原终端：leave 显式还原；atexit 兜底（design §5
+ *     场景 2；panic 路径的最终闭环由 T9 term_restore.sh 验收）。
+ *   - SIGWINCH → self-pipe → VM poller（design D3 主路线）：handler 内
+ *     write(selfpipe_w)，读端经 vm_watch_fd+vm_yield 注册进 VM poller；
+ *     TA 侧由独立 actor 调 term.wait_resize() 阻塞等待。
+ *   - 模式清单（design §4.9）：alt-screen ?1049、光标隐藏 ?25、bracketed
+ *     paste ?2004；明确不启用 kitty CSI-u / modifyOtherKeys。启用序列与
+ *     还原序列一一对应，leave/atexit 的还原必须完整。
+ *   - 错误约定（c-module.md §4 词汇表）：硬错误 → int -1；read 的 nil
+ *     只出现在「已挂起等待 fd」路径（宿主协议：pc 回退重执行本条 CALL，
+ *     nil 永不返回给 TA；见 tavm.c OP_CCALL 与 vm.c OP_CCALL_NAME）；
+ *     'eof 是 read 的流结束信号。
+ *
+ * poller 外部 fd 核实（task 第一步，结论已记 .pge/progress.md）：
+ *   ta.h 公开 vm_watch_fd(vm, fd, events) + vm_yield(vm)；C 函数返回时宿主
+ *   检查 yield_requested，把 pc 撤回 CALL 指令起点、proc 进 PROC_WAIT_IO，
+ *   fd 就绪后整条 C 调用重执行（net.c EAGAIN 路径同款）。term.c 的 stdin
+ *   与 self-pipe 读端均走此协议 → design D3 主路线成立，无需 winsz 轮询退路。
+ *
+ * 模块级状态说明（对 spec「无模块级可变全局」的唯一例外）：终端是进程级
+ * 单例，且 design D3 要求的 atexit 与 SIGWINCH handler 必须能从任意时刻
+ * 到达保存的 termios/self-pipe——句柄化不可行。状态面仅含终端单例本身
+ * （saved termios / self-pipe / 打点时钟），不含任何编辑器状态。
+ */
+#include "ta.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+/* 终端单例状态（见文件头说明）。 */
+static struct termios g_saved_tios;
+static int g_have_tios;   /* tcgetattr 成功（stdin 是 tty）且已存原始属性 */
+static int g_saved_flags; /* fd0 进 raw 前的 fcntl flags */
+static int g_have_flags;
+static int g_entered;     /* enter 成功、leave 尚未还原 */
+static int g_inited;      /* init 成功（self-pipe + SIGWINCH + atexit 就位） */
+static int g_sp[2] = {-1, -1}; /* SIGWINCH self-pipe：[0] 读端 [1] 写端 */
+static struct sigaction g_prev_winch;
+
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* SIGWINCH handler：只写 self-pipe（async-signal-safe）。EAGAIN = 管道已满
+ * = resize 已合并，丢字节无害。 */
+static void winch_handler(int sig) {
+    (void)sig;
+    ssize_t r = write(g_sp[1], "w", 1);
+    (void)r;
+}
+
+/* 终端还原：enter 的逆序，启用/还原序列一一对应。write 失败（stdout 已
+ * 断）绝不阻断 termios 还原。leave 与 atexit 共用，幂等。 */
+static void restore_terminal(void) {
+    if (!g_entered)
+        return;
+    g_entered = 0;
+    static const char unseq[] = "\x1b[?2004l\x1b[?25h\x1b[?1049l";
+    ssize_t r = write(STDOUT_FILENO, unseq, sizeof unseq - 1);
+    (void)r;
+    if (g_have_tios)
+        tcsetattr(STDIN_FILENO, TCSANOW, &g_saved_tios);
+    if (g_have_flags)
+        fcntl(STDIN_FILENO, F_SETFL, g_saved_flags);
+}
+
+static void atexit_restore(void) { restore_terminal(); }
+
+static ssize_t write_all(int fd, const char *s, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = write(fd, s + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    return (ssize_t)off;
+}
+
+/* ---------- 三个返回 string/pair 的辅助 ---------- */
+
+static Val sym_eof(VM *vm) {
+    int idx = vm_intern_symbol(vm, "eof");
+    return val_symbol(idx);
+}
+
+/* ---------- 导出函数 ---------- */
+
+/* init：self-pipe + SIGWINCH handler + atexit 兜底。幂等，成功返回 1。 */
+static Val term_init(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    if (g_inited)
+        return val_int(1);
+    if (pipe(g_sp) != 0)
+        return val_int(-1);
+    /* 读端非阻塞：wait_resize 先读后挂起，避免 EAGAIN 误判；两端 CLOEXEC。 */
+    fcntl(g_sp[0], F_SETFL, fcntl(g_sp[0], F_GETFL) | O_NONBLOCK);
+    fcntl(g_sp[0], F_SETFD, FD_CLOEXEC);
+    fcntl(g_sp[1], F_SETFD, FD_CLOEXEC);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = winch_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* 不设 SA_RESTART：让阻塞读可被 WINCH 打断（EINTR 重试）*/
+    if (sigaction(SIGWINCH, &sa, &g_prev_winch) != 0) {
+        close(g_sp[0]);
+        close(g_sp[1]);
+        g_sp[0] = g_sp[1] = -1;
+        return val_int(-1);
+    }
+    atexit(atexit_restore);
+    g_inited = 1;
+    return val_int(1);
+}
+
+/* enter：raw mode（stdin 是 tty 时）+ 模式启用序列。序列无条件发出——
+ * 与 termios 解耦，管道环境下测试仍可收集断言；T8 --virtual 不调用 enter。
+ * 未 init 或重复 enter → -1（防双重启用/序列重复）。 */
+static Val term_enter(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    if (!g_inited || g_entered)
+        return val_int(-1);
+    if (isatty(STDIN_FILENO)) {
+        if (tcgetattr(STDIN_FILENO, &g_saved_tios) != 0)
+            return val_int(-1);
+        struct termios raw = g_saved_tios;
+        /* cfmakeraw 等价手工位（不用 cfmakeraw：非 POSIX，保可移植） */
+        raw.c_iflag &= ~(unsigned)(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+        raw.c_oflag &= ~(unsigned)OPOST;
+        raw.c_cflag |= (unsigned)CS8;
+        raw.c_lflag &= ~(unsigned)(ECHO | ICANON | IEXTEN | ISIG);
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0)
+            return val_int(-1);
+        g_have_tios = 1;
+    }
+    /* fd0 → O_NONBLOCK（无条件，不依赖 isatty）：term.read 的
+     * EAGAIN→poller 挂起路径依赖它——tavm 调度器是单线程协程式，
+     * 阻塞的 read 会卡死整个 VM（管道/无 TTY 环境同样适用，如
+     * probe 子进程读自己的 stdin pipe）。leave 还原。 */
+    int fl = fcntl(STDIN_FILENO, F_GETFL);
+    if (fl >= 0 && fcntl(STDIN_FILENO, F_SETFL, fl | O_NONBLOCK) == 0) {
+        g_saved_flags = fl;
+        g_have_flags = 1;
+    }
+    static const char seq[] = "\x1b[?1049h\x1b[?25l\x1b[?2004h";
+    if (write_all(STDOUT_FILENO, seq, sizeof seq - 1) < 0) {
+        /* stdout 断了也视为进入失败：先还原 termios 再报错 */
+        if (g_have_tios)
+            tcsetattr(STDIN_FILENO, TCSANOW, &g_saved_tios);
+        if (g_have_flags)
+            fcntl(STDIN_FILENO, F_SETFL, g_saved_flags);
+        g_have_tios = g_have_flags = 0;
+        return val_int(-1);
+    }
+    g_entered = 1;
+    return val_int(1);
+}
+
+/* leave：完整还原（序列逆序 + termios + fd flags）。1 = 还原了，
+ * 0 = 本就没进入（幂等）。 */
+static Val term_leave(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    if (!g_entered)
+        return val_int(0);
+    restore_terminal();
+    return val_int(1);
+}
+
+/* write：整体写 stdout（EINTR 重试），返回写入字节数；硬错误 -1。 */
+static Val term_write(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)nargs;
+    if (!val_is_string(args[0]))
+        return val_int(-1);
+    HeapString *hs = val_get_string(args[0]);
+    ssize_t n = write_all(STDOUT_FILENO, hs->data, (size_t)hs->len);
+    if (n < 0)
+        return val_int(-1);
+    return val_int(n);
+}
+
+/* read：读 stdin 一批字节。EAGAIN/EWOULDBLOCK → 挂起（vm_watch_fd +
+ * vm_yield，宿主会重执行本条 CALL）；'eof = 流结束；-1 = 硬错误。
+ * EINTR（如 WINCH handler 打断）→ 重试。fd0 的 O_NONBLOCK 由 enter 设置。 */
+static Val term_read(VM *vm, Val *args, int nargs) {
+    (void)args;
+    (void)nargs;
+    char buf[4096];
+    for (;;) {
+        ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
+        if (n > 0) {
+            Proc *p = tls_current_proc;
+            return val_string(p, buf, (int)n);
+        }
+        if (n == 0)
+            return sym_eof(vm);
+        if (errno == EINTR)
+            continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            vm_watch_fd(vm, STDIN_FILENO, POLLIN);
+            vm_yield(vm);
+            return val_nil();
+        }
+        return val_int(-1);
+    }
+}
+
+/* wait_resize：阻塞等一个 SIGWINCH（self-pipe 读端进 poller，协议同
+ * read）。1 = 消费了一个 resize 通知；-1 = 未 init，或 TIOCGWINSZ 失败
+ *（无 TTY）。拿到 1 后 TA 用 term.size() 取新尺寸、发 Resize 事件。 */
+static Val term_wait_resize(VM *vm, Val *args, int nargs) {
+    (void)args;
+    (void)nargs;
+    if (!g_inited)
+        return val_int(-1);
+    char c;
+    ssize_t n = read(g_sp[0], &c, 1);
+    if (n == 1) {
+        struct winsize ws;
+        if (ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) != 0)
+            return val_int(-1);
+        return val_int(1);
+    }
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
+        vm_watch_fd(vm, g_sp[0], POLLIN);
+        vm_yield(vm);
+        return val_nil();
+    }
+    return val_int(-1);
+}
+
+/* size：TIOCGWINSZ → (rows . cols) pair；无 TTY/失败 → -1。 */
+static Val term_size(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    struct winsize ws;
+    if (ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) != 0)
+        return val_int(-1);
+    Proc *p = tls_current_proc;
+    return val_pair(p, val_int(ws.ws_row), val_int(ws.ws_col));
+}
+
+/* isatty：stdin 是否为终端（T8 选择 virtual/真实路径、测试分支用）。 */
+static Val term_isatty(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    return val_int(isatty(STDIN_FILENO) ? 1 : 0);
+}
+
+/* stamp_t0 / stamp_t1：CLOCK_MONOTONIC 毫秒打点（design §P0-7 按键延迟
+ * 测量：t0 = term.read 返回后打点，t1 = term.write 前打点；--virtual 下
+ * replay 驱动同样用这两个函数）。返回打点时刻（ms），延迟 = t1 - t0。 */
+static Val term_stamp_t0(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    return val_int(now_ms());
+}
+
+static Val term_stamp_t1(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    return val_int(now_ms());
+}
+
+static TaFunc term_funcs[] = {
+    {"init", term_init, 0},
+    {"enter", term_enter, 0},
+    {"leave", term_leave, 0},
+    {"write", term_write, 1},
+    {"read", term_read, 0},
+    {"wait_resize", term_wait_resize, 0},
+    {"size", term_size, 0},
+    {"isatty", term_isatty, 0},
+    {"stamp_t0", term_stamp_t0, 0},
+    {"stamp_t1", term_stamp_t1, 0},
+    {NULL, NULL, 0},
+};
+
+void vm_load_self(VM *vm) { vm_register_module(vm, "term", term_funcs, 10); }

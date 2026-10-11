@@ -1,0 +1,35 @@
+// lib/term.ta — External declarations for the terminal C module (src/term.c).
+// Canonical location follows docs/c-module.md §7 (decl file next to the
+// dylib in lib/). Same import-availability caveat as lib/text.ta: adme-local
+// lib/term.ta is NOT reachable by `import term` (compile half runs with cwd
+// = tinyactor root); each directory whose .ta files call term.* therefore
+// carries a symlink term.ta -> ../lib/term.ta. See .pge/progress.md (P1-T1).
+//
+// 信号词汇（docs/c-module.md §4）：
+//   -1 = 硬错误；nil 永不返回给 TA（read/wait_resize 的挂起由宿主重执行
+//   整条 CALL，见 src/term.c 头部核实结论）。
+//
+// API（覆盖 T7/T8 使用面；design D3 / §4.9 / §P0-7）：
+//   init()        self-pipe + SIGWINCH handler + atexit 兜底还原；幂等 1/-1
+//   enter()       raw mode + alt-screen ?1049 + 光标隐藏 ?25 + bracketed
+//                 paste ?2004（stdin 非 tty 时降级为只发序列）；1 / -1
+//   leave()       完整还原（序列逆序 + termios + fd flags）；1=还原了 0=没进入
+//   write(s)      整体写 stdout，返回写入字节数 / -1
+//   read()        读 stdin：string | 'eof | -1；无输入时 actor 挂起等待 fd
+//   wait_resize() 等 SIGWINCH 通知：1=已消费（随后用 size() 取新尺寸发
+//                 Resize 事件）/ -1=未 init 或无 TTY；无通知时 actor 挂起
+//   size()        TIOCGWINSZ → pair (rows . cols)，取法 car/cdr；无 TTY → int -1
+//                 （返回类型是 pair/int 联合，声明为 a，同 net.read 的处理）
+//   isatty()      1/0 —— stdin 是否为终端（测试分支 / T8 路径选择）
+//   stamp_t0()    单调时钟毫秒打点（按键延迟 t0；design §P0-7）
+//   stamp_t1()    单调时钟毫秒打点（按键延迟 t1）
+external fn term.init() -> int
+external fn term.enter() -> int
+external fn term.leave() -> int
+external fn term.write(string) -> int
+external fn term.read() -> a
+external fn term.wait_resize() -> int
+external fn term.size() -> a
+external fn term.isatty() -> int
+external fn term.stamp_t0() -> int
+external fn term.stamp_t1() -> int

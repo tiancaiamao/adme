@@ -22,7 +22,7 @@ endif
 
 CFLAGS := -Wall -Wextra -std=c99 -O2 -I$(TINYACTOR)
 
-MODS := text
+MODS := text term
 DYLIBS := $(MODS:%=lib/%.$(EXT))
 
 .PHONY: all clean
