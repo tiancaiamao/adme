@@ -1,0 +1,178 @@
+// app/renderer.ta — Screen -> ANSI String, pure function (task P1-T5,
+// design D1: 全量重绘, no diff, no previous-frame cache, no IO / globals).
+//
+// Frame contract (what one term.write() sends):
+//   ESC[?25l                            hide cursor while drawing
+//   for each screen row r (1-based):    ESC[r;1H ESC[2K <text + SGR runs>
+//   ESC[<crow+1>;<ccol+1>H              absolute caret placement
+//   ESC[?25h                            show cursor
+// Rows with no content still get CUP+2K — that is the "全量" in 全量重绘:
+// stale cells from the previous frame are erased, never diffed.
+//
+// Emitted sequences are only: CUP, ESC[2K, SGR (0/7/31/33), ?25l/?25h —
+// i.e. a subset of §4.9's enabled modes (光标隐藏) plus drawing ops. The
+// one-time mode setup (?1049 alt-screen, ?2004 bracketed paste) belongs to
+// term init (app/term.ta, later task), NOT to a per-frame render; the
+// explicitly-disabled modes (?1002/?1006 mouse, kitty CSI-u >4,
+// modifyOtherKeys >2) never appear — screen_test asserts this whitelist.
+//
+// Style encoding (additive SGR => switching between two non-default styles
+// resets first): StDef = ESC[0m, StInv = ESC[7m, StSearch = ESC[33m,
+// StErr = ESC[31m. Style lookup walks the row's run list in order and
+// takes the FIRST run covering the column (layout emits non-overlapping,
+// ascending runs — see screen.ta).
+
+import screen
+import view
+import str
+import list
+
+const ESC = "\x1b"
+
+// Screen -> one full frame.
+pub fn render(s) {
+  match s {
+    Screen(rows, cols, body, cmdline, cursor, header, message) ->
+      str.concat(str.concat(ESC, "[?25l"),
+        str.concat(str.concat(draw(s, 0), cup(rows, cols, cursor)),
+          str.concat(ESC, "[?25h")))
+  }
+}
+
+// Rows 0..rows-1, recursively (rows <= 0 draws nothing but still returns
+// a well-formed frame: hide + caret + show).
+fn draw(s, r) {
+  match s {
+    Screen(rows, cols, body, cmdline, cursor, header, message) ->
+      if r >= rows {
+        ""
+      } else {
+        str.concat(str.concat(str.concat(ESC, str.concat("[",
+            str.concat(str.from_int(r + 1), ";1H"))), str.concat(ESC, "[2K")),
+          str.concat(styled(row_at(s, r), cols), draw(s, r + 1)))
+      }
+  }
+}
+
+// What screen row r shows — geometry shared with layout via screen.*_row.
+fn row_at(s, r) {
+  match s {
+    Screen(rows, cols, body, cmdline, cursor, header, message) ->
+      if r == screen.cmdline_row(rows) {
+        Row(cmdline, nil)
+      } else {
+        if r == screen.message_row(rows) {
+          message
+        } else {
+          if r == screen.header_row(rows) {
+            header
+          } else {
+            nth_row(body, r - 1)
+          }
+        }
+      }
+  }
+}
+
+fn nth_row(rs, i) {
+  match rs {
+    nil -> Row("", nil)
+    cons(h, t) -> if i <= 0 { h } else { nth_row(t, i - 1) }
+  }
+}
+
+// One row: truncate (idempotent — layout already did it) then walk chars,
+// emitting SGR around styled spans; reset at end if still styled.
+fn styled(r, cols) {
+  match r {
+    Row(t, runs) ->
+      str.join(list.reverse(walk(screen.truncate(t, cols), 0, 0, cols, 0, runs, nil)), "")
+  }
+}
+
+fn walk(t, i, col, cols, cur, runs, acc) {
+  if i >= str.length(t) {
+    if cur == 0 {
+      acc
+    } else {
+      cons(sgr_of(0), acc)
+    }
+  } else {
+        match view.step(t, i) {
+      Cp(cp, k) -> {
+        let key = run_key(runs, col)
+        let acc2 = if key == cur { acc } else { cons(sgr_from(cur, key), acc) }
+        walk(t, i + k, col + view.charw(cp), cols, key, runs, cons(str.substr(t, i, k), acc2))
+      }
+    }
+  }
+}
+
+// First run covering display column col (0 = none). Key form avoids ADT
+// pointer-equality on Style values (== on payload-bearing ADTs is pointer
+// identity — see tinyactor lib/test.ta header).
+fn run_key(runs, col) {
+  match runs {
+    nil -> 0
+    cons(h, t) ->
+      match h {
+        StyleRun(c, l, st) ->
+          if col >= c && col < c + l {
+            st_key(st)
+          } else {
+            run_key(t, col)
+          }
+      }
+  }
+}
+
+fn st_key(st) {
+  match st {
+    StDef -> 0
+    StInv -> 1
+    StSearch -> 2
+    StErr -> 3
+  }
+}
+
+fn sgr_of(k) {
+  if k == 1 {
+    str.concat(ESC, "[7m")
+  } else {
+    if k == 2 {
+      str.concat(ESC, "[33m")
+    } else {
+      if k == 3 {
+        str.concat(ESC, "[31m")
+      } else {
+        str.concat(ESC, "[0m")
+      }
+    }
+  }
+}
+
+// SGR for a style transition out of `cur`; additive SGR means a reset must
+// precede any switch between two different non-default styles.
+fn sgr_from(cur, key) {
+  if cur == 0 {
+    sgr_of(key)
+  } else {
+    if key == 0 {
+      sgr_of(0)
+    } else {
+      str.concat(sgr_of(0), sgr_of(key))
+    }
+  }
+}
+
+// Absolute caret placement, clamped: never outside the terminal.
+fn cup(rows, cols, cursor) {
+  match cursor {
+    Cursor(r, c) -> {
+      let rr = view.clamp(r, 0, if rows > 0 { rows - 1 } else { 0 })
+      let cc = view.clamp(c, 0, if cols > 0 { cols - 1 } else { 0 })
+      str.concat(ESC, str.concat("[",
+        str.concat(str.from_int(rr + 1), str.concat(";", str.concat(str.from_int(cc + 1), "H")))))
+    }
+  }
+}

@@ -1,0 +1,486 @@
+// test/screen_test.ta — acceptance tests for P1-T5 (view/screen/renderer).
+//
+// Covers the task acceptance list:
+//   1. Screen golden >= 6 cases compared as screen.dump() structure
+//      (empty buffer / plain text / long-line truncation / CJK wide line /
+//      cmdline input + error message / search-hit runs / rows=1 / rows=2 /
+//      stale-top cursor clamp) against test/golden/*.txt;
+//   2. renderer purity: the same Screen rendered twice yields byte-identical
+//      output; every CSI in the output is inside the whitelist {CUP, 2K,
+//      SGR 0/7/31/33, ?25l/?25h} — i.e. only §4.9-enabled sequences, never
+//      mouse ?1002/?1006, kitty >4, modifyOtherKeys >2; frame starts with
+//      ?25l and ends with cursor-CUP + ?25h; full-frame property (2K count
+//      == rows) so stale rows are erased, not diffed;
+//   3. wide-char cursor placement: width("中中中") == 6, cursor before char
+//      n sits at display column 2*(n-1) — dump + ANSI CUP both asserted;
+//   4. tiny windows (rows=1/2, cols=1) build, render, and strip back to
+//      exactly the visible text (no panic, no stray rows).
+// Plus direct view.ta units: clamp / scroll_top / visible / UTF-8 decode /
+// char_width-based width stepping.
+//
+// Every check prints "ok - <label>" or "FAIL - <label>: ..." and returns
+// 1/0. PASS only when ALL passed; any failure also exits nonzero via
+// os.exit(1) so test/run_all.sh is red either way.
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import screen
+import view
+import renderer
+import str
+import file
+import os
+
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+    print("---- got ----")
+    print(got)
+    print("---- want ----")
+    print(want)
+  }
+  if pass { 1 } else { 0 }
+}
+
+// Golden compare. On missing file or mismatch the GOT text is printed in
+// full so a red run always shows the actual Screen/ANSI serialization.
+fn check_golden(label, got, path) {
+  let want = file.read(path)
+  if null?(want) {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": golden missing/unreadable: ", path))))
+    print("---- got ----")
+    print(got)
+    0
+  } else {
+    if str.eq(got, want) {
+      print(str.concat("ok - ", label))
+      1
+    } else {
+      print(str.concat("FAIL - ", str.concat(label, str.concat(": golden mismatch: ", path))))
+      print("---- got ----")
+      print(got)
+      print("---- want ----")
+      print(want)
+      0
+    }
+  }
+}
+
+// ---- small string/list helpers ----
+
+fn join_nl(xs) {
+  match xs {
+    nil -> ""
+    cons(h, t) -> match t {
+      nil -> h
+      _ -> str.concat(h, str.concat("\n", join_nl(t)))
+    }
+  }
+}
+
+fn mk_from(i, n) {
+  if i >= n {
+    nil
+  } else {
+    cons(str.concat("l", str.from_int(i)), mk_from(i + 1, n))
+  }
+}
+
+fn mklines(n) {
+  mk_from(0, n)
+}
+
+fn suffix(s, k) {
+  let n = str.length(s)
+  if k >= n {
+    s
+  } else {
+    str.substr(s, n - k, k)
+  }
+}
+
+fn count_at(s, sub, i, n, m) {
+  if m <= 0 {
+    0
+  } else {
+    if i + m > n {
+      0
+    } else {
+      if str.eq(str.substr(s, i, m), sub) {
+        1 + count_at(s, sub, i + 1, n, m)
+      } else {
+        count_at(s, sub, i + 1, n, m)
+      }
+    }
+  }
+}
+
+fn count_sub(s, sub) {
+  count_at(s, sub, 0, str.length(s), str.length(sub))
+}
+
+// ---- renderer sequence whitelist (acceptance 2) ----
+
+fn csi_final(s, j, n) {
+  if j >= n {
+    n
+  } else {
+    let c = str.char_at(s, j)
+    if c >= 64 && c <= 126 {
+      j
+    } else {
+      csi_final(s, j + 1, n)
+    }
+  }
+}
+
+fn is_cup(q) {
+  let n = str.length(q)
+  if n < 6 {
+    false
+  } else {
+    if str.char_at(q, 0) != 27 {
+      false
+    } else {
+      if str.char_at(q, 1) != 91 {
+        false
+      } else {
+        if str.char_at(q, n - 1) != 72 {
+          false
+        } else {
+          cup_mid(q, 2, n - 1, 0)
+        }
+      }
+    }
+  }
+}
+
+// CUP middle = digits + exactly one ';'.
+fn cup_mid(q, i, end, semis) {
+  if i >= end {
+    if semis == 1 {
+      true
+    } else {
+      false
+    }
+  } else {
+    let c = str.char_at(q, i)
+    if c == 59 {
+      cup_mid(q, i + 1, end, semis + 1)
+    } else {
+      if c >= 48 && c <= 57 {
+        cup_mid(q, i + 1, end, semis)
+      } else {
+        false
+      }
+    }
+  }
+}
+
+// Whitelist: §4.9-enabled cursor modes (?25l/?25h) + drawing ops only.
+fn seq_ok(q) {
+  if str.eq(q, "\x1b[?25l") {
+    true
+  } else {
+    if str.eq(q, "\x1b[?25h") {
+      true
+    } else {
+      if str.eq(q, "\x1b[2K") {
+        true
+      } else {
+        if str.eq(q, "\x1b[0m") {
+          true
+        } else {
+          if str.eq(q, "\x1b[7m") {
+            true
+          } else {
+            if str.eq(q, "\x1b[33m") {
+              true
+            } else {
+              if str.eq(q, "\x1b[31m") {
+                true
+              } else {
+                is_cup(q)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// First offending sequence in s, or "" when everything is whitelisted.
+fn bad_at(s, i, n) {
+  if i >= n {
+    ""
+  } else {
+    if str.char_at(s, i) == 27 {
+      if i + 1 >= n {
+        "\x1b<eof>"
+      } else {
+        if str.char_at(s, i + 1) != 91 {
+          str.substr(s, i, 2)
+        } else {
+          let j = csi_final(s, i + 2, n)
+          if j >= n {
+            str.substr(s, i, n - i)
+          } else {
+            let seq = str.substr(s, i, j - i + 1)
+            if seq_ok(seq) {
+              bad_at(s, j + 1, n)
+            } else {
+              seq
+            }
+          }
+        }
+      }
+    } else {
+      bad_at(s, i + 1, n)
+    }
+  }
+}
+
+fn bad_seq(s) {
+  bad_at(s, 0, str.length(s))
+}
+
+// Remove every CSI sequence -> the plain text a user would see.
+fn strip_at(s, i, n) {
+  if i >= n {
+    ""
+  } else {
+    if str.char_at(s, i) == 27 {
+      if i + 1 < n && str.char_at(s, i + 1) == 91 {
+        let j = csi_final(s, i + 2, n)
+        if j >= n {
+          ""
+        } else {
+          strip_at(s, j + 1, n)
+        }
+      } else {
+        strip_at(s, i + 1, n)
+      }
+    } else {
+      str.concat(str.substr(s, i, 1), strip_at(s, i + 1, n))
+    }
+  }
+}
+
+fn strip(s) {
+  strip_at(s, 0, str.length(s))
+}
+
+// ---- fixtures (exactly what test/golden/*.txt serializes) ----
+
+// single-arm cursor accessors (multi-arm match arms are a known
+// miscompile hazard — keep every match single-arm here)
+fn cur_of(s) {
+  match s {
+    Screen(_, _, _, _, c, _, _) -> c
+  }
+}
+
+fn cur_row(s) {
+  match cur_of(s) {
+    Cursor(r, c) -> r
+  }
+}
+
+fn cur_col(s) {
+  match cur_of(s) {
+    Cursor(r, c) -> c
+  }
+}
+
+fn g1() { screen.build(6, 20, "demo.txt", nil, 0, 0, 0, "", "", 0, nil) }
+
+fn g2() {
+  screen.build(6, 20, "a.txt",
+    cons("hello world", cons("second", cons("third", nil))),
+    0, 1, 5, "", "", 0, nil)
+}
+
+fn g3() {
+  screen.build(4, 10, "t.txt",
+    cons("abcdefghijk", cons("xy", nil)),
+    0, 0, 10, "", "", 0, nil)
+}
+
+// 中中中 = 6 display columns; cursor at byte 6 = before 3rd char = col 4.
+fn g4() {
+  screen.build(5, 10, "w.txt",
+    cons("\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad", cons("b", nil)),
+    0, 0, 6, "", "", 0, nil)
+}
+
+fn g5() {
+  screen.build(6, 20, "a.txt", cons("hello", nil),
+    0, 0, 0, ":w", "no such file: x", 1, nil)
+}
+
+fn hits6() {
+  cons(Hit(0, 6, 10), cons(Hit(1, 0, 4), nil))
+}
+
+fn g6() {
+  screen.build(6, 20, "s.txt",
+    cons("alpha beta", cons("beta gamma", nil)),
+    0, 1, 0, "", "", 0, hits6())
+}
+
+fn g7() { screen.build(1, 4, "h.txt", cons("hello", nil), 0, 0, 0, ":q", "m", 0, nil) }
+
+fn g8() {
+  screen.build(2, 4, "h2", cons("ab", cons("cd", nil)), 0, 5, 9, "", "ignored", 0, nil)
+}
+
+// Stale top: cursor line 9 with top=0 must clamp INTO the body.
+fn g9() {
+  screen.build(6, 20, "c.txt", mklines(10), 0, 9, 0, "", "", 0, nil)
+}
+
+// Combo fixture for the ANSI styles snapshot: search run + error message
+// + cmdline caret (not one of the dump goldens — its snapshot is).
+fn combo() {
+  screen.build(6, 20, "c.txt", cons("alpha beta", nil),
+    0, 0, 0, ":w", "no such file: x", 1, cons(Hit(0, 6, 10), nil))
+}
+
+// cols=1: wide chars don't fit at all -> empty rows, caret clamped to 0.
+fn tiny_cols1() {
+  screen.build(2, 1, "x.txt",
+    cons("\xe4\xb8\xad", nil), 0, 0, 0, "", "", 0, nil)
+}
+
+fn main() {
+  // ================= view.ta units =================
+  let ok1 = check_int("clamp hi", view.clamp(5, 0, 3), 3)
+  let ok2 = check_int("clamp lo", view.clamp(-2, 0, 3), 0)
+  let ok3 = check_int("clamp mid", view.clamp(2, 0, 3), 2)
+  let ok4 = check_int("scroll down minimal", view.scroll_top(0, 10, 100, 5), 6)
+  let ok5 = check_int("scroll up minimal", view.scroll_top(5, 2, 100, 5), 2)
+  let ok6 = check_int("scroll visible no move", view.scroll_top(0, 2, 100, 5), 0)
+  let ok7 = check_int("scroll end clamp", view.scroll_top(0, 99, 100, 5), 95)
+  let ok8 = check_int("scroll above start clamps 0", view.scroll_top(0, -1, 10, 4), 0)
+  let ok9 = check_int("scroll height<=0", view.scroll_top(3, 3, 10, 0), 0)
+  let ok10 = check_int("count lines", view.count(mklines(5)), 5)
+  let ok11 = check_str("visible slice", join_nl(view.visible(mklines(5), 2, 2)), "l2\nl3")
+  let ok12 = check_str("visible tail", join_nl(view.visible(mklines(5), 4, 5)), "l4")
+  let ok13 = check_str("visible past end", join_nl(view.visible(mklines(5), 9, 2)), "")
+  let ok14 = check_str("visible height 0", join_nl(view.visible(mklines(5), 0, 0)), "")
+
+  let wide = "\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad"
+  let ok15 = check_int("width ascii", view.width("abc"), 3)
+  let ok16 = check_int("width CJK x3 = 6", view.width(wide), 6)
+  let ok17 = check_int("width mixed", view.width("a\xe4\xb8\xadb"), 4)
+  let ok18 = check_int("width invalid byte -> FFFD=1", view.width("\xff"), 1)
+  let ok19 = check_int("col byte 0", view.col_of_byte(wide, 0), 0)
+  let ok20 = check_int("col byte 3 = char2 start", view.col_of_byte(wide, 3), 2)
+  let ok21 = check_int("col byte 6 = char3 start", view.col_of_byte(wide, 6), 4)
+  let ok22 = check_int("col byte 9 = line end", view.col_of_byte(wide, 9), 6)
+  let ok23 = check_int("col past end", view.col_of_byte(wide, 99), 6)
+  let ok24 = check_int("col ascii past end", view.col_of_byte("abc", 99), 3)
+  let ok25 = check_str("truncate 5", screen.truncate("abcdefghijk", 5), "abcde")
+  let ok26 = check_str("truncate CJK at 5 (no split)", screen.truncate(wide, 5), "\xe4\xb8\xad\xe4\xb8\xad")
+  let ok27 = check_str("truncate wide at 1 -> empty", screen.truncate(wide, 1), "")
+  let ok28 = check_str("truncate cols 0", screen.truncate("ab", 0), "")
+
+  // ================= geometry =================
+  let ok29 = check_int("body_h 6", screen.body_h(6), 3)
+  let ok30 = check_int("body_h 3", screen.body_h(3), 0)
+  let ok31 = check_int("body_h 1", screen.body_h(1), 0)
+  let ok32 = check_int("cmdline_row 6", screen.cmdline_row(6), 4)
+  let ok33 = check_int("cmdline_row 2", screen.cmdline_row(2), 1)
+  let ok34 = check_int("cmdline_row 1", screen.cmdline_row(1), 0)
+  let ok35 = check_int("cmdline_row 0", screen.cmdline_row(0), -1)
+  let ok36 = check_int("message_row 6", screen.message_row(6), 5)
+  let ok37 = check_int("message_row 2 absent", screen.message_row(2), -1)
+  let ok38 = check_int("header_row 1 absent", screen.header_row(1), -1)
+
+  // ================= Screen structure goldens =================
+  let ok39 = check_golden("golden empty buffer", screen.dump(g1()), "test/golden/empty.txt")
+  let ok40 = check_golden("golden plain text", screen.dump(g2()), "test/golden/plain.txt")
+  let ok41 = check_golden("golden long-line truncation", screen.dump(g3()), "test/golden/truncate.txt")
+  let ok42 = check_golden("golden CJK wide line + cursor", screen.dump(g4()), "test/golden/wide.txt")
+  let ok43 = check_golden("golden cmdline + error message", screen.dump(g5()), "test/golden/cmdline.txt")
+  let ok44 = check_golden("golden search-hit runs", screen.dump(g6()), "test/golden/search.txt")
+  let ok45 = check_golden("golden rows=1 degrade", screen.dump(g7()), "test/golden/tiny1.txt")
+  let ok46 = check_golden("golden rows=2 degrade", screen.dump(g8()), "test/golden/tiny2.txt")
+  let ok47 = check_golden("golden stale-top cursor clamp", screen.dump(g9()), "test/golden/clamp.txt")
+
+  // wide-char cursor: dump says col 4 (byte 6 = before 3rd char = 2*(3-1))
+  let g4s = g4()
+  let ok48 = check_int("wide cursor col = 2*(n-1)", cur_col(g4s), 4)
+  let ok49 = check_int("wide cursor row", cur_row(g4s), 1)
+
+  // ================= renderer: purity + whitelist =================
+  let s2 = g2()
+  let r2a = renderer.render(s2)
+  let r2b = renderer.render(s2)
+  let ok50 = check_int("render idempotent (same Screen, byte-identical)", if str.eq(r2a, r2b) { 1 } else { 0 }, 1)
+  let sc = combo()
+  let ok51 = check_int("render idempotent combo",
+    if str.eq(renderer.render(sc), renderer.render(sc)) { 1 } else { 0 }, 1)
+  let st1 = g7()
+  let ok52 = check_int("render idempotent tiny",
+    if str.eq(renderer.render(st1), renderer.render(st1)) { 1 } else { 0 }, 1)
+
+  let ok53 = check_str("frame starts with cursor hide", str.substr(r2a, 0, 6), "\x1b[?25l")
+  let ok54 = check_str("frame ends with CUP + cursor show",
+    suffix(r2a, 12), "\x1b[3;6H\x1b[?25h")
+
+  let ok55 = check_str("whitelist plain frame", bad_seq(r2a), "")
+  let ok56 = check_str("whitelist empty-buffer frame", bad_seq(renderer.render(g1())), "")
+  let ok57 = check_str("whitelist wide frame", bad_seq(renderer.render(g4())), "")
+  let ok58 = check_str("whitelist search frame", bad_seq(renderer.render(g6())), "")
+  let ok59 = check_str("whitelist combo frame", bad_seq(renderer.render(sc)), "")
+  let ok60 = check_str("whitelist tiny1 frame", bad_seq(renderer.render(g7())), "")
+  let ok61 = check_str("whitelist tiny2 frame", bad_seq(renderer.render(g8())), "")
+  let ok62 = check_str("whitelist cols=1 frame", bad_seq(renderer.render(tiny_cols1())), "")
+
+  // full redraw: every screen row erased, even ones with no content
+  let ok63 = check_int("2K per screen row (full frame, no diff)",
+    count_sub(renderer.render(g1()), "\x1b[2K"), 6)
+
+  // visible text after stripping sequences
+  let ok64 = check_str("stripped plain frame", strip(r2a),
+    "a.txthello worldsecondthird")
+  let ok65 = check_str("stripped rows=1 (header dropped)", strip(renderer.render(g7())), ":q")
+  let ok66 = check_str("stripped rows=2 (body+message dropped)", strip(renderer.render(g8())), "h2")
+    let ok67 = check_str("stripped cols=1 (header truncated to 1 col)", strip(renderer.render(tiny_cols1())), "x")
+
+  // wide cursor lands at CUP row2 col5 (1-based) in the ANSI output too
+  let ok68 = check_str("wide frame caret CUP", suffix(renderer.render(g4()), 12), "\x1b[2;5H\x1b[?25h")
+
+  // ANSI snapshots (few representative, design §4.5)
+  let ok69 = check_golden("ansi snapshot plain", r2a, "test/golden/ansi_plain.txt")
+  let ok70 = check_golden("ansi snapshot styles", renderer.render(sc), "test/golden/ansi_styles.txt")
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
+    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
+    ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 +
+    ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
+    ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68 + ok69 + ok70
+  if total == 70 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(70 - total), " of 70 checks failed")))
+    os.exit(1)
+  }
+}

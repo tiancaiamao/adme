@@ -1,0 +1,9 @@
+screen 6 20
+header "a.txt" -
+body 3
+row "hello world" -
+row "second" -
+row "third" -
+cmdline ""
+cursor 2 5
+message "" -

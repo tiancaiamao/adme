@@ -1,0 +1,8 @@
+screen 6 20
+header "s.txt" -
+body 2
+row "alpha beta" 6:4:search
+row "beta gamma" 0:4:search
+cmdline ""
+cursor 2 0
+message "" -

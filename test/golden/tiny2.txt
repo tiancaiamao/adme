@@ -1,0 +1,6 @@
+screen 2 4
+header "h2" -
+body 0
+cmdline ""
+cursor 1 0
+message "igno" -

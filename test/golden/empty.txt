@@ -1,0 +1,6 @@
+screen 6 20
+header "demo.txt" -
+body 0
+cmdline ""
+cursor 1 0
+message "" -

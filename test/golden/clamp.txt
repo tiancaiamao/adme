@@ -1,0 +1,9 @@
+screen 6 20
+header "c.txt" -
+body 3
+row "l0" -
+row "l1" -
+row "l2" -
+cmdline ""
+cursor 3 0
+message "" -

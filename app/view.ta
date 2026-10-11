@@ -1,0 +1,229 @@
+// app/view.ta — viewport / dot-location / display-width pure logic (P1-T5).
+//
+// Input abstraction: a content line list (design §4.4 BView reply — newline
+// -stripped strings). No buffer actor, no IO, no clock: everything here is a
+// pure function so the editor and the golden tests share one code path.
+//
+// Display width ALWAYS goes through text.char_width (task constraint /
+// design §4.8): text.c speaks bytes, the view speaks display columns.
+//   - UTF-8 is decoded byte-wise here (step); truncated / invalid / lone
+//     continuation bytes decode to U+FFFD (width 1, §4.8 "显示 U+FFFD 占位");
+//   - tab (char_width(9) = 1) is NOT expanded — fixtures and M0 content are
+//     tab-free; row alignment follows wcwidth only, no tab stops;
+//   - a wide char (width 2) starts at an even column when preceded only by
+//     ASCII/CJK; a byte offset INSIDE a wide char resolves to the NEXT
+//     char's start column (col_of_byte semantics — cursors always sit on
+//     char boundaries anyway).
+
+import text
+import str
+import list
+
+// One decoded character: Unicode codepoint + bytes consumed (>=1 whenever
+// i < length; Cp(-1, 0) only past the end).
+pub type Cp {
+  Cp(cp: int, n: int)
+}
+
+// Clamp v into [lo, hi] (hi < lo -> lo, so callers may pass any bounds).
+pub fn clamp(v, lo, hi) {
+  if v < lo {
+    lo
+  } else {
+    if v > hi {
+      hi
+    } else {
+      v
+    }
+  }
+}
+
+// Number of content lines.
+pub fn count(lines) {
+  list.length(lines)
+}
+
+// New viewport top after moving the cursor to absolute line `cur`:
+// minimal scroll that keeps `cur` inside [top, top+height), then clamp to
+// [0, max(0, nlines-height)]. Stateless callers pass top=0.
+pub fn scroll_top(top, cur, nlines, height) {
+  if height <= 0 {
+    0
+  } else {
+    let maxtop = if nlines > height { nlines - height } else { 0 }
+    let t1 = if cur < top { cur } else { top }
+    let t2 = if cur >= t1 + height { cur - height + 1 } else { t1 }
+    clamp(t2, 0, maxtop)
+  }
+}
+
+// The `height` lines starting at absolute index `top`, clamped at both ends
+// (never errors, never infinite-recurses for negative heights/indices).
+pub fn visible(lines, top, height) {
+  if height <= 0 {
+    nil
+  } else {
+    if top > 0 {
+      match lines {
+        nil -> nil
+        cons(_, t) -> visible(t, top - 1, height)
+      }
+    } else {
+      match lines {
+        nil -> nil
+        cons(h, t) -> cons(h, visible(t, 0, height - 1))
+      }
+    }
+  }
+}
+
+// Bytes of the UTF-8 char starting with lead byte b (1..4; anything not a
+// multi-byte lead — including lone continuation bytes 0x80..0xBF — takes 1).
+fn utf8_len(b) {
+  if b < 194 {
+    1
+  } else {
+    if b < 224 {
+      2
+    } else {
+      if b < 240 {
+        3
+      } else {
+        if b < 248 {
+          4
+        } else {
+          1
+        }
+      }
+    }
+  }
+}
+
+// Decode the char starting at byte i of s. Out-of-range codepoints,
+// overlong encodings, surrogates and truncated tails all collapse to
+// U+FFFD (consuming the bytes actually present — never past the end).
+pub fn step(s, i) {
+  let n = str.length(s)
+  if i >= n {
+    Cp(-1, 0)
+  } else {
+    let b = str.char_at(s, i)
+    let w = utf8_len(b)
+    if w == 1 {
+      if b < 128 {
+        Cp(b, 1)
+      } else {
+        Cp(65533, 1)
+      }
+    } else {
+      if i + w > n {
+        Cp(65533, 1)
+      } else {
+        let cp = assemble(s, i, w, 0, w)
+        if valid_cp(cp, w) {
+          Cp(cp, w)
+        } else {
+          Cp(65533, 1)
+        }
+      }
+    }
+  }
+}
+
+// Fold the w bytes at i into a codepoint: lead byte minus its base
+// (192/224/240), continuations minus 128 — i.e. the &-masks, done in int.
+fn assemble(s, i, left, cp, w) {
+  if left == 0 {
+    cp
+  } else {
+    let b = str.char_at(s, i)
+    let part = if left == w {
+      if w == 2 {
+        b - 192
+      } else {
+        if w == 3 {
+          b - 224
+        } else {
+          b - 240
+        }
+      }
+    } else {
+      b - 128
+    }
+    assemble(s, i + 1, left - 1, cp * 64 + part, w)
+  }
+}
+
+fn valid_cp(cp, w) {
+  if cp > 1114111 {
+    false
+  } else {
+    if cp >= 55296 && cp <= 57343 {
+      false
+    } else {
+      if w == 2 && cp < 128 {
+        false
+      } else {
+        if w == 3 && cp < 2048 {
+          false
+        } else {
+          if w == 4 && cp < 65536 {
+            false
+          } else {
+            true
+          }
+        }
+      }
+    }
+  }
+}
+
+// Display width of one codepoint via text.char_width (defensive: any
+// negative result counts as 1 — char_width only returns -1 for non-ints).
+pub fn charw(cp) {
+  let w = text.char_width(cp)
+  if w < 0 {
+    1
+  } else {
+    w
+  }
+}
+
+// Display width of a whole string (sum over decoded chars).
+pub fn width(s) {
+  width_at(s, 0)
+}
+
+fn width_at(s, i) {
+  if i >= str.length(s) {
+    0
+  } else {
+    match step(s, i) {
+      Cp(cp, k) -> charw(cp) + width_at(s, i + k)
+    }
+  }
+}
+
+// Display column at byte offset off. off <= 0 -> 0; off past the end ->
+// total width; off inside a char -> that char's END (next char's start).
+pub fn col_of_byte(line, off) {
+  if off <= 0 {
+    0
+  } else {
+    col_walk(line, 0, off, 0)
+  }
+}
+
+fn col_walk(s, i, off, col) {
+  if i >= str.length(s) {
+    col
+  } else {
+    if i >= off {
+      col
+    } else {
+      match step(s, i) {
+        Cp(cp, k) -> col_walk(s, i + k, off, col + charw(cp))
+      }
+    }
+  }
+}

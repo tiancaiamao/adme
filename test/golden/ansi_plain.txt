@@ -1,0 +1,1 @@
+[?25l[1;1H[2Ka.txt[2;1H[2Khello world[3;1H[2Ksecond[4;1H[2Kthird[5;1H[2K[6;1H[2K[3;6H[?25h

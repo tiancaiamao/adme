@@ -1,0 +1,6 @@
+screen 1 4
+header "h.tx" -
+body 0
+cmdline ":q"
+cursor 0 2
+message "m" -

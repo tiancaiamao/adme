@@ -1,0 +1,325 @@
+// app/screen.ta — Screen model + layout (P1-T5).
+//
+// Types are design §4.2 verbatim (StyleRun/Row/Screen's five fields), plus
+// the task-sanctioned extras header/message (Stop-Condition 扩充，registered
+// in .pge/progress.md): Screen stays 行串 + style-run — NOT a cell grid.
+//
+// Geometry (single source of truth — layout AND renderer both call these):
+//   rows >= 3 : row 0 = header, rows 1..rows-3 = body, rows-2 = cmdline,
+//               rows-1 = message
+//   rows == 2 : row 0 = header, row 1 = cmdline        (no body / message)
+//   rows == 1 : row 0 = cmdline                        (header dropped too)
+//   rows <= 0 : nothing (every *_row fn returns -1) — renderable no-op
+// Long lines truncate to `cols` display columns (no soft wrap, §4.8); a
+// wide char never straddles the cut (if the next char doesn't fit, stop).
+//
+// Style minimal set (task): default / inverse (selection & cursor — kept
+// for the renderer; M0 layout produces no StInv runs) / search hit /
+// message-line error.
+
+import view
+import str
+import list
+
+// design §4.2: "Style: fg/bg/attrs 的 ADT 编码" — M0 minimal set.
+pub type Style {
+  StDef
+  StInv
+  StSearch
+  StErr
+}
+
+// design §4.2 verbatim. col/len are DISPLAY columns (non-overlapping,
+// ascending — layout guarantees it; renderer resolves overlaps by list
+// order, so output stays deterministic either way).
+pub type StyleRun {
+  StyleRun(col: int, len: int, st: Style)
+}
+
+// design §4.2 verbatim.
+pub type Row {
+  Row(text: string, runs: list)
+}
+
+// Screen-space caret: 0-based row/col (renderer adds the +1 for CUP).
+pub type Cursor {
+  Cursor(row: int, col: int)
+}
+
+// design §4.2 five fields verbatim + header/message extras (see header).
+pub type Screen {
+  Screen(rows: int, cols: int, body: list, cmdline: string, cursor: Cursor, header: Row, message: Row)
+}
+
+// A search hit: absolute line index + byte range [start, end) of the match
+// (byte ranges, because text.c and input are byte-indexed).
+pub type Hit {
+  Hit(line: int, start: int, end: int)
+}
+
+// ---- geometry (shared by layout + renderer) ----
+
+pub fn body_h(rows) {
+  if rows >= 3 {
+    rows - 3
+  } else {
+    0
+  }
+}
+
+pub fn header_row(rows) {
+  if rows >= 2 {
+    0
+  } else {
+    -1
+  }
+}
+
+pub fn cmdline_row(rows) {
+  if rows <= 0 {
+    -1
+  } else {
+    if rows >= 3 {
+      rows - 2
+    } else {
+      rows - 1
+    }
+  }
+}
+
+pub fn message_row(rows) {
+  if rows >= 3 {
+    rows - 1
+  } else {
+    -1
+  }
+}
+
+// ---- truncation (display columns, never splits a wide char) ----
+
+pub fn truncate(s, cols) {
+  if cols <= 0 {
+    ""
+  } else {
+    trunc_at(s, 0, cols, 0)
+  }
+}
+
+fn trunc_at(s, i, cols, col) {
+  if i >= str.length(s) {
+    s
+  } else {
+    match view.step(s, i) {
+      Cp(cp, k) ->
+        if col + view.charw(cp) > cols {
+          str.substr(s, 0, i)
+        } else {
+          trunc_at(s, i + k, cols, col + view.charw(cp))
+        }
+    }
+  }
+}
+
+// ---- search-hit runs ----
+
+// One hit -> at most one run on line `abs` (display columns, clipped to
+// cols). Hits on other lines -> nil.
+fn hit_run(h, abs, line_str, cols) {
+  match h {
+    Hit(ln, st, en) ->
+      if ln != abs {
+        nil
+      } else {
+        let c0 = view.col_of_byte(line_str, st)
+        let c1 = view.col_of_byte(line_str, en)
+        let len = c1 - c0
+        if len <= 0 {
+          nil
+        } else {
+          let len2 = if c0 + len > cols { cols - c0 } else { len }
+          if len2 <= 0 {
+            nil
+          } else {
+            cons(StyleRun(c0, len2, StSearch), nil)
+          }
+        }
+      }
+  }
+}
+
+fn collect_runs(hits, abs, line_str, cols) {
+  match hits {
+    nil -> nil
+    cons(h, t) -> list.append(hit_run(h, abs, line_str, cols), collect_runs(t, abs, line_str, cols))
+  }
+}
+
+// Ascending-by-col insertion sort (hits per line are few; keeps golden
+// output stable regardless of the caller's hit order).
+fn sort_runs(rs) {
+  match rs {
+    nil -> nil
+    cons(h, t) -> ins_run(h, sort_runs(t))
+  }
+}
+
+fn ins_run(r, rs) {
+  match rs {
+    nil -> cons(r, nil)
+    cons(h, t) ->
+      match r {
+        StyleRun(c, _, _) ->
+          match h {
+            StyleRun(hc, _, _) ->
+              if c < hc {
+                cons(r, rs)
+              } else {
+                cons(h, ins_run(r, t))
+              }
+          }
+      }
+  }
+}
+
+fn runs_of(hits, abs, line_str, cols) {
+  sort_runs(collect_runs(hits, abs, line_str, cols))
+}
+
+// ---- body construction ----
+
+fn make_body(bl, abs, cols, hits) {
+  match bl {
+    nil -> nil
+    cons(h, t) ->
+      cons(Row(truncate(h, cols), runs_of(hits, abs, h, cols)),
+        make_body(t, abs + 1, cols, hits))
+  }
+}
+
+fn nth_line(lines, i) {
+  match lines {
+    nil -> ""
+    cons(h, t) -> if i <= 0 { h } else { nth_line(t, i - 1) }
+  }
+}
+
+// ---- cursor placement (all clamped — the "光标 clamp" acceptance) ----
+//
+// Non-empty cmdline => the caret lives on the command line (it is the
+// active input, M0 `:`/`/`); otherwise the caret sits on the cursor line
+// inside the body, clamped to the body region (stale top can't escape).
+// Degenerate windows (no body): caret drops to the cmdline row.
+fn place_cursor(rows, cols, bh, top, cur_line, cur_byte, cmdline, lines) {
+  let maxrow = if rows > 0 { rows - 1 } else { 0 }
+  let maxcol = if cols > 0 { cols - 1 } else { 0 }
+  if str.length(cmdline) > 0 {
+    Cursor(view.clamp(cmdline_row(rows), 0, maxrow),
+      view.clamp(view.width(cmdline), 0, maxcol))
+  } else {
+    if bh > 0 {
+      let idx = view.clamp(cur_line - top, 0, bh - 1)
+      let ln = nth_line(lines, top + idx)
+      Cursor(1 + idx, view.clamp(view.col_of_byte(ln, cur_byte), 0, maxcol))
+    } else {
+      let r = cmdline_row(rows)
+      let r2 = if r >= 0 { r } else { header_row(rows) }
+      Cursor(view.clamp(r2, 0, maxrow), 0)
+    }
+  }
+}
+
+// ---- layout ----
+//
+// build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline,
+//       message, msg_err, hits) -> Screen
+//
+// `top` is the caller's viewport state: run view.scroll_top FIRST to
+// update it, then build. `top` itself is only clamped, not scrolled —
+// build stays a pure function of its arguments. msg_err != 0 styles the
+// message row StErr. Everything truncates to cols; nothing panics for any
+// rows/cols (rows<=0 yields the empty body/no drawn rows screen).
+pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, message, msg_err, hits) {
+  let t = if top < 0 { 0 } else { top }
+  let bh = body_h(rows)
+  let body = make_body(view.visible(lines, t, bh), t, cols, hits)
+  let hdr = Row(truncate(header, cols), nil)
+  let cmd = truncate(cmdline, cols)
+  let mtxt = truncate(message, cols)
+  let mw = view.width(mtxt)
+  let mruns = if msg_err == 1 && mw > 0 {
+    cons(StyleRun(0, mw, StErr), nil)
+  } else {
+    nil
+  }
+  let cur = place_cursor(rows, cols, bh, t, cur_line, cur_byte, cmd, lines)
+  Screen(rows, cols, body, cmd, cur, hdr, Row(mtxt, mruns))
+}
+
+// ---- golden serialization ----
+//
+// Stable line-oriented dump of a Screen — the golden comparison object
+// (design §4.5: Screen 结构比对为主). One line per field; runs as
+// "col:len:style,..." or "-". Assumes texts carry no newline (content
+// lines never do — the line-list contract); fixtures avoid tabs.
+
+fn st_name(st) {
+  match st {
+    StDef -> "def"
+    StInv -> "inv"
+    StSearch -> "search"
+    StErr -> "err"
+  }
+}
+
+fn dump_runs(rs) {
+  match rs {
+    nil -> "-"
+    cons(h, t) ->
+      match h {
+        StyleRun(c, l, st) -> {
+          let one = str.concat(str.from_int(c),
+            str.concat(":", str.concat(str.from_int(l), str.concat(":", st_name(st)))))
+          match t {
+            nil -> one
+            _ -> str.concat(one, str.concat(",", dump_runs(t)))
+          }
+        }
+      }
+  }
+}
+
+fn dump_row(name, r) {
+  match r {
+    Row(t, runs) ->
+      str.concat(name, str.concat(" \"", str.concat(t, str.concat("\" ", dump_runs(runs)))))
+  }
+}
+
+fn dump_body(bl) {
+  match bl {
+    nil -> nil
+    cons(h, t) -> cons(dump_row("row", h), dump_body(t))
+  }
+}
+
+fn dump_cursor(cur) {
+  match cur {
+    Cursor(r, c) ->
+      str.concat("cursor ", str.concat(str.from_int(r), str.concat(" ", str.from_int(c))))
+  }
+}
+
+pub fn dump(s) {
+  match s {
+    Screen(rows, cols, body, cmd, cur, hdr, msg) -> {
+      let head = str.concat("screen ",
+        str.concat(str.from_int(rows), str.concat(" ", str.from_int(cols))))
+      let bl = str.concat("body ", str.from_int(list.length(body)))
+      let cd = str.concat("cmdline \"", str.concat(cmd, "\""))
+      let lines = cons(head, cons(dump_row("header", hdr),
+        cons(bl, list.append(dump_body(body),
+          cons(cd, cons(dump_cursor(cur), cons(dump_row("message", msg), nil)))))))
+      str.concat(str.join(lines, "\n"), "\n")
+    }
+  }
+}

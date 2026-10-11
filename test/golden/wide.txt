@@ -1,0 +1,8 @@
+screen 5 10
+header "w.txt" -
+body 2
+row "中中中" -
+row "b" -
+cmdline ""
+cursor 1 4
+message "" -
