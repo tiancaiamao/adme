@@ -1,0 +1,409 @@
+// app/input.ta — terminal input byte stream → Event decoding state machine
+// (P1-T3, task .pge/tasks/task-p1-t3.md).
+//
+// Pure functions + explicit state: no actors, no clock, no terminal I/O.
+// decode() can be driven by ANY chunking of the byte stream (half a UTF-8
+// character or half an escape sequence per chunk is fine).
+//
+// ESC-vs-sequence disambiguation is resolved by the CALLER: when decode()
+// leaves the state pending (input.pending(st) == true), the caller arms a
+// timer with recv_after(ESC_TIMEOUT_MS) — a VM builtin, verified working at
+// the adme root, see .pge/progress.md (P1-T3) — and then either feeds the
+// next bytes to decode() (sequence wins) or converts the pending Esc with
+// flush() (timeout wins). input.ta itself never reads a clock.
+//
+// Event type is design.md §4.2 verbatim. The decode table follows ad
+// src/key.rs: arrows / Home / End (BOTH encodings: ESC[H & ESC[F plus
+// ESC[1~|7~ & ESC[4~|8~), SS3 ESC O H|F, PgUp/PgDn/Del via ESC[N~,
+// BackTab ESC[Z, bracketed paste ESC[200~ ... ESC[201~.
+//
+// M0 closed keylist (design §5.1) — decoded but intentionally DROPPED:
+//   Alt-combos (ESC + byte), CSI modifier forms (e.g. ESC[1;5C), SGR
+//   mouse (ESC[<...), unknown CSI finals. The Mouse Event variant exists
+//   (design §4.2) but is never produced before M4.
+
+// design.md §4.2, verbatim.
+pub type Event {
+  KeyCh(ch: string)                       // printable char (may be multi-byte UTF-8)
+  Key(name: string)                       // "esc" | "enter" | "bspace" | "tab" | "up"
+                                           // | "down" | "left" | "right" | "home"
+                                           // | "end" | "pgup" | "pgdn" | "del" | "backtab"
+  Ctrl(code: int)                         // raw control byte: C-a=1 .. C-z=26, C-4..C-7=28..31
+  Paste(text: string)                     // bracketed paste payload
+  Resize(rows: int, cols: int)            // M0: produced by the term layer, not by decode
+  Mouse(btn: int, x: int, y: int, kind: string) // M4 only
+}
+
+// Decoder state. Variant names are deliberately uncommon: ADT constructors
+// are global bare names, so nothing here may collide with Event's variants
+// (notably Paste) or with other modules' types.
+pub type DState {
+  Ground                                 // between keys
+  PendingEsc                             // saw ESC, no continuation yet — caller may arm timer
+  Ss3                                    // saw ESC O: exactly one byte follows
+  Csi(buf)                               // saw ESC [ : accumulating params until a final byte
+  InPaste(body, seq)                     // inside bracketed paste; seq = unmatched terminator tail
+  Utf8(need, acc)                        // accumulating a multi-byte UTF-8 char (need = bytes left)
+}
+
+// decode()/flush() result: the remaining state plus all events decoded so
+// far, in stream order.
+pub type Decoded {
+  Decoded(state, events)
+}
+
+// design §5.1: ESC 消歧超时 40ms — the timer value T7 arms; input.ta never
+// reads a clock itself.
+const ESC_TIMEOUT_MS = 40
+const PASTE_TERM = "\x1b[201~" // lowercase \xNN escapes only — toolchain quirk
+const CSI_MAX = 32             // garbage guard; real params are < 10 bytes
+
+// new decoder state.
+pub fn new() {
+  Ground
+}
+
+// True while an ESC is awaiting disambiguation. The caller should arm
+// recv_after(ESC_TIMEOUT_MS) when this is true and call flush() if it fires.
+pub fn pending(state) {
+  match state {
+    PendingEsc -> true
+    _ -> false
+  }
+}
+
+// Timeout conversion: a still-pending Esc becomes a standalone Esc key.
+// On any other state this is a no-op (same state, no events) so a stale
+// timer can never corrupt the stream.
+pub fn flush(state) {
+  match state {
+    PendingEsc -> Decoded(Ground, cons(Key("esc"), nil))
+    _ -> Decoded(state, nil)
+  }
+}
+
+// Incremental decode: feed one chunk of bytes, get the remaining state and
+// every event the chunk completed, in order. May be called on any state
+// returned by a previous decode()/flush().
+pub fn decode(state, bytes) {
+  decode_scan(state, bytes, 0, nil)
+}
+
+// ---- internals -------------------------------------------------------------
+
+// Main scan loop. evs accumulates events in REVERSE order (reversed once at
+// the end). A pending InPaste diverts to the bulk path so large pastes stay
+// O(chunk) instead of O(bytes²).
+fn decode_scan(state, bytes, i, evs) {
+  let n = str.length(bytes)
+  if i >= n {
+    Decoded(state, list.reverse(evs))
+  } else {
+    match state {
+      InPaste(body, seq) -> bulk_paste(body, seq, bytes, i, evs)
+      _ -> {
+        let b = str.char_at(bytes, i)
+        match step(state, b) {
+          Step(st, ev) ->
+            if ev == nil {
+              decode_scan(st, bytes, i + 1, evs)
+            } else {
+              decode_scan(st, bytes, i + 1, cons(ev, evs))
+            }
+        }
+      }
+    }
+  }
+}
+
+// step() result: new state + at most one event (nil = none).
+type Step {
+  Step(state, ev)
+}
+
+fn step(state, b) {
+  match state {
+    Ground -> ground_step(b)
+    PendingEsc -> esc_step(b)
+    Ss3 -> ss3_step(b)
+    Csi(buf) -> csi_step(buf, b)
+    Utf8(need, acc) -> utf8_step(need, acc, b)
+    InPaste(body, seq) -> paste_byte(body, seq, b)
+  }
+}
+
+// Between keys. Control bytes: tab/enter/esc/backspace first (they sit
+// inside the ranges below), then C-a..C-z / C-4..C-7, then printable ASCII,
+// then UTF-8 lead bytes. NUL, lone continuation bytes and 0xF8..0xFF are
+// dropped.
+// NOTE: nested ifs in bootstrap style, NOT `match ... c when lo && hi` —
+// repeated pattern variable names across guard arms miscompile (only the
+// first `c when` arm binds), and `&&` requires bool operands while all
+// comparisons return int (both verified empirically, see progress.md).
+fn ground_step(b) {
+  if b == 27 {
+    Step(PendingEsc, nil)
+  } else {
+    if b == 10 {
+      Step(Ground, Key("enter"))
+    } else {
+      if b == 13 {
+        Step(Ground, Key("enter"))
+      } else {
+        if b == 9 {
+          Step(Ground, Key("tab"))
+        } else {
+          if b == 127 {
+            Step(Ground, Key("bspace"))
+          } else {
+            if between(b, 1, 26) {
+              Step(Ground, Ctrl(b))
+            } else {
+              if between(b, 28, 31) {
+                Step(Ground, Ctrl(b))
+              } else {
+                if between(b, 32, 126) {
+                  Step(Ground, KeyCh(str.chr(b)))
+                } else {
+                  if between(b, 194, 223) {
+                    Step(Utf8(1, str.chr(b)), nil)
+                  } else {
+                    if between(b, 224, 239) {
+                      Step(Utf8(2, str.chr(b)), nil)
+                    } else {
+                      if between(b, 240, 247) {
+                        Step(Utf8(3, str.chr(b)), nil)
+                      } else {
+                        Step(Ground, nil)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// After ESC. '[' enters CSI, 'O' enters SS3, a second ESC flushes the first
+// Esc and re-pends (ESC ESC = two Esc presses, vim behaviour). Everything
+// else is an Alt-combo — unsupported on the M0 closed keylist, dropped.
+fn esc_step(b) {
+  match b {
+    91 -> Step(Csi(""), nil)
+    79 -> Step(Ss3, nil)
+    27 -> Step(PendingEsc, Key("esc"))
+    _ -> Step(Ground, nil)
+  }
+}
+
+// After ESC O: only Home/End per ad key.rs; anything else is dropped.
+fn ss3_step(b) {
+  match b {
+    72 -> Step(Ground, Key("home"))
+    70 -> Step(Ground, Key("end"))
+    _ -> Step(Ground, nil)
+  }
+}
+
+// Inside CSI. 0x20..0x3F accumulate as params, 0x40..0x7E is the final byte,
+// ESC aborts the sequence and starts a fresh pending Esc, other control
+// bytes abort and are dropped.
+fn csi_step(buf, b) {
+  if b == 27 {
+    Step(PendingEsc, nil)
+  } else {
+    if between(b, 64, 126) {
+      csi_final(buf, b)
+    } else {
+      if between(b, 32, 63) {
+        if str.length(buf) < CSI_MAX {
+          Step(Csi(str.concat(buf, str.chr(b))), nil)
+        } else {
+          Step(Ground, nil)
+        }
+      } else {
+        Step(Ground, nil)
+      }
+    }
+  }
+}
+
+// CSI dispatch. Empty params = the two-byte forms (ad try_from_seq2);
+// digit params + '~' = the tilde table (ad try_from_bracket_tilde, incl.
+// 200 = bracketed paste start). Modifier forms ("1;5C") and mouse
+// ("<0;12;10M") land here with a non-empty buf and a non-~ final: dropped.
+fn csi_final(buf, fin) {
+  if str.eq(buf, "") {
+    match fin {
+      65 -> Step(Ground, Key("up"))
+      66 -> Step(Ground, Key("down"))
+      67 -> Step(Ground, Key("right"))
+      68 -> Step(Ground, Key("left"))
+      72 -> Step(Ground, Key("home"))
+      70 -> Step(Ground, Key("end"))
+      90 -> Step(Ground, Key("backtab"))
+      _ -> Step(Ground, nil)
+    }
+  } else {
+    if fin == 126 {
+      csi_tilde(buf)
+    } else {
+      Step(Ground, nil)
+    }
+  }
+}
+
+fn csi_tilde(buf) {
+  let name = tilde_key(buf)
+  if str.eq(name, "") {
+    if str.eq(buf, "200") {
+      Step(InPaste("", ""), nil)
+    } else {
+      // unknown N~ (incl. a stray 201 terminator outside paste): dropped
+      Step(Ground, nil)
+    }
+  } else {
+    Step(Ground, Key(name))
+  }
+}
+
+fn tilde_key(buf) {
+  if str.eq(buf, "1") {
+    "home"
+  } else {
+    if str.eq(buf, "7") {
+      "home"
+    } else {
+      if str.eq(buf, "4") {
+        "end"
+      } else {
+        if str.eq(buf, "8") {
+          "end"
+        } else {
+          if str.eq(buf, "3") {
+            "del"
+          } else {
+            if str.eq(buf, "5") {
+              "pgup"
+            } else {
+              if str.eq(buf, "6") {
+                "pgdn"
+              } else {
+                ""
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Continuation bytes of a multi-byte UTF-8 char. An invalid byte drops the
+// partial character AND re-processes the byte from Ground (it may itself
+// start a new key).
+fn utf8_step(need, acc, b) {
+  if between(b, 128, 191) {
+    let acc2 = str.concat(acc, str.chr(b))
+    if need <= 1 {
+      Step(Ground, KeyCh(acc2))
+    } else {
+      Step(Utf8(need - 1, acc2), nil)
+    }
+  } else {
+    ground_step(b)
+  }
+}
+
+// Byte-wise fallback for InPaste (used only if paste_byte is reached without
+// going through bulk_paste — decode_scan always takes the bulk path, this
+// keeps step() total). Terminator-prefix matching: bytes that turn out not
+// to extend ESC[201~ stay in the paste body verbatim.
+fn paste_byte(body, seq, b) {
+  let cand = str.concat(seq, str.chr(b))
+  if str.eq(cand, PASTE_TERM) {
+    Step(Ground, Paste(body))
+  } else {
+    if is_prefix(cand, PASTE_TERM) {
+      Step(InPaste(body, cand), nil)
+    } else {
+      if b == 27 {
+        Step(InPaste(str.concat(body, seq), "\x1b"), nil)
+      } else {
+        Step(InPaste(str.concat(str.concat(body, seq), str.chr(b)), ""), nil)
+      }
+    }
+  }
+}
+
+// Bulk path: consume the whole remaining chunk in one pass. work = the
+// terminator-tracking tail from the previous chunk plus the new bytes.
+fn bulk_paste(body, seq, bytes, i, evs) {
+  let rest = str.substr(bytes, i, str.length(bytes) - i)
+  let work = str.concat(seq, rest)
+  let k = str.index_of(work, PASTE_TERM)
+  if k >= 0 {
+    let ev = Paste(str.concat(body, str.substr(work, 0, k)))
+    let after = str.substr(work, k + 6, str.length(work) - k - 6)
+    decode_scan(Ground, after, 0, cons(ev, evs))
+  } else {
+    // No terminator yet: keep a possible terminator PREFIX (≤5 bytes) in
+    // seq, everything before it becomes body.
+    let tlen = term_suffix_len(work)
+    let wl = str.length(work)
+    let body2 = str.concat(body, str.substr(work, 0, wl - tlen))
+    Decoded(InPaste(body2, str.substr(work, wl - tlen, tlen)), list.reverse(evs))
+  }
+}
+
+// Length of the longest suffix of work that is a proper prefix of
+// PASTE_TERM (0 if none).
+fn term_suffix_len(work) {
+  let wl = str.length(work)
+  if wl < 5 {
+    term_suffix_len_from(work, wl)
+  } else {
+    term_suffix_len_from(work, 5)
+  }
+}
+
+fn term_suffix_len_from(work, s) {
+  if s == 0 {
+    0
+  } else {
+    let wl = str.length(work)
+    if str.eq(str.substr(work, wl - s, s), str.substr(PASTE_TERM, 0, s)) {
+      s
+    } else {
+      term_suffix_len_from(work, s - 1)
+    }
+  }
+}
+
+fn is_prefix(s, whole) {
+  let ls = str.length(s)
+  if ls > str.length(whole) {
+    false
+  } else {
+    str.eq(str.substr(whole, 0, ls), s)
+  }
+}
+
+// between(c, lo, hi) -> true when lo <= c <= hi, else false. Single-condition
+// `if`s only (bootstrap hex_digit style): `&&` is bool-only and comparison
+// results are ints, so range guards must not use `&&`.
+fn between(c, lo, hi) {
+  if c < lo {
+    false
+  } else {
+    if c > hi {
+      false
+    } else {
+      true
+    }
+  }
+}

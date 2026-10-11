@@ -1,0 +1,251 @@
+// test/input_test.ta — unit tests for app/input.ta (input byte→Event decode
+// state machine), task P1-T3.
+//
+// Covers the task acceptance list:
+//   ASCII fed byte-at-a-time; UTF-8 split across chunk boundaries (2-byte
+//   and 4-byte); arrow keys split so ESC alone arrives first; the timeout
+//   path (decode leaves state "pending Esc", flush() emits the Esc event);
+//   bracketed paste ESC[200~ ... ESC[201~ (whole, split, terminator split
+//   one byte per chunk, stray ESC inside the body); bare Esc via timeout;
+//   plus the key.rs-derived tables (both Home/End encodings, SS3, tilde
+//   table, Ctrl bytes, unknown-CSI/mouse/Alt dropped) and the
+//   "Event importable via import input" round trip (all 6 variants
+//   constructed in this module, matched back).
+//
+// Event values cannot be compared with == (pairs compare by pointer), so
+// every event list is rendered to a string and compared with check_str.
+// All strings use lowercase \xNN escapes (uppercase escapes are not
+// decoded by the bootstrap tokenizer).
+//
+// Every check prints "ok - <label>" or "FAIL - <label>: ..." and returns
+// 1/0. PASS is printed only when ALL checks passed; any failure also
+// exits nonzero via os.exit(1) so test/run_all.sh is red either way.
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import input
+import str
+import os
+import list
+
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn b2i(b) {
+  if b { 1 } else { 0 }
+}
+
+// Render one event to a stable string for comparison. The match arms also
+// prove every Event constructor is visible to importers.
+fn ev_str(ev) {
+  match ev {
+    KeyCh(ch) -> str.concat("ch:", ch)
+    Key(name) -> str.concat("key:", name)
+    Ctrl(code) -> str.concat("ctrl:", str.from_int(code))
+    Paste(text) -> str.concat("paste:", text)
+    Resize(rows, cols) -> str.concat("resize:", str.concat(str.from_int(rows), str.concat("x", str.from_int(cols))))
+    Mouse(btn, x, y, kind) -> str.concat("mouse:", kind)
+  }
+}
+
+fn join_evs(evs) {
+  match evs {
+    nil -> ""
+    cons(h, t) ->
+      match t {
+        nil -> ev_str(h)
+        _ -> str.concat(ev_str(h), str.concat(",", join_evs(t)))
+      }
+  }
+}
+
+// feed(state, chunks, evs): decode each chunk in order, threading state and
+// accumulating events reversed (evs is cons-prepended with each chunk's
+// events in reverse order of production).
+fn feed(state, chunks, evs) {
+  match chunks {
+    nil -> cons(state, evs)
+    cons(h, t) ->
+      match input.decode(state, h) {
+        Decoded(st, new_evs) -> feed(st, t, cons_all(new_evs, evs))
+      }
+  }
+}
+
+fn cons_all(add, acc) {
+  match add {
+    nil -> acc
+    cons(h, t) -> cons_all(t, cons(h, acc))
+  }
+}
+
+// Rendered events of a fresh decoder fed the chunks, in stream order.
+fn evs_of(chunks) {
+  match feed(input.new(), chunks, nil) {
+    cons(st, evs) -> join_evs(list.reverse(evs))
+  }
+}
+
+fn state_of(chunks) {
+  match feed(input.new(), chunks, nil) {
+    cons(st, evs) -> st
+  }
+}
+
+fn is_ground(st) {
+  match st {
+    Ground -> true
+    _ -> false
+  }
+}
+
+fn flush_evs_of(chunks) {
+  match input.flush(state_of(chunks)) {
+    Decoded(st, evs) -> join_evs(evs)
+  }
+}
+
+fn flush_st_of(chunks) {
+  match input.flush(state_of(chunks)) {
+    Decoded(st, evs) -> st
+  }
+}
+
+// n copies of s, as paste payload.
+fn rep(s, n, acc) {
+  if n <= 0 {
+    acc
+  } else {
+    rep(s, n - 1, str.concat(acc, s))
+  }
+}
+
+fn main() {
+  // ---- import assertion: Event usable from another module -----------------
+  let ok1 = check_str("import: KeyCh roundtrip", ev_str(KeyCh("z")), "ch:z")
+  let ok2 = check_str("import: Key roundtrip", ev_str(Key("esc")), "key:esc")
+  let ok3 = check_str("import: Ctrl roundtrip", ev_str(Ctrl(3)), "ctrl:3")
+  let ok4 = check_str("import: Paste roundtrip", ev_str(Paste("t")), "paste:t")
+  let ok5 = check_str("import: Resize roundtrip", ev_str(Resize(24, 80)), "resize:24x80")
+  let ok6 = check_str("import: Mouse roundtrip", ev_str(Mouse(0, 1, 2, "press")), "mouse:press")
+  let ok7 = check_int("ESC_TIMEOUT_MS == 40", input.ESC_TIMEOUT_MS, 40)
+
+  // ---- fresh state --------------------------------------------------------
+  let ok8 = check_int("new() not pending", b2i(input.pending(input.new())), 0)
+  let ok9 = check_int("new() is ground", b2i(is_ground(input.new())), 1)
+
+  // ---- ASCII byte-at-a-time -----------------------------------------------
+  let ok10 = check_str("ascii byte-at-a-time h i CR",
+    evs_of(cons("h", cons("i", cons("\r", nil)))), "ch:h,ch:i,key:enter")
+  let ok11 = check_int("ascii final state ground",
+    b2i(is_ground(state_of(cons("h", cons("i", cons("\r", nil)))))), 1)
+  let ok12 = check_str("CR and NL both enter", evs_of(cons("\r\n", nil)), "key:enter,key:enter")
+  let ok13 = check_str("backspace", evs_of(cons("\x7f", nil)), "key:bspace")
+  let ok14 = check_str("tab", evs_of(cons("\x09", nil)), "key:tab")
+  let ok15 = check_str("Ctrl-C", evs_of(cons("\x03", nil)), "ctrl:3")
+  let ok16 = check_str("Ctrl-U", evs_of(cons("\x15", nil)), "ctrl:21")
+  let ok17 = check_str("Ctrl-4 (0x1c)", evs_of(cons("\x1c", nil)), "ctrl:28")
+  let ok18 = check_str("NUL dropped", evs_of(cons("\x00", nil)), "")
+  let ok19 = check_str("printable incl space and tilde", evs_of(cons("a ~", nil)), "ch:a,ch: ,ch:~")
+
+  // ---- UTF-8 split across chunks ------------------------------------------
+  let ok20 = check_str("utf8 3-byte whole chunk", evs_of(cons("\xe4\xb8\xad", nil)), "ch:\xe4\xb8\xad")
+  let ok21 = check_str("utf8 3-byte split 1+2", evs_of(cons("\xe4", cons("\xb8\xad", nil))), "ch:\xe4\xb8\xad")
+  let ok22 = check_str("utf8 half: no events yet", evs_of(cons("\xe4", nil)), "")
+  let ok23 = check_str("utf8 4-byte split 2+2", evs_of(cons("\xf0\x9f", cons("\x98\x80", nil))), "ch:\xf0\x9f\x98\x80")
+  let ok24 = check_str("lone continuation dropped", evs_of(cons("\x80", nil)), "")
+  let ok25 = check_str("0xff lead dropped", evs_of(cons("\xff", nil)), "")
+  let ok26 = check_str("bad utf8 partial then ascii", evs_of(cons("\xe4", cons("a", nil))), "ch:a")
+  let ok27 = check_int("bad utf8 partial back to ground", b2i(is_ground(state_of(cons("\xe4", cons("a", nil))))), 1)
+
+  // ---- arrows, split ESC vs [A --------------------------------------------
+  let ok28 = check_str("arrows in one chunk",
+    evs_of(cons("\x1b[A\x1b[B\x1b[C\x1b[D", nil)), "key:up,key:down,key:right,key:left")
+  let ok29 = check_str("arrow split ESC | [A", evs_of(cons("\x1b", cons("[A", nil))), "key:up")
+  let ok30 = check_str("chunk boundaries inside CSI",
+    evs_of(cons("\x1b[", cons("3", cons("~x", nil)))), "key:del,ch:x")
+
+  // ---- timeout path: pending Esc -> flush() -> Esc event ------------------
+  let ok31 = check_int("ESC byte leaves state pending", b2i(input.pending(state_of(cons("\x1b", nil)))), 1)
+  let ok32 = check_str("timeout path: pending ESC flush -> esc", flush_evs_of(cons("\x1b", nil)), "key:esc")
+  let ok33 = check_int("flush clears pending", b2i(input.pending(flush_st_of(cons("\x1b", nil)))), 0)
+  let ok34 = check_str("flush on ground is a no-op", flush_evs_of(nil), "")
+  let ok35 = check_int("flush on ground keeps ground", b2i(is_ground(flush_st_of(nil))), 1)
+
+  // ---- ESC ESC and Alt-combos ---------------------------------------------
+  let ok36 = check_str("ESC ESC emits first esc", evs_of(cons("\x1b\x1b", nil)), "key:esc")
+  let ok37 = check_int("ESC ESC re-pends second", b2i(input.pending(state_of(cons("\x1b\x1b", nil)))), 1)
+  let ok38 = check_str("then timeout gives second esc", flush_evs_of(cons("\x1b\x1b", nil)), "key:esc")
+  let ok39 = check_str("ESC x (Alt-x) dropped", evs_of(cons("\x1b", cons("x", nil))), "")
+  let ok40 = check_int("after dropped Alt back to ground", b2i(is_ground(state_of(cons("\x1b", cons("x", nil))))), 1)
+  let ok41 = check_str("empty chunk keeps pending, no events", evs_of(cons("\x1b", cons("", nil))), "")
+  let ok42 = check_int("empty chunk keeps pending state", b2i(input.pending(state_of(cons("\x1b", cons("", nil))))), 1)
+
+  // ---- Home/End both encodings, SS3, tilde table --------------------------
+  let ok43 = check_str("home ESC[H", evs_of(cons("\x1b[H", nil)), "key:home")
+  let ok44 = check_str("end ESC[F", evs_of(cons("\x1b[F", nil)), "key:end")
+  let ok45 = check_str("home ESC[1~", evs_of(cons("\x1b[1~", nil)), "key:home")
+  let ok46 = check_str("home ESC[7~", evs_of(cons("\x1b[7~", nil)), "key:home")
+  let ok47 = check_str("end ESC[4~", evs_of(cons("\x1b[4~", nil)), "key:end")
+  let ok48 = check_str("end ESC[8~", evs_of(cons("\x1b[8~", nil)), "key:end")
+  let ok49 = check_str("home ESC O H", evs_of(cons("\x1bOH", nil)), "key:home")
+  let ok50 = check_str("end ESC O F", evs_of(cons("\x1bOF", nil)), "key:end")
+  let ok51 = check_str("pgup/pgdn/del", evs_of(cons("\x1b[5~\x1b[6~\x1b[3~", nil)), "key:pgup,key:pgdn,key:del")
+  let ok52 = check_str("backtab ESC[Z", evs_of(cons("\x1b[Z", nil)), "key:backtab")
+
+  // ---- unknown sequences dropped (closed keylist, design 5.1) -------------
+  let ok53 = check_str("modified arrow 1;5C dropped", evs_of(cons("\x1b[1;5C", nil)), "")
+  let ok54 = check_str("SGR mouse dropped", evs_of(cons("\x1b[<0;12;10M", nil)), "")
+  let ok55 = check_str("unknown tilde 99 dropped", evs_of(cons("\x1b[99~", nil)), "")
+  let ok56 = check_str("stray 201 outside paste dropped", evs_of(cons("\x1b[201~", nil)), "")
+
+  // ---- bracketed paste -----------------------------------------------------
+  let ok57 = check_str("paste whole chunk", evs_of(cons("\x1b[200~hello world\x1b[201~", nil)), "paste:hello world")
+  let ok58 = check_str("paste split 3 chunks", evs_of(cons("\x1b[200~he", cons("llo\x1b[20", cons("1~", nil)))), "paste:hello")
+  let ok59 = check_str("paste chunk w/o terminator emits nothing", evs_of(cons("\x1b[200~ab", nil)), "")
+  let ok60 = check_str("paste keeps stray ESC in body", evs_of(cons("\x1b[200~a\x1bb\x1b[201~", nil)), "paste:a\x1bb")
+  let ok61 = check_str("paste body with newline", evs_of(cons("\x1b[200~l1\nl2\x1b[201~", nil)), "paste:l1\nl2")
+  let ok62 = check_str("paste then text", evs_of(cons("\x1b[200~x\x1b[201~y", nil)), "paste:x,ch:y")
+  let ok63 = check_str("terminator one byte per chunk",
+    evs_of(cons("\x1b[200~z", cons("\x1b", cons("[", cons("201", cons("~", nil)))))), "paste:z")
+  let big = rep("x", 300, "")
+  let ok64 = check_str("big paste exact payload",
+    evs_of(cons(str.concat(str.concat("\x1b[200~", big), "\x1b[201~"), nil)),
+    str.concat("paste:", big))
+
+  // ---- mixed stream --------------------------------------------------------
+  let ok65 = check_str("mixed stream one chunk",
+    evs_of(cons("\x1b[Aa\x1b[200~p\x1b[201~b", nil)), "key:up,ch:a,paste:p,ch:b")
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
+    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
+    ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 +
+    ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
+    ok61 + ok62 + ok63 + ok64 + ok65
+
+  if total == 65 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(65 - total), " of 65 checks failed")))
+    os.exit(1)
+  }
+}
