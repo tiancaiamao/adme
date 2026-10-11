@@ -1,0 +1,272 @@
+// app/buffer.ta — buffer actor: THE single owner of the text.c handle
+// (design §4.2 BufMsg protocol + TA-side undo transaction log, P1-T4).
+//
+// Handle ownership (design §4.2 / task constraint): text.* is called ONLY
+// inside the actor spawned by start(); every caller (editor, tests) reaches
+// the buffer exclusively through messages. Undo records hold data only —
+// int positions + byte strings — never the handle.
+//
+// Undo merge rules (design §4.3 + appendix A):
+//   - adjacent inserts at contiguous positions merge into one transaction;
+//   - adjacent deletes merge too (same pos = forward-delete chain,
+//     pos+len == prev pos = backspace chain);
+//   - direction change (insert vs delete) or a position jump (cursor moved
+//     elsewhere) closes the open transaction — no settle message needed;
+//   - BUndoSettle explicitly closes the open transaction (T7 sends it on
+//     INSERT exit / cursor jumps).
+// A transaction stores its ops newest-first, so BUndo inverts them in
+// exactly reverse application order (each op is inverted against the state
+// it was applied to).
+//
+// Protocol additions beyond design §4.2 (BUndo / BUndoSettle / BDirty /
+// BUndoLog + the BufReply reply variants) are listed in .pge/progress.md.
+// BSave in T4 performs NO disk IO (that is T6); it is the collaboration
+// slot that acks + clears dirty — see .pge/progress.md for the T6 hookup.
+
+import text
+import str
+import list
+
+// design §4.2, verbatim — first five messages. Added: BUndo/BUndoSettle/
+// BDirty/BUndoLog (task-sanctioned extras, see progress.md).
+pub type BufMsg {
+  BInsert(pos: int, text: string)
+  BDelete(pos: int, len: int)
+  BView(from_line: int, count: int, epoch: int, reply: Pid)
+  BSlice(pos: int, len: int, reply: Pid)
+  BSave(path: string, reply: Pid)
+  BUndo(reply: Pid)
+  BUndoSettle
+  BDirty(reply: Pid)
+  BUndoLog(reply: Pid)
+}
+
+// Structured replies (protocol additions — plain replies are bare values:
+// BSlice -> string, BDirty -> 0/1, BUndoLog -> list of UndoTxn).
+pub type BufReply {
+  BViewOk(lines: list, epoch: int)  // one-shot render snapshot, epoch echoed verbatim
+  BUndone(ops: int, pos: int)       // ops reverted; suggested cursor position (appendix A)
+  BSaved(path: string)              // BSave ack (T4 does no IO, see header)
+}
+
+// Undo record — data only, never the handle (design §4.3).
+pub type UndoOp {
+  UndoIns(pos: int, text: string)
+  UndoDel(pos: int, text: string)
+}
+
+// One undo transaction; ops newest-first = undo application order.
+pub type UndoTxn {
+  UndoTxn(ops: list)
+}
+
+// Spawn a fresh buffer actor owning a fresh text handle; returns its Pid.
+// text.new() runs INSIDE the spawned process, so the handle is created and
+// used only by the actor that owns it.
+pub fn start() {
+  spawn(fn { buffer_init() })
+}
+
+fn buffer_init() {
+  buffer_loop(text.new(), nil, nil)
+}
+
+// Main loop. State: h = text handle (actor-private), closed = finished
+// transactions (newest first), cur = open transaction's ops (newest first,
+// nil = no open transaction).
+fn buffer_loop(h, closed, cur) {
+  match recv() {
+        BInsert(pos, t) -> {
+      let newlen = text.insert(h, pos, t)
+      let op = UndoIns(pos, t)
+      if ins_merges(cur, pos, t) {
+        buffer_loop(h, closed, cons(op, cur))
+      } else {
+        buffer_loop(h, close_txn(cur, closed), cons(op, nil))
+      }
+    }
+    BDelete(pos, len) -> {
+      if len <= 0 {
+        buffer_loop(h, closed, cur)
+      } else {
+        let removed = text.delete(h, pos, len)
+        let op = UndoDel(pos, removed)
+        if del_merges(cur, pos, removed) {
+          buffer_loop(h, closed, cons(op, cur))
+        } else {
+          buffer_loop(h, close_txn(cur, closed), cons(op, nil))
+        }
+      }
+    }
+    BView(from_line, count, epoch, reply) -> {
+      let start = if from_line < 0 { 0 } else { from_line }
+      send(reply, BViewOk(view_lines(h, start, start + count, nil), epoch))
+      buffer_loop(h, closed, cur)
+    }
+    BSlice(pos, len, reply) -> {
+      send(reply, text.slice(h, pos, len))
+      buffer_loop(h, closed, cur)
+    }
+    BSave(path, reply) -> {
+      text.set_clean(h)
+      send(reply, BSaved(path))
+      buffer_loop(h, closed, cur)
+    }
+    BDirty(reply) -> {
+      send(reply, text.dirty(h))
+      buffer_loop(h, closed, cur)
+    }
+    BUndoSettle -> buffer_loop(h, close_txn(cur, closed), nil)
+    BUndoLog(reply) -> {
+      send(reply, log_view(closed, cur))
+      buffer_loop(h, closed, cur)
+    }
+    BUndo(reply) -> {
+      let closed2 = close_txn(cur, closed)
+      match closed2 {
+        nil -> {
+          send(reply, BUndone(0, -1))
+          buffer_loop(h, nil, nil)
+        }
+        cons(UndoTxn(ops), rest) -> {
+          apply_undo(h, ops)
+          send(reply, BUndone(count_ops(ops), anchor(ops)))
+          buffer_loop(h, rest, nil)
+        }
+      }
+    }
+  }
+}
+
+// ---- undo log helpers (data only) ----
+
+// Close the open transaction (cons it onto the closed list); nil stays nil.
+fn close_txn(cur, closed) {
+  match cur {
+    nil -> closed
+    _ -> cons(UndoTxn(cur), closed)
+  }
+}
+
+// Insert merge: contiguous with the last inserted op (appendix A:
+// "相邻同方向 insert 且光标位置连续").
+fn ins_merges(cur, p, s) {
+  match cur {
+    nil -> false
+    cons(hd, _) -> match hd {
+      UndoIns(lp, ls) -> if p == lp + str.length(ls) { true } else { false }
+      _ -> false
+    }
+  }
+}
+
+// Delete merge: same pos (forward-delete chain) or immediately before the
+// last deleted range (backspace chain).
+fn del_merges(cur, p, s) {
+  match cur {
+    nil -> false
+    cons(hd, _) -> match hd {
+      UndoDel(lp, ls) ->
+        if p == lp {
+          true
+        } else {
+          if p + str.length(s) == lp { true } else { false }
+        }
+      _ -> false
+    }
+  }
+}
+
+// Invert one op against the CURRENT buffer state; called in reverse
+// application order (ops list order), so each inversion sees the exact
+// state its op was applied to. text.insert -> int (new length) but
+// text.delete -> string (removed bytes), so the results are normalized
+// to a plain 1: the callers only need "done".
+fn invert(h, op) {
+  match op {
+    UndoIns(p, s) -> {
+      let removed = text.delete(h, p, str.length(s))
+      1
+    }
+    UndoDel(p, s) -> {
+      let newlen = text.insert(h, p, s)
+      1
+    }
+  }
+}
+
+fn apply_undo(h, ops) {
+  match ops {
+    nil -> 1
+    cons(op, rest) -> {
+      invert(h, op)
+      apply_undo(h, rest)
+    }
+  }
+}
+
+fn count_ops(ops) {
+  match ops {
+    nil -> 0
+    cons(_, t) -> 1 + count_ops(t)
+  }
+}
+
+fn op_len(op) {
+  match op {
+    UndoIns(_, s) -> str.length(s)
+    UndoDel(_, s) -> str.length(s)
+  }
+}
+
+fn sum_lens(ops) {
+  match ops {
+    nil -> 0
+    cons(op, t) -> op_len(op) + sum_lens(t)
+  }
+}
+
+// Suggested cursor position after the undo (appendix A "回置光标"):
+// insert run -> where the run started; delete run -> the position the
+// deleted text is restored at.
+fn anchor(ops) {
+  match ops {
+    nil -> -1
+    cons(op, rest) -> match op {
+      UndoIns(p, _) -> p - sum_lens(rest)
+      UndoDel(p, _) -> p
+    }
+  }
+}
+
+// Undo log as seen by BUndoLog: closed txns newest-first, with the open
+// transaction (if any) presented first — i.e. the as-if-settled view.
+fn log_view(closed, cur) {
+  match cur {
+    nil -> closed
+    _ -> cons(UndoTxn(cur), closed)
+  }
+}
+
+// ---- BView: one-shot consistent snapshot of lines [n, upto) ----
+// Returns the lines in order (list of string, newline stripped); clamps
+// past the end instead of erroring (design §4.8 clamp semantics).
+fn view_lines(h, n, upto, acc) {
+  if n >= upto {
+    list.reverse(acc)
+  } else {
+    let p = text.pos_of_line(h, n)
+    if p < 0 {
+      list.reverse(acc)
+    } else {
+      let nl = text.pos_of_line(h, n + 1)
+      let raw = if nl < 0 {
+        text.slice(h, p, text.length(h) - p)
+      } else {
+        text.slice(h, p, nl - p)
+      }
+      let ln = if nl < 0 { raw } else { str.substr(raw, 0, str.length(raw) - 1) }
+      view_lines(h, n + 1, upto, cons(ln, acc))
+    }
+  }
+}

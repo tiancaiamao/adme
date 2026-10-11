@@ -1,0 +1,407 @@
+// test/buffer_test.ta — acceptance tests for app/buffer.ta (task P1-T4).
+//
+// Covers the task acceptance list:
+//   1. insert/delete round trip read back through BSlice;
+//   2. BView snapshots: a concurrent writer actor inserts complete lines
+//      while this process fires rapid BViews — every snapshot must be
+//      self-consistent (exact line prefix L0..Lk, no torn/ghost lines) and
+//      echo its epoch verbatim;
+//   3. undo merging (appendix A): contiguous inserts merge into one
+//      transaction reverted by a single BUndo; BUndoSettle splits; a
+//      position jump splits; delete runs merge and undo restores text;
+//   4. undo records are data only — BUndoLog replies are structurally
+//      asserted (exact UndoTxn/UndoOp shapes, positions + byte strings);
+//   5. 1000 alternating BInsert -> BView sends, every reply received (R1
+//      drop-message canary) with epoch + length verified each round.
+//   plus dirty collaboration: edits set dirty, BSave acks and clears it,
+//   and handle isolation (a second buffer actor is unaffected by the first).
+//
+// HANDLE EXCLUSIVITY: this test never imports `text` and never calls a
+// text.* function — everything goes through the BufMsg protocol of the
+// spawned buffer actors.
+//
+// Every check prints "ok - <label>" or "FAIL - <label>: ..." and returns
+// 1/0. PASS is printed only when ALL checks passed; any failure also
+// exits nonzero via os.exit(1) so test/run_all.sh is red either way.
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import buffer
+import str
+import os
+
+const WRITER_N = 50   // lines the concurrent writer inserts into b4
+const STRESS_N = 1000 // alternating BInsert/BView rounds (acceptance 5)
+
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+  }
+  if pass { 1 } else { 0 }
+}
+
+// ---- protocol helpers: every buffer access is a message round trip ----
+
+fn slice(pid, pos, len) {
+  send(pid, BSlice(pos, len, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn join_nl(xs) {
+  match xs {
+    nil -> ""
+    cons(h, t) -> match t {
+      nil -> h
+      _ -> str.concat(h, str.concat("\n", join_nl(t)))
+    }
+  }
+}
+
+// Whole-buffer content via BView (clamped, always safe) + newline join.
+fn whole(pid) {
+  send(pid, BView(0, 4096, 0, self()))
+  let r = recv_after(5000)
+  if null?(r) {
+    "<timeout>"
+  } else {
+    match r {
+      BViewOk(lines, _) -> join_nl(lines)
+      _ -> "<unexpected-reply>"
+    }
+  }
+}
+
+fn dirty(pid) {
+  send(pid, BDirty(self()))
+  let r = recv_after(5000)
+  if null?(r) { -99 } else { r }
+}
+
+// BUndo reply rendered as "ops/pos" for a single check per undo.
+fn undo_rp(pid) {
+  send(pid, BUndo(self()))
+  let r = recv_after(5000)
+  if null?(r) {
+    "<timeout>"
+  } else {
+    match r {
+      BUndone(o, p) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
+      _ -> "<unexpected-reply>"
+    }
+  }
+}
+
+fn op_str(o) {
+  match o {
+    UndoIns(p, s) -> str.concat("ins(", str.concat(str.from_int(p), str.concat(",", str.concat(s, ")"))))
+    UndoDel(p, s) -> str.concat("del(", str.concat(str.from_int(p), str.concat(",", str.concat(s, ")"))))
+  }
+}
+
+fn ops_str(ops) {
+  match ops {
+    nil -> ""
+    cons(h, t) -> match t {
+      nil -> op_str(h)
+      _ -> str.concat(op_str(h), str.concat(",", ops_str(t)))
+    }
+  }
+}
+
+fn txn_str(t) {
+  match t {
+    UndoTxn(ops) -> str.concat("txn[", str.concat(ops_str(ops), "]"))
+  }
+}
+
+fn logs_str(ts) {
+  match ts {
+    nil -> ""
+    cons(h, t) -> match t {
+      nil -> txn_str(h)
+      _ -> str.concat(txn_str(h), str.concat(" ", logs_str(t)))
+    }
+  }
+}
+
+// BUndoLog reply rendered for structural (data-only) assertions.
+fn undo_log(pid) {
+  send(pid, BUndoLog(self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { logs_str(r) }
+}
+
+// ---- concurrent writer (acceptance 2): inserts WRITER_N complete lines ----
+// "L<i>\n" at the running end position; yields between inserts so main's
+// BViews interleave with the inserts.
+fn writer(pid, i, pos) {
+  if i >= WRITER_N {
+    0
+  } else {
+    let line = str.concat("L", str.from_int(i))
+    send(pid, BInsert(pos, str.concat(line, "\n")))
+    recv_after(1)
+    writer(pid, i + 1, pos + str.length(line) + 1)
+  }
+}
+
+// Snapshot self-consistency: lines must be the exact prefix L0..L(k-1).
+// Any torn line, gap, reordering or ghost line fails this. text.c line
+// indexing (= split on \n) means content ending in \n has a final empty
+// line — accepted as the LAST element only.
+fn prefix_ok(xs, j) {
+  match xs {
+    nil -> true
+    cons(h, t) ->
+      if str.eq(h, str.concat("L", str.from_int(j))) {
+        prefix_ok(t, j + 1)
+      } else {
+        match t {
+          nil -> str.eq(h, "")
+          _ -> false
+        }
+      }
+  }
+}
+
+fn line_count(xs) {
+  match xs {
+    nil -> 0
+    cons(_, t) -> 1 + line_count(t)
+  }
+}
+
+// One BView round trip: 1 iff epoch echoed AND snapshot self-consistent.
+fn view_ok(pid, epoch) {
+  send(pid, BView(0, 4096, epoch, self()))
+  let r = recv_after(5000)
+  if null?(r) {
+    0
+  } else {
+    match r {
+      BViewOk(lines, ep) ->
+        if ep == epoch {
+          if prefix_ok(lines, 0) { 1 } else { 0 }
+        } else {
+          0
+        }
+      _ -> 0
+    }
+  }
+}
+
+fn view_loop(pid, i, acc) {
+  if i >= 30 {
+    acc
+  } else {
+    view_loop(pid, i + 1, acc + view_ok(pid, i))
+  }
+}
+
+// Poll until a view shows all WRITER_N lines (writer finished).
+// Full = WRITER_N real lines + the trailing empty line (text.c counts it:
+// content ends with \n), so WRITER_N + 1 elements.
+// Returns WRITER_N on success, -1 on a torn snapshot, 0 on timeout.
+fn poll_full(pid, epoch, t0) {
+  if vm.time_ms() - t0 > 15000 {
+    0
+  } else {
+    send(pid, BView(0, 4096, epoch, self()))
+    let r = recv_after(5000)
+    if null?(r) {
+      0
+    } else {
+      match r {
+        BViewOk(lines, ep) ->
+          if prefix_ok(lines, 0) {
+            if line_count(lines) >= WRITER_N + 1 {
+              if ep == epoch { WRITER_N } else { 0 }
+            } else {
+              poll_full(pid, epoch + 1, t0)
+            }
+          } else {
+            -1
+          }
+        _ -> 0
+      }
+    }
+  }
+}
+
+// ---- acceptance 5: alternating BInsert -> BView, every reply received ----
+// Each round checks the echoed epoch AND that line 0 has exactly i+1 bytes
+// (all inserts append one "x"), so a lost or reordered message shows up as
+// a wrong count, not just a missing reply.
+fn line_len_ok(xs, want) {
+  match xs {
+    cons(h, _) -> if str.length(h) == want { 1 } else { 0 }
+    nil -> 0
+  }
+}
+
+fn stress(pid, i, ok) {
+  if i >= STRESS_N {
+    ok
+  } else {
+    send(pid, BInsert(i, "x"))
+    send(pid, BView(0, 1, i, self()))
+    let r = recv_after(5000)
+    let got = if null?(r) {
+      0
+    } else {
+      match r {
+        BViewOk(lines, ep) ->
+          if ep == i {
+            line_len_ok(lines, i + 1)
+          } else {
+            0
+          }
+        _ -> 0
+      }
+    }
+    stress(pid, i + 1, ok + got)
+  }
+}
+
+fn main() {
+  // ============ b1/b2: insert/delete/BSlice round trip + isolation ============
+  let b1 = buffer.start()
+  let b2 = buffer.start()
+
+  send(b1, BInsert(0, "hello"))
+  send(b1, BInsert(5, ", world"))
+  let ok1 = check_str("BSlice whole after inserts", slice(b1, 0, 12), "hello, world")
+  let ok2 = check_str("BSlice head", slice(b1, 0, 5), "hello")
+  let ok3 = check_str("fresh buffer empty (isolation)", slice(b2, 0, 0), "")
+  let ok4 = check_int("dirty set by edits", dirty(b1), 1)
+  let ok5 = check_int("fresh buffer clean (isolation)", dirty(b2), 0)
+
+  send(b1, BDelete(5, 7))
+  let ok6 = check_str("BSlice after delete", slice(b1, 0, 5), "hello")
+  let ok7 = check_str("other buffer untouched by delete", slice(b2, 0, 0), "")
+  let ok8 = check_str("BUndo restores delete (ops/pos)", undo_rp(b1), "1/5")
+  let ok9 = check_str("content after delete undo", whole(b1), "hello, world")
+  let ok10 = check_str("other buffer still isolated", whole(b2), "")
+
+  // ============ dirty collaboration: BSave ack + clear ============
+  send(b1, BSave("/tmp/adme-t4-save.txt", self()))
+  let saver = recv_after(5000)
+  let ok11 = check_int("BSave ack", match saver {
+    BSaved(p) -> if str.eq(p, "/tmp/adme-t4-save.txt") { 1 } else { 0 }
+    _ -> 0
+  }, 1)
+  let ok12 = check_int("dirty cleared after BSave", dirty(b1), 0)
+  send(b1, BInsert(12, "!"))
+  let ok13 = check_int("dirty set again by edit", dirty(b1), 1)
+  let ok14 = check_str("content after save+edit", whole(b1), "hello, world!")
+
+  // epoch echoed verbatim
+  send(b1, BView(0, 100, 77777, self()))
+  let rv = recv_after(5000)
+  let ok15 = check_int("BView echoes epoch", match rv {
+    BViewOk(_, ep) -> ep
+    _ -> -1
+  }, 77777)
+  let ok16 = check_int("BView returns 1 line", match rv {
+    BViewOk(lines, _) -> line_count(lines)
+    _ -> -1
+  }, 1)
+
+  // ============ b3: undo merging (appendix A) ============
+  let b3 = buffer.start()
+  send(b3, BInsert(0, "a"))
+  send(b3, BInsert(1, "b"))
+  send(b3, BInsert(2, "c"))
+  let ok17 = check_str("3 contiguous inserts -> abc", whole(b3), "abc")
+  let ok18 = check_str("undo log merged txn (data only)",
+    undo_log(b3), "txn[ins(2,c),ins(1,b),ins(0,a)]")
+  let ok19 = check_str("BUndo reverts whole run", undo_rp(b3), "3/0")
+  let ok20 = check_str("content empty after undo", whole(b3), "")
+  let ok21 = check_str("BUndo on empty log", undo_rp(b3), "0/-1")
+
+  // position jump without settle splits the transaction
+  send(b3, BInsert(0, "a"))
+  send(b3, BInsert(1, "b"))
+  send(b3, BInsert(0, "x"))
+  let ok22 = check_str("jump insert applied", whole(b3), "xab")
+  let ok23 = check_str("jump insert is its own txn", undo_rp(b3), "1/0")
+  let ok24 = check_str("only x reverted", whole(b3), "ab")
+  let ok25 = check_str("contiguous pair reverted together", undo_rp(b3), "2/0")
+  let ok26 = check_str("buffer empty", whole(b3), "")
+
+  // BUndoSettle splits the transaction mid-run
+  send(b3, BInsert(0, "x"))
+  send(b3, BInsert(1, "y"))
+  send(b3, BUndoSettle)
+  send(b3, BInsert(2, "z"))
+  let ok27 = check_str("xyz applied", whole(b3), "xyz")
+  let ok28 = check_str("settle splits: only z undone", undo_rp(b3), "1/2")
+  let ok29 = check_str("xy kept", whole(b3), "xy")
+  let ok30 = check_str("xy undone as one txn", undo_rp(b3), "2/0")
+  let ok31 = check_str("buffer empty again", whole(b3), "")
+
+  // delete transaction: undo restores the removed bytes (appendix A)
+  send(b3, BInsert(0, "hello"))
+  send(b3, BUndoSettle)
+  send(b3, BDelete(0, 1))
+  let ok32 = check_str("delete applied", whole(b3), "ello")
+  let ok33 = check_str("undo log two txns (data only)",
+    undo_log(b3), "txn[del(0,h)] txn[ins(0,hello)]")
+  let ok34 = check_str("delete undone restores text", undo_rp(b3), "1/0")
+  let ok35 = check_str("hello back", whole(b3), "hello")
+  let ok36 = check_str("insert txn undone", undo_rp(b3), "1/0")
+  let ok37 = check_str("buffer empty after both", whole(b3), "")
+
+  // adjacent backspace-style deletes merge into one transaction
+  send(b3, BInsert(0, "abc"))
+  send(b3, BUndoSettle)
+  send(b3, BDelete(2, 1))
+  send(b3, BDelete(1, 1))
+  let ok38 = check_str("two backspace deletes applied", whole(b3), "a")
+  let ok39 = check_str("delete run merges (ops/pos)", undo_rp(b3), "2/1")
+  let ok40 = check_str("both deletes undone at once", whole(b3), "abc")
+  let ok41 = check_str("insert txn undone after that", undo_rp(b3), "1/0")
+  let ok42 = check_str("buffer empty at end of undo section", whole(b3), "")
+
+  // ============ b4: concurrent writer vs rapid BViews ============
+  let b4 = buffer.start()
+  spawn(fn { writer(b4, 0, 0) })
+  let vsum = view_loop(b4, 0, 0)
+  let ok43 = check_int("30 concurrent views self-consistent (epoch+prefix)", vsum, 30)
+  let ok44 = check_int("poll until full writer snapshot", poll_full(b4, 1000, vm.time_ms()), WRITER_N)
+  let ok45 = check_int("final view self-consistent", view_ok(b4, 9999), 1)
+
+  // ============ b5: 1000 alternating BInsert -> BView (R1 canary) ============
+  let b5 = buffer.start()
+  let sok = stress(b5, 0, 0)
+  let ok46 = check_int("1000 alternating insert/view replies", sok, STRESS_N)
+  let ok47 = check_int("stressed buffer byte length", str.length(whole(b5)), 1000)
+  let ok48 = check_str("BSlice head after stress", slice(b5, 0, 10), "xxxxxxxxxx")
+  let ok49 = check_str("BSlice tail after stress", slice(b5, 990, 10), "xxxxxxxxxx")
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
+    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
+    ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49
+  if total == 49 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(49 - total), " of 49 checks failed")))
+    os.exit(1)
+  }
+}
