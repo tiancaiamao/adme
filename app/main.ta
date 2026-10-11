@@ -1,0 +1,272 @@
+// app/main.ta — CLI entry + actor assembly (task P1-T8; design §4.1).
+//
+// STARTUP ORDER (task spec / design D3 / spec L1):
+//   1. CLI parse (tinyactor arg module; unknown flag / missing value ->
+//      message + usage on stderr, exit 2). M0 flags: file path positional,
+//      --virtual, --headless, --replay <file>.
+//   2. C-module self-check: text.new() probe then term.init() probe. A
+//      missing dylib must be a READABLE error + non-zero exit, not a
+//      runtime nil explosion (spec L1). ENV DRIFT note: the current tavm
+//      aborts by itself at the first invocation of a C function whose
+//      dylib did not load ("tavm: unknown C function 'text.new' (module
+//      'text')", exit 1) — readable and non-zero; the null?() checks below
+//      cover the older silent-nil behavior (upstream issue #203). Both
+//      paths fail loud; scripts/adme additionally pre-flights the two
+//      lib/*.dylib files so the CLI path prints an even friendlier error.
+//   3. --replay <file>: argument slot ONLY (No-op in M0 — event replay,
+//      golden compare and --bench are task T9). Prints a notice, exits 0.
+//   4. Mode: --virtual / --headless -> VirtualTerm (no tty, 24x80, stdin
+//      from a pipe); otherwise term.init/enter + TIOCGWINSZ (rows<3 ->
+//      error per design §4.9; no tty -> error, suggesting --virtual).
+//   5. Open the file (fileio.open_file; failure -> stderr + exit 1) and
+//      seed the buffer actor with BInsert BEFORE editor.start: main's
+//      BInsert is queued first (FIFO), so the editor's initial BView
+//      snapshot already contains the file — no race, no empty first frame.
+//   6. Spawn sink -> buffer -> editor (§4.1: editor is the only mutation
+//      entry point; input is injected as raw Bytes, editor owns decode).
+//   7. Input loop: term.read() batches -> send(ed, Bytes(...)); at 'eof
+//      or -1 inject ":q!\n" (forced quit) so a piped/headless run always
+//      terminates. The editor's EdExit drives the exit: "term" sink
+//      restores the terminal and exits 0; "collect" sink dumps frames.
+//   8. Exit handshake (the T8 root-cause fix): tinyactor shuts the VM
+//      down the moment main() returns (scheduler proc_die kills every
+//      parked WAIT_IO / WAIT_RECV actor), so main must NOT return while
+//      the editor still processes the forced :q! tail or while the sink
+//      is dumping frames — that race truncated headless output and lost
+//      the last frame(s). go() therefore monitors editor+sink and parks
+//      in recv until both actors are dead ('DOWN), then returns and the
+//      scheduler exits cleanly. Any fail() path leaves the terminal
+//      before exiting; term.c's atexit covers panics (design §5 s2).
+
+import arg
+import buffer
+import editor
+import file
+import fileio
+import os
+import str
+import term
+import text
+import vterm
+
+const USAGE = "usage: adme [--virtual] [--headless] [--replay <file>] [file]\n"
+
+fn main() {
+  let spec = [Flag("virtual", "bool", false, "VirtualTerm: no real tty"),
+              Flag("headless", "bool", false, "no tty at all (implies --virtual)"),
+              Flag("replay", "string", "", "replay an event file (T9)")]
+  match arg.parse(spec) {
+    Err(m) -> fail(str.concat(str.concat("adme: ", m), str.concat("\n", USAGE)), 2)
+    Ok(p) -> {
+      let e1 = selfcheck()
+      let pos = arg.positionals(p)
+      let path = if null?(pos) { "" } else { car(pos) }
+      let more = cdr(pos)
+      if null?(more) {
+        start(p, path)
+      } else {
+        fail(str.concat("adme: unexpected arguments after file\n", USAGE), 2)
+      }
+    }
+  }
+}
+
+// C-module self-check (design D3): both modules probed at startup, before
+// anything else can hit a stale nil. text probe frees its throwaway handle.
+fn selfcheck() {
+  let h = text.new()
+  if null?(h) {
+    fail("adme: C module text not loadable (lib/text.dylib missing relative to the working directory — run make in the repo root)", 1)
+  } else {
+    let _f = text.free(h)
+    let ti = term.init()
+    if null?(ti) {
+      fail("adme: C module term not loadable (lib/term.dylib missing relative to the working directory — run make in the repo root)", 1)
+    } else {
+      if ti == -1 {
+        fail("adme: term.init failed", 1)
+      } else {
+        nil
+      }
+    }
+  }
+}
+
+// start: mode selection. The virtual branch calls only vterm no-ops
+// (+ term.read on pipe fd0); the term branch touches the real tty.
+fn start(p, path) {
+  let replay = flag_str(p, "replay")
+  if str.eq(replay, "") {
+    if flag_bool(p, "virtual") || flag_bool(p, "headless") {
+      run_virt(path)
+    } else {
+      run_term(path)
+    }
+  } else {
+    // --replay: argument slot only; execution logic is task P1-T9.
+    let _n = file.write("/dev/stderr", "adme: --replay is not implemented yet (P1-T9)\n")
+    os.exit(0)
+  }
+}
+
+// run_virt: fixed 24x80 geometry (design §4.9 baseline; no TIOCGWINSZ
+// without a tty), collect-mode sink.
+fn run_virt(path) {
+  let _ti = vterm.init()
+  let te = vterm.enter()
+  if te == 1 {
+    open_and_go(path, 24, 80, "collect")
+  } else {
+    fail("adme: virtual terminal init failed", 1)
+  }
+}
+
+// run_term: init + enter + TIOCGWINSZ; rows<3 is an error (§4.9), and a
+// -1 size (stdin not a tty) points the user at --virtual.
+fn run_term(path) {
+  let ti = term.init()
+  let te = term.enter()
+  if null?(ti) {
+    fail("adme: terminal init failed", 1)
+  } else {
+    if te != 1 {
+      fail("adme: cannot enter terminal mode (no tty? try --virtual)", 1)
+    } else {
+      let sz = term.size()
+      if pair?(sz) {
+        let rows = car(sz)
+        let cols = cdr(sz)
+        if rows < 3 {
+          fail("adme: terminal too short (rows<3)", 1)
+        } else {
+          open_and_go(path, rows, cols, "term")
+        }
+      } else {
+        fail("adme: not a terminal (stdin is not a tty; use --virtual)", 1)
+      }
+    }
+  }
+}
+
+// open_and_go: read the file (read-only open failure -> exit 1, spec L2),
+// seed the buffer before the editor spawns, then assemble §4.1 and feed.
+fn open_and_go(path, rows, cols, md) {
+  let buf = buffer.start()
+  if str.eq(path, "") {
+    go(buf, "", 0, rows, cols, md)
+  } else {
+    let fd = fileio.open_file(path)
+    let e = fileio.fd_err(fd)
+    if str.eq(e, "") {
+      let txt = fileio.fd_text(fd)
+      if str.length(txt) > 0 {
+        send(buf, BInsert(0, txt))
+      } else {
+        nil
+      }
+      go(buf, path, fileio.fd_crlf(fd), rows, cols, md)
+    } else {
+      fail(str.concat("adme: ", e), 1)
+    }
+  }
+}
+
+// go: sink -> editor -> input loop. Order matters: the sink must exist
+// before the editor (its initial frame goes to snk), and main stays
+// runnable until every stdin byte is queued to the editor — then waits
+// for the editor and the sink to finish (see quiesce).
+fn go(buf, path, crlf, rows, cols, md) {
+  let snk = vterm.start(md)
+  let ed = editor.start(buf, snk, path, crlf, rows, cols)
+  feed(ed)
+  quiesce(ed, snk)
+}
+
+// quiesce: block until the editor AND the sink actors have both died.
+// monitor() delivers a ('DOWN ref pid reason) message on target death
+// (immediately, with reason 'noproc, if the pid is already dead — no
+// race), so main parks in recv like any other actor instead of
+// returning into the scheduler's teardown. Both deaths are required:
+// the editor dies after queuing EdExit, the collect sink dies after
+// dumping the frames — waiting for only one would still race the
+// other's last output.
+fn quiesce(ed, snk) {
+  let _me = monitor(ed)
+  let _ms = monitor(snk)
+  down_wait(2)
+}
+
+// down_wait: collect n DOWN messages. Wedge guard: if an actor never
+// dies (hang bug upstream), recv_after expires per wait and we stop
+// waiting rather than deadlock the VM forever (exit then happens on
+// scheduler teardown, as before this fix).
+fn down_wait(n) {
+  if n == 0 {
+    nil
+  } else {
+    match recv_after(3000) {
+      nil -> {
+        let _w = file.write("/dev/stderr", "adme: warning: editor/sink did not exit, continuing teardown\n")
+        nil
+      }
+      ['DOWN, _r, _p, _reason] -> down_wait(n - 1)
+      _other -> down_wait(n)
+    }
+  }
+}
+
+// feed: stdin batches -> Bytes to the editor, in stream order. At 'eof /
+// hard error inject a forced ":q!\n" ONCE and stop feeding, so piped/
+// headless runs terminate even without a :q in the input (the editor owns
+// decode; this is the §5.1 cmdline quit, not a new key path).
+// nontty mode: term.read returns nil on EAGAIN instead of parking in
+// WAIT_IO (parking fd0 there suppresses the scheduler's recv_after
+// deadline scan — the editor's 40ms ESC timer would never fire, ENV
+// DRIFT #4). Short-poll with recv_after(5) instead: this parks main in
+// WAIT_RECV, which does not block deadline expiry, and adds at most 5ms
+// input latency (one pipe read syscall per wake).
+fn feed(ed) {
+  let r = term.read()
+  if r == 'eof {
+    send(ed, Bytes(":q!\n"))
+    nil
+  } else {
+    if r == -1 {
+      send(ed, Bytes(":q!\n"))
+      nil
+    } else {
+      if null?(r) {
+        let _t = recv_after(5)
+        feed(ed)
+      } else {
+        send(ed, Bytes(r))
+        feed(ed)
+      }
+    }
+  }
+}
+
+// ---- CLI accessors --------------------------------------------------------
+
+fn flag_bool(p, name) -> bool {
+  match arg.get(p, name) {
+    Some(v) -> v
+    None -> false
+  }
+}
+
+fn flag_str(p, name) -> string {
+  match arg.get(p, name) {
+    Some(v) -> v
+    None -> ""
+  }
+}
+
+// fail: readable stderr, restore the terminal (no-op unless entered;
+// term.c's atexit backs the panic path), non-zero exit. Not swallowing:
+// every caller tail-calls fail, nothing continues after it.
+fn fail(msg, code) {
+  let _w = file.write("/dev/stderr", str.concat(msg, "\n"))
+  let _l = term.leave()
+  os.exit(code)
+}

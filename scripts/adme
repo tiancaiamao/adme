@@ -1,0 +1,24 @@
+#!/bin/sh
+# adme launcher (task P1-T8).
+#
+# dylib loading is cwd-relative (tavm dlopens "lib/<mod>.dylib"), so the
+# editor MUST run from the repository root — derived from this script's own
+# location, never hardcoded. TINYACTOR may override the tinyactor binary.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+cd "$here"
+
+# spec L1 pre-flight: fail with a readable error before the runtime even
+# starts (app/main.ta self-checks again for direct `tinyactor run` use).
+missing=""
+for m in text term; do
+  if [ ! -e "lib/$m.dylib" ]; then
+    missing="$missing lib/$m.dylib"
+  fi
+done
+if [ -n "$missing" ]; then
+  echo "adme: C module dylib missing:$missing (run make in $here)" >&2
+  exit 1
+fi
+
+exec "${TINYACTOR:-$HOME/project/tinyactor/tinyactor}" run app/main.ta "$@"

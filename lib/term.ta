@@ -15,12 +15,18 @@
 //                 paste ?2004（stdin 非 tty 时降级为只发序列）；1 / -1
 //   leave()       完整还原（序列逆序 + termios + fd flags）；1=还原了 0=没进入
 //   write(s)      整体写 stdout，返回写入字节数 / -1
-//   read()        读 stdin：string | 'eof | -1；无输入时 actor 挂起等待 fd
+//   read()        读 stdin：string | 'eof | -1；nontty 模式下 EAGAIN → nil
+//                 （不挂起，调用方 recv_after 短轮询重试；ENV DRIFT #4）；
+//                 非 nontty 时无输入 → actor 挂起等待 fd
 //   wait_resize() 等 SIGWINCH 通知：1=已消费（随后用 size() 取新尺寸发
 //                 Resize 事件）/ -1=未 init 或无 TTY；无通知时 actor 挂起
 //   size()        TIOCGWINSZ → pair (rows . cols)，取法 car/cdr；无 TTY → int -1
 //                 （返回类型是 pair/int 联合，声明为 a，同 net.read 的处理）
 //   isatty()      1/0 —— stdin 是否为终端（测试分支 / T8 路径选择）
+//   nontty()      仅把 fd0 置 O_NONBLOCK 并启用 EAGAIN→nil 语义（term.read
+//                 遇 EAGAIN 返回 nil 不 park——调度器 WAIT_IO 会压住 recv_after
+//                 截止期扫描，见 ENV DRIFT #4）；不发任何模式序列、不碰
+//                 termios、不动 g_entered。供 --virtual/--headless 用；幂等 1 / 未 init -1
 //   stamp_t0()    单调时钟毫秒打点（按键延迟 t0；design §P0-7）
 //   stamp_t1()    单调时钟毫秒打点（按键延迟 t1）
 external fn term.init() -> int
@@ -31,5 +37,6 @@ external fn term.read() -> a
 external fn term.wait_resize() -> int
 external fn term.size() -> a
 external fn term.isatty() -> int
+external fn term.nontty() -> int
 external fn term.stamp_t0() -> int
 external fn term.stamp_t1() -> int

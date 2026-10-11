@@ -1,0 +1,122 @@
+// app/vterm.ta — VirtualTerm (task P1-T8): the terminal abstraction of
+// term.c re-implemented as pure TA + a sink actor, so --virtual / --headless
+// / --replay (T9) never touch a real tty (design §4.1, spec L1).
+//
+// Same-shaped interface as lib/term.ta, minus the stamp/resize probes:
+//   init()   -> 1   term.init() (self-pipe + atexit 兜底) + term.nontty():
+//                   put fd0 in O_NONBLOCK so read()'s EAGAIN→poller-suspend
+//                   path works. This is REQUIRED on a pipe: without it the
+//                   first read() before bytes queue returns -1 (hard error)
+//                   instead of suspending, which would fire the forced quit
+//                   with zero input. nontty emits NO escape sequences, so the
+//                   headless frame dump stays clean (unlike enter()).
+//   enter()  -> 1   no-op — no raw mode, no alt-screen, no escape sequences
+//   leave()  -> 0   no-op — term.leave is a no-op unless enter() ran (nontty
+//                   only set fd flags; atexit still restores them as a backstop)
+//   size()   -> (24 . 80)   fixed M0 geometry (no Resize before T9)
+//   isatty() -> 0
+//   read()   -> string | 'eof | -1   DELEGATES to the C term.read: fd0 is
+//               read raw (pipe/script bytes); no tty state is touched, and
+//               init() put fd0 in O_NONBLOCK so a pipe read returns a batch
+//               as soon as bytes are available and suspends (via the poller)
+//               when empty, 'eof on close (T2 poller semantics). Known M0
+//               limitation: a tty fd0 in canonical mode would block the
+//               cooperative VM until Enter — virtual mode is for
+//               piped/scripted input; interactive virtual sessions are
+//               T9's --replay path.
+//
+// OUTPUT COLLECTION: vterm.start(mode) spawns the Screen sink the editor
+// renders to (the `snk` slot of editor.start):
+//   mode "term"    — real tty path: renderer.render -> term.write per
+//                    Screen; EdExit -> term.leave + os.exit(0) (the exit
+//                    path owns the restore, design §5 scenario 2)
+//   mode "collect" — headless path: each frame's rendered ANSI string is
+//                    kept in the sink state; EdExit prints the collected
+//                    frames to stdout (frames separated by a newline) and
+//                    ends the loop — the process then exits 0 on scheduler
+//                    quiescence. Golden/replay (T9) asserts on that dump.
+//   frames() — request/reply probe for tests/T9 while the editor is alive:
+//              returns the list of rendered frames (oldest first), or nil
+//              if the sink did not answer within 2s.
+
+import editor
+import os
+import renderer
+import str
+import term
+
+// message a test/T9 driver sends to read the collected state back
+pub type Vk {
+  Snap(reply)
+}
+
+// default virtual geometry (design §4.9 baseline; no TIOCGWINSZ without tty)
+const VROWS = 24
+const VCOLS = 80
+
+pub fn init() {
+  let _i = term.init()
+  term.nontty()
+}
+
+pub fn enter() { 1 }
+
+pub fn leave() { 0 }
+
+pub fn size() { cons(VROWS, VCOLS) }
+
+pub fn isatty() { 0 }
+
+pub fn read() { term.read() }
+
+// Spawn the sink actor; mode is "term" (write through) or "collect".
+pub fn start(mode) {
+  spawn(fn { sink(mode, nil) })
+}
+
+// Sink loop. State: frames (rendered strings, oldest first).
+// The editor sends Screen... Screen EdExit; a driver may send Snap.
+fn sink(mode, frames) {
+  match recv() {
+    Snap(rp) -> {
+      send(rp, frames)
+      sink(mode, frames)
+    }
+    EdExit -> {
+      end_ev(mode, frames)
+    }
+    scr -> {
+      let fr = renderer.render(scr)
+      sink(mode, list_append(frames, fr))
+    }
+  }
+}
+
+// EdExit: the term path restores and exits explicitly; the collect path
+// dumps the frames (assertable) and ends the loop (quiescence => exit 0).
+fn end_ev(mode, frames) {
+  if str.eq(mode, "term") {
+    let _lv = term.leave()
+    os.exit(0)
+  } else {
+    let _dump = print(str.join(frames, "\n"))
+    nil
+  }
+}
+
+// frames: snapshot the collected frames (oldest first); nil on timeout
+// (dead or wedged sink — T9 treats nil as a failure).
+pub fn frames(snk) {
+    send(snk, Snap(self()))
+  recv_after(2000)
+}
+
+
+// tiny local append — one call, no list import needed
+fn list_append(xs, x) {
+  if null?(xs) {
+    cons(x, nil)
+  } else {
+    cons(car(xs), list_append(cdr(xs), x))
+  }
+}

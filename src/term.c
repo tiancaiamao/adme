@@ -48,6 +48,7 @@ static int g_saved_flags; /* fd0 进 raw 前的 fcntl flags */
 static int g_have_flags;
 static int g_entered;     /* enter 成功、leave 尚未还原 */
 static int g_inited;      /* init 成功（self-pipe + SIGWINCH + atexit 就位） */
+static int g_nontty;      /* nontty() 已调用：term.read 遇 EAGAIN 返回 nil 不挂起 */
 static int g_sp[2] = {-1, -1}; /* SIGWINCH self-pipe：[0] 读端 [1] 写端 */
 static struct sigaction g_prev_winch;
 
@@ -181,6 +182,31 @@ static Val term_enter(VM *vm, Val *args, int nargs) {
     return val_int(1);
 }
 
+/* nontty：仅把 fd0 置 O_NONBLOCK 并置 g_nontty 标志（term.read 遇 EAGAIN
+ * 改为返回 nil 不 park 进 WAIT_IO —— 见 term_read 头注释与 ENV DRIFT #4），
+ * 不发任何模式序列、不碰 termios、不动 g_entered/leave 状态。供 --virtual/
+ * --headless 用：虚拟模式不进 alt-screen、不隐藏光标（headless 帧收集不应
+ * 混入终端控制序列）；调用方以 nil → recv_after 短轮询实现无输入等待。
+ * 已 init 且 fd0 已非阻塞 → 幂等返回 1；未 init → -1。 */
+static Val term_nontty(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    if (!g_inited)
+        return val_int(-1);
+    int fl = fcntl(STDIN_FILENO, F_GETFL);
+    if (fl < 0)
+        return val_int(-1);
+        if (fcntl(STDIN_FILENO, F_SETFL, fl | O_NONBLOCK) != 0)
+        return val_int(-1);
+    g_nontty = 1;
+    if (!g_have_flags) {
+        g_saved_flags = fl;
+        g_have_flags = 1;
+    }
+    return val_int(1);
+}
+
 /* leave：完整还原（序列逆序 + termios + fd flags）。1 = 还原了，
  * 0 = 本就没进入（幂等）。 */
 static Val term_leave(VM *vm, Val *args, int nargs) {
@@ -208,7 +234,11 @@ static Val term_write(VM *vm, Val *args, int nargs) {
 
 /* read：读 stdin 一批字节。EAGAIN/EWOULDBLOCK → 挂起（vm_watch_fd +
  * vm_yield，宿主会重执行本条 CALL）；'eof = 流结束；-1 = 硬错误。
- * EINTR（如 WINCH handler 打断）→ 重试。fd0 的 O_NONBLOCK 由 enter 设置。 */
+ * EINTR（如 WINCH handler 打断）→ 重试。fd0 的 O_NONBLOCK 由 enter 设置。
+ * nontty 模式（term.nontty() 已调用，见 ENV DRIFT #4）：EAGAIN 改为直接
+ * 返回 nil 不挂起 —— 把 fd0 park 进 WAIT_IO 会压住调度器的 recv_after
+ * 截止期扫描，editor 的 40ms ESC 消歧定时器无法触发；调用方用
+ * nil → recv_after 短轮询自挂（该路径落在 WAIT_RECV，定时器可正常触发）。 */
 static Val term_read(VM *vm, Val *args, int nargs) {
     (void)args;
     (void)nargs;
@@ -224,6 +254,8 @@ static Val term_read(VM *vm, Val *args, int nargs) {
         if (errno == EINTR)
             continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (g_nontty)
+                return val_nil();
             vm_watch_fd(vm, STDIN_FILENO, POLLIN);
             vm_yield(vm);
             return val_nil();
@@ -300,11 +332,12 @@ static TaFunc term_funcs[] = {
     {"write", term_write, 1},
     {"read", term_read, 0},
     {"wait_resize", term_wait_resize, 0},
-    {"size", term_size, 0},
+        {"size", term_size, 0},
     {"isatty", term_isatty, 0},
+    {"nontty", term_nontty, 0},
     {"stamp_t0", term_stamp_t0, 0},
     {"stamp_t1", term_stamp_t1, 0},
     {NULL, NULL, 0},
 };
 
-void vm_load_self(VM *vm) { vm_register_module(vm, "term", term_funcs, 10); }
+void vm_load_self(VM *vm) { vm_register_module(vm, "term", term_funcs, 11); }
