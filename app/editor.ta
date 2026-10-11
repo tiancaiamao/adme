@@ -1,0 +1,840 @@
+// app/editor.ta — editor actor (task P1-T7): the mode machine, the §5.1
+// closed key dispatch, and the §4.4 frame-consistency state machine.
+//
+// TOPOLOGY (design §4.1): editor is the only mutation entry point. It never
+// calls text.*; every buffer change is a BufMsg, every render input is a
+// BView snapshot. It hosts the input decoder itself: raw Bytes are fed to
+// input.decode, and while an Esc awaits disambiguation (input.pending) the
+// loop arms recv_after(input.ESC_TIMEOUT_MS) — on timeout input.flush turns
+// the pending Esc into Key("esc"); a message that arrives first beats the
+// timeout (T3 semantics; the timer is non-selective, the mailbox is intact).
+//
+// FRAME CONSISTENCY (design §4.4, verbatim):
+//   - a BView is sent ONLY when nothing is in flight; the send bumps epoch
+//     and marks in-flight (infl=1);
+//   - input arriving while a frame is in flight is never applied: it is
+//     appended to the pending queue, in stream order;
+//   - the BViewOk reply is epoch-checked (a stale reply is dropped), the
+//     Screen is built from the snapshot, then the pending queue is drained
+//     in order (optimistic local content updates, mutations forwarded as
+//     BufMsg), and if the drain changed anything, one more frame is
+//     requested — a single settle loop, no bypass.
+//
+// MODES: "normal" | "insert" | "cmd" (minibuffer) | "quit" (loop ends).
+// Closed key list (§5.1) ONLY — everything else is ignored, no dd/o/A.
+//
+// UNDO SETTLE (T4): BUndoSettle closes the open undo transaction before a
+// cursor-position change (h/j/k/l/w/b/0/$/gg/G/n search) and on INSERT
+// exit; `u` sends BUndo and requests a frame immediately.
+//
+// DOT: absolute byte offset into the buffer content (position model — no
+// vim-style Esc back-shift; $ is the line end; x at eol is a no-op).
+
+import buffer
+import cmd
+import fileio
+import input
+import screen
+import view
+import str
+import list
+
+// messages the editor receives
+pub type EdMsg {
+  Bytes(b: string) // raw input bytes from the terminal layer
+}
+
+// one-shot notice the editor sends to its sink actor on exit
+pub type EdNotice {
+  EdExit
+}
+
+// BView snapshot size: everything (the editor mirrors the full content; a
+// line-count guard for very large files is a later task).
+const FULL_LINES = 1000000
+
+// Single ADT state — no record-update syntax in TA, so every handler
+// destructures and reconstructs. Field order (positional, everywhere):
+//   mode cmdin body dot top pat pend path crlf dirty epoch infl chg
+//   msg merr anchor qsave queue ist rows cols buf snk
+type Editor {
+  Ed(mode, cmdin, body, dot, top, pat, pend, path, crlf, dirty, epoch, infl,
+    chg, msg, merr, anchor, qsave, queue, ist, rows, cols, buf, snk)
+}
+
+// Spawn the editor actor driving `buf` and reporting Screens to `snk`.
+// crlf: 0/1 file line endings; rows/cols: fixed geometry (no Resize in M0).
+pub fn start(buf, snk, path, crlf, rows, cols) {
+  spawn(fn { ed_loop(init_st(buf, snk, path, crlf, rows, cols)) })
+}
+
+fn init_st(buf, snk, path, crlf, rows, cols) {
+  request(Ed("normal", "", "", 0, 0, "", "", path, crlf, 0, 0, 0, 0, "", 0, -1, 0, nil, input.new(), rows, cols, buf, snk))
+}
+
+// ---- main loop ------------------------------------------------------------
+//
+// While an Esc is pending, arm the 40ms disambiguation timer; otherwise
+// block on recv. ed_step consumes the result and tails the loop.
+
+fn ed_loop(st) {
+  if str.eq(mode_of(st), "quit") {
+    nil
+  } else {
+    let arm = input.pending(ist_of(st))
+    let r = if arm { recv_after(input.ESC_TIMEOUT_MS) } else { recv() }
+    ed_step(st, r)
+  }
+}
+
+fn ed_step(st, r) {
+  if null?(r) {
+    // timer fired: pending Esc becomes Esc key (or a no-op flush)
+    match input.flush(ist_of(st)) {
+      Decoded(ist2, evs) -> ed_loop(settle(feed(set_ist(st, ist2), evs)))
+    }
+  } else {
+    match r {
+      Bytes(bt) -> {
+        match input.decode(ist_of(st), bt) {
+          Decoded(ist2, evs) -> ed_loop(settle(feed(set_ist(st, ist2), evs)))
+        }
+      }
+      BViewOk(lines, ep2) -> ed_loop(view_ok(st, lines, ep2))
+      // acks may leave chg=1 (header/dirty/message changed) — settle them
+      // now, not on the next keystroke
+      BSaved(pth) -> ed_loop(settle(saved_ev(st, pth)))
+      BUndone(ops, pos) -> ed_loop(settle(undone_ev(st, ops, pos)))
+      _ -> ed_loop(st)
+    }
+  }
+}
+
+// ---- §4.4 frame-consistency state machine ---------------------------------
+
+// Drain decoded events in stream order. While a frame is in flight only
+// the pending queue grows; nothing is applied.
+fn feed(st, evs) {
+  match evs {
+    nil -> st
+    cons(ev, rest) -> feed(dispatch1(st, ev), rest)
+  }
+}
+
+fn dispatch1(st, ev) {
+  if infl_of(st) == 1 {
+    enqueue(st, ev)
+  } else {
+    handle_ev(st, ev)
+  }
+}
+
+fn handle_ev(st, ev) {
+  if str.eq(mode_of(st), "normal") {
+    normal_ev(st, ev)
+  } else {
+    if str.eq(mode_of(st), "insert") {
+      insert_ev(st, ev)
+    } else {
+      if str.eq(mode_of(st), "cmd") {
+        cmdline_ev(st, ev)
+      } else {
+        st
+      }
+    }
+  }
+}
+
+// A change was applied this drain: request one frame (unless one is
+// already in flight — its drain will pick the change up).
+fn settle(st) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      if str.eq(m, "quit") {
+        st
+      } else {
+        if cg == 1 {
+          if fl == 1 {
+            st
+          } else {
+            request(Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, qs, q, ist, rw, cc, bufs, sn))
+          }
+        } else {
+          st
+        }
+      }
+    }
+  }
+}
+
+// Send one BView; bump epoch and mark in flight.
+fn request(st) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      send(bufs, BView(0, FULL_LINES, ep + 1, self()))
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep + 1, 1, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+    }
+  }
+}
+
+fn enqueue(st, ev) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) ->
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, list.append(q, cons(ev, nil)), ist, rw, cc, bufs, sn)
+  }
+}
+
+// BViewOk: epoch-checked snapshot -> Screen -> drain pending -> settle.
+fn view_ok(st, lines, ep2) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      if ep2 == ep {
+        let body2 = str.join(lines, "\n")
+        let nl2 = list.length(lines)
+        let dot2 = if an >= 0 { mi(an, str.length(body2)) } else { d }
+        let lb2 = lb_of(body2, dot2)
+        let l2 = car(lb2)
+        let cb2 = car(cdr(lb2))
+        let t2 = view.scroll_top(t, l2, nl2, screen.body_h(rw))
+        let header = if dy == 1 { str.concat(pa, " *") } else { pa }
+        let cmdline = if str.eq(m, "cmd") { ci } else { "" }
+        let scr = screen.build(rw, cc, header, lines, t2, l2, cb2, cmdline, ms, mr, nil)
+        send(sn, scr)
+        let st2 = Ed(m, ci, body2, dot2, t2, p, pd, pa, cf, dy, ep, 0, cg, ms, mr, -1, qs, nil, ist, rw, cc, bufs, sn)
+        settle(feed(st2, q))
+      } else {
+        st
+      }
+    }
+  }
+}
+
+// BSaved ack: buffer-side save flag cleared; commit path/dirty; the editor
+// path (header) follows the file actually written.
+fn saved_ev(st, pth) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      // path := pth (position 8) — the file actually written; dirty := 0;
+      // message row cleared — all visible in the settled frame
+      let st2 = Ed(m, ci, b, d, t, p, pd, pth, cf, 0, ep, fl, 1, "", 0, an, qs, q, ist, rw, cc, bufs, sn)
+      if qs == 1 {
+        quit_now(st2)
+      } else {
+        st2
+      }
+    }
+  }
+}
+
+// BUndone ack: the anchor lands on the next rendered frame. A frame is
+// already in flight for every `u` (requested by the u handler), and the
+// buffer replies BUndone before BViewOk — so the in-flight frame carries
+// the update; only a spurious ack with no frame in flight needs one.
+fn undone_ev(st, ops, pos) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      let cg2 = if fl == 1 { cg } else { 1 }
+      if ops == 0 {
+        Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg2, "Already at oldest change", 1, pos, qs, q, ist, rw, cc, bufs, sn)
+      } else {
+        Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg2, ms, mr, pos, qs, q, ist, rw, cc, bufs, sn)
+      }
+    }
+  }
+}
+
+// ---- NORMAL mode (§5.1 closed list: h j k l w b 0 $ g g x i a u n) --------
+
+fn normal_ev(st, ev) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      if str.eq(pd, "g") {
+        if is_gch(ev) {
+          // gg -> first line
+          send(bufs, BUndoSettle)
+          Ed(m, ci, b, 0, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        } else {
+          dispatch_norm(Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn), ev)
+        }
+      } else {
+        dispatch_norm(st, ev)
+      }
+    }
+  }
+}
+
+fn dispatch_norm(st, ev) {
+  match ev {
+    KeyCh(ch) -> normal_ch(st, ch)
+    _ -> st
+  }
+}
+
+fn normal_ch(st, ch) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      match key_id(ch) {
+        1 -> {
+          // h: one char left (never crosses lines)
+          send(bufs, BUndoSettle)
+          let lb = lb_of(b, d)
+          let l = car(lb)
+          let cb = car(cdr(lb))
+          let dd = if cb == 0 { d } else { abs_of(b, l, back_char(line_at(b, l), cb)) }
+          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        2 -> {
+          // j: one line down, column clamped
+          send(bufs, BUndoSettle)
+          let lb = lb_of(b, d)
+          let l = car(lb)
+          let cb = car(cdr(lb))
+          let nn = nlines(b)
+          let dd = if l + 1 >= nn { d } else { abs_of(b, l + 1, mi(cb, str.length(line_at(b, l + 1)))) }
+          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        3 -> {
+          // k: one line up, column clamped
+          send(bufs, BUndoSettle)
+          let lb = lb_of(b, d)
+          let l = car(lb)
+          let cb = car(cdr(lb))
+          let dd = if l == 0 { d } else { abs_of(b, l - 1, mi(cb, str.length(line_at(b, l - 1)))) }
+          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        4 -> {
+          // l: one char right (never crosses lines; no-op at eol)
+          send(bufs, BUndoSettle)
+          let lb = lb_of(b, d)
+          let l = car(lb)
+          let cb = car(cdr(lb))
+          let ln = line_at(b, l)
+          let dd = if cb >= str.length(ln) { d } else { abs_of(b, l, cb + step_w(ln, cb)) }
+          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        5 -> {
+          // w: start of next word
+          send(bufs, BUndoSettle)
+          Ed(m, ci, b, wpos(b, d), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        6 -> {
+          // b: start of previous word
+          send(bufs, BUndoSettle)
+          Ed(m, ci, b, bpos(b, d), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        7 -> {
+          // 0: first byte of the line
+          send(bufs, BUndoSettle)
+          let lb = lb_of(b, d)
+          Ed(m, ci, b, abs_of(b, car(lb), 0), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        8 -> {
+          // $: end of the line
+          send(bufs, BUndoSettle)
+          let lb = lb_of(b, d)
+          let l = car(lb)
+          Ed(m, ci, b, abs_of(b, l, str.length(line_at(b, l))), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        9 -> {
+          // g: wait for the second g (gg)
+          Ed(m, ci, b, d, t, p, "g", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        10 -> {
+          // x: delete the char under the cursor (no-op at eol)
+          let lb = lb_of(b, d)
+          let cb = car(cdr(lb))
+          let ln = line_at(b, car(lb))
+          if cb >= str.length(ln) {
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+          } else {
+            let n = step_w(ln, cb)
+            send(bufs, BDelete(d, n))
+            Ed(m, ci, del_at(b, d, n), d, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+          }
+        }
+        11 -> {
+          // i: insert before the cursor
+          Ed("insert", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        12 -> {
+          // a: insert after the cursor (eol == append at end)
+          let lb = lb_of(b, d)
+          let cb = car(cdr(lb))
+          let ln = line_at(b, car(lb))
+          let dd = if cb >= str.length(ln) { d } else { d + step_w(ln, cb) }
+          Ed("insert", ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        13 -> {
+          // u: undo — close nothing, ask the buffer, render when it acks
+          send(bufs, BUndo(self()))
+          request(Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, -1, qs, q, ist, rw, cc, bufs, sn))
+        }
+        14 -> {
+          // n: next search match (wraps)
+          if str.eq(p, "") {
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "No search pattern", 1, an, qs, q, ist, rw, cc, bufs, sn)
+          } else {
+            let i1 = cmd.find_next(b, p, d + 1)
+            let i2 = if i1 < 0 { cmd.find_next(b, p, 0) } else { i1 }
+            if i2 < 0 {
+              Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "Pattern not found", 1, an, qs, q, ist, rw, cc, bufs, sn)
+            } else {
+              send(bufs, BUndoSettle)
+              Ed(m, ci, b, i2, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+            }
+          }
+        }
+        15 -> {
+          // G: last line, first column
+          send(bufs, BUndoSettle)
+          Ed(m, ci, b, abs_of(b, nlines(b) - 1, 0), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        16 -> {
+          // : : cmdline mode, echo the prefix
+          Ed("cmd", ":", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        17 -> {
+          // / : search cmdline mode
+          Ed("cmd", "/", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        _ -> st
+      }
+    }
+  }
+}
+
+// ---- INSERT mode (chars / Enter / Backspace / Esc) ------------------------
+
+fn insert_ev(st, ev) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      match ev {
+        KeyCh(ch) -> {
+          send(bufs, BInsert(d, ch))
+          Ed(m, ci, ins_at(b, d, ch), d + str.length(ch), t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        }
+        Key(nm) -> {
+          if str.eq(nm, "esc") {
+            // insert-exit settle (T4): close the open insert txn
+            send(bufs, BUndoSettle)
+            Ed("normal", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+          } else {
+            if str.eq(nm, "enter") {
+              send(bufs, BInsert(d, "\n"))
+              let b2 = ins_at(b, d, "\n")
+              let lb = lb_of(b, d)
+              let l = car(lb)
+              Ed(m, ci, b2, abs_of(b2, l + 1, 0), t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+            } else {
+              if str.eq(nm, "bspace") {
+                let lb = lb_of(b, d)
+                let l = car(lb)
+                let cb = car(cdr(lb))
+                if cb == 0 {
+                  if l == 0 {
+                    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+                  } else {
+                    // join with the previous line: delete the "\n" that
+                    // ends line l-1 (the byte at d-1, length 1). Mirror,
+                    // buffer op and cursor all refer to that single byte —
+                    // a len(prev)+1 delete starting at d desyncs the mirror
+                    // and writes a removed=-1 undo op (fix round 2, P1).
+                    send(bufs, BDelete(d - 1, 1))
+                    let b2 = del_at(b, d - 1, 1)
+                    Ed(m, ci, b2, d - 1, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+                  }
+                } else {
+                  let nb = back_char(line_at(b, l), cb)
+                  let n = cb - nb
+                  send(bufs, BDelete(d - n, n))
+                  Ed(m, ci, del_at(b, d - n, n), d - n, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+                }
+              } else {
+                st
+              }
+            }
+          }
+        }
+        _ -> st
+      }
+    }
+  }
+}
+
+// ---- cmdline mode (":" and "/" minibuffer) ---------------------------------
+
+fn cmdline_ev(st, ev) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      match ev {
+        KeyCh(ch) -> Ed(m, str.concat(ci, ch), b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+        Key(nm) -> {
+          if str.eq(nm, "esc") {
+            Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+          } else {
+            if str.eq(nm, "enter") {
+              exec_cmd(Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn), ci)
+            } else {
+              if str.eq(nm, "bspace") {
+                if str.length(ci) <= 1 {
+                  Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+                } else {
+                  Ed(m, chop(ci), b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+                }
+              } else {
+                st
+              }
+            }
+          }
+        }
+        _ -> st
+      }
+    }
+  }
+}
+
+// ---- command execution ----------------------------------------------------
+
+fn exec_cmd(st, line) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+            match cmd.parse(line) {
+        Write(pth) -> do_write(st, Write(pth), 0)
+        // :wq = save current path, then quit on the BSaved ack
+        WriteQuit -> do_write(st, Write(""), 1)
+        Quit(f) -> {
+          if f == 1 {
+            quit_now(st)
+          } else {
+            if dy == 1 {
+              Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "No write since last change (:q!)", 1, an, qs, q, ist, rw, cc, bufs, sn)
+            } else {
+              quit_now(st)
+            }
+          }
+        }
+        Search(p2) -> do_search(st, p2)
+        Unknown(w) -> {
+          if str.eq(w, "") {
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "Not an editor command", 1, an, qs, q, ist, rw, cc, bufs, sn)
+          } else {
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, str.concat("Unknown command: ", w), 1, an, qs, q, ist, rw, cc, bufs, sn)
+          }
+        }
+      }
+    }
+  }
+}
+
+// :w / :wq — save first (a failed save leaves buffer + dirty flag intact,
+// error on the message row); the BSaved ack commits path/dirty, and qsave
+// turns the ack into an exit.
+fn do_write(st, c, iswq) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      match cmd.resolve_write(c, pa) {
+        Write(pth) -> {
+          let e = fileio.save_file(pth, b, cf)
+          if str.eq(e, "") {
+            send(bufs, BSave(pth, self()))
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, iswq, q, ist, rw, cc, bufs, sn)
+          } else {
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, e, 1, an, qs, q, ist, rw, cc, bufs, sn)
+          }
+        }
+        _ -> st
+      }
+    }
+  }
+}
+
+fn do_search(st, p2) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      let i1 = cmd.find_next(b, p2, 0)
+      if i1 < 0 {
+        Ed(m, ci, b, d, t, p2, pd, pa, cf, dy, ep, fl, 1, "Pattern not found", 1, an, qs, q, ist, rw, cc, bufs, sn)
+      } else {
+        send(bufs, BUndoSettle)
+        Ed(m, ci, b, i1, t, p2, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+      }
+    }
+  }
+}
+
+fn quit_now(st) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn) -> {
+      send(sn, EdExit)
+      Ed("quit", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+    }
+  }
+}
+
+// ---- state accessors (ADT fields have no record selection) ----------------
+
+fn mode_of(st) {
+  match st {
+    Ed(m, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) -> m
+  }
+}
+
+fn ist_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ist, _, _, _, _) -> ist
+  }
+}
+
+fn infl_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, _, _, fl, _, _, _, _, _, _, _, _, _, _, _) -> fl
+  }
+}
+
+fn set_ist(st, ist) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, _, rw, cc, bufs, sn) ->
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn)
+  }
+}
+
+// ---- content helpers (byte-offset position model) -------------------------
+// lb_of: (line index, byte column) of absolute offset; abs_of: inverse.
+// Both walk \n runs; content never panics (empty content is one line).
+
+fn lb_of(s, off) {
+  lb_walk(s, off, 0, 0, 0)
+}
+
+fn lb_walk(s, off, i, l, start) {
+  if i >= off {
+    cons(l, cons(i - start, nil))
+  } else {
+    if str.char_at(s, i) == 10 {
+      lb_walk(s, off, i + 1, l + 1, i + 1)
+    } else {
+      lb_walk(s, off, i + 1, l, start)
+    }
+  }
+}
+
+fn abs_of(s, l, cb) {
+  abs_walk(s, l, cb, 0, 0)
+}
+
+fn abs_walk(s, l, cb, i, cl) {
+  if cl == l {
+    i + cb
+  } else {
+    if str.char_at(s, i) == 10 {
+      abs_walk(s, l, cb, i + 1, cl + 1)
+    } else {
+      abs_walk(s, l, cb, i + 1, cl)
+    }
+  }
+}
+
+fn line_at(s, l) { nth_str(str.split(s, "\n"), l) }
+
+fn nth_str(ls, i) {
+  match ls {
+    nil -> ""
+    cons(h, t) -> if i == 0 { h } else { nth_str(t, i - 1) }
+  }
+}
+
+fn nlines(s) { count_nl(s, 0) + 1 }
+
+fn count_nl(s, i) {
+  if i >= str.length(s) {
+    0
+  } else {
+    let k = if str.char_at(s, i) == 10 { 1 } else { 0 }
+    k + count_nl(s, i + 1)
+  }
+}
+
+fn ins_at(s, pos, txt) {
+  str.concat(str.concat(str.substr(s, 0, pos), txt), str.substr(s, pos, str.length(s) - pos))
+}
+
+fn del_at(s, pos, n) {
+  str.concat(str.substr(s, 0, pos), str.substr(s, pos + n, str.length(s) - pos - n))
+}
+
+// vim w/b semantics on the byte level: w skips to the next word start
+// (word chars = [A-Za-z0-9_], crossing line breaks); b backs to the
+// previous word start.
+
+fn wpos(s, off) {
+  let n = str.length(s)
+  if off >= n {
+    off
+  } else {
+    if is_word(str.char_at(s, off)) {
+      w_skip_word(s, off, n)
+    } else {
+      w_skip_space(s, off, n)
+    }
+  }
+}
+
+fn w_skip_word(s, i, n) {
+  if i >= n {
+    i
+  } else {
+    if is_word(str.char_at(s, i)) {
+      w_skip_word(s, i + 1, n)
+    } else {
+      w_skip_space(s, i, n)
+    }
+  }
+}
+
+fn w_skip_space(s, i, n) {
+  if i >= n {
+    i
+  } else {
+    if is_word(str.char_at(s, i)) || is_nl(str.char_at(s, i)) {
+      i
+    } else {
+      w_skip_space(s, i + 1, n)
+    }
+  }
+}
+
+fn bpos(s, off) {
+  if off <= 0 {
+    0
+  } else {
+    b_at(s, off - 1)
+  }
+}
+
+// Walk back; stop at the last position whose char starts a word (or a line).
+fn b_at(s, i) {
+  if i <= 0 {
+    0
+  } else {
+    let c = str.char_at(s, i)
+    if is_word(c) || is_nl(c) {
+      let pc = str.char_at(s, i - 1)
+      if is_word(pc) || is_nl(pc) {
+        b_at(s, i - 1)
+      } else {
+        i
+      }
+    } else {
+      b_at(s, i - 1)
+    }
+  }
+}
+
+fn is_word(c) {
+  if c >= 97 && c <= 122 { true } else {
+    if c >= 65 && c <= 90 { true } else {
+      if c >= 48 && c <= 57 { true } else { c == 95 }
+    }
+  }
+}
+
+fn is_nl(c) { c == 10 }
+
+// ---- byte/char helpers ----------------------------------------------------
+
+// step_w: display columns + UTF-8 bytes consumed by the char at byte i.
+fn step_w(s, i) {
+  match view.step(s, i) {
+    Cp(_, n) -> n
+  }
+}
+
+// back_char: byte offset of the previous char start inside one line
+// (continuation bytes are 128..191).
+fn back_char(s, i) {
+  if i <= 0 {
+    0
+  } else {
+    let p = i - 1
+    if p <= 0 {
+      p
+    } else {
+      if is_cont(str.char_at(s, p)) {
+        back_char(s, p)
+      } else {
+        p
+      }
+    }
+  }
+}
+
+fn is_cont(c) { c >= 128 && c < 192 }
+
+// chop: remove the last char (all its UTF-8 bytes) — cmdline backspace.
+fn chop(s) {
+  let n = str.length(s)
+  if n <= 1 {
+    ""
+  } else {
+    chop_walk(s, n - 1)
+  }
+}
+
+fn chop_walk(s, p) {
+  if p <= 0 {
+    ""
+  } else {
+    if is_cont(str.char_at(s, p)) {
+      chop_walk(s, p - 1)
+    } else {
+      str.substr(s, 0, p)
+    }
+  }
+}
+
+fn mi(a, b) { if a < b { a } else { b } }
+
+// ---- NORMAL key ids (§5.1 closed list; anything else -> 0 = ignore) ------
+
+fn key_id(ch) {
+  if str.eq(ch, "h") { 1 } else {
+    if str.eq(ch, "j") { 2 } else {
+      if str.eq(ch, "k") { 3 } else {
+        if str.eq(ch, "l") { 4 } else {
+          if str.eq(ch, "w") { 5 } else {
+            if str.eq(ch, "b") { 6 } else {
+              if str.eq(ch, "0") { 7 } else {
+                if str.eq(ch, "$") { 8 } else {
+                  if str.eq(ch, "g") { 9 } else {
+                    if str.eq(ch, "x") { 10 } else {
+                      if str.eq(ch, "i") { 11 } else {
+                        if str.eq(ch, "a") { 12 } else {
+                          if str.eq(ch, "u") { 13 } else {
+                            if str.eq(ch, "n") { 14 } else {
+                    if str.eq(ch, "G") { 15 } else {
+                      if str.eq(ch, ":") { 16 } else {
+                        if str.eq(ch, "/") { 17 } else { 0 }
+                      }
+                    }
+                  }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn is_gch(ev) {
+  match ev {
+    KeyCh(c) -> str.eq(c, "g")
+    _ -> false
+  }
+}

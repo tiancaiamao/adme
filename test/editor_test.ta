@@ -1,0 +1,593 @@
+// test/editor_test.ta — headless acceptance tests for app/editor.ta (task P1-T7).
+//
+// Covers the task acceptance list:
+//   1. scenario script: "iabc" Esc "h" -> buffer content + cursor follow §5.1;
+//      undo (u) reverts the insert txn, second u reports "Already at oldest".
+//   2. ASYNC CONSISTENCY: a delayed proxy buffer actor holds each BViewOk
+//      reply 120ms; keys injected during the in-flight window must leave the
+//      same final Screen (golden dump) and buffer content as the same script
+//      run against a direct (zero-delay) buffer.
+//   3. closed key list (§5.1) regression: every in-list NORMAL key produces
+//      exactly one frame; out-of-list keys (d, o, A) produce none and change
+//      nothing; x/u mutate and restore content.
+//   4. :w failure -> message row shows the error, buffer content intact,
+//      header still dirty; :w success -> file on disk matches, dirty cleared.
+//   5. :q on dirty buffer -> does not exit, message shown; editor stays alive;
+//      :q! -> EdExit sent to the sink; :q on a clean buffer exits directly.
+//   6. /abc Enter -> dot jumps to first match; n -> next match; n at the last
+//      match wraps back to the first; n with no pattern set -> message.
+//
+// HANDLE EXCLUSIVITY: this test never imports `text`; all buffer access goes
+// through BufMsg (BView whole-buffer snapshots + BInsert seeding barriers).
+//
+// Every check prints "ok - <label>" or "FAIL - <label>: ..." and returns 1/0.
+// PASS only when ALL checks passed; failures also exit nonzero via os.exit(1).
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import editor
+import buffer
+import screen
+import file
+import str
+import os
+
+const PROXY_HOLD_MS = 120 // BViewOk hold in the delayed proxy (acceptance 2)
+
+// ---- sink actor: records latest Screen dump, frame count, exit count ----
+//
+// Protocol (test-internal): cons('get, from) -> cons(last_dump,
+// cons(frames, exits)); EdExit bumps exits; anything else is a Screen.
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+fn sexit(snk) { car(cdr(cdr(sget(snk)))) }
+
+// quiesce: frame count stable across an idle window.
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+// ---- delayed proxy buffer actor (acceptance 2) ----
+//
+// Forwards every BufMsg to the real buffer unchanged, except BView: the
+// reply is intercepted (selective receive) and held PROXY_HOLD_MS before
+// being forwarded to the original sender (the editor). Editor side effects
+// (BUndo/BUndoSettle/BSave replies) come straight from the real buffer and
+// are unaffected.
+
+fn proxy(real) {
+  match recv() {
+    BView(fl, ct, ep, reply) -> {
+      send(real, BView(fl, ct, ep, self()))
+      receive {
+        BViewOk(lines, e2) -> {
+          let held = recv_after(PROXY_HOLD_MS)
+          send(reply, BViewOk(lines, e2))
+          proxy(real)
+        }
+      }
+    }
+    m -> {
+      send(real, m)
+      proxy(real)
+    }
+  }
+}
+
+// ---- buffer access helpers (all via BufMsg; barriers are FIFO) ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  let bar = recv_after(5000)
+  bar
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  let r = recv_after(5000)
+  match r {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// ---- pair helpers: (buf, ed, snk) as nested cons ----
+
+fn mkpair(txt, path) {
+  let buf = buffer.start()
+  let s0 = seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, 12, 40)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn mkpair_proxy(txt, path) {
+  let real = buffer.start()
+  let s0 = seed(real, txt)
+  let pxy = spawn(fn { proxy(real) })
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(pxy, snk, path, 0, 12, 40)
+  cons(pxy, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// esc disambiguation window: let the 40ms timer flush before the next key
+// (otherwise the next byte is consumed as an Alt-combo by input.ta).
+fn wait_esc() { recv_after(250) }
+
+// ---- dump parsing ----
+
+// cursor line of a screen dump -> cons(row, col)
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 {
+        cur_walk(t)
+      } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else {
+          cur_walk(t)
+        }
+      }
+  }
+}
+
+fn contains(txt, sub) { contains_at(txt, sub, 0) }
+
+fn contains_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// check helpers (buffer_test style)
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+        print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_true(label, pass) {
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn main() {
+  // ================= 1. iabc Esc h + undo =================
+  let p1 = mkpair("", "f.txt")
+  let b1 = p_buf(p1)
+  let e1 = p_ed(p1)
+  let s1 = p_snk(p1)
+  let q0 = quiesce(s1, 200) // initial frame
+
+  keys(e1, "iabc")
+  let q1 = quiesce(s1, 200)
+  keys(e1, "\x1b")
+  let w1 = wait_esc()
+  keys(e1, "h")
+  let q2 = quiesce(s1, 200)
+
+  let ok1 = check_str("1: content after iabc/Esc/h", whole(b1), "abc")
+  let c1 = cur_of(sdump(s1))
+  let ok2 = check_int("1: cursor row (line 0 -> screen row 1)", car(c1), 1)
+  let ok3 = check_int("1: cursor col after h (byte 2)", car(cdr(c1)), 2)
+
+  keys(e1, "u")
+  let q3 = quiesce(s1, 200)
+  let ok4 = check_str("1: u reverts whole insert txn", whole(b1), "")
+  let c2 = cur_of(sdump(s1))
+  let ok5 = check_int("1: cursor back to col 0", car(cdr(c2)), 0)
+
+  keys(e1, "u")
+  let q4 = quiesce(s1, 200)
+  let ok6 = check_true("1: second u reports already-oldest", contains(sdump(s1), "Already at oldest change"))
+
+  // ================= 2. async consistency (delayed proxy vs direct) =================
+  let pa = mkpair_proxy("ab\ncd", "f.txt")
+  let ea = p_ed(pa)
+  let sa = p_snk(pa)
+  let qa0 = quiesce(sa, 500) // initial frame travels the proxy
+
+  // inject keys during the in-flight window: i -> frame request (held),
+  // "oX" + Esc land while in-flight; the Esc timer (40ms) flushes inside
+  // the hold window and the Key("esc") joins the pending queue in order.
+  keys(ea, "i")
+  let w2 = recv_after(10)
+  keys(ea, "oX")
+  keys(ea, "\x1b")
+  let w3 = recv_after(400)
+  keys(ea, "jx")
+  let qa1 = quiesce(sa, 600)
+  let dump_a = sdump(sa)
+  let whole_a = whole(p_buf(pa))
+
+  let pb = mkpair("ab\ncd", "f.txt")
+  let eb = p_ed(pb)
+  let sb = p_snk(pb)
+  let qb0 = quiesce(sb, 200)
+  keys(eb, "i")
+  let w4 = recv_after(10)
+  keys(eb, "oX")
+  keys(eb, "\x1b")
+  let w5 = recv_after(400)
+  keys(eb, "jx")
+  let qb1 = quiesce(sb, 200)
+  let dump_b = sdump(sb)
+  let whole_b = whole(p_buf(pb))
+
+  let ok7 = check_str("2: async content == serial content", whole_a, whole_b)
+  let ok8 = check_str("2: async final screen == serial final screen (golden)", dump_a, dump_b)
+  let ok9 = check_str("2: async final content sanity", whole_a, "oXab\ncd")
+
+  // ================= 3. closed key list =================
+  let p3 = mkpair("abc def\nghi\n", "f.txt")
+  let e3 = p_ed(p3)
+  let s3 = p_snk(p3)
+  let r0 = quiesce(s3, 200)
+
+  // movement keys: each in-list key -> exactly one frame
+  keys(e3, "h")
+  let n_h = quiesce(s3, 150)
+  keys(e3, "j")
+  let n_j = quiesce(s3, 150)
+  keys(e3, "k")
+  let n_k = quiesce(s3, 150)
+  keys(e3, "l")
+  let n_l = quiesce(s3, 150)
+  let ok10 = check_int("3: h frame", n_h, r0 + 1)
+  let ok11 = check_int("3: j frame", n_j, n_h + 1)
+  let ok12 = check_int("3: k frame", n_k, n_j + 1)
+  let ok13 = check_int("3: l frame", n_l, n_k + 1)
+  let c3 = cur_of(sdump(s3))
+  let ok14 = check_int("3: after j/k net row 1", car(c3), 1)
+  let ok15 = check_int("3: after l col 1", car(cdr(c3)), 1)
+
+  keys(e3, "w")
+  let n_w = quiesce(s3, 150)
+  let cw = cur_of(sdump(s3))
+  keys(e3, "b")
+  let n_b = quiesce(s3, 150)
+  keys(e3, "0")
+  let n_0 = quiesce(s3, 150)
+  keys(e3, "$")
+  let n_dol = quiesce(s3, 150)
+  let cdol = cur_of(sdump(s3))
+  let ok16 = check_int("3: w frame", n_w, n_l + 1)
+  let ok17 = check_int("3: w -> word start col 4", car(cdr(cw)), 4)
+  let ok18a = check_int("3: b frame", n_b, n_w + 1)
+  let ok18b = check_int("3: 0 frame", n_0, n_b + 1)
+  let ok18c = check_int("3: $ frame", n_dol, n_0 + 1)
+  let ok19 = check_int("3: $ -> line end col 7", car(cdr(cdol)), 7)
+
+  keys(e3, "g")
+  let n_g1 = quiesce(s3, 150)
+  keys(e3, "g")
+  let n_gg = quiesce(s3, 150)
+  let cgg = cur_of(sdump(s3))
+  keys(e3, "G")
+  let n_G = quiesce(s3, 150)
+  let cG = cur_of(sdump(s3))
+  let ok20 = check_int("3: g/g frames (separate chunks)", n_gg, n_dol + 2)
+  let ok20b = check_int("3: first g frame", n_g1, n_dol + 1)
+  let ok21 = check_int("3: gg row 1 (line 0)", car(cgg), 1)
+  let ok22 = check_int("3: G frame", n_G, n_gg + 1)
+  let ok23 = check_int("3: G -> last line row 3", car(cG), 3)
+
+  // G lands on the model's real trailing empty line (x there is a no-op);
+  // k up to "ghi" then x deletes its first char
+  keys(e3, "k")
+  let n_k2 = quiesce(s3, 150)
+  let ck2 = cur_of(sdump(s3))
+  keys(e3, "x")
+  let n_x = quiesce(s3, 150)
+  let ok24b = check_int("3: k frame (off the empty last line)", n_k2, n_G + 1)
+  let ok24c = check_int("3: k row 2 (line 1)", car(ck2), 2)
+  let ok24 = check_int("3: x frame", n_x, n_k2 + 1)
+  let ok25 = check_str("3: x deleted char at line 1", whole(p_buf(p3)), "abc def\nhi\n")
+  keys(e3, "u")
+  let n_u = quiesce(s3, 150)
+  let ok26 = check_int("3: u frame", n_u, n_x + 1)
+  let ok27 = check_str("3: u restored", whole(p_buf(p3)), "abc def\nghi\n")
+
+  keys(e3, "n")
+  let n_n = quiesce(s3, 150)
+  let ok28 = check_int("3: n frame (no pattern)", n_n, n_u + 1)
+  let ok29 = check_true("3: n without pattern says so", contains(sdump(s3), "No search pattern"))
+
+  keys(e3, "i")
+  let n_i = quiesce(s3, 150)
+  keys(e3, "\x1b")
+  let w6 = wait_esc()
+  let n_ie = quiesce(s3, 150)
+  keys(e3, "a")
+  let n_a = quiesce(s3, 150)
+  keys(e3, "\x1b")
+  let w7 = wait_esc()
+  let n_ae = quiesce(s3, 150)
+  let ok30a = check_int("3: i frame", n_i, n_n + 1)
+  let ok30b = check_int("3: esc frame (insert exit)", n_ie, n_i + 1)
+  let ok30c = check_int("3: a frame", n_a, n_ie + 1)
+  let ok30d = check_int("3: esc frame (second insert exit)", n_ae, n_a + 1)
+
+  keys(e3, ":")
+  let n_col = quiesce(s3, 150)
+  let ok32 = check_true("3: : echoes cmdline", contains(sdump(s3), "\":\""))
+  keys(e3, "\x1b")
+  let w8 = wait_esc()
+  let n_ce = quiesce(s3, 150)
+  keys(e3, "/")
+  let n_sl = quiesce(s3, 150)
+  let ok33 = check_true("3: / echoes cmdline", contains(sdump(s3), "\"/\""))
+  keys(e3, "\x1b")
+  let w9 = wait_esc()
+  let n_se = quiesce(s3, 150)
+  let ok34a = check_int("3: : frame", n_col, n_ae + 1)
+  let ok34b = check_int("3: cmdline esc frame", n_ce, n_col + 1)
+  let ok34c = check_int("3: / frame", n_sl, n_ce + 1)
+  let ok34d = check_int("3: search esc frame", n_se, n_sl + 1)
+
+  // out-of-list keys: no frames, no changes
+  let before_d = sdump(s3)
+  let cbefore_d = whole(p_buf(p3))
+  keys(e3, "doA")
+  let n_out = quiesce(s3, 250)
+  let ok35 = check_int("3: out-of-list d/o/A -> zero frames", n_out, n_se)
+  let ok36 = check_str("3: out-of-list keys change nothing", sdump(s3), before_d)
+  let ok37 = check_str("3: out-of-list keys: content intact", whole(p_buf(p3)), cbefore_d)
+
+  // ================= 4. :w failure + success =================
+  let p4 = mkpair("hi", "f.txt")
+  let b4 = p_buf(p4)
+  let e4 = p_ed(p4)
+  let s4 = p_snk(p4)
+  let m0 = quiesce(s4, 200)
+
+  keys(e4, "iZ")
+  let m1 = quiesce(s4, 200)
+  keys(e4, "\x1b")
+  let w10 = wait_esc()
+  let m2 = quiesce(s4, 200)
+
+  keys(e4, ":w /nonexistent-xyz/f.txt\r")
+  let m3 = quiesce(s4, 250)
+  let ok38 = check_true("4: :w failure message row", contains(sdump(s4), "cannot write /nonexistent-xyz/f.txt"))
+  let ok39 = check_str("4: buffer intact after failed :w", whole(b4), "Zhi")
+  let ok40 = check_true("4: header still dirty after failed :w", contains(sdump(s4), "f.txt *"))
+
+  keys(e4, ":w /tmp/adme-t7-w.txt\r")
+  let m4 = quiesce(s4, 250)
+  let saved = file.read("/tmp/adme-t7-w.txt")
+  let ok41 = check_str("4: :w success writes buffer to disk", saved, "Zhi")
+  let ok42 = check_true("4: header clean + new path after :w", contains(sdump(s4), "/tmp/adme-t7-w.txt\""))
+  let ok43 = check_true("4: no star in header after :w", contains(sdump(s4), "f.txt") == false)
+  let rm1 = file.remove("/tmp/adme-t7-w.txt")
+
+  // ================= 5. :q dirty -> stays; :q! -> exits =================
+  let p5 = mkpair("q", "f.txt")
+  let e5 = p_ed(p5)
+  let s5 = p_snk(p5)
+  let k0 = quiesce(s5, 200)
+
+  keys(e5, "i!")
+  let k1 = quiesce(s5, 200)
+  keys(e5, "\x1b")
+  let w11 = wait_esc()
+  let k2 = quiesce(s5, 200)
+
+  keys(e5, ":q\r")
+  let k3 = quiesce(s5, 250)
+  let ok44 = check_int("5: :q on dirty buffer does not exit", sexit(s5), 0)
+  let ok45 = check_true("5: :q dirty message shown", contains(sdump(s5), "No write since last change"))
+  keys(e5, "h")
+  let k4 = quiesce(s5, 200)
+  let ok46 = check_int("5: editor alive after refused :q", k4, k3 + 1)
+
+  keys(e5, ":q!\r")
+  let k5 = quiesce(s5, 250)
+  let ok47 = check_int("5: :q! exits", sexit(s5), 1)
+
+  // clean :q exits directly
+  let p6 = mkpair("", "f.txt")
+  let e6 = p_ed(p6)
+  let s6 = p_snk(p6)
+  let z0 = quiesce(s6, 200)
+  keys(e6, ":q\r")
+  let z1 = quiesce(s6, 250)
+  let ok48 = check_int("5: :q on clean buffer exits", sexit(s6), 1)
+
+  // ================= 6. search: /abc, n, n wrap =================
+  let p7 = mkpair("zabc qabc\n", "f.txt")
+  let e7 = p_ed(p7)
+  let s7 = p_snk(p7)
+  let t0 = quiesce(s7, 200)
+
+  keys(e7, "/abc\r")
+  let t1 = quiesce(s7, 250)
+  let c7a = cur_of(sdump(s7))
+  let ok49 = check_int("6: /abc -> match row 1 (line 0)", car(c7a), 1)
+  let ok50 = check_int("6: /abc -> match col 1", car(cdr(c7a)), 1)
+
+  keys(e7, "n")
+  let t2 = quiesce(s7, 200)
+  let c7b = cur_of(sdump(s7))
+  let ok51 = check_int("6: n -> second match col 6", car(cdr(c7b)), 6)
+
+  keys(e7, "n")
+  let t3 = quiesce(s7, 200)
+  let c7c = cur_of(sdump(s7))
+  let ok52 = check_int("6: n wraps to first match col 1", car(cdr(c7c)), 1)
+
+  // ================= 7. INSERT Backspace family + Enter (fix round 2) ======
+  // 7a: row-start Backspace joins lines. The buffer op must delete the
+  // "\n" ending the previous line (byte at d-1, len 1) so that mirror,
+  // buffer, cursor and undo log stay consistent.
+  let pb = mkpair("ab\ncd", "f.txt")
+  let eb = p_ed(pb)
+  let sb = p_snk(pb)
+  let b0 = quiesce(sb, 200)
+
+  keys(eb, "j")
+  let b1 = quiesce(sb, 150)
+  keys(eb, "i")
+  let b2q = quiesce(sb, 150)
+  keys(eb, "\x7f")
+  let b3 = quiesce(sb, 200)
+  let ok53 = check_str("7: row-start bspace joins lines", whole(p_buf(pb)), "abcd")
+  let cb3 = cur_of(sdump(sb))
+  let ok54 = check_int("7: join cursor row 1", car(cb3), 1)
+  let ok55 = check_int("7: join cursor col 2 (end of prev line)", car(cdr(cb3)), 2)
+  let ok56 = check_true("7: screen body shows joined line", contains(sdump(sb), "row \"abcd\""))
+
+  keys(eb, "\x1b")
+  let b4 = quiesce(sb, 250)
+  keys(eb, "u")
+  let b5 = quiesce(sb, 250)
+  let ok57 = check_str("7: undo restores split (legal undo op)", whole(p_buf(pb)), "ab\ncd")
+
+  // 7b: mirror sync — a follow-up insert must land at the joined cursor
+  // (a desynced mirror shifts the offset: probe expectation "abZZcd").
+  let pc = mkpair("ab\ncd", "f.txt")
+  let ec = p_ed(pc)
+  let sc = p_snk(pc)
+  let c00 = quiesce(sc, 200)
+  keys(ec, "j")
+  let c01 = quiesce(sc, 150)
+  keys(ec, "i")
+  let c02 = quiesce(sc, 150)
+  keys(ec, "\x7f")
+  let c03 = quiesce(sc, 200)
+  keys(ec, "ZZ")
+  let c04 = quiesce(sc, 200)
+  let ok58 = check_str("7: insert after join at correct offset", whole(p_buf(pc)), "abZZcd")
+  keys(ec, "\x1b")
+  let c05 = quiesce(sc, 250)
+
+  // 7c: Backspace at buffer (0,0) stays a no-op and the editor stays alive
+  let pd = mkpair("ab\ncd", "f.txt")
+  let ed7 = p_ed(pd)
+  let sd = p_snk(pd)
+  let d0 = quiesce(sd, 200)
+  keys(ed7, "i")
+  let d1 = quiesce(sd, 150)
+  keys(ed7, "\x7f")
+  let d2 = quiesce(sd, 200)
+  let ok59 = check_str("7: bspace at (0,0) no-op", whole(p_buf(pd)), "ab\ncd")
+  keys(ed7, "X")
+  let d3 = quiesce(sd, 200)
+  let ok60 = check_str("7: alive after no-op bspace (insert at 0)", whole(p_buf(pd)), "Xab\ncd")
+  keys(ed7, "\x1b")
+  let d4 = quiesce(sd, 250)
+
+  // 7d: INSERT Enter control — split at dot, cursor to the new line start
+  let pe = mkpair("ab\ncd", "f.txt")
+  let ee = p_ed(pe)
+  let se = p_snk(pe)
+  let e00 = quiesce(se, 200)
+  keys(ee, "i")
+  let e01 = quiesce(se, 150)
+  keys(ee, "X")
+  let e02 = quiesce(se, 150)
+  keys(ee, "\r")
+  let e03 = quiesce(se, 200)
+  let ce3 = cur_of(sdump(se))
+  let ok61 = check_int("7: enter -> new line row 2", car(ce3), 2)
+  let ok62 = check_int("7: enter -> new line col 0", car(cdr(ce3)), 0)
+  keys(ee, "Y")
+  let e04 = quiesce(se, 200)
+  let ok63 = check_str("7: insert after enter at correct offset", whole(p_buf(pe)), "X\nYab\ncd")
+  keys(ee, "\x1b")
+  let e05 = quiesce(se, 250)
+
+  // 7e: Enter at line start — splits out an empty line above the old
+  // content; the cursor follows the post-split text down (vim model), so
+  // the typed Z lands on line 2, not on the empty line.
+  let pf = mkpair("ab\ncd", "f.txt")
+  let ef = p_ed(pf)
+  let sf = p_snk(pf)
+  let f0 = quiesce(sf, 200)
+  keys(ef, "j")
+  let f1 = quiesce(sf, 150)
+  keys(ef, "i")
+  let f2 = quiesce(sf, 150)
+  keys(ef, "\r")
+  let f3 = quiesce(sf, 200)
+  let cf3 = cur_of(sdump(sf))
+  let ok64 = check_int("7: enter at line start -> row 3", car(cf3), 3)
+  let ok65 = check_int("7: enter at line start -> col 0", car(cdr(cf3)), 0)
+  keys(ef, "Z")
+  let f4 = quiesce(sf, 200)
+  let ok66 = check_str("7: insert after line-start enter at correct offset", whole(p_buf(pf)), "ab\n\nZcd")
+  keys(ef, "\x1b")
+  let f5 = quiesce(sf, 250)
+
+  // ================= verdict =================
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 +
+    ok10 + ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18a + ok18b + ok18c + ok19 +
+    ok20 + ok20b + ok21 + ok22 + ok23 + ok24 + ok24b + ok24c + ok25 + ok26 + ok27 + ok28 + ok29 +
+    ok30a + ok30b + ok30c + ok30d + ok32 + ok33 +
+    ok34a + ok34b + ok34c + ok34d + ok35 + ok36 + ok37 +
+    ok38 + ok39 + ok40 + ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 +
+    ok48 + ok49 + ok50 + ok51 + ok52 +
+    ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
+    ok61 + ok62 + ok63 + ok64 + ok65 + ok66
+  if total == 76 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/76 checks passed")))
+    os.exit(1)
+  }
+}
