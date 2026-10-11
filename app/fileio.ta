@@ -1,0 +1,96 @@
+// app/fileio.ta — file I/O semantics (design §4.8 decision table, P1-T6).
+//
+// PURE-ish helpers over the VM `file` builtin (src/file.c): whole-file
+// read with CRLF detection, atomic temp+rename save that preserves the
+// original line-ending format and raw bytes. All filesystem failures are
+// returned as err strings — never crash the editor (§4.8; acceptance 4).
+//
+// §4.8 rows, row by row:
+//   CRLF        : detected at open (crlf flag), internal text is LF;
+//                 save_file writes CRLF back when crlf==1
+//   trailing NL : never added — bytes in, bytes out
+//   illegal UTF-8: strings are byte strings; nothing here decodes UTF-8,
+//                 \xff round-trips untouched
+//   atomic write: :w = temp file (path + ".adme.tmp") + file.rename
+//   mtime       : carried in FileData for T7; conflict check (:w vs :w!)
+//                 is M1, NOT implemented here
+//
+// FileData is a plain record ADT (dicts land in a later tinyactor batch —
+// same rationale as fs.stat's positional list). err == "" means success.
+
+import file
+import str
+
+pub type FileData {
+  FileData(text: string, crlf: int, mtime: int, err: string)
+}
+
+// open_file: read the whole file; text is LF-normalized when the file has
+// CRLF line endings (crlf=1 tells save_file how to write it back).
+// mtime is the file's stat mtime (epoch seconds), -1 if stat failed after
+// a successful read (shouldn't happen; non-fatal).
+pub fn open_file(path) {
+  let raw = file.read(path)
+  if null?(raw) {
+    FileData("", 0, -1, str.concat("cannot open ", path))
+  } else {
+    let crlf = if str.index_of(raw, "\r\n") >= 0 { 1 } else { 0 }
+    let text = if crlf == 1 { str.replace(raw, "\r\n", "\n") } else { raw }
+    FileData(text, crlf, mtime_or(path), "")
+  }
+}
+
+// save_file: atomic temp+rename; crlf==1 re-adds \r before every \n.
+// Returns "" on success, else an error message — the caller shows it on
+// the message line (buffer content is never lost, §4.8 / design P0).
+pub fn save_file(path, text, crlf) {
+  let data = if crlf == 1 { str.replace(text, "\n", "\r\n") } else { text }
+  let tmp = str.concat(path, ".adme.tmp")
+  let w = file.write(tmp, data)
+  if w != 1 {
+    file.remove(tmp)
+    str.concat("cannot write ", path)
+  } else {
+    let r = file.rename(tmp, path)
+    if r != 1 {
+      file.remove(tmp)
+      str.concat("cannot rename ", path)
+    } else {
+      ""
+    }
+  }
+}
+
+// ---- FileData field accessors (ADTs have no record selection) ----
+
+pub fn fd_text(fd) {
+  match fd {
+    FileData(t, _, _, _) -> t
+  }
+}
+
+pub fn fd_crlf(fd) {
+  match fd {
+    FileData(_, c, _, _) -> c
+  }
+}
+
+pub fn fd_mtime(fd) {
+  match fd {
+    FileData(_, _, m, _) -> m
+  }
+}
+
+pub fn fd_err(fd) {
+  match fd {
+    FileData(_, _, _, e) -> e
+  }
+}
+
+fn mtime_or(path) {
+  let st = file.stat(path)
+  match st {
+    -1 -> -1
+    v -> car(cdr(v))
+  }
+}

@@ -1,0 +1,178 @@
+// test/fileio_test.ta — acceptance tests for app/fileio.ta (task P1-T6).
+//
+// Covers the task acceptance list (design §4.8 decision table, row by row):
+//   1. CRLF file: open -> crlf=1, internal text is LF; save_file back with
+//      crlf=1 -> bytes identical to the original file (逐字节);
+//   2. file without trailing newline: saved file does NOT gain one;
+//   3. illegal UTF-8 byte (\xff) round-trips byte-faithfully (open text
+//      carries the raw byte; save writes it back);
+//   4. unwritable save path (missing directory): save_file returns err,
+//      no crash, the existing original file is untouched;
+//   5. literal find_next across line boundaries (in cmd.ta, exercised here
+//      against file content read through open_file) — in-line hit,
+//      cross-line hit, no match.
+// Plus: open of a missing file -> err, empty file round trip, LF file
+// opens with crlf=0 and saves byte-identical without conversion, mtime is
+// a positive epoch seconds value.
+//
+// All fixtures live in a fresh /tmp dir (vm.time_us suffix); no repo files
+// are touched. Cleanup is best-effort file.remove (empty dirs remain on
+// early failure — same policy as tinyactor's own fs tests).
+//
+// Every check prints "ok - <label>" or "FAIL - <label>: ..." and returns
+// 1/0. PASS is printed only when ALL checks passed; any failure also
+// exits nonzero via os.exit(1).
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import fileio
+import cmd
+import file
+import str
+import os
+import vm
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '", str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn join(a, b) {
+  str.concat(str.concat(a, "/"), b)
+}
+
+// byte-identical comparison of two files on disk
+fn files_eq(label, a, b) {
+  let ra = file.read(a)
+  let rb = file.read(b)
+  if null?(ra) {
+    check_str(label, "<unreadable a>", "<readable b>")
+  } else {
+    if null?(rb) {
+      check_str(label, "<readable a>", "<unreadable b>")
+    } else {
+      check_str(label, ra, rb)
+    }
+  }
+}
+
+// best-effort cleanup so repeated runs don't accumulate
+fn cleanup(paths) {
+  match paths {
+    nil -> 1
+    cons(h, t) -> {
+      file.remove(h)
+      cleanup(t)
+    }
+  }
+}
+
+fn main() {
+  let root = str.concat("/tmp/adme_fileio_", str.from_int(vm.time_us()))
+  let ok0 = check_int("mkdir fixture root", file.mkdir_p(root), 1)
+
+  // ============ 1. CRLF round trip ============
+  let crlf_path = join(root, "crlf.txt")
+  let crlf_raw = "one\r\ntwo\r\nthree\r\n"
+  let ok1w = check_int("write crlf fixture", file.write(crlf_path, crlf_raw), 1)
+  let cr = fileio.open_file(crlf_path)
+  let ok2 = check_str("crlf open err empty", fileio.fd_err(cr), "")
+  let ok3 = check_int("crlf detected", fileio.fd_crlf(cr), 1)
+  let ok4 = check_str("crlf internal text is LF", fileio.fd_text(cr), "one\ntwo\nthree\n")
+  let ok5 = check_int("crlf mtime is positive epoch", if fileio.fd_mtime(cr) > 0 { 1 } else { 0 }, 1)
+  let crlf2 = join(root, "crlf2.txt")
+  let ok6 = check_str("crlf save err empty", fileio.save_file(crlf2, fileio.fd_text(cr), fileio.fd_crlf(cr)), "")
+  let ok7 = files_eq("crlf round trip byte-identical", crlf_path, crlf2)
+
+  // ============ 2. no trailing newline is not added ============
+  let notrail_path = join(root, "notrail.txt")
+  let ok8 = check_int("write notrail fixture", file.write(notrail_path, "abc"), 1)
+  let nr = fileio.open_file(notrail_path)
+  let ok9 = check_str("notrail internal text", fileio.fd_text(nr), "abc")
+  let notrail2 = join(root, "notrail2.txt")
+  let ok10 = check_str("notrail save err empty", fileio.save_file(notrail2, fileio.fd_text(nr), fileio.fd_crlf(nr)), "")
+  let ok11 = files_eq("notrail round trip byte-identical", notrail_path, notrail2)
+  let ok12 = check_int("notrail crlf flag off", fileio.fd_crlf(nr), 0)
+
+  // ============ 3. \xff byte fidelity ============
+  let ff_path = join(root, "ff.txt")
+  let ff_raw = str.concat("a", str.concat("\xff", str.concat("b\r\n", str.concat("\xff", "end"))))
+  let ok13 = check_int("write \\xff fixture", file.write(ff_path, ff_raw), 1)
+  let fr = fileio.open_file(ff_path)
+  let ff_text = fileio.fd_text(fr)
+  let ok14 = check_int("\\xff preserved in text (byte at 1)", str.char_at(ff_text, 1), 255)
+  let ok15 = check_int("\\xff text length", str.length(ff_text), str.length(ff_raw) - 1)
+  let ff2 = join(root, "ff2.txt")
+  let ok16 = check_str("\\xff save err empty", fileio.save_file(ff2, ff_text, fileio.fd_crlf(fr)), "")
+  let ok17 = files_eq("\\xff round trip byte-identical", ff_path, ff2)
+
+  // ============ 4. unwritable save path: err, no crash, original intact ============
+  let orig_path = join(root, "orig.txt")
+  let ok18 = check_int("write orig fixture", file.write(orig_path, "original"), 1)
+  let bad_path = join(join(root, "no_such_dir"), "orig.txt")
+  let bad_err = fileio.save_file(bad_path, "new content", 0)
+    let ok19 = check_int("bad save returns non-empty err", if str.length(bad_err) > 0 { 1 } else { 0 }, 1)
+  let ok20 = check_str("original untouched after failed save", file.read(orig_path), "original")
+  let ok21 = check_int("no temp file left behind", file.exists(str.concat(bad_path, ".adme.tmp")), 0)
+
+  // ============ 5. open failures ============
+  let missing = fileio.open_file(join(root, "missing.txt"))
+  let ok22 = check_int("missing file open err non-empty", if str.length(fileio.fd_err(missing)) > 0 { 1 } else { 0 }, 1)
+  let ok23 = check_str("missing file open text empty", fileio.fd_text(missing), "")
+
+  // ============ 6. empty file + plain LF file ============
+  let empty_path = join(root, "empty.txt")
+  let ok24 = check_int("write empty fixture", file.write(empty_path, ""), 1)
+  let er = fileio.open_file(empty_path)
+  let ok25 = check_str("empty file text", fileio.fd_text(er), "")
+  let ok26 = check_int("empty file crlf off", fileio.fd_crlf(er), 0)
+  let ok27 = check_str("empty file err empty", fileio.fd_err(er), "")
+
+  let lf_path = join(root, "lf.txt")
+  let ok28 = check_int("write lf fixture", file.write(lf_path, "x\ny\n"), 1)
+  let lr = fileio.open_file(lf_path)
+  let ok29 = check_int("lf file crlf off", fileio.fd_crlf(lr), 0)
+  let lf2 = join(root, "lf2.txt")
+  let ok30 = check_str("lf save err empty", fileio.save_file(lf2, fileio.fd_text(lr), fileio.fd_crlf(lr)), "")
+  let ok31 = files_eq("lf round trip byte-identical", lf_path, lf2)
+
+  // ============ 7. literal find_next over file content ============
+  let search_path = join(root, "search.txt")
+  let ok32 = check_int("write search fixture", file.write(search_path, "alpha\nbeta gamma\nbeta"), 1)
+  let sr = fileio.open_file(search_path)
+  let st = fileio.fd_text(sr)
+      let ok33 = check_int("find in-line hit", cmd.find_next(st, "gamma", 0), 11)
+  let ok34 = check_int("find second occurrence via offset", cmd.find_next(st, "beta", 7), 17)
+  let ok35 = check_int("find cross-line hit", cmd.find_next(st, "a\nb", 0), 4)
+  let ok36 = check_int("find no match", cmd.find_next(st, "delta", 0), -1)
+
+    cleanup([crlf_path, crlf2, notrail_path, notrail2, ff_path, ff2,
+    orig_path, empty_path, lf_path, lf2, search_path])
+  file.remove(root)
+
+  let total = ok0 + ok1w + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 +
+    ok10 + ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 +
+    ok20 + ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 +
+    ok30 + ok31 + ok32 + ok33 + ok34 + ok35 + ok36
+  if total == 37 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(37 - total), " of 37 checks failed")))
+    os.exit(1)
+  }
+}
