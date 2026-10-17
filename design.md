@@ -185,6 +185,18 @@ editor 状态 {windows, focused, dirty, render_epoch, pending_events}
   → term.write(String) 一次写
 ```
 
+**软件光标（P2-T1，用户反馈 #2/#4）**：帧内**自绘光标**，不再依赖终端原生光标（原生只有一种
+形状、太细且闪，打开文件后"看不见"）。NORMAL = `ESC[7m` + 光标单元格自身的字符（越过行尾/空行
+则空格补齐，保证任何光标位置都有可见单元格）；INSERT/cmd = 细黄杠 `ESC[33m|ESC[0m`（按单元格
+宽度补齐，宽字符行不位移；代价是遮挡该单元格 1 个字符）。模式由 editor 随 Screen 下传
+（`Screen.mode`，`editor.ta` 的既有状态，无新模式机），渲染层据此选字形；同一模式串另外生成
+**行首可读模式指示**（`NORMAL`/`INSERT`/`CMD` 标签）。帧内**不再显示原生光标**
+（P2-T1 补修）：帧首 `ESC[?25l` 之后画帧结束**保持隐藏**、逐帧帧尾不再 `ESC[?25h`——
+否则终端原生块/闪烁光标会落在同一个格上，把 NORMAL/INSERT 的形状差异盖掉；`ESC[?25h` 只出现在
+term 退出还原三元组（`?2004l/?25h/?1049l`，`src/term.c` leave/atexit）里，交还命令行光标。
+逐帧只用 §4.9 已启用序列的子集（CUP / `ESC[2K` / SGR 0/7/31/33 / `?25l`）。
+回放/fixture 的 Screen 摘要（`screen.dump`）随标签变化，故存量 fixture 的期望帧同步更新。
+
 **帧一致性语义**（本设计唯一显式状态机，异步点全在此收口）：
 - 键盘事件到达 → 更新状态、标 dirty；若无 in-flight BView 则发起新请求（epoch+1）
 - in-flight 期间到达的输入**只入队**，不触发新请求

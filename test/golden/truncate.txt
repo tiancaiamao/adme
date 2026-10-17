@@ -1,5 +1,5 @@
 screen 4 10
-header "t.txt" -
+header "NORMAL t.t" -
 body 1
 row "abcdefghij" -
 cmdline ""

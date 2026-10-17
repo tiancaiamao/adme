@@ -1,0 +1,13 @@
+{"create": "/tmp/adme-fx-p2.txt", "content": "hello world\nsecond\n"}
+{"open": "/tmp/adme-fx-p2.txt"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-p2.txt\" -\nbody 3\nrow \"hello world\" -\nrow \"second\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n"}
+{"in": "i"}
+{"frame": "screen 24 80\nheader \"INSERT /tmp/adme-fx-p2.txt\" -\nbody 3\nrow \"hello world\" -\nrow \"second\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n"}
+{"in": "X"}
+{"frame": "screen 24 80\nheader \"INSERT /tmp/adme-fx-p2.txt *\" -\nbody 3\nrow \"Xhello world\" -\nrow \"second\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 1\nmessage \"\" -\n"}
+{"in": "\u001b"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-p2.txt *\" -\nbody 3\nrow \"Xhello world\" -\nrow \"second\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 1\nmessage \"\" -\n"}
+{"in": ":"}
+{"frame": "screen 24 80\nheader \"CMD /tmp/adme-fx-p2.txt *\" -\nbody 3\nrow \"Xhello world\" -\nrow \"second\" -\nrow \"\" -\ncmdline \":\"\ncursor 22 1\nmessage \"\" -\n"}
+{"in": "q!\n"}
+{"exit": 0}

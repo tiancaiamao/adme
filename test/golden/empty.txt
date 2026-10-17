@@ -1,5 +1,5 @@
 screen 6 20
-header "demo.txt" -
+header "NORMAL demo.txt" -
 body 0
 cmdline ""
 cursor 1 0

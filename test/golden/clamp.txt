@@ -1,5 +1,5 @@
 screen 6 20
-header "c.txt" -
+header "NORMAL c.txt" -
 body 3
 row "l0" -
 row "l1" -

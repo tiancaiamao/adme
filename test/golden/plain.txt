@@ -1,5 +1,5 @@
 screen 6 20
-header "a.txt" -
+header "NORMAL a.txt" -
 body 3
 row "hello world" -
 row "second" -

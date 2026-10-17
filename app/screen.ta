@@ -46,9 +46,45 @@ pub type Cursor {
   Cursor(row: int, col: int)
 }
 
-// design §4.2 five fields verbatim + header/message extras (see header).
+// design §4.2 five fields verbatim + header/message extras (see header) +
+// `mode` (P2-T1: the editor's mode string, editor.ta mode_of).
 pub type Screen {
-  Screen(rows: int, cols: int, body: list, cmdline: string, cursor: Cursor, header: Row, message: Row)
+  Screen(rows: int, cols: int, body: list, cmdline: string, cursor: Cursor, header: Row, message: Row, mode: string)
+}
+
+// ---- mode indicator + software-cursor shape (P2-T1) ----
+//
+// The mode is EDITOR state ("normal"/"insert"/"cmd"/"quit", mode_of) carried
+// into the Screen; the view layer turns it into (a) the readable header tag
+// (mode_label) and (b) the caret shape the renderer draws (mode_bar). Both
+// live here so one table decides what a mode looks like — the renderer only
+// picks the glyph (bar => thin `|`, block => the cell's own char inverted).
+// Unknown modes render as NORMAL (never panics, never a stray tag).
+
+pub fn mode_label(mode) {
+  if str.eq(mode, "insert") {
+    "INSERT"
+  } else {
+    if str.eq(mode, "cmd") {
+      "CMD"
+    } else {
+      "NORMAL"
+    }
+  }
+}
+
+// Cursor shape: 0 = block (NORMAL), 1 = thin bar (INSERT / cmd — both are
+// insertion-like; a mode change is what the two shapes must make visible).
+pub fn mode_bar(mode) {
+  if str.eq(mode, "insert") {
+    1
+  } else {
+    if str.eq(mode, "cmd") {
+      1
+    } else {
+      0
+    }
+  }
 }
 
 // A search hit: absolute line index + byte range [start, end) of the match
@@ -231,18 +267,21 @@ fn place_cursor(rows, cols, bh, top, cur_line, cur_byte, cmdline, lines) {
 // ---- layout ----
 //
 // build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline,
-//       message, msg_err, hits) -> Screen
+//       message, msg_err, hits, mode) -> Screen
 //
 // `top` is the caller's viewport state: run view.scroll_top FIRST to
 // update it, then build. `top` itself is only clamped, not scrolled —
 // build stays a pure function of its arguments. msg_err != 0 styles the
-// message row StErr. Everything truncates to cols; nothing panics for any
-// rows/cols (rows<=0 yields the empty body/no drawn rows screen).
-pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, message, msg_err, hits) {
+// message row StErr. `mode` is the editor's mode string (P2-T1): it is
+// stored on the Screen (cursor shape) and rendered as a readable tag
+// prefixing the header row (the mode indicator). Everything truncates to
+// cols; nothing panics for any rows/cols (rows<=0 yields the empty
+// body/no drawn rows screen).
+pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, message, msg_err, hits, mode) {
   let t = if top < 0 { 0 } else { top }
   let bh = body_h(rows)
   let body = make_body(view.visible(lines, t, bh), t, cols, hits)
-  let hdr = Row(truncate(header, cols), nil)
+  let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
   let cmd = truncate(cmdline, cols)
   let mtxt = truncate(message, cols)
   let mw = view.width(mtxt)
@@ -252,7 +291,7 @@ pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, messag
     nil
   }
   let cur = place_cursor(rows, cols, bh, t, cur_line, cur_byte, cmd, lines)
-  Screen(rows, cols, body, cmd, cur, hdr, Row(mtxt, mruns))
+  Screen(rows, cols, body, cmd, cur, hdr, Row(mtxt, mruns), mode)
 }
 
 // ---- golden serialization ----
@@ -262,6 +301,8 @@ pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, messag
 // "col:len:style,..." or "-". Assumes texts carry no newline (content
 // lines never do — the line-list contract); fixtures avoid tabs.
 
+// `mode` is not printed separately: it is the header tag the renderer shows
+// ("NORMAL path" — mode_label), so the dump already carries it.
 fn st_name(st) {
   match st {
     StDef -> "def"
@@ -311,7 +352,7 @@ fn dump_cursor(cur) {
 
 pub fn dump(s) {
   match s {
-    Screen(rows, cols, body, cmd, cur, hdr, msg) -> {
+    Screen(rows, cols, body, cmd, cur, hdr, msg, _) -> {
       let head = str.concat("screen ",
         str.concat(str.from_int(rows), str.concat(" ", str.from_int(cols))))
       let bl = str.concat("body ", str.from_int(list.length(body)))

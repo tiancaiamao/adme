@@ -1,16 +1,16 @@
 {"create": "/tmp/adme-fx-es.txt", "content": "alpha\nbeta\n"}
 {"open": "/tmp/adme-fx-es.txt"}
-{"frame":"screen 24 80\nheader \"/tmp/adme-fx-es.txt\" -\nbody 3\nrow \"alpha\" -\nrow \"beta\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1":1779432258}
+{"frame":"screen 24 80\nheader \"NORMAL /tmp/adme-fx-es.txt\" -\nbody 3\nrow \"alpha\" -\nrow \"beta\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1":1779432258}
 {"in":"iXYZ\u001b"}
-{"frame":"screen 24 80\nheader \"/tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"\" -\n", "t1":1779432283}
-{"frame":"screen 24 80\nheader \"/tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"\" -\n", "t1":1779432324}
+{"frame":"screen 24 80\nheader \"INSERT /tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"\" -\n", "t1":1779432283}
+{"frame":"screen 24 80\nheader \"NORMAL /tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"\" -\n", "t1":1779432324}
 {"in":"jl", "dt":408}
-{"frame":"screen 24 80\nheader \"/tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 4\nmessage \"\" -\n", "t1":1779432692}
+{"frame":"screen 24 80\nheader \"NORMAL /tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 4\nmessage \"\" -\n", "t1":1779432692}
 {"in":"a!\u001b", "dt":317}
-{"frame":"screen 24 80\nheader \"/tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta!\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 5\nmessage \"\" -\n", "t1":1779433009}
-{"frame":"screen 24 80\nheader \"/tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta!\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 5\nmessage \"\" -\n", "t1":1779433049}
+{"frame":"screen 24 80\nheader \"INSERT /tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta!\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 5\nmessage \"\" -\n", "t1":1779433009}
+{"frame":"screen 24 80\nheader \"NORMAL /tmp/adme-fx-es.txt *\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta!\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 5\nmessage \"\" -\n", "t1":1779433049}
 {"in":":w\n", "dt":414}
-{"frame":"screen 24 80\nheader \"/tmp/adme-fx-es.txt\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta!\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 5\nmessage \"\" -\n", "t1":1779433425}
+{"frame":"screen 24 80\nheader \"NORMAL /tmp/adme-fx-es.txt\" -\nbody 3\nrow \"XYZalpha\" -\nrow \"beta!\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 5\nmessage \"\" -\n", "t1":1779433425}
 {"in":":q\n", "dt":512}
 {"file": "/tmp/adme-fx-es.txt", "eq": "XYZalpha\nbeta!\n"}
 {"exit": 0}

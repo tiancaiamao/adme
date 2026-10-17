@@ -1,5 +1,5 @@
 screen 2 4
-header "h2" -
+header "NORM" -
 body 0
 cmdline ""
 cursor 1 0

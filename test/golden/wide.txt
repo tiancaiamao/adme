@@ -1,5 +1,5 @@
 screen 5 10
-header "w.txt" -
+header "NORMAL w.t" -
 body 2
 row "中中中" -
 row "b" -

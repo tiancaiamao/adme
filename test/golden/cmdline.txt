@@ -1,5 +1,5 @@
 screen 6 20
-header "a.txt" -
+header "CMD a.txt" -
 body 1
 row "hello" -
 cmdline ":w"

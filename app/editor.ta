@@ -197,8 +197,10 @@ fn view_ok(st, lines, ep2) {
         let cb2 = car(cdr(lb2))
         let t2 = view.scroll_top(t, l2, nl2, screen.body_h(rw))
         let header = if dy == 1 { str.concat(pa, " *") } else { pa }
-        let cmdline = if str.eq(m, "cmd") { ci } else { "" }
-        let scr = screen.build(rw, cc, header, lines, t2, l2, cb2, cmdline, ms, mr, nil)
+                        let cmdline = if str.eq(m, "cmd") { ci } else { "" }
+        // P2-T1: the editor's mode travels into the Screen — the view layer
+        // turns it into the header tag (indicator) and the caret shape.
+        let scr = screen.build(rw, cc, header, lines, t2, l2, cb2, cmdline, ms, mr, nil, m)
         send(sn, scr)
         let st2 = Ed(m, ci, body2, dot2, t2, p, pd, pa, cf, dy, ep, 0, cg, ms, mr, -1, qs, nil, ist, rw, cc, bufs, sn)
         settle(feed(st2, q))

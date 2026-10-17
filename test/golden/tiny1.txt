@@ -1,5 +1,5 @@
 screen 1 4
-header "h.tx" -
+header "CMD " -
 body 0
 cmdline ":q"
 cursor 0 2

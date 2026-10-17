@@ -1,0 +1,8 @@
+screen 6 20
+header "INSERT a.txt" -
+body 2
+row "hello world" -
+row "second" -
+cmdline ""
+cursor 2 5
+message "" -

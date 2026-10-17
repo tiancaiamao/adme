@@ -5,6 +5,6 @@
 {"in": "aDEF\u001b"}
 {"in": "k"}
 {"in": "x"}
-{"final_frame": "screen 24 80\nheader \"/tmp/adme-fx-race.txt *\" -\nbody 4\nrow \"ABCline\" -\nrow \"lineDEF2\" -\nrow \"line3\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 7\nmessage \"\" -\n", "settle": 400}
+{"final_frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-race.txt *\" -\nbody 4\nrow \"ABCline\" -\nrow \"lineDEF2\" -\nrow \"line3\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 7\nmessage \"\" -\n", "settle": 400}
 {"in": ":q!\n"}
 {"exit": 0}
