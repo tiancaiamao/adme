@@ -231,12 +231,46 @@ adme/
   app/screen.ta      # Screen model + 布局 → Screen
   app/renderer.ta    # Screen → ANSI String（纯函数）
   app/input.ta       # 转义序列/UTF-8 解码状态机
-  app/term.ta        # term 接口 + C 模块封装
   app/vterm.ta       # VirtualTerm（测试/headless）
   app/cmd.ta         # 命令行（: 命令）
-  app/addr.ta        # sam 地址语言（mpc）
+  lib/text.ta  lib/term.ta                # 两个 C 模块的 TA 声明——真源，全仓仅此一份
+  lib/text.dylib  lib/term.dylib          # make 产物（.gitignore 排除；只提交 src/*.c）
+  vendor/github.com/tiancaiamao/adme -> ../../..
+                                          # 自指符号链接：让 identity 形态解析到本仓
+  vendor/github.com/tiancaiamao/tinyactor/lib/text.ta -> ../../../../../lib/text.ta
+  vendor/github.com/tiancaiamao/tinyactor/lib/term.ta -> ../../../../../lib/term.ta
+                                          # 同一份声明的「发行版 lib/」形态（见下）
   test/              # golden/ replay/ *.ta
+  test/{buffer,cmd,editor,fileio,input,renderer,screen,view}.ta -> ../app/*.ta
+  test/{text,term}.ta -> ../lib/*.ta      # 测试程序的裸名糖靠导入方目录分支命中
 ```
+
+**模块引用规则（A1 起）。**
+
+- **adme 自己的模块走 identity**：`import "github.com/tiancaiamao/adme:app/<mod>"`
+  ——契约里的机械解析，落点是 `<项目根>/vendor/github.com/tiancaiamao/adme/app/<mod>.ta`，
+  正是靠上面那条**自指符号链接**指向本仓；无搜索、无注册表。
+  自己的**纯 TA** 模块一律此形态（`app/*.ta` 不再对自家模块裸名化）。
+- **标准库继续裸名**：`str`/`list`/`os`/`file`/`arg`/`bool` 不变，落回安装树的发行版 lib/。
+- **`text` / `term`（两个 C 模块）写 `import "github.com/tiancaiamao/tinyactor:lib/text"`**，
+  经 `vendor/github.com/tiancaiamao/tinyactor/lib/text.ta` 这份符号链接命中 `lib/text.ta`。三个理由：
+  1. **C 模块的外部拼写必须等于单元规范名**。`lib/text.ta` 里的 `external_fn` 拼写是
+     `text.new` / `text.length` …；运行期 `find_cfunc_autoload`（tinyactor `src/main.c`）
+     取名字里第一个 `.` 之前那段去 `dlopen("lib/<mod>.dylib")`，所以 `<mod>` **就是**这个拼写。
+     若把文件名放进 `github.com/tiancaiamao/adme` 名下（`…adme:lib/text`），`canon_of_path` 不会收敛
+     （契约第 5 条只对**发行版 lib/** 之下的路径收敛），单元前缀被 mangle 成 `text~<hash>`，
+     调用点改写为 `text~<hash>.new`，而 typecheck 环境里绑定的仍是 verbatim 的 `text.new`
+     → `[E0004] module 'text~<hash>' has no export 'new'`（已实测，见 Risks）。
+  2. 放在「发行版 lib/」形态下，`canon_of_path` 收敛回 `text` —— 于是 `test/text.ta`（裸名糖命中）
+     与 identity 命中是**同一个单元名**，不会漏出第二套规范名（契约第 5 条注释的明确要求）。
+  3. 与官方消费项目 fixture 同构：项目自带的 `lib/` 模块在 `vendor/<distribution-identity>/lib/`
+     下留一份可被裸名/identity 双向命中的入口（tinyactor `test/consumer/` 的 `consumerlib.ta` 即此）。
+- **`app/text.ta` / `app/term.ta` 已删除**：它们曾是 `lib/*.ta` 的同一份符号链接，identity 化之后
+  不再有「导入方在 `app/`」的裸名命中路径，留着就是死引用。真源仍只有 `lib/*.ta` 一份
+  （`test/*.ta`、`vendor/…/lib/*.ta` 都是指向它的链接，无字节副本可漂移）。
+  运行期 dylib 查找名**不受引用形态影响**：仍 `dlopen("lib/text.dylib")`、`dlopen("lib/term.dylib")`
+  （cwd 相对，宿主旁兜底），所以 `scripts/adme` 的「从项目根跑」前提不变。
+
 
 ### 4.7 里程碑（每级都有可用屏幕）
 

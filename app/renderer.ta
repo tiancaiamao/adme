@@ -28,7 +28,7 @@
 // Emitted sequences are only: ?25l, CUP, ESC[2K, SGR (0/7/31/33), DECSCUSR
 // (`ESC[2 q` / `ESC[6 q`), ?25h — i.e. §4.9's enabled modes (光标隐藏 +
 // 光标形状) plus drawing ops. The one-time mode setup (?1049 alt-screen,
-// ?2004 bracketed paste) belongs to term init (app/term.ta), NOT to a
+// ?2004 bracketed paste) belongs to term init (lib/term.ta), NOT to a
 // per-frame render; the explicitly-disabled modes (?1002/?1006 mouse,
 // kitty CSI-u >4, modifyOtherKeys >2) never appear — screen_test asserts
 // this whitelist. term's exit restore (src/term.c) returns both the cursor
@@ -40,8 +40,8 @@
 // takes the FIRST run covering the column (layout emits non-overlapping,
 // ascending runs — see screen.ta).
 
-import screen
-import view
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/view"
 import str
 import list
 

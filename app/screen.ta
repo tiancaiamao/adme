@@ -17,7 +17,7 @@
 // for the renderer; M0 layout produces no StInv runs) / search hit /
 // message-line error.
 
-import view
+import "github.com/tiancaiamao/adme:app/view"
 import str
 import list
 

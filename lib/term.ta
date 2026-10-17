@@ -1,9 +1,12 @@
 // lib/term.ta — External declarations for the terminal C module (src/term.c).
 // Canonical location follows docs/c-module.md §7 (decl file next to the
-// dylib in lib/). Same import-availability caveat as lib/text.ta: adme-local
-// lib/term.ta is NOT reachable by `import term` (compile half runs with cwd
-// = tinyactor root); each directory whose .ta files call term.* therefore
-// carries a symlink term.ta -> ../lib/term.ta. See .pge/progress.md (P1-T1).
+// dylib in lib/). Same reachability story as lib/text.ta (task A1): the
+// module name must stay `term` (externals below -> dlopen("lib/term.dylib")),
+// so callers use the distribution-lib spelling
+//   `import "github.com/tiancaiamao/tinyactor:lib/term"`
+// resolved through vendor/…/lib/term.ta -> ../../../../../lib/term.ta; canon
+// collapses to `term`. test/term.ta (bare `import term`) is a symlink to this
+// same file — single source, see design.md §4.6.
 //
 // 信号词汇（docs/c-module.md §4）：
 //   -1 = 硬错误；nil 永不返回给 TA（read/wait_resize 的挂起由宿主重执行

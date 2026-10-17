@@ -23,7 +23,7 @@
 // BSave in T4 performs NO disk IO (that is T6); it is the collaboration
 // slot that acks + clears dirty — see .pge/progress.md for the T6 hookup.
 
-import text
+import "github.com/tiancaiamao/tinyactor:lib/text"
 import str
 import list
 

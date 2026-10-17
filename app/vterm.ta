@@ -44,12 +44,12 @@
 //              alive: returns the list of rendered frames (oldest first), or
 //              nil if the sink did not answer within 2s.
 
-import editor
+import "github.com/tiancaiamao/adme:app/editor"
 import os
-import renderer
-import screen
+import "github.com/tiancaiamao/adme:app/renderer"
+import "github.com/tiancaiamao/adme:app/screen"
 import str
-import term
+import "github.com/tiancaiamao/tinyactor:lib/term"
 
 // message a test/T9 driver sends to read the collected state back
 pub type Vk {

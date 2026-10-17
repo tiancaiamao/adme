@@ -30,12 +30,12 @@
 // DOT: absolute byte offset into the buffer content (position model — no
 // vim-style Esc back-shift; $ is the line end; x at eol is a no-op).
 
-import buffer
-import cmd
-import fileio
-import input
-import screen
-import view
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/cmd"
+import "github.com/tiancaiamao/adme:app/fileio"
+import "github.com/tiancaiamao/adme:app/input"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/view"
 import str
 import list
 
