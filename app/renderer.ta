@@ -1,41 +1,38 @@
 // app/renderer.ta — Screen -> ANSI String, pure function (task P1-T5,
 // design D1: 全量重绘, no diff, no previous-frame cache, no IO / globals).
 //
-// Frame contract (what one term.write() sends):
-//   ESC[?25l                            hide the native cursor (stays hidden)
+// Frame contract (what one term.write() sends) — A1-R1' native cursor:
+//   ESC[?25l                            hide the native cursor while drawing
+//   ESC[2 q | ESC[6 q (DECSCUSR)        this mode's cursor shape
 //   for each screen row r (1-based):    ESC[r;1H ESC[2K <text + SGR runs>
 //   ESC[<crow+1>;<ccol+1>H              park the caret cell
-// A frame NEVER shows the native cursor (no ESC[?25h — see below); the
-// trailing CUP stays so that, on a terminal that ignores ?25l, the native
-// cursor still lands on the drawn caret cell instead of wandering.
+//   ESC[?25h                            show the native cursor again
 // Rows with no content still get CUP+2K — that is the "全量" in 全量重绘:
 // stale cells from the previous frame are erased, never diffed.
 //
-// SOFTWARE CURSOR (P2-T1): the caret is DRAWN into its cell instead of
-// relying on the terminal's own cursor (one shape for every mode, easily
-// lost among the text):
-//   shape 0 block (NORMAL)     : ESC[7m <cell char, or a space past EOL>
-//   shape 1 bar   (INSERT/cmd) : ESC[33m | ESC[0m   (thin, yellow)
-// The shape is screen.mode_bar(Screen.mode) — the editor's mode travels in
-// the Screen, so the renderer stays a pure function of it. The block keeps
-// the cell's own char (a wide char keeps both columns); the bar is
-// width-padded, so a CJK row cannot shift. A caret at/past the end of the
-// drawn text (empty line, short line, cmdline end, past a truncated tail)
-// is padded with spaces first — that is the "open a file, SEE the cursor"
-// case. The native cursor is NOT shown at the end of a frame (P2-T1 fix):
-// if it were, the terminal's own block/blinking cursor would sit on the very
-// cell we just drew and hide the NORMAL/INSERT shape difference — the drawn
-// cell is the ONLY cursor while the editor runs. `?25h` therefore never
-// appears in a frame; it belongs to term's exit restore path (src/term.c
-// leave/atexit, the ?2004l/?25h/?1049l triple) which gives the shell prompt
-// its cursor back.
+// NATIVE CURSOR (A1-R1', user ruling Q1 — replaces P2-T1's software cursor):
+// we draw no caret glyph at all. The terminal's own cursor sits on the caret
+// cell — the trailing CUP parks it there — and its SHAPE carries the mode:
+// NORMAL = steady block (DECSCUSR `ESC[2 q`), INSERT and cmd = steady bar
+// (`ESC[6 q`), the same split ad/vim use. That fixes both P2-T1 regressions:
+// no character is ever covered (the old INSERT bar hid one cell of text) and
+// the cursor is the terminal's real one instead of a hand-painted cell. The
+// frame hides the cursor before the rows and re-shows it AFTER the caret CUP,
+// so a redraw never shows it wandering over half-drawn text — `?25h` appears
+// exactly once per frame, last. The shape is
+// screen.mode_cursor(Screen.mode): the editor's mode travels in the Screen,
+// so the renderer stays a pure function of it. DECSCUSR is re-sent every
+// frame — the renderer keeps no per-mode memory (no diff, no state) and each
+// frame stays self-contained, hence trivially assertable.
 //
-// Emitted sequences are only: CUP, ESC[2K, SGR (0/7/31/33), ?25l —
-// i.e. a subset of §4.9's enabled modes (光标隐藏) plus drawing ops. The
-// one-time mode setup (?1049 alt-screen, ?2004 bracketed paste) belongs to
-// term init (app/term.ta, later task), NOT to a per-frame render; the
-// explicitly-disabled modes (?1002/?1006 mouse, kitty CSI-u >4,
-// modifyOtherKeys >2) never appear — screen_test asserts this whitelist.
+// Emitted sequences are only: ?25l, CUP, ESC[2K, SGR (0/7/31/33), DECSCUSR
+// (`ESC[2 q` / `ESC[6 q`), ?25h — i.e. §4.9's enabled modes (光标隐藏 +
+// 光标形状) plus drawing ops. The one-time mode setup (?1049 alt-screen,
+// ?2004 bracketed paste) belongs to term init (app/term.ta), NOT to a
+// per-frame render; the explicitly-disabled modes (?1002/?1006 mouse,
+// kitty CSI-u >4, modifyOtherKeys >2) never appear — screen_test asserts
+// this whitelist. term's exit restore (src/term.c) returns both the cursor
+// and its shape to the shell.
 //
 // Style encoding (additive SGR => switching between two non-default styles
 // resets first): StDef = ESC[0m, StInv = ESC[7m, StSearch = ESC[33m,
@@ -50,23 +47,26 @@ import list
 
 const ESC = "\x1b"
 
-// Screen -> one full frame.
-//
-// P2-T1: the frame hides the native cursor and never re-shows it (?25h is
-// rejected from frames by screen_test's whitelist) — the software cursor
-// drawn into the caret cell is the only cursor, so its mode-dependent shape
-// is what the user actually sees.
+// Screen -> one full frame: hide, set this mode's cursor shape, draw every
+// row, park the native cursor on the caret cell, then show it.
 pub fn render(s) {
   match s {
     Screen(rows, cols, body, cmdline, cursor, header, message, mode) ->
-      str.concat(str.concat(ESC, "[?25l"),
-        str.concat(draw(s, 0, screen.mode_bar(mode)), cup(rows, cols, cursor)))
+      str.concat(str.concat(str.concat(ESC, "[?25l"), shape(mode)),
+        str.concat(str.concat(draw(s, 0), cup(rows, cols, cursor)),
+          str.concat(ESC, "[?25h")))
   }
 }
 
+// DECSCUSR for this mode (screen.mode_cursor): `ESC[2 q` steady block /
+// `ESC[6 q` steady bar.
+fn shape(mode) {
+  str.concat(ESC, str.concat("[", str.concat(str.from_int(screen.mode_cursor(mode)), " q")))
+}
+
 // Rows 0..rows-1, recursively (rows <= 0 draws nothing but still returns
-// a well-formed frame: hide + caret).
-fn draw(s, r, shape) {
+// a well-formed frame: hide + shape + caret + show).
+fn draw(s, r) {
   match s {
     Screen(rows, cols, body, cmdline, cursor, header, message, mode) ->
       if r >= rows {
@@ -74,16 +74,8 @@ fn draw(s, r, shape) {
       } else {
         str.concat(str.concat(str.concat(ESC, str.concat("[",
             str.concat(str.from_int(r + 1), ";1H"))), str.concat(ESC, "[2K")),
-          str.concat(styled(row_at(s, r), cols, ccol_of(cursor, r), shape), draw(s, r + 1, shape)))
+          str.concat(styled(row_at(s, r), cols), draw(s, r + 1)))
       }
-  }
-}
-
-// Cursor column when the caret sits on screen row r, -1 otherwise (no
-// overlay on this row).
-fn ccol_of(cursor, r) {
-  match cursor {
-    Cursor(cr, ccl) -> if cr == r { ccl } else { -1 }
   }
 }
 
@@ -115,90 +107,39 @@ fn nth_row(rs, i) {
 }
 
 // One row: truncate (idempotent — layout already did it) then walk chars,
-// emitting SGR around styled spans; reset at end if still styled. cc is the
-// software-cursor column on this row (-1 = none), shape its glyph.
-fn styled(r, cols, cc, shape) {
+// emitting SGR around styled spans; reset at end if still styled.
+fn styled(r, cols) {
   match r {
     Row(t, runs) ->
-      str.join(list.reverse(walk(screen.truncate(t, cols), 0, 0, cols, 0, runs, nil, cc, shape)), "")
+      str.join(list.reverse(walk(screen.truncate(t, cols), 0, 0, 0, runs, nil)), "")
   }
 }
 
-fn walk(t, i, col, cols, cur, runs, acc, cc, shape) {
+fn walk(t, i, col, cur, runs, acc) {
   if i >= str.length(t) {
-    tail(col, cols, cc, shape, cur, acc)
+    tail(cur, acc)
   } else {
-        match view.step(t, i) {
-      Cp(cp, k) -> {
-        let w = view.charw(cp)
-        if incell(col, cc, w) == 1 {
-          // caret cell: the cursor style replaces whatever run covers it
-          // (cur := 0 — the cell emits its own reset, the next char re-derives)
-          walk(t, i + k, col + w, cols, 0, runs, cell(acc, str.substr(t, i, k), w, shape), cc, shape)
-        } else {
-          plain(t, i, k, col, w, cols, cur, runs, acc, cc, shape)
-        }
-      }
+    match view.step(t, i) {
+      Cp(cp, k) -> plain(t, i, k, col, view.charw(cp), cur, runs, acc)
     }
   }
 }
 
-// Does the caret column fall inside this char's cells? Exactly on its start
-// column — and also inside a wide char, so a hand-built Screen whose caret
-// byte lands mid-char still gets a drawn caret instead of none.
-fn incell(col, cc, w) {
-  if col <= cc {
-    if cc < col + w {
-      1
-    } else {
-      0
-    }
+// Text ended: close an open style — a styled span reaching the line end must
+// not bleed into the caret CUP / the next row.
+fn tail(cur, acc) {
+  if cur == 0 {
+    acc
   } else {
-    0
+    cons(sgr_of(0), acc)
   }
 }
 
-// One non-caret char: switch the style run covering it, then emit its bytes.
-fn plain(t, i, k, col, w, cols, cur, runs, acc, cc, shape) {
+// One char: switch the style run covering it, then emit its bytes.
+fn plain(t, i, k, col, w, cur, runs, acc) {
   let key = run_key(runs, col)
   let acc2 = if key == cur { acc } else { cons(sgr_from(cur, key), acc) }
-  walk(t, i + k, col + w, cols, key, runs, cons(str.substr(t, i, k), acc2), cc, shape)
-}
-
-// Caret cell ON a char: shape 0 keeps the char (a wide char keeps both
-// columns), shape 1 draws a thin bar padded to the char's width so the rest
-// of the row cannot shift. Emission order: style, glyph+pad, reset.
-fn cell(acc, raw, w, shape) {
-  if shape == 1 {
-    cons(sgr_of(0), cons(pad(w - 1), cons("|", cons(sgr_of(2), acc))))
-  } else {
-    cons(sgr_of(0), cons(raw, cons(sgr_of(1), acc)))
-  }
-}
-
-// Text ended at display column `col`: close any open style, then — when the
-// caret is at or past the end (empty line, short line, cmdline end, past a
-// truncated tail) — pad up to it and draw one cell. `cc < col` means the
-// caret was already drawn inside the text (or is absent: cc = -1).
-fn tail(col, cols, cc, shape, cur, acc) {
-  let acc1 = if cur == 0 { acc } else { cons(sgr_of(0), acc) }
-  if cc < col || cc >= cols {
-    acc1
-  } else {
-    if shape == 1 {
-      cons(sgr_of(0), cons("|", cons(sgr_of(2), cons(pad(cc - col), acc1))))
-    } else {
-      cons(sgr_of(0), cons(" ", cons(sgr_of(1), cons(pad(cc - col), acc1))))
-    }
-  }
-}
-
-fn pad(n) {
-  if n <= 0 {
-    ""
-  } else {
-    str.concat(" ", pad(n - 1))
-  }
+  walk(t, i + k, col + w, key, runs, cons(str.substr(t, i, k), acc2))
 }
 
 // First run covering display column col (0 = none). Key form avoids ADT

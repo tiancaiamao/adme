@@ -5,8 +5,10 @@
 # Normal path: run adme under a real pty (script(1), rows 24 cols 80 — the
 # default 0-row pty trips "terminal too short"), capture stty -g before and
 # after, and the pty transcript. Assert: clean exit, termios identical,
-# enter triple ?1049h/?25l/?2004h present, restore triple ?2004l/?25h/?1049l
-# present and LAST (nothing after it).
+# enter triple ?1049h/?25l/?2004h present, restore sequence
+# ?2004l/?25h/?1049l + DECSCUSR reset `ESC[0 q` (A1-R1') present exactly
+# once and LAST, followed by nothing but the pty's own EOF echo (see
+# EOT_ECHO below for the exact allowed bytes).
 #
 # Panic path: a probe .ta that term.init()+term.enter()s then divides by
 # zero — atexit must still emit the restore triple after the CRASH line.
@@ -20,11 +22,31 @@ TINYACTOR="${TINYACTOR:-$HOME/project/tinyactor/tinyactor}"
 fail=0
 say() { printf '%s\n' "$*"; }
 
-# term.tr — the exact restore triple term.leave() must emit. The tail
-# assertion length is derived from the file (22B: ?2004l 8 + ?25h 6 +
-# ?1049l 8), never hardcoded.
-printf '\033[?2004l\033[?25h\033[?1049l' > /tmp/adme-term.tr
+# term.tr — the exact restore sequence term.leave() must emit. The tail
+# assertion length is derived from the file (27B: ?2004l 8 + ?25h 6 +
+# ?1049l 8 + DECSCUSR reset `ESC[0 q` 5), never hardcoded. The DECSCUSR
+# reset (A1-R1') matters because frames set the cursor SHAPE per mode
+# (NORMAL block / INSERT·CMD bar): the shell must get the default back.
+printf '\033[?2004l\033[?25h\033[?1049l\033[0 q' > /tmp/adme-term.tr
 tr_len=$(wc -c < /tmp/adme-term.tr | tr -d ' ')
+
+# EOT_ECHO — the ONLY bytes tolerated after the restore sequence.
+# When the driving pipe closes, the pty line discipline reads EOT (0x04) and,
+# with ECHOCTL on (cooked mode is back once adme left raw mode), echoes it as
+# the two PRINTABLE chars `^` `D` (0x5e 0x44) and then erases them with two
+# backspaces (0x08 0x08). That echo races adme's atexit restore bytes, so the
+# transcript can end with `^D\b\b` after the restore.
+# Measured on this host (40 pty runs, A1-R1' tree): the restore sequence is
+# emitted exactly once and contiguously in 40/40 runs; 5/40 runs append the
+# full 4-byte `^D\b\b` and 0/40 append anything else. So the allowed tail is
+# exactly one *suffix* of that echo: "", "\b", "\b\b", "D\b\b", "^D\b\b".
+# A *suffix* (never a prefix) is the right shape: the erase always follows the
+# echo, so a race at the boundary can only cut the echo's head, never its tail.
+# It is a byte-exact allowlist, not a loosened match: every tolerated byte is
+# from {0x5e, 0x44, 0x08}, so no ESC — hence no control sequence — may follow
+# the restore sequence.
+# (The pattern file itself is written in the normal-exit section below,
+# where the temp dir exists.)
 
 # ---- 1. normal exit: termios + alt-screen + cursor, restore last ---------
 d=$(mktemp -d /tmp/adme-tr.XXXXXX) || exit 1
@@ -51,13 +73,46 @@ if ! LC_ALL=C grep -aFq "$(printf '\033[?1049h')" "$d/pty.log"; then
     say "FAIL normal: no alt-screen enter in transcript"
     fail=1
 fi
-# restore triple present and LAST in the transcript (tail == the triple).
+# A1-R1': the restore must hand the cursor SHAPE back too (frames set
+# DECSCUSR per mode; the shell prompt needs the default, ESC[0 q).
+if ! LC_ALL=C grep -aFq "$(printf '\033[0 q')" "$d/pty.log"; then
+    say "FAIL normal: no DECSCUSR cursor-shape reset in transcript"
+    fail=1
+fi
+# restore sequence present exactly once (not truncated, not duplicated) —
+# a single contiguous occurrence is what the peer verified in 40/40 runs.
+seq_n=$(LC_ALL=C grep -aoF "$(cat /tmp/adme-term.tr)" "$d/pty.log" | wc -l | tr -d ' ')
+if [ "$seq_n" != "1" ]; then
+    say "FAIL normal: restore sequence occurs $seq_n time(s), want exactly 1"
+    fail=1
+fi
+# ... and LAST: nothing after it but the tolerated pty EOT echo (EOT_ECHO
+# above), which must match a suffix of that echo byte-for-byte.
 # NOTE: the transcript is mostly init/enter/restore + frame bytes; frame
 # write-through itself is asserted by test/tty_frame.sh.
-if ! tail -c "$tr_len" "$d/pty.log" | cmp -s - /tmp/adme-term.tr; then
-    say "FAIL normal: restore triple missing or not last:"
+size=$(wc -c < "$d/pty.log" | tr -d ' ')
+printf '^D\b\b' > "$d/echo.pat"
+echo_len=$(wc -c < "$d/echo.pat" | tr -d ' ')
+trail_k=""
+k=0
+while [ "$k" -le "$echo_len" ]; do
+    tail -c "$k" "$d/echo.pat" > "$d/echo.sfx"
+    if [ "$size" -ge $((k + tr_len)) ] &&
+       dd if="$d/pty.log" bs=1 skip=$((size - k - tr_len)) count="$tr_len" \
+           2>/dev/null | cmp -s - /tmp/adme-term.tr &&
+       dd if="$d/pty.log" bs=1 skip=$((size - k)) count="$k" \
+           2>/dev/null | cmp -s - "$d/echo.sfx"; then
+        trail_k=$k
+        break
+    fi
+    k=$((k + 1))
+done
+if [ -z "$trail_k" ]; then
+    say "FAIL normal: restore sequence missing or not last:"
     tail -c 60 "$d/pty.log" | od -c
     fail=1
+else
+    say "   restore sequence last, pty EOT echo bytes after it: $trail_k"
 fi
 [ "$fail" -eq 0 ] && say "PASS normal exit (termios + restore triple at tail)"
 

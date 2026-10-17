@@ -7,25 +7,23 @@
 //      stale-top cursor clamp) against test/golden/*.txt;
 //   2. renderer purity: the same Screen rendered twice yields byte-identical
 //      output; every CSI in the output is inside the whitelist {CUP, 2K,
-//      SGR 0/7/31/33, ?25l} — i.e. only §4.9-enabled sequences, never
-//      mouse ?1002/?1006, kitty >4, modifyOtherKeys >2; frame starts with
-//      ?25l,
-//      ends with the caret-CUP and NEVER re-shows the native cursor
-//      (P2-T1: ?25h in a frame is a whitelist violation — it may only appear
-//      in term's exit restore triple, src/term.c); full-frame property (2K
-//      count == rows) so stale rows are erased, not diffed;
+//      SGR 0/7/31/33, ?25l, ?25h, DECSCUSR 2q/6q} — i.e. only §4.9-enabled
+//      sequences, never mouse ?1002/?1006, kitty >4, modifyOtherKeys >2;
+//      frame starts with ?25l, ends with the caret-CUP + exactly one ?25h
+//      (A1-R1': the frame re-shows the native cursor after the redraw, so the
+//      terminal draws the caret); full-frame property (2K count == rows) so
+//      stale rows are erased, not diffed;
 //   3. wide-char cursor placement: width("中中中") == 6, cursor before char
 //      n sits at display column 2*(n-1) — dump + ANSI CUP both asserted;
 //   4. tiny windows (rows=1/2, cols=1) build, render, and strip back to
 //      exactly the visible text (no panic, no stray rows).
-//   5. P2-T1 software cursor + mode distinction: the caret is DRAWN into its
-//      cell — NORMAL = inverse block (over the cell char, or a space padded
-//      out to a caret past the line end), INSERT/cmd = thin yellow bar — so
-//      the same buffer renders different caret bytes per mode, and the mode
-//      indicator is the header tag (NORMAL/INSERT/CMD) visible in the dumps.
-//      The sequence whitelist still holds for every mode's frame, and the
-//      native cursor stays hidden (`?25h` appears in no frame), so the drawn
-//      cell is the only cursor the user can see.
+//   5. A1-R1' native cursor + DECSCUSR + mode distinction: no caret glyph is
+//      drawn at all (P2-T1's inverse block / thin yellow bar are gone, so no
+//      character is covered), the frame sets the mode's cursor shape
+//      (NORMAL = DECSCUSR `ESC[2 q` block, INSERT/cmd = `ESC[6 q` bar) and
+//      re-shows the native cursor exactly once at the frame tail, and the mode
+//      indicator is the header tag (NORMAL/INSERT/CMD) visible in the dumps —
+//      the fallback for terminals that ignore DECSCUSR.
 // Plus direct view.ta units: clamp / scroll_top / visible / UTF-8 decode /
 // char_width-based width stepping.
 //
@@ -147,6 +145,24 @@ fn has(s, sub) {
   if count_sub(s, sub) > 0 { 1 } else { 0 }
 }
 
+// s with every occurrence of `sub` (byte-exact) removed — proves two frames
+// differ ONLY by the given sequence (test-only replace-with-empty).
+fn drop_sub(s, sub) {
+  drop_at(s, sub, 0, str.length(s), str.length(sub))
+}
+
+fn drop_at(s, sub, i, n, m) {
+  if i >= n {
+    ""
+  } else {
+    if i + m <= n && str.eq(str.substr(s, i, m), sub) {
+      drop_at(s, sub, i + m, n, m)
+    } else {
+      str.concat(str.substr(s, i, 1), drop_at(s, sub, i + 1, n, m))
+    }
+  }
+}
+
 // ---- renderer sequence whitelist (acceptance 2) ----
 
 fn csi_final(s, j, n) {
@@ -205,31 +221,43 @@ fn cup_mid(q, i, end, semis) {
   }
 }
 
-// Whitelist: §4.9-enabled cursor-hide (?25l) + drawing ops only. ?25h is
-// deliberately NOT whitelisted (P2-T1): a frame must leave the native cursor
-// hidden, otherwise the terminal's own cursor would sit on the same cell as
-// the drawn software cursor and mask its NORMAL/INSERT shape difference. The
-// only ?25h in the whole program is term's exit restore triple (src/term.c).
+// Whitelist: §4.9-enabled cursor modes (?25l hide / ?25h show / DECSCUSR
+// shape) + drawing ops only. A1-R1': the frame hides the native cursor while
+// drawing, sets the mode's shape, parks it with the trailing CUP and re-shows
+// it — so ?25h IS part of a frame now (exactly once, last), and the two shape
+// sequences are `ESC[2 q` (block) / `ESC[6 q` (bar).
 fn seq_ok(q) {
   if str.eq(q, "\x1b[?25l") {
     true
   } else {
-    if str.eq(q, "\x1b[2K") {
+    if str.eq(q, "\x1b[?25h") {
       true
     } else {
-      if str.eq(q, "\x1b[0m") {
+      if str.eq(q, "\x1b[2 q") {
         true
       } else {
-        if str.eq(q, "\x1b[7m") {
+        if str.eq(q, "\x1b[6 q") {
           true
         } else {
-          if str.eq(q, "\x1b[33m") {
+          if str.eq(q, "\x1b[2K") {
             true
           } else {
-            if str.eq(q, "\x1b[31m") {
+            if str.eq(q, "\x1b[0m") {
               true
             } else {
-              is_cup(q)
+              if str.eq(q, "\x1b[7m") {
+                true
+              } else {
+                if str.eq(q, "\x1b[33m") {
+                  true
+                } else {
+                  if str.eq(q, "\x1b[31m") {
+                    true
+                  } else {
+                    is_cup(q)
+                  }
+                }
+              }
             }
           }
         }
@@ -381,7 +409,7 @@ fn tiny_cols1() {
     cons("\xe4\xb8\xad", nil), 0, 0, 0, "", "", 0, nil, "normal")
 }
 
-// ---- P2-T1 fixtures: one buffer, one mode argument per call ----
+// ---- A1-R1' fixtures: one buffer, one mode argument per call ----
 
 // Body fixture for the mode indicator: identical bytes, mode differs.
 fn mframe(mode) {
@@ -391,30 +419,23 @@ fn mframe(mode) {
 }
 
 // Caret ON the first char of a line (the adme <file> first frame): shape
-// comparison — the block keeps 'h', the bar replaces it.
+// comparison — the row text must come out untouched in every mode now.
 fn sfram(mode) {
   screen.build(6, 20, "s.txt", cons("hello", nil),
     0, 0, 0, "", "", 0, nil, mode)
 }
 
-// Caret on a CJK char (col 4 = start of the 3rd 中): the overlay must keep
-// the row's 6 display columns either way.
+// Caret on a CJK char (col 4 = start of the 3rd 中): with no drawn caret the
+// row's 6 display columns and all 3 chars come out intact.
 fn wfram(mode) {
   screen.build(5, 10, "w", cons("\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad", nil),
     0, 0, 4, "", "", 0, nil, mode)
 }
 
-// Caret past the end of the drawn line text (hand-built: place_cursor always
-// lands ON text, so only a Screen literal reaches this) — pad, then draw.
-fn past_text() {
-  Screen(4, 10, cons(Row("ab", nil), nil), "", Cursor(1, 5),
-    Row("NORMAL x", nil), Row("", nil), "normal")
-}
-
 // Same buffer AND same header bytes, only the mode differs (build() derives
 // the tag from the mode, so a literal is the only way to hold the header
-// fixed). Isolates the caret shape from the mode indicator: any byte
-// difference between the two frames must come from the drawn caret cell.
+// fixed). Isolates the DECSCUSR shape from the mode indicator: the two
+// frames must be identical apart from those shape bytes.
 fn sameshape(mode) {
   Screen(4, 10, cons(Row("hello", nil), nil), "", Cursor(1, 0),
     Row("X", nil), Row("", nil), mode)
@@ -494,8 +515,8 @@ fn main() {
     if str.eq(renderer.render(st1), renderer.render(st1)) { 1 } else { 0 }, 1)
 
   let ok53 = check_str("frame starts with cursor hide", str.substr(r2a, 0, 6), "\x1b[?25l")
-  let ok54 = check_str("frame ends with caret-CUP, cursor still hidden",
-    suffix(r2a, 6), "\x1b[3;6H")
+  let ok54 = check_str("frame ends with caret-CUP then cursor show",
+    suffix(r2a, 12), "\x1b[3;6H\x1b[?25h")
 
   let ok55 = check_str("whitelist plain frame", bad_seq(r2a), "")
   let ok56 = check_str("whitelist empty-buffer frame", bad_seq(renderer.render(g1())), "")
@@ -513,20 +534,21 @@ fn main() {
   // visible text after stripping sequences
   let ok64 = check_str("stripped plain frame", strip(r2a),
     "NORMAL a.txthello worldsecondthird")
-  let ok65 = check_str("stripped rows=1 (header dropped, cmd caret = bar)", strip(renderer.render(g7())), ":q|")
-  let ok66 = check_str("stripped rows=2 (body+message dropped)", strip(renderer.render(g8())), "NORM ")
-  let ok67 = check_str("stripped cols=1 (header truncated to 1 col)", strip(renderer.render(tiny_cols1())), "N ")
+  let ok65 = check_str("stripped rows=1 (header dropped, cmd caret draws nothing)", strip(renderer.render(g7())), ":q")
+  let ok66 = check_str("stripped rows=2 (body+message dropped)", strip(renderer.render(g8())), "NORM")
+  let ok67 = check_str("stripped cols=1 (header truncated to 1 col)", strip(renderer.render(tiny_cols1())), "N")
 
   // wide cursor lands at CUP row2 col5 (1-based) in the ANSI output too
-  let ok68 = check_str("wide frame caret CUP", suffix(renderer.render(g4()), 6), "\x1b[2;5H")
+  let ok68 = check_str("wide frame caret CUP", suffix(renderer.render(g4()), 12), "\x1b[2;5H\x1b[?25h")
 
   // ANSI snapshots (few representative, design §4.5)
   let ok69 = check_golden("ansi snapshot plain", r2a, "test/golden/ansi_plain.txt")
   let ok70 = check_golden("ansi snapshot styles", renderer.render(sc), "test/golden/ansi_styles.txt")
 
-  // ============ P2-T1: software cursor + mode distinction/indicator ============
-  // Acceptance 3 — on-screen mode indicator that follows the mode. It is the
-  // header tag (screen.mode_label), so every dump golden carries it too.
+  // ============ mode indicator (fallback) + shape table ============
+  // Acceptance — on-screen mode indicator that follows the mode. It is the
+  // header tag (screen.mode_label), so every dump golden carries it too —
+  // terminals that ignore DECSCUSR still show which mode is active.
   let ok71 = check_str("mode label normal", screen.mode_label("normal"), "NORMAL")
   let ok72 = check_str("mode label insert", screen.mode_label("insert"), "INSERT")
   let ok73 = check_str("mode label cmd", screen.mode_label("cmd"), "CMD")
@@ -538,67 +560,71 @@ fn main() {
     if str.eq(screen.dump(mframe("normal")), screen.dump(mframe("insert"))) { 0 } else { 1 }, 1)
   let ok79 = check_golden("golden insert-mode indicator", screen.dump(mframe("insert")), "test/golden/insert.txt")
 
-  // Acceptance 1 — caret shape per mode (0 block / 1 bar) and the actual
-  // caret-cell bytes really differ for the SAME buffer.
-  let ok80 = check_int("caret shape normal = block", screen.mode_bar("normal"), 0)
-  let ok81 = check_int("caret shape insert = bar", screen.mode_bar("insert"), 1)
-  let ok82 = check_int("caret shape cmd = bar", screen.mode_bar("cmd"), 1)
-  let ok83 = check_int("caret shape non-editing = block", screen.mode_bar("quit"), 0)
+  // ============ A1-R1': native cursor + DECSCUSR + mode indicator ============
+  // Acceptance — DECSCUSR parameter per mode (2 block / 6 bar) and the frame's
+  // own shape sequence really differ for the SAME buffer.
+  let ok80 = check_int("cursor shape normal = DECSCUSR 2 (block)", screen.mode_cursor("normal"), 2)
+  let ok81 = check_int("cursor shape insert = DECSCUSR 6 (bar)", screen.mode_cursor("insert"), 6)
+  let ok82 = check_int("cursor shape cmd = DECSCUSR 6 (bar)", screen.mode_cursor("cmd"), 6)
+  let ok83 = check_int("cursor shape non-editing = DECSCUSR 2 (block)", screen.mode_cursor("quit"), 2)
   let rs_n = renderer.render(sfram("normal"))
   let rs_i = renderer.render(sfram("insert"))
   let rs_c = renderer.render(sfram("cmd"))
-  let ok84 = check_int("NORMAL caret cell = inverse block over the char", has(rs_n, "\x1b[7mh"), 1)
-  let ok85 = check_int("INSERT caret cell = thin yellow bar", has(rs_i, "\x1b[33m|"), 1)
-  let ok86 = check_int("INSERT frame draws no block caret", has(rs_i, "\x1b[7m"), 0)
-  let ok87 = check_int("CMD caret cell = thin yellow bar", has(rs_c, "\x1b[33m|"), 1)
-  let ok88 = check_int("same buffer, frames differ by mode only",
+  let ok84 = check_int("NORMAL frame sets the block shape (ESC[2 q)", has(rs_n, "\x1b[2 q"), 1)
+  let ok85 = check_int("INSERT frame sets the bar shape (ESC[6 q)", has(rs_i, "\x1b[6 q"), 1)
+  let ok86 = check_int("CMD frame sets the bar shape (ESC[6 q)", has(rs_c, "\x1b[6 q"), 1)
+  let ok87 = check_int("INSERT frame sets no block shape", has(rs_i, "\x1b[2 q"), 0)
+  let ok88 = check_int("same buffer, frames differ by mode",
     if str.eq(rs_n, rs_i) { 0 } else { 1 }, 1)
   let ok89 = check_int("insert frame still pure/idempotent",
     if str.eq(rs_i, renderer.render(sfram("insert"))) { 1 } else { 0 }, 1)
   let ok90 = check_str("whitelist insert frame", bad_seq(rs_i), "")
   let ok91 = check_str("whitelist cmd frame", bad_seq(rs_c), "")
 
-  // Acceptance 2 — the caret is DRAWN on the first frame (empty buffer, and
-  // adme <file>). "Visible" = a real cell glyph: the block keeps the char,
-  // and at/past the line end it is an inverse space — a bare colour/style
-  // would be invisible over a space or an empty line (that was feedback #4).
-  let ok92 = check_int("first frame, empty buffer: inverse-space caret", has(renderer.render(g1()), "\x1b[7m "), 1)
-  let ok93 = check_str("block caret keeps the row text unmoved", strip(rs_n), "NORMAL s.txthello")
-  let ok94 = check_str("insert caret cell is opaque (1 cell of text hidden)", strip(rs_i), "INSERT s.txt|ello")
-  let ok95 = check_str("caret past the line end pads first, text unmoved",
-    strip(renderer.render(past_text())), "NORMAL xab    ")
-
-  // CJK: the caret cell must keep the row's 6 display columns either way.
-  let ok96 = check_str("CJK block caret keeps all 3 wide chars",
+  // Acceptance 2 (本轮核心) — NO self-drawn caret glyph: P2-T1's software
+  // cursor (NORMAL = inverse block ESC[7m + cell char, INSERT/CMD = thin
+  // yellow bar ESC[33m|) must hit 0 times in ANY mode's frame, and the
+  // stripped text is the row text verbatim — the caret cell covers no
+  // character (P2-T1's bar turned "s.txthello" into "s.txt|ello").
+  let ok92 = check_int("no drawn block caret in NORMAL frame", has(rs_n, "\x1b[7m"), 0)
+  let ok93 = check_int("no drawn bar caret in INSERT frame", has(rs_i, "\x1b[33m|"), 0)
+  let ok94 = check_int("no drawn bar caret in CMD frame", has(rs_c, "\x1b[33m|"), 0)
+  let ok95 = check_int("no drawn caret in the empty-buffer first frame",
+    has(renderer.render(g1()), "\x1b[7m") + has(renderer.render(g1()), "\x1b[33m|"), 0)
+  let ok96 = check_str("INSERT frame covers no character (row text intact)",
+    strip(rs_i), "INSERT s.txthello")
+  let ok97 = check_str("NORMAL frame row text intact", strip(rs_n), "NORMAL s.txthello")
+  let ok98 = check_str("CJK frame keeps all 3 wide chars (caret draws nothing)",
     strip(renderer.render(wfram("normal"))), "NORMAL w\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad")
-  let ok97 = check_str("CJK bar caret = | + pad, row width kept",
-    strip(renderer.render(wfram("insert"))), "INSERT w\xe4\xb8\xad\xe4\xb8\xad| ")
-  let ok98 = check_int("CJK caret cell is the 3rd char (not shifted)",
-    has(renderer.render(wfram("normal")), "\x1b[7m\xe4\xb8\xad"), 1)
   let ok99 = check_golden("ansi snapshot insert caret", rs_i, "test/golden/ansi_insert.txt")
 
-  // ===== P2-T1 补修: 软件光标是唯一光标（帧内不再显示原生光标） =====
-  // A frame ends hidden: ?25h must not appear anywhere in it (whitelist), it
-  // may only show up in term's exit restore triple (src/term.c).
+  // ===== native cursor is SHOWN, in place, with the mode's shape =====
+  // Each frame hides the cursor while drawing (?25l at the head), sets the
+  // shape, parks it with the trailing CUP and re-shows it — so ?25h appears
+  // exactly once per frame, after that CUP.
   let rpn = renderer.render(sameshape("normal"))
   let rpi = renderer.render(sameshape("insert"))
-  let ok100 = check_str("whitelist rejects per-frame ?25h", bad_seq("\x1b[?25h"), "\x1b[?25h")
-  let ok101 = check_int("no ?25h in plain frame", count_sub(r2a, "\x1b[?25h"), 0)
-  let ok102 = check_int("no ?25h in empty-buffer frame",
-    count_sub(renderer.render(g1()), "\x1b[?25h"), 0)
-  let ok103 = check_int("no ?25h in wide frame",
-    count_sub(renderer.render(g4()), "\x1b[?25h"), 0)
-  let ok104 = check_int("no ?25h in NORMAL frame", count_sub(rs_n, "\x1b[?25h"), 0)
-  let ok105 = check_int("no ?25h in INSERT frame", count_sub(rs_i, "\x1b[?25h"), 0)
-  let ok106 = check_int("no ?25h in CMD frame", count_sub(rs_c, "\x1b[?25h"), 0)
+  let ok100 = check_int("plain frame shows the native cursor exactly once",
+    count_sub(r2a, "\x1b[?25h"), 1)
+  let ok101 = check_int("empty-buffer frame shows the native cursor once",
+    count_sub(renderer.render(g1()), "\x1b[?25h"), 1)
+  let ok102 = check_int("wide frame shows the native cursor once",
+    count_sub(renderer.render(g4()), "\x1b[?25h"), 1)
+  let ok103 = check_int("NORMAL/INSERT/CMD frames each show it once",
+    count_sub(rs_n, "\x1b[?25h") + count_sub(rs_i, "\x1b[?25h") + count_sub(rs_c, "\x1b[?25h"), 3)
+  let ok104 = check_str("?25h sits right after the trailing caret CUP (INSERT)",
+    suffix(rs_i, 12), "\x1b[2;1H\x1b[?25h")
+  let ok105 = check_str("frame head = hide + NORMAL block shape",
+    str.substr(rpn, 0, 11), "\x1b[?25l\x1b[2 q")
+  let ok106 = check_str("frame head = hide + INSERT bar shape",
+    str.substr(rpi, 0, 11), "\x1b[?25l\x1b[6 q")
   let ok107 = check_int("native cursor hidden exactly once per frame",
     count_sub(rpi, "\x1b[?25l"), 1)
-  // With the native cursor hidden, the DRAWN cell is the only cursor: every
-  // frame must carry one (block over the cell char, or the thin bar).
-  let ok108 = check_int("hidden native => every frame draws a caret cell",
-    if has(rpn, "\x1b[7mh") + has(rpi, "\x1b[33m|") == 2 { 1 } else { 0 }, 1)
-  let ok109 = check_int("identical header, frames still differ (caret shape)",
-    if str.eq(rpn, rpi) { 0 } else { 1 }, 1)
+  let ok108 = check_int("each frame carries exactly one DECSCUSR, its own shape",
+    count_sub(rpn, "\x1b[2 q") + count_sub(rpn, "\x1b[6 q") +
+      count_sub(rpi, "\x1b[6 q") + count_sub(rpi, "\x1b[2 q"), 2)
+  let ok109 = check_int("same header/buffer: difference is only the DECSCUSR bytes",
+    if str.eq(drop_sub(rpn, "\x1b[2 q"), drop_sub(rpi, "\x1b[6 q")) { 1 } else { 0 }, 1)
   let ok110 = check_int("both shape frames carry the same header bytes",
     has(rpn, "X\x1b[2;1H") + has(rpi, "X\x1b[2;1H"), 2)
 

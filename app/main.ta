@@ -73,7 +73,10 @@ fn main() {
       let e1 = selfcheck()
       let pos = arg.positionals(p)
       let path = if null?(pos) { "" } else { car(pos) }
-      let more = cdr(pos)
+      // pos is nil when no positional was given, and the current tavm makes
+      // cdr(nil) a hard error (upstream #236 strictness) — guard it so a bare
+      // `adme` / `adme --virtual --replay f` still reaches start().
+      let more = if null?(pos) { nil } else { cdr(pos) }
       if null?(more) {
         start(p, path)
       } else {

@@ -1,1 +1,1 @@
-[?25l[1;1H[2KCMD c.txt[2;1H[2Kalpha [33mbeta[0m[3;1H[2K[4;1H[2K[5;1H[2K:w[33m|[0m[6;1H[2K[31mno such file: x[0m[5;3H
+[?25l[6 q[1;1H[2KCMD c.txt[2;1H[2Kalpha [33mbeta[0m[3;1H[2K[4;1H[2K[5;1H[2K:w[6;1H[2K[31mno such file: x[0m[5;3H[?25h

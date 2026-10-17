@@ -52,13 +52,12 @@ pub type Screen {
   Screen(rows: int, cols: int, body: list, cmdline: string, cursor: Cursor, header: Row, message: Row, mode: string)
 }
 
-// ---- mode indicator + software-cursor shape (P2-T1) ----
+// ---- mode indicator + native-cursor shape (A1-R1', user ruling Q1) ----
 //
 // The mode is EDITOR state ("normal"/"insert"/"cmd"/"quit", mode_of) carried
 // into the Screen; the view layer turns it into (a) the readable header tag
-// (mode_label) and (b) the caret shape the renderer draws (mode_bar). Both
-// live here so one table decides what a mode looks like — the renderer only
-// picks the glyph (bar => thin `|`, block => the cell's own char inverted).
+// (mode_label) and (b) the DECSCUSR parameter the renderer emits
+// (mode_cursor). Both live here so one table decides what a mode looks like.
 // Unknown modes render as NORMAL (never panics, never a stray tag).
 
 pub fn mode_label(mode) {
@@ -73,16 +72,19 @@ pub fn mode_label(mode) {
   }
 }
 
-// Cursor shape: 0 = block (NORMAL), 1 = thin bar (INSERT / cmd — both are
+// Cursor shape for the TERMINAL's own cursor (DECSCUSR ps, `ESC[<ps> q`):
+// 2 = steady block (NORMAL), 6 = steady bar (INSERT / cmd — both are
 // insertion-like; a mode change is what the two shapes must make visible).
-pub fn mode_bar(mode) {
+// P2-T1 drew the caret itself instead; that hid one cell of text and blinked,
+// so the shape now rides on the native cursor (ad/vim do the same).
+pub fn mode_cursor(mode) {
   if str.eq(mode, "insert") {
-    1
+    6
   } else {
     if str.eq(mode, "cmd") {
-      1
+      6
     } else {
-      0
+      2
     }
   }
 }
@@ -273,8 +275,8 @@ fn place_cursor(rows, cols, bh, top, cur_line, cur_byte, cmdline, lines) {
 // update it, then build. `top` itself is only clamped, not scrolled —
 // build stays a pure function of its arguments. msg_err != 0 styles the
 // message row StErr. `mode` is the editor's mode string (P2-T1): it is
-// stored on the Screen (cursor shape) and rendered as a readable tag
-// prefixing the header row (the mode indicator). Everything truncates to
+// stored on the Screen (native-cursor shape, A1-R1') and rendered as a
+// readable tag prefixing the header row (the mode indicator). Everything truncates to
 // cols; nothing panics for any rows/cols (rows<=0 yields the empty
 // body/no drawn rows screen).
 pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, message, msg_err, hits, mode) {

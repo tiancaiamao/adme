@@ -10,8 +10,9 @@
  *     write(selfpipe_w)，读端经 vm_watch_fd+vm_yield 注册进 VM poller；
  *     TA 侧由独立 actor 调 term.wait_resize() 阻塞等待。
  *   - 模式清单（design §4.9）：alt-screen ?1049、光标隐藏 ?25、bracketed
- *     paste ?2004；明确不启用 kitty CSI-u / modifyOtherKeys。启用序列与
- *     还原序列一一对应，leave/atexit 的还原必须完整。
+ *     paste ?2004、光标形状 DECSCUSR（帧内按模式发形状，A1-R1'）；明确不启用
+ *     kitty CSI-u / modifyOtherKeys。启用序列与还原序列一一对应，leave/atexit
+ *     的还原必须完整（还原序列在 ?25h 之后追加 DECSCUSR 复位 `\x1b[0 q`）。
  *   - 错误约定（c-module.md §4 词汇表）：硬错误 → int -1；read 的 nil
  *     只出现在「已挂起等待 fd」路径（宿主协议：pc 回退重执行本条 CALL，
  *     nil 永不返回给 TA；见 tavm.c OP_CCALL 与 vm.c OP_CCALL_NAME）；
@@ -67,12 +68,14 @@ static void winch_handler(int sig) {
 }
 
 /* 终端还原：enter 的逆序，启用/还原序列一一对应。write 失败（stdout 已
- * 断）绝不阻断 termios 还原。leave 与 atexit 共用，幂等。 */
+ * 断）绝不阻断 termios 还原。leave 与 atexit 共用，幂等。
+ * 末项 `\x1b[0 q` = DECSCUSR 复位：帧内按模式设的光标形状（NORMAL 块 /
+ * INSERT·CMD 竖杠，design §4.4）必须还给终端，否则 shell 光标一直是块或杠。 */
 static void restore_terminal(void) {
     if (!g_entered)
         return;
     g_entered = 0;
-    static const char unseq[] = "\x1b[?2004l\x1b[?25h\x1b[?1049l";
+    static const char unseq[] = "\x1b[?2004l\x1b[?25h\x1b[?1049l\x1b[0 q";
     ssize_t r = write(STDOUT_FILENO, unseq, sizeof unseq - 1);
     (void)r;
     if (g_have_tios)

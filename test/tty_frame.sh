@@ -1,22 +1,28 @@
 #!/bin/sh
-# test/tty_frame.sh (P1-T9 M0 blocker regression, extended by P2-T1): the
-# real-tty path must WRITE FRAMES to the terminal. mode "term" sink renders
-# each Screen and must term.write() it — an open->:q! session under a pty must
-# leave frame bytes (file content + cursor addressing) in the transcript, not
-# just the enter/restore triples. Complements term_restore.sh (restore) with
-# the write-through assertion.
+# test/tty_frame.sh (P1-T9 M0 blocker regression, extended by P2-T1 and
+# A1-R1'): the real-tty path must WRITE FRAMES to the terminal. mode "term"
+# sink renders each Screen and must term.write() it — an open->:q! session
+# under a pty must leave frame bytes (file content + cursor addressing) in the
+# transcript, not just the enter/restore triples. Complements term_restore.sh
+# (restore) with the write-through assertion.
 #
-# P2-T1 additions (software cursor + mode distinction, on a REAL pty):
-#   * the caret is DRAWN by the renderer, so the first frame of `adme <file>`
-#     carries a block-cursor cell (ESC[7m + the char under the caret) — the
-#     "cursor feels invisible after opening a file" report (#4);
-#   * pressing i re-renders the same buffer with the INSERT header tag and a
-#     thin yellow bar (ESC[33m|), ESC and : switch the tag on/back — shape and
-#     indicator follow the mode on a real terminal (#2).
-# Because the caret is a drawn cell, the file's text is interrupted by SGR
-# bytes in the raw transcript: text assertions run on an ANSI-stripped copy.
-# Live key pacing (not a fixture); keys are paced in separate chunks on
-# purpose — one chunk is one editor batch, and batched keys render once.
+# A1-R1' (native cursor + DECSCUSR — supersedes P2-T1's software cursor, on a
+# REAL pty):
+#   * NO caret glyph is drawn by adme any more: the old software-cursor bytes
+#     (NORMAL inverse block `ESC[7m` + cell char, INSERT/CMD bar `ESC[33m|`)
+#     must not appear in the transcript at all — that is the core of this
+#     round (a drawn caret hid a character);
+#   * the frame carries the mode's cursor SHAPE as DECSCUSR: `ESC[2 q` on the
+#     NORMAL first frame, `ESC[6 q` once `i` / `:` switch to INSERT / CMD;
+#   * the frame hides the native cursor and re-shows it (`?25l` ... `?25h`),
+#     so every frame both hides and shows exactly once — across a session the
+#     hide and show counts therefore match (enter hides once, exit shows once);
+#   * pressing i re-renders with the INSERT header tag, ESC and : switch it
+#     on/back — the tag stays as the fallback for terminals ignoring DECSCUSR.
+# Text assertions still run on an ANSI-stripped copy (SGR/CUP bytes interrupt
+# the raw transcript). Live key pacing (not a fixture); keys are paced in
+# separate chunks on purpose — one chunk is one editor batch, and batched keys
+# render once.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
@@ -56,11 +62,15 @@ if ! LC_ALL=C grep -aFq "${ESC}[1;1H" "$LOG"; then
     fail=1
 fi
 
-say "== real tty software cursor + mode distinction (P2-T1)"
-# acceptance 2: the FIRST frame draws the caret cell — block cursor over the
-# 'h' of the file's first line (NORMAL mode, caret at screen row 1 col 1).
-if ! LC_ALL=C grep -aFq "${ESC}[7mh" "$LOG"; then
-    say "FAIL tty_frame: no software block cursor (ESC[7m + cell char) in transcript"
+say "== real tty native cursor shape + mode distinction (A1-R1')"
+# acceptance 1: the frame sets the shape per mode — NORMAL block (`ESC[2 q`)
+# and INSERT/CMD bar (`ESC[6 q`) must both show up in the session.
+if ! LC_ALL=C grep -aFq "${ESC}[2 q" "$LOG"; then
+    say "FAIL tty_frame: no NORMAL block shape (ESC[2 q) in transcript"
+    fail=1
+fi
+if ! LC_ALL=C grep -aFq "${ESC}[6 q" "$LOG"; then
+    say "FAIL tty_frame: no INSERT/CMD bar shape (ESC[6 q) in transcript"
     fail=1
 fi
 # acceptance 3: readable mode indicator that follows the mode (header tag)
@@ -76,28 +86,37 @@ if ! LC_ALL=C grep -aFq "CMD /" "$PLAIN"; then
     say "FAIL tty_frame: no CMD header tag after ':' in transcript"
     fail=1
 fi
-# acceptance 1: insert mode draws the thin bar in the caret cell instead.
-if ! LC_ALL=C grep -aFq "${ESC}[33m|" "$LOG"; then
-    say "FAIL tty_frame: no insert-mode bar caret (ESC[33m|) in transcript"
+
+say "== no self-drawn cursor glyph (A1-R1' core)"
+# The caret is the terminal's own cursor now: neither P2-T1 software caret
+# byte pattern may appear anywhere in the session.
+if LC_ALL=C grep -aFq "${ESC}[7mh" "$LOG"; then
+    say "FAIL tty_frame: software block caret (ESC[7m + cell char) still drawn"
+    fail=1
+fi
+if LC_ALL=C grep -aFq "${ESC}[33m|" "$LOG"; then
+    say "FAIL tty_frame: software bar caret (ESC[33m|) still drawn"
     fail=1
 fi
 
-say "== software cursor is the ONLY cursor (no per-frame ?25h)"
-# A frame must leave the native cursor hidden: if it were re-shown, the
-# terminal's own block/blinking cursor would land on the very cell the
-# renderer drew and mask the NORMAL/INSERT shape difference. Across a whole
-# session the only ?25h allowed is term's exit restore triple (src/term.c).
+say "== native cursor hidden + re-shown once per frame, shape reset on exit"
+# Every frame brackets its redraw with ?25l ... ?25h; enter hides once and the
+# exit restore shows once, so the two counts must match and be >= 4 frames.
 n_show=$(LC_ALL=C grep -aoF "${ESC}[?25h" "$LOG" | wc -l | tr -d ' ')
-if [ "${n_show:-0}" != "1" ]; then
-    say "FAIL tty_frame: expected exactly 1 '${ESC}[?25h' (exit restore only), got ${n_show:-0}"
-    fail=1
-fi
-# ... and every frame must hide it (enter + one per frame >= 4 here).
 n_hide=$(LC_ALL=C grep -aoF "${ESC}[?25l" "$LOG" | wc -l | tr -d ' ')
 if [ "${n_hide:-0}" -lt 4 ]; then
     say "FAIL tty_frame: expected >=4 '${ESC}[?25l' (enter + one per frame), got ${n_hide:-0}"
     fail=1
 fi
+if [ "${n_show:-0}" -ne "${n_hide:-0}" ]; then
+    say "FAIL tty_frame: hide/show imbalance — expected one '${ESC}[?25h' per frame, got hide=${n_hide:-0} show=${n_show:-0}"
+    fail=1
+fi
+# exit restore: the shape must be handed back to the shell (DECSCUSR reset)
+if ! LC_ALL=C grep -aFq "${ESC}[0 q" "$LOG"; then
+    say "FAIL tty_frame: no DECSCUSR cursor-shape reset (ESC[0 q) in transcript"
+    fail=1
+fi
 
-[ "$fail" -eq 0 ] && say "PASS tty_frame (content + CUP + software cursor only + mode tags)"
+[ "$fail" -eq 0 ] && say "PASS tty_frame (content + CUP + native cursor/ DECSCUSR + mode tags + restore)"
 exit "$fail"
