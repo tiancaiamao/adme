@@ -235,6 +235,9 @@ adme/
   app/cmd.ta         # 命令行（: 命令）
   lib/text.ta  lib/term.ta                # 两个 C 模块的 TA 声明——真源，全仓仅此一份
   lib/text.<ext>  lib/term.<ext>          # make 产物（macOS .dylib / Linux .so；.gitignore 排除；只提交 src/*.c）
+      app/main.tabc                           # make 产物：预编译字节码镜像（启动直接跑它；.gitignore 排除）
+  .build/main.tabc.src                    # make 产物：镜像的「源码集合清单」（R2-FIX；.gitignore 排除）
+  scripts/adme                            # 启动器：产物齐 ⇒ exec tavm -q app/main.tabc "$@"（见下）
   vendor/github.com/tiancaiamao/adme -> ../../..
                                           # 自指符号链接：让 identity 形态解析到本仓
   vendor/github.com/tiancaiamao/tinyactor/lib/text.ta -> ../../../../../lib/text.ta
@@ -244,6 +247,168 @@ adme/
   test/{buffer,cmd,editor,fileio,input,renderer,screen,view}.ta -> ../app/*.ta
   test/{text,term}.ta -> ../lib/*.ta      # 测试程序的裸名糖靠导入方目录分支命中
 ```
+
+**构建产物 / 启动路径 / 过期判定（R2 / R2-FIX / R2-FIX2）。**
+
+`make`（默认目标）产出**三个**东西，都不入库（`.gitignore` 已含 `*.dylib` `*.so` `*.tabc`；清单落在 git 忽略的 `.build/`），`make clean` 只删产物：
+
+| 产物 | 源头 | 产出方式 |
+|---|---|---|
+| `lib/text.<ext>`、`lib/term.<ext>` | `src/<mod>.c` + `$TINYACTOR/{ta.h,ta_inline.h}` + 目录 `src/`、`$TINYACTOR/` | `cc -shared -fPIC`（`uname -s` 选 `dylib`/`so`） |
+| `app/main.tabc` | **仓库树内任意目录** `*.ta`（递归）+ **目录条目** + 工具链（依赖集合见下） | `<tree>/tinyactor build app/main.ta <临时文件>`（**编译半程只在这里发生**） |
+| `.build/main.tabc.src` | 与镜像同集合（**只列路径清单**，不读内容、不 hash） | `scripts/adme --print-image-srcs > <临时文件>`；生成与核对是**同一个函数** |
+
+**`TINYACTOR` 的语义（R2-FIX / DEFECT-2）。** 规范形态 = **工具链树根**（`<root>/tavm`、`<root>/tinyactor`、`<root>/lib/…`），
+这也是 Makefile 一直以来的口径（`$(TINYACTOR)/tavm`）。兼容形态 = **CLI 可执行文件路径** `<root>/tinyactor`
+（`test/run_all.sh`、`test/term_restore.sh` 的既有约定，不能作废）。消解二义只有一条规则，`Makefile` 的 `TA_ROOT`
+与 `scripts/adme` 里逐字同源（两处注释互相点名，改一边必须同步另一边）：
+
+```
+<TINYACTOR>/tavm 存在 ⇒ TINYACTOR 就是树根；否则取 dirname 当树根
+两种形态都不成立  ⇒ 可读错误（make: $(error) / adme: runtime not found），不是 “No rule to make target”
+```
+
+launcher 调重建时**永远传规范化后的树根**（`make -B TINYACTOR="$tree" …`），所以两端不会各持一套解释。
+
+`scripts/adme` 是启动器，**编辑器那一跳稳态只有一个进程**：
+
+```
+./scripts/adme <args...>    ⇒    exec <tree>/tavm -q app/main.tabc <args...>
+```
+
+`exec` 直接把 shell 换成 tavm，所以**编辑器进程**没有第二次 fork、没有 `make`、没有 `cc`、没有 `tinyactor`；
+argv 与退出码原样透传（`--record` / `--replay` / `:q` 的 rc 都等于裸跑 `tavm -q` 的 rc）。
+这话只说 `exec` 本身：在它**之前**，过期探测会起 ~8 个**短命**子进程（见下方 ⑦），探测完才 `exec` ——
+「无第二次 fork」指编辑器那一跳，不含这些探测（两者合计才是本次启动的真实进程数）。
+
+产物齐全且不过期时，启动就是上面那一行。**实测（本机、同批、n=30 三轮）**：R2-FIX 稳态 median **18.4–18.6 ms**
+（min 17.9，打开 1 行文件）；同批裸跑 `tavm -q app/main.tabc` median **4.6 ms**（min 4.4）
+⇒ 启动器总开销 ≈13.8 ms，其中下方的依赖探测占大头。改动前 `tinyactor run app/main.ta` 同批测量 median **2095 ms**
+—— 差 ~114×。**R2-FIX 的净增量**（同机、同负载、同 harness 的 A/B：把判定式里「清单比对」那一行删掉的对照版
+= R2 的稳态路径）median **15.2 ms**（min 14.8，与 R2 验收记录的 15.1–15.4 ms 吻合）⇒ 集合清单净花
+**+3.2–3.4 ms**（2 次额外 `find` + 1 次读清单；三步在 launcher 外的独立计时为 ~4.8 ms，含 harness 自身 ~0.85 ms
+`exec` + ~1.3 ms `sh` fork 开销），仍低于 5 ms 门槛。**R2-FIX2（G1）同批复核**：稳态 median **18.4–18.5 ms**
+（n=15，min 18.1 / max 19.9，打开 1 行文件；两轮取样），仍在 R2-FIX 同一区间；裸跑 `tavm` median **4.6 ms**，
+同一 A/B 对照版 median **14.8–15.0 ms** ⇒ 集合清单净花 **+3.5 ms**，与 R2-FIX 同量级（改动见「覆盖范围」）。
+
+**过期判定**：判定权在 launcher（`scripts/adme` 的 `stale_targets()`），真过期才
+`make -B TINYACTOR=<规范化树根> <目标>` 强制重建。判定分**两类**，缺一类就会静默跑旧产物：
+
+- **(a) 内容变新**：一律 POSIX `find -newer`（本机亚秒精度）。不能交给 `make`：GNU make 3.81 的 mtime
+  只到**秒**，同一秒内的编辑被判 `up to date`（已实测）；所以重建一律带 `-B`。
+- **(b) 集合增/删/改名**：`-newer` 看不见「少了一个文件」——`rm app/buffer.ta` 后没有任何 mtime 变新，
+  旧镜像就照跑（R2 原样的 BLOCKER-1）。故镜像多比一次**源码集合清单**：`make` 构建期用
+  `scripts/adme --print-image-srcs`（= 启动核对用的**同一个** `image_srcs()`）把当前集合原子落成
+  `.build/main.tabc.src`（每行一个路径），启动时用同一函数重算并逐行比对，不同即过期。
+  库的输入集合由 `MODS` 显式固定，故取「输入文件必须在」+ `src/`、`$TINYACTOR/` 两个**目录**的 mtime
+  （目录项增/删/改名都会推高它），与 Makefile 的 prerequisite 逐项一致。
+
+**覆盖范围（R2-FIX2 / R2-FIX3 / G1）——镜像的「声明输入范围」，以及范围外的已知静默路径。**
+编译器的真正输入是**从 identity 根出发的 import 图**；identity 自指链接
+（`vendor/github.com/tiancaiamao/adme -> ../../..`）让仓根任意目录的 `.ta` 都可被 import，
+所以集合取**整个仓库树**（不再只是 `app/` + `lib/`；R2-FIX2 关的正是 G1 那条）。
+
+**在范围内 ⇒ 绝不静默跑旧镜像**：仓内**以普通文件 / 普通目录可达**的全部 `*.ta`——任意层级目录
+（`app/` `lib/` `test/` `tools/` `vendor/`，乃至构建产物目录 `.build/` 本身），**新增 / 删除 / 改名 /
+内容变新**任一命中即重建；**新增（空）目录本身**也进集合 ⇒ 触发重建。范围由一份 `find .` 定义，
+**逐字同源**出现在 `Makefile` 的 `TA_SRCS` 与 `scripts/adme` 的 `image_srcs()`（改一边必须同步另一边）：
+
+```
+find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \) -print
+```
+
+**范围外 ⇒ 已知静默路径**（每条给成因 + 规避；**当前布局一律不命中**——源都是仓内普通目录里的普通 `.ta`）：
+
+| # | 静默路径 | 成因 | 规避 |
+|---|---|---|---|
+| ① | `.ta` 经**文件符号链接**、目标是**仓外**文件 | `find -newer` 取链接**自身** mtime（`lstat`），改仓外目标内容不动链接 mtime ⇒ 内容变不触发（**增 / 删 / 改名**仍由集合命中） | 别让可导入 `.ta` 的链接指向仓外；把源放成仓内普通文件 |
+| ② | `.ta` **只经符号链接目录**才可达（链接指向仓外） | `find` 默认不跟随（`-P`）⇒ 不下降该目录（见下「符号链接目录」） | 同上：源放进普通目录 |
+| ③ | 源放进**仍被 `-prune` 的根的 `.git/` 或 `.pge/`** | 这两处在排除清单里 ⇒ 其下 `.ta` 不扫；而 identity 仍可导入（实测 `.git/g.ta`、`.pge/x.ta` 均 `make` rc=0，删掉即 `module not found`、rc=2） | 别把可导入源放进 `.git/` / `.pge/`；嵌套 `sub/.git`、`sub/.pge` 反而照扫 |
+| ④ | **内容**变了而 **mtime 没变**（`git checkout` 回拨时间戳等） | 内容失效只信 mtime（见下「已知限制 ②」） | `touch` 该文件，或 `make -B <目标>` |
+
+> `.build/` **已从排除清单移出**（R2-FIX3，代价 ~0）：它虽是构建产物目录，但**清单与 tmp 产物都不是 `.ta`**，
+> 故把**根 `.build/`** 下的 `.ta` 纳入扫描**不会自我触发**——`.build` 自身的目录项进集合只做**路径**比对、
+> **不参与任何 mtime 判定**（见下「目录条目也是集合成员」）；实测连续 8 次稳态启动 0 次重建、产物 mtime 恒定。
+> 旧排除清单里的 `.build/` 已删除 ⇒ 终检 X3「放进 `.build/` 的可导入源改了不重建」这条静默路径**已闭合**。
+
+- **目录条目也是集合成员**：**新增目录本身**（哪怕里面还没有 `.ta`）也进清单 ⇒ 触发一次重建。
+  目录只走**集合**、不进 `-newer`：产物 `mv` 会推高它所在目录的 mtime，拿目录 mtime 判过期会与产物
+  自触发（死循环）；集合比对是幂等的。
+- **只排除两处，各有理由**（保守方向 = 宁可多重建，不可漏判）：
+  - `.git/` —— VCS 对象库，**常态不存**可导入的 `.ta`（`git ls-files` / `find` 都不产出 `.ta`；若放进可导入源则与 `.pge/` 同样静默，见范围外表 ③）；
+  - `.pge/` —— agent 过程产物（评审/进度/日志），无 `.ta`、不在模块命名空间（其下可导入源见范围外表 ③）。
+  `.build/` **不再排除**（理由见上框）。
+- **`-prune` 是根相对路径**：`-path ./.git` / `-path ./.pge` 只精确匹配**根**下那两处；**嵌套**的
+  `sub/.git`、`sub/.pge`、`sub/.build` **不剪**、照常扫描（方向 = 多扫，保守安全，不是漏判）；
+  隐藏目录（如 `sub/.hidden/`）同理照扫（未声明排除「所有隐藏目录」）。
+- **符号链接目录**（`find` 默认不跟随，等价 `-P`）：**只经**符号链接目录才能到达的 `.ta` **不在**集合里
+  （如把 `app/sub` 换成指向仓外的链接）。这是**已披露限制**、不静默。当前布局无此情形：唯一的目录链接
+  `vendor/…/adme -> ../../..` 指向**本仓自己**（其下内容已被正常扫描，无漏），
+  `vendor/…/tinyactor/lib/<mod>.ta` 是**文件**链接（`-name '*.ta'` 照样命中、按链接名入清单）。
+  不跟随的另一面：自指链接**不会**把 `find` 拖进无限环（`find -L` 会）。
+- **`.dSYM` 剪枝**：递归 `$tree/lib` 时 `-prune` 掉 `*.dSYM`（与 `.git`）。`*.dSYM` 是工具链自测产出的
+  DWARF 调试包体，**绝不可能是 `.ta`**；本 checkout `lib/` 下有 29 个，不剪则同一 find 从 ~1.0 ms 涨到 ~4.6 ms
+  （一次，×2 find 就吃掉预算）。
+- **`test/` 保留、不排除**：将来某个 app 模块可以 `import "…:test/x"`（identity 形态下 `test/` 与 `app/` 同级、
+  都在命名空间内），排除它等于留一个静默漏判口子。代价：`touch test/…` 会触发一次**保守**重建（实测接受）。
+- **成本（同机同负载，R2-FIX → R2-FIX2 的 A/B，每次 find 取 200 次均值）**：本仓 find `app lib`(0.90 ms) →
+  `仓库树 .ta+目录`(1.13 ms)，工具链 find 顶层(0.95 ms) → 递归剪枝(1.00 ms)：每次启动多花 **≈0.3 ms**；
+  端到端稳态 median **18.4–18.5 ms**（≤25 ms 门槛，n=15×2 轮，min 18.1 / max 19.9；同机同负载口径，
+  数字随机器负载浮动）。集合清单 57 行 → **101 行**（+33 仓内 `*.ta` 全量、**+14** 目录条目〔含根 `.`
+  及 R2-FIX3 起新增的 `./.build`〕、+51 工具链 `*.ta` 递归、+3 工具链本体/种子）。
+
+依赖集合的实际取值（**两端写的一致**：Makefile prerequisite ↔ `stale_targets()`）：
+
+| 产物 | 判为过期当且仅当 |
+|---|---|
+| `app/main.tabc` | 产物缺失；或**集合清单**与当前 `image_srcs()` 不同（**仓库树内任意目录**递归 `*.ta` + **目录条目**、`$TINYACTOR/{tavm,tinyactor}`、`$TINYACTOR/lib/bootstrap.tabc`、`$TINYACTOR/lib` 递归 `*.ta`〔剪 `.dSYM`〕任一增/删/改名）；或上述路径任一 `-newer app/main.tabc` |
+| `lib/<mod>.<ext>` | 产物缺失；或 `src/<mod>.c` / `$TINYACTOR/{ta.h,ta_inline.h}` 缺一个（⇒ 可读错误，见下）；或 `src/`、`$TINYACTOR/` 目录项变化；或三个输入文件任一 `-newer lib/<mod>.<ext>`。镜像**不**参与：见下 |
+
+- **为什么判定权在 launcher**：见上面 (a)（秒级 mtime）与 (b)（集合）。另一个独立原因：GNU make 对
+  「匹配到的隐式规则的 prerequisite 不存在」会给 **rc=0** 的 `Nothing to be done for 'lib/term.dylib'`
+  （实测：`rm src/term.c; make lib/term.dylib`）—— 这种措辞不能当失败用，所以 launcher 在调 make
+  **之前**先查库输入是否齐全，缺了就直接 `adme: build input missing: src/term.c — cannot rebuild lib/term.dylib`，rc=1。
+- **绝不静默跑旧镜像（限定「覆盖范围内」的输入；范围外见上表）**：内容变新（`find -newer`）或集合增/删/改名（清单比对）任一命中
+  ⇒ 重建**成功**才 `exec`；重建**失败** ⇒ 旧产物原地不动 + 可读错误 + 非零 rc；重建后再复查一次，
+  仍过期则报错退出（不启动）。回归证据：`rm app/buffer.ta`（无更晚输入）与 `rm app/buffer.ta; touch app/main.ta`
+  两条都走到 `module not found: …:app/buffer` → `make: bytecode image build failed; app/main.tabc left untouched`
+  → `adme: rebuild failed (…)`，两条 rc=1、镜像 sha 不变；`mv app/buffer.ta app/buffer.ta.x`（改名）、
+  `rm lib/text.ta`（删库声明真源）同路。**G1（R2-FIX2）**：仓根**任意**目录的 `.ta` 也不例外 ——
+  `tools/probe.ta` 内容变新、增/删/改名、以及**新建目录本身**，都被判过期并重建（证据见「覆盖范围」）。
+- **原子写**：三个产物都先写 `*.tmp.<pid>.<ext>` 再 `mv -f`；**清单在镜像 mv 之后**才落盘——顺序刻意：
+  中途死掉/被 kill 只会让下次启动多重建一次（安全方向），不会出现「清单新、镜像旧」。中断/并发不会留下半写产物。
+- **`src/*.c` 变新不重编镜像**（已实测）：镜像里只有字节码，C 调用是运行期按名字 `dlopen lib/<mod>.<ext>`
+  解析的；只重编该模块的库，镜像 mtime 不动，行为立即生效。所以两个库与镜像的过期判定互相独立。
+- **缺 C 模块库 ≠ 过期**：`scripts/adme` 先按 L1 给可读错误 + 非零 rc
+  （`adme: C module library missing: lib/text.dylib (run make in <repo>)`），**不**自动重建 —— 冷启动的正路是 `make`
+  （正是 `test/smoke_no_dylib.sh` 断言的语义）；镜像缺失或过期则会自动重建。
+- **已知限制**：① 产物是本机本 checkout 的，跨机器/跨 checkout/换 tavm 架构不可复用
+  （mtime/清单只保证本树一致，不保证字节码格式/ABI 兼容）→ 换地方 `make clean && make`；
+  ② **内容**失效靠 mtime：内容变了而 mtime 未变（如 `git checkout` 带回旧时间戳）看不见 → `touch` 它或 `make -B <目标>`。
+  **集合**失效不靠 mtime（清单是纯路径比对），所以增/删/改名在上面这个场景里仍然命中（R2-FIX 补的正是这条）。
+  **反方向安全**：输入 mtime **晚于**产物（如未来时间戳）⇒ 每次启动都判过期、反复重建——方向是「多重建」、**不静默**，
+  且非 `.build` 特有（任何普通目录里的 `.ta` 同理）；
+  ③ `$TINYACTOR/lib` **递归** `*.ta`（剪 `*.dSYM`，理由见「覆盖范围」）。本 checkout：顶层 41 个 stdlib 模块
+  + `lib/bootstrap/` 10 个内核源文件 = 51 个，**全进**集合（R2-FIX2 由「只扫顶层」放宽为递归）；
+  ④ 编译器的**内核源**（`lib/bootstrap/*.ta`，含 `driver.ta`）因此也**进了**集合（③ 递归的副产品）：改它们会触发一次
+  **保守**重建 —— 镜像其实不受它们直接影响（它们只在种子 `lib/bootstrap.tabc` 被重编后才影响编译结果），而重编种子
+  本身会让 `bootstrap.tabc` 变新 ⇒ 那条失效路径本就命中。方向仍「宁多勿漏」，代价只是「改了内核源但没重编种子」时多重建一次；
+  启动路径**不去写**只读工具链 checkout（失效机制：`tinyactor` CLI `ensure_tavm_driver` 只按 `lib/bootstrap/driver.ta`
+  自动重建种子、内核模块改了要 `make bootstrap`——引用源文件注释与 `DRIVER_DEPS`）。
+  ⑤ 集合清单用 `find` 的**目录序**，刻意不排序（省一次 `sort` 进程）：同一集合被重排（例如 `rm` 后重放同名文件）
+  会表现为一次多余的**保守重建**，不会漏判；要彻底消除就给两端都加 `sort`（+1 次进程）。
+  ⑥ 工具链侧（只读 checkout）的**增**由 `-newer` 命中（新文件 mtime 必然更新）、**删/改名**由清单比对命中。
+  实测（工具链副本 `/tmp/tc-copy`，真实 checkout 不动）：`rm /tmp/tc-copy/lib/str.ta` ⇒ 57 行清单少一行（R2-FIX 基线 57 行；R2-FIX3 起为 101 行）
+  ⇒ 判过期 ⇒ 重建 ⇒ `module not found: str.ta` + `make: … left untouched` + rc=1、镜像 sha 不变；
+  `: > /tmp/tc-copy/lib/r3new.ta`（无 import 的新模块）⇒ 判过期 ⇒ 重建成功、镜像字节相同、清单里出现它。
+  但「工具链被删坏」（如 `$TINYACTOR/tavm` 没了）launcher 直接 `adme: runtime not found`（rc=1），不去重建 ——
+  只读 checkout 的破坏性改动不是我们要救的场景。
+  ⑦ 每次启动的依赖探测 = 5 次 `find -newer` + 2 次集合 `find` + 1 次读清单（共 8 次进程；R2 是 5 次，即 +3 次进程 /
+  **+3.2–3.5 ms**，同机同负载 A/B 实测）。R2-FIX2 只把那次集合 `find` 的**范围**放宽到整个仓库树（见「覆盖范围」），
+  **进程数不变**、`find` 本身只贵 ~0.3 ms，故 8 与本条净花销都不变；
+  `make` 侧多了对本仓 `scripts/adme --print-image-srcs` 的一次调用（该文件入库 755）——刻意复用启动核对的那份函数，不留第二份实现。
+  ⑧ SIGINT 恰好落在 `mv` 前后时可能看到一行 `mv: rename … No such file or directory` + `make: *** Error 1`
+  （仅噪声：产物完好、无 `*.tmp*` 残留、无半写产物，下次启动照样重建）。
 
 **模块引用规则（A1 起）。**
 

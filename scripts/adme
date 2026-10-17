@@ -1,24 +1,187 @@
 #!/bin/sh
-# adme launcher (task P1-T8).
+# adme launcher (task P1-T8; image fast path task R2 / design.md §4.6;
+# BLOCKER-1「删源静默跑旧镜像」与 DEFECT-2「TINYACTOR 二义」见 R2-FIX)。
 #
-# dylib loading is cwd-relative (tavm dlopens "lib/<mod>.dylib"), so the
+# Steady state = exactly ONE process, no compile half:
+#     exec <tinyactor-tree>/tavm -q app/main.tabc "$@"
+# app/main.tabc is a `make` product; the compile half (tinyactor build) runs
+# only when a product is missing/stale — see stale_targets() below, whose
+# dependency set must stay in sync with the Makefile's prerequisites.
+#
+# dylib loading is cwd-relative (tavm dlopens "lib/<mod>.<ext>"), so the
 # editor MUST run from the repository root — derived from this script's own
-# location, never hardcoded. TINYACTOR may override the tinyactor binary.
+# location, never hardcoded.
+#
+# TINYACTOR 语义（R2-FIX / DEFECT-2）——与 Makefile 的 TA_ROOT 规则**逐字同源**
+# （改一边必须同步另一边；两边注释互相点名）：
+#   规范形态 = 工具链**树根**（<root>/tavm、<root>/tinyactor、<root>/lib/…）；
+#   兼容形态 = CLI 可执行文件路径 <root>/tinyactor（test/run_all.sh、
+#              test/term_restore.sh 的既有约定，不能作废）。
+#   消解二义只有一条规则：<TINYACTOR>/tavm 存在 ⇒ 它就是树根；否则取
+#   dirname 当树根。两种形态都可用；都不是 ⇒ 可读错误（runtime not found）。
+#   给 make 传的永远是规范化后的树根（下面 make 调用处传 TINYACTOR="$tree"）。
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 
-# spec L1 pre-flight: fail with a readable error before the runtime even
-# starts (app/main.ta self-checks again for direct `tinyactor run` use).
-missing=""
-for m in text term; do
-  if [ ! -e "lib/$m.dylib" ]; then
-    missing="$missing lib/$m.dylib"
-  fi
-done
-if [ -n "$missing" ]; then
-  echo "adme: C module dylib missing:$missing (run make in $here)" >&2
-  exit 1
+tc=${TINYACTOR:-$HOME/project/tinyactor}
+if [ -e "$tc/tavm" ]; then
+    tree=$tc                       # 树根形态
+else
+    tree=$(dirname "$tc")          # <root>/tinyactor 形态：退回它所在的树
+fi
+tavm="$tree/tavm"
+tinyactor="$tree/tinyactor"
+image=app/main.tabc
+srcs_file=.build/main.tabc.src     # 镜像的「源码集合清单」产物（make 构建期写，见下）
+
+# 运行期库扩展名：与 Makefile 的 uname 分支同源
+case "$(uname -s)" in
+Darwin) ext=dylib ;;
+*) ext=so ;;
+esac
+mods="text term"
+
+# image_srcs — 打印「生成 app/main.tabc 的源码集合」，每行一个路径。
+# 本文件是这份集合的**唯一定义**：Makefile 用 `--print-image-srcs` 让这里
+# 生成清单产物（.build/main.tabc.src），启动核对也调同一个函数 ⇒ 清单与判定
+# 逻辑不可能漂移。广度 = Makefile 的 TA_SRCS + TOOLCHAIN：
+#   1) 本仓：仓库树内**任意**目录的 *.ta（递归）+ 目录条目。G1：编译器的真正
+#      输入是从 identity 根出发的 import 图，落点是**仓根任意** .ta（identity
+#      自指链接 vendor/github.com/tiancaiamao/adme -> ../..）—— 只扫 app/ + lib/
+#      会漏掉仓内其它目录（如 tools/probe.ta）而**静默跑旧镜像**。目录条目也进
+#      集合 ⇒ 新增目录本身也触发（保守：宁可多余重建，不可漏判）。
+#      排除两处（见 design §4.6「覆盖范围」；`-path` 是**根相对**路径，只剪根的这两处）：
+#        .git/   —— VCS 对象库（不存可导入的 .ta 源）；.pge/ —— agent 过程产物
+#        （无 .ta，不在模块命名空间）。嵌套的 sub/.git、sub/.pge 照扫（多扫=保守安全）。
+#      `.build/` **不排除**（R2-FIX3）：它虽是构建产物目录，但清单与 tmp 产物都不是 .ta
+#      ⇒ 扫根 .build/ 下的 .ta 不会自我触发（.build 自身的目录项只做路径比对、不进 mtime
+#      判定）。若排除它，放进 .build/ 的可导入源会静默跑旧镜像（终检 X3）。
+#   2) 工具链本体：tavm、CLI、编译半程种子 bootstrap.tabc（缺席即少一行）
+#   3) 发行版 stdlib 声明：$tree/lib **递归** *.ta，剪掉 *.dSYM 调试包体
+#      （工具链自测产出的 DWARF bundle，绝不可能是 .ta；剪掉后递归开销回到顶层量级）
+# 只列路径、不读内容、不 hash —— 代价见 design §4.6（2 次 find + 1 次读清单）。
+image_srcs() {
+    find . \( -path ./.git -o -path ./.pge \) -prune -o \
+        \( -name '*.ta' -o -type d \) -print 2>/dev/null
+    find "$tree/lib" \( -name '*.dSYM' -o -name .git \) -prune -o \
+        -name '*.ta' -print 2>/dev/null
+    for f in "$tavm" "$tinyactor" "$tree/lib/bootstrap.tabc"; do
+        if [ -e "$f" ]; then printf '%s\n' "$f"; fi
+    done
+}
+
+# --print-image-srcs = 清单生成入口（只给 Makefile 构建期用，不在启动路径上；
+# 不需要产物、不需要 tavm，所以冷启动也能生成）。
+if [ "${1:-}" = "--print-image-srcs" ]; then
+    image_srcs
+    exit 0
 fi
 
-exec "${TINYACTOR:-$HOME/project/tinyactor/tinyactor}" run app/main.ta "$@"
+# ---- spec L1 pre-flight（保留）：C 模块库**缺失** = 可读错误 + 非零 rc，
+# 绝不让运行期崩。冷启动的正路是 `make`（它现编这两个库，design §4.6）。
+missing=
+for m in $mods; do
+    [ -e "lib/$m.$ext" ] || missing="$missing lib/$m.$ext"
+done
+if [ -n "$missing" ]; then
+    echo "adme: C module library missing:$missing (run make in $here)" >&2
+    exit 1
+fi
+
+if [ ! -x "$tavm" ]; then
+    # 报**用户给的值 + 两个候选**（与 make 侧 $(error) 同口径），不报派生路径
+    # （旧写法只报 "$tavm"，对树根形态但 tavm 缺失这种真实损坏会印出 `//tavm`、
+    # `/etc/tavm` 这类由 dirname 派生的怪路径，除 R2-小项 a）。
+    echo "adme: TINYACTOR='$tc' 不成工具链树根也不是 <root>/tinyactor: '$tc/tavm' 与 '$tree/tavm' 都不存在; 请传树根（例: TINYACTOR=$HOME/project/tinyactor）" >&2
+    exit 1
+fi
+
+# stale_targets — 打印需要重建的产物（每行一个；空 = 全部最新）。
+# 依赖集合 = 任务 R2 §3 的四类 + R2-FIX 的「集合增/删/改名」+ R2-FIX2 的
+# 「覆盖仓根任意目录（G1）」：
+#   1) **仓库树内任意目录**的 *.ta（递归）+ 目录条目          → 镜像
+#   2) 工具链 tavm / CLI / 种子 bootstrap.tabc、              → 镜像
+#      发行版 stdlib 声明（$tree/lib 递归 *.ta，剪 .dSYM）
+#   3) src/<mod>.c、$tree/ta.h、$tree/ta_inline.h            → lib/<mod>.<ext>
+# 判定分两类，缺一类就会静默跑旧产物：
+#   (a) **内容变新**：一律 `find -newer`。实测 bash 3.2 的 `test -nt` 只到秒
+#       （同秒内的改动判 false），find -newer 是亚秒精度 —— 秒级粒度正是
+#       「静默跑旧镜像」的事故模式。GNU make 3.81 的 mtime 同样只到秒，所以
+#       重建一律 `make -B`（判定权威在这里，make 只负责执行重建）。
+#   (b) **集合增/删/改名**：mtime 看不见「少了一个文件」（BLOCKER-1 的反例：
+#       `rm app/buffer.ta` 后所有 -newer 都不命中 ⇒ 旧镜像照跑）。所以镜像再
+#       比一次「源码集合清单」：make 构建期用**同一个** image_srcs 落
+#       `$srcs_file`，启动时重算同一集合逐行比对，不同即过期。
+#       库的输入集合由 MODS 显式固定，故取「输入文件必须在」+ `src/` 与工具链
+#       树根两个**目录本身**的 mtime（目录项增/删/改名都会推高它；用 `-path`
+#       精确匹配这两个起点，不含它们的子目录 —— 与 Makefile 的 prerequisite
+#       `… src $(TA_ROOT)` 逐项一致）。缺输入 ⇒ 判过期，重建由 make 响亮报错，
+#       不会静默跑旧库；缺输入时另有一条前置 fail-fast（见下）。
+# find 的 stderr 丢掉：不存在的路径不刷屏。注意这**不是**「缺失有兜底路径」的
+# 全部：缺 dylib 有 L1 预检、缺镜像/清单有 ! -s 与清单比对、缺输入文件有上面的
+# 过期判定 —— 三条都有明确出口，没有静默降级。
+stale_targets() {
+    # (b1) 集合：`image_srcs()` 与清单逐行比对 —— 覆盖仓内**任意**目录 .ta 的
+    #      增/删/改名 + 目录条目增/删（新增目录本身也命中）。目录只用**集合**
+    #      追踪、不进下面的 `-newer`：产物 mv 会推高它所在目录的 mtime，拿目录
+    #      mtime 判过期会与产物自触发（G1 修复时刻意避开）。
+    # (a)  内容变新：`find -newer`（亚秒精度）扫仓内全部 .ta + 工具链 .ta/种子。
+    if [ ! -s "$image" ] \
+    || [ "$(image_srcs)" != "$(cat "$srcs_file" 2>/dev/null)" ] \
+    || [ -n "$(find . \( -path ./.git -o -path ./.pge \) -prune -o -name '*.ta' -newer "$image" -print -quit 2>/dev/null)" ] \
+    || [ -n "$(find "$tree/lib" \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -newer "$image" -print -quit 2>/dev/null)" ] \
+    || [ -n "$(find "$tavm" "$tinyactor" "$tree/lib/bootstrap.tabc" -newer "$image" -print -quit 2>/dev/null)" ]; then
+        printf '%s\n' "$image"
+    fi
+    for m in $mods; do
+        if [ ! -f "src/$m.c" ] || [ ! -f "$tree/ta.h" ] || [ ! -f "$tree/ta_inline.h" ]; then
+            printf 'lib/%s.%s\n' "$m" "$ext"
+            continue
+        fi
+        if [ -n "$(find src "$tree" -maxdepth 1 \
+            \( -path src -o -path "$tree" -o -path "src/$m.c" \
+               -o -path "$tree/ta.h" -o -path "$tree/ta_inline.h" \) \
+            -newer "lib/$m.$ext" -print -quit 2>/dev/null)" ]; then
+            printf 'lib/%s.%s\n' "$m" "$ext"
+        fi
+    done
+}
+
+
+targets=
+for t in $(stale_targets); do
+    targets="$targets $t"
+done
+
+if [ -n "$targets" ]; then
+    echo "adme: rebuilding stale build product(s):$targets" >&2
+    # 库输入缺（源被删/改名）= 明确失败，且不先动手重建：GNU make 对「匹配到的
+    # 隐式规则的 prerequisite 不存在」只会给 rc=0 的 `Nothing to be done`
+    # （实测），这种措辞不能糊过去；`make clean && make` 也救不了。
+    for m in $mods; do
+        for f in "src/$m.c" "$tree/ta.h" "$tree/ta_inline.h"; do
+            if [ ! -f "$f" ]; then
+                echo "adme: build input missing: $f — cannot rebuild lib/$m.$ext; restore it (or fix MODS in the Makefile)" >&2
+                exit 1
+            fi
+        done
+    done
+    # -B 强制重建（不走 make 的秒级 mtime 判定）；失败 = 可读错误 + 非零 rc，
+    # 产物仍是旧的完整文件（recipe 先写临时文件再 mv）。make 的 stdout
+    # 也走 stderr：编辑器自己的 stdout 是屏幕帧/录制流，编译噪音不能混进去。
+    # TINYACTOR 传**规范化后的树根**：两端同名变量语义一致（DEFECT-2）。
+    if ! make -B TINYACTOR="$tree" $targets >&2; then
+        echo "adme: rebuild failed (make -B$targets in $here)" >&2
+        exit 1
+    fi
+    # 重建后仍判过期 ⇒ 构建期有并发改动之类：宁可报错也不跑旧镜像。
+    left=$(stale_targets)
+    if [ -n "$left" ]; then
+        echo "adme: still stale after rebuild — refusing to run: $(printf '%s ' $left)" >&2
+        echo "adme: run 'make clean && make' in $here" >&2
+        exit 1
+    fi
+fi
+
+exec "$tavm" -q "$image" "$@"
