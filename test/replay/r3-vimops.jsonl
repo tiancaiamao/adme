@@ -1,0 +1,33 @@
+{"create": "/tmp/adme-fx-r3.txt", "content": "a\nb\nc\n"}
+{"open": "/tmp/adme-fx-r3.txt"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n"}
+{"in": "u"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"Already at oldest change\" 0:24:err\n"}
+{"in": ":w\n"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n"}
+{"file": "/tmp/adme-fx-r3.txt", "eq": "a\nb\nc\n"}
+{"in": "j"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n"}
+{"in": "dd"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 3\nrow \"a\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n"}
+{"in": "p"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n"}
+{"in": "u"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 3\nrow \"a\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n"}
+{"in": "u"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n"}
+{"in": "o"}
+{"frame": "screen 24 80\nheader \"INSERT /tmp/adme-fx-r3.txt *\" -\nbody 5\nrow \"a\" -\nrow \"b\" -\nrow \"\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 3 0\nmessage \"\" -\n"}
+{"in": "X"}
+{"frame": "screen 24 80\nheader \"INSERT /tmp/adme-fx-r3.txt *\" -\nbody 5\nrow \"a\" -\nrow \"b\" -\nrow \"X\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 3 1\nmessage \"\" -\n"}
+{"in": "\u001b"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 5\nrow \"a\" -\nrow \"b\" -\nrow \"X\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 3 1\nmessage \"\" -\n"}
+{"in": "u"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 1\nmessage \"\" -\n"}
+{"in": "x"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 1\nmessage \"\" -\n"}
+{"in": "p"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 5\nrow \"a\" -\nrow \"b\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 3 0\nmessage \"\" -\n"}
+{"file": "/tmp/adme-fx-r3.txt", "eq": "a\nb\nc\n"}
+{"in": ":q!\n"}
+{"exit": 0}

@@ -956,11 +956,12 @@ fn fv_bs(bs, t1) {
   }
 }
 
-// open_sess: open a new session (design §4.1 order: buffer seeded with
-// BInsert BEFORE editor.start, so the initial frame already has the file;
-// sink before editor). The bench open stamp is taken BEFORE fileio.open_file
-// so open latency includes the read. Returns cons(se', cons(bs', nil)) or
-// cons('err, m).
+// open_sess: open a new session (design §4.1 order: buffer loaded BEFORE
+// editor.start, so the initial frame already has the file; sink before
+// editor). The load is BLoad, not BInsert: a file load is NOT an edit, and
+// `u` right after open must not undo the file away (§5.1 R3). The bench
+// open stamp is taken BEFORE fileio.open_file so open latency includes the
+// read. Returns cons(se', cons(bs', nil)) or cons('err, m).
 fn open_sess(path, bs) {
   match bs {
     Bs(on, ot0, obytes, pend, lats, opens) -> {
@@ -972,11 +973,7 @@ fn open_sess(path, bs) {
       } else {
         let buf = buffer.start()
         let txt = fileio.fd_text(fd)
-        if str.length(txt) > 0 {
-          send(buf, BInsert(0, txt))
-        } else {
-          nil
-        }
+        send(buf, BLoad(txt))
         let b2 = Bs(on, st0, str.length(txt), nil, lats, opens)
         let snk = vterm.start("replay", self())
         let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)

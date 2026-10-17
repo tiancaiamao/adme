@@ -207,7 +207,9 @@ fn run_term(path) {
 }
 
 // open_and_go: read the file (read-only open failure -> exit 1, spec L2),
-// seed the buffer before the editor spawns, then assemble §4.1 and feed.
+// load it into the buffer before the editor spawns (BLoad — a LOAD, not an
+// edit: `u` straight after open must not undo the file away, §5.1 R3),
+// then assemble §4.1 and feed.
 // rec = recorder actor pid (T9 --record) or nil.
 fn open_and_go(path, rows, cols, md, rec) {
   let buf = buffer.start()
@@ -218,11 +220,7 @@ fn open_and_go(path, rows, cols, md, rec) {
     let e = fileio.fd_err(fd)
     if str.eq(e, "") {
       let txt = fileio.fd_text(fd)
-      if str.length(txt) > 0 {
-        send(buf, BInsert(0, txt))
-      } else {
-        nil
-      }
+      send(buf, BLoad(txt))
       go(buf, path, fileio.fd_crlf(fd), rows, cols, md, rec)
     } else {
       fail(str.concat("adme: ", e), 1)

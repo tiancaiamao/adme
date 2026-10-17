@@ -70,6 +70,21 @@ if ! sh test/tty_frame.sh; then
     rc=1
 fi
 
+# R3-FIX1: real-TUI (app/main.ta open_and_go) open -> u -> :w byte check.
+# The script exits 77 when its real-tty half could not run (no pty): that is
+# reported as FAIL here on purpose — an unverified part must never look green
+# (same convention as tty_frame.sh, which also needs a pty).
+echo "== test/tty_u_after_open.sh"
+sh test/tty_u_after_open.sh
+st=$?
+if [ "$st" -eq 77 ]; then
+    echo "FAIL test/tty_u_after_open.sh (SKIP: real-tty half not run — see above)"
+    rc=1
+elif [ "$st" -ne 0 ]; then
+    echo "FAIL test/tty_u_after_open.sh"
+    rc=1
+fi
+
 if [ "$rc" -eq 0 ]; then
     echo "ALL TESTS PASS ($ran files)"
 fi

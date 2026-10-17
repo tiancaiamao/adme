@@ -27,11 +27,14 @@ import "github.com/tiancaiamao/tinyactor:lib/text"
 import str
 import list
 
-// design §4.2, verbatim — first five messages. Added: BUndo/BUndoSettle/
-// BDirty/BUndoLog (task-sanctioned extras, see progress.md).
+// design §4.2, verbatim — first five messages. Added: BLoad (R3: the open
+// seed is a LOAD, not an edit — see §5.1 u-after-open) as well as
+// BUndo/BUndoSettle/BDirty/BUndoLog (task-sanctioned extras, see
+// progress.md).
 pub type BufMsg {
   BInsert(pos: int, text: string)
   BDelete(pos: int, len: int)
+  BLoad(text: string)               // replace the content + drop the undo log (R3)
   BView(from_line: int, count: int, epoch: int, reply: Pid)
   BSlice(pos: int, len: int, reply: Pid)
   BSave(path: string, reply: Pid)
@@ -84,6 +87,22 @@ fn buffer_loop(h, closed, cur) {
       } else {
         buffer_loop(h, close_txn(cur, closed), cons(op, nil))
       }
+    }
+        BLoad(t) -> {
+      // §5.1 R3 (u-after-open): loading a file is NOT an edit. The content
+      // replaces the buffer and the undo log is dropped, so a `u` right
+      // after open can never "undo" the file away into an empty buffer.
+      if text.length(h) > 0 {
+        text.delete(h, 0, text.length(h))
+      } else {
+        nil
+      }
+      if str.length(t) > 0 {
+        text.insert(h, 0, t)
+      } else {
+        nil
+      }
+      buffer_loop(h, nil, nil)
     }
     BDelete(pos, len) -> {
       if len <= 0 {

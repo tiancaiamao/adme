@@ -152,6 +152,7 @@ type Screen  { Screen(rows: int, cols: int, body: list, cmdline: string, cursor:
 type BufMsg {
   BInsert(pos: int, text: string)
   BDelete(pos: int, len: int)
+  BLoad(text: string)          // 打开文件：写内容 + 清空 undo 日志（R3，见 §5.1）
   BView(from_line: int, count: int, epoch: int, reply: Pid)  // 渲染专用：单次快照往返
   BSlice(pos: int, len: int, reply: Pid)
   BSave(path: string, reply: Pid)
@@ -171,7 +172,8 @@ dirty(h) -> 0|1                 set_clean(h)
 text.c 契约：**无模块级可变全局、全部状态在 handle 内**（demo.c 契约，process 模块的教训）。已知限制：TA actor 死亡不跑 finalizer → buffer actor 崩溃会泄漏 handle，接受 + M1 在 supervisor 层补 free 路径。
 
 undo 不进 C：TA 侧扁平 transaction log，`{kind, pos, text}`；删除时 text.c 返回被删文本存入 undo 记录。
-**合并规则**：相邻同方向 insert 且光标位置连续 → 合并为一个事务；INSERT 退出（Esc）或光标跳转（移动键）→ 切新事务。
+**合并规则**：相邻同方向 insert 且光标位置连续 → 合并为一个事务；INSERT 退出（Esc）或光标跳转（移动键）→ 切新事务；`dd`/`p`/`o` 每条命令先 settle（§5.1 R3），所以一条命令 = 一个事务。
+**加载边界（R3）**：`BLoad`（打开文件）**清空整个事务日志**——加载不是编辑，所以打开后立刻 `u` 不会把缓冲清空（§5.1 u-after-open）。
 
 ### 4.4 渲染管线（含异步取行协议——审查 H1：原稿的同步流程在 actor 模型下不成立）
 
@@ -459,7 +461,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 | 里程碑 | 内容 | 验收线 |
 |---|---|---|
 | **M0 竖切** | 单窗；open/edit/save；NORMAL/INSERT **封闭键位清单（§5.1，清单外一律 backlog）**；基础 `u`（undo；redo 归 M1）；`:` `/` 命令行 + 单行消息/错误显示；文件 I/O 语义（§4.8）；VirtualTerm+golden+replay 骨架；dylib 启动自检；poller 外部 fd 核实（D3） | 已确认：单手键盘完成 打开→编辑→保存，`:w/:q/:/搜索` 全可用，KB 级文件无卡顿。行数预估 **~1600-2400 TA + ~350 C**（±2×，原估偏乐观，审查 L4）。内部三步：①开屏+按键上屏 → ②编辑+保存+undo → ③`:`/`/`+debug 设施收口 |
-| **M1 日常级单窗** | 多 buffer 切换；redo；`? N` `dd yy p x o A`；命令行扩充；`+Output`（shell 输出进 scratch，**开工前先读 lib/process.c 确认管道读是否流式（审查 L6）**）；yank→系统剪贴板（OSC 52，exec actor pbcopy 兜底，审查 M8） | 验收命令化：`adme --virtual --replay test/replay/m1-daily.jsonl` 全帧一致 + 一周 dogfood 记录（原验收「用户肯挪过来」不可测，审查文档质量 3） |
+| **M1 日常级单窗** | 多 buffer 切换；redo；`? N` `yy A`（`dd p x o` 已由 R3 提前进 M0 清单，见 §5.1）；命令行扩充；`+Output`（shell 输出进 scratch，**开工前先读 lib/process.c 确认管道读是否流式（审查 L6）**）；yank→系统剪贴板（OSC 52，exec actor pbcopy 兜底，审查 M8） | 验收命令化：`adme --virtual --replay test/replay/m1-daily.jsonl` 全帧一致 + 一周 dogfood 记录（原验收「用户肯挪过来」不可测，审查文档质量 3） |
 | **M2 acme 灵魂** | `@` ExecuteDot；tag 行；多窗/列；`s///` | Execute dot 工作流成立（验收：buffer 内 `@` 执行 `date`，输出出现在 +Output） |
 | **M3 可编程** | fs actor（unix socket 9p：ctl/body/addr/event 子集）；`adme -9p` CLI；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器 + 9p golden 测试全绿 |
 | **M4 润色** | 语法高亮（tokenizer 风格）；`K` look/plumb；SGR 鼠标（选择/滚动）；session dump；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题） | 对标 ad 日常全功能 |
@@ -491,12 +493,64 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 
 ## 5. 验收场景（P0）
 
-### 5.1 M0 键位封闭清单（审查 M6）
+### 5.1 M0 键位清单（审查 M6；R3 起：**清单是权威，spec 是它的可执行化**）
 
-- **NORMAL**：`h j k l` 移动；`w b` 词移动；`0 $` 行首尾；`gg G` 文件首尾；`x` 删字符；`i a` 进 INSERT；`u` undo；`n` 下一匹配；`:` `/` 进命令行/搜索
-- **INSERT**：可打印字符、Enter、Backspace、Esc
+**清单演进规则（R3 立）**：本节清单是键位的**唯一权威**；`app/editor.ta` 的 `key_id()` 只是它的
+可执行化（封闭清单，清单外返回 0 = 忽略）。**扩展键位必须先改本节**，再让实现跟上；反过来，
+实现里出现本节没有的键位即违约。新增/删除键位时必须同步修正受影响的条文（§4.7 里程碑表、
+下面各 Feature 段、本节的"清单外"名单），保持文档自洽。
+
+- **NORMAL**：`h j k l` 移动；`w b` 词移动；`0 $` 行首尾；`gg G` 文件首尾；`x` 删字符；
+  `i a` 进 INSERT；`u` undo；`n` 下一匹配；`:` `/` 进命令行/搜索；**`dd`** 删当前整行；
+  **`p`** 粘贴最近一次删除；**`o`** 在光标行下方开新行并进 INSERT
+- **INSERT**：可打印字符（含 `d` `p` `o`——模式决定语义，INSERT 里它们永远是普通字符）、
+  Enter、Backspace、Esc
 - **命令行**：`:` 后接 `w` `q` `q!` `wq`；`/` 后接模式 Enter 跳转、Esc 取消
-- 清单外一律 backlog。ESC 与转义序列消歧超时 **40ms**（input.ta 状态机参数）
+- 清单外一律 backlog（R3 后仍未做：`yy`、`A`、redo、多 buffer、`? N` `@`、OSC 52 剪贴板）
+- ESC 与转义序列消歧超时 **40ms**（input.ta 状态机参数）
+
+**R3 新增键位语义**（用户可见行为，逐条可测；实现在 `app/editor.ta`）
+
+- **`dd`（删当前整行，linewise）**：删掉光标所在行的**行内容**，以及该行的**行尾换行**——删除区间是
+  "本行行首 → 下一行行首"，所以**本行带换行符时缓冲确实少一行**；而落在**末尾无换行的末行**时那里
+  没有 `\n` 可删（`a\nb\nc` 在 `c` 上 `dd` ⇒ `a\nb\n`，**可见行数不减少**：空出来的那一行还在）。
+  被删文本进**删除寄存器**（linewise）供 `p` 用。光标落到**被删行上一行的行首**——正是
+  `p`（"粘到当前行下方"）能把该行放回原处的位置，于是非首行的 `dd`+`p` 是 **round-trip**
+  （行序与内容等价）。被删行是**首行**时没有上一行，光标停在该行原来的位置（此时 `p` 把该行
+  粘到当前行下方，即 vim 的换行交换语义，不是 round-trip）。光标停在**隐式行尾空行**
+  （`G` 停在最后一个 `\n` 之后，该行没有自己的字节）时 `dd` 是 **no-op**：不动文本、不压
+  undo、不动光标与寄存器。边界：单行文件 `dd` ⇒ 空缓冲（仍能 `p` 回来）。
+- **`p`（粘贴寄存器，寄存器不被消耗，可重复粘）**：linewise（`dd` 来的）⇒ 文本作为
+  **一整行插到当前行下方**，光标到新行行首；当前行是最后一行且文件无结尾换行时，分隔用的
+  `\n` 由 `p` 补上。charwise（`x` 来的）⇒ 文本**插在光标处**，光标停在这段文本的第一个字节。
+  没有删除历史（或寄存器为空）⇒ **纯 no-op**：不发 buffer 消息、不压 undo、不崩，只重绘一帧。
+- **`o`（下方开行 + INSERT）**：当前行行尾插 `\n`，光标到新行行首并**立刻进 INSERT**；新行上
+  后续输入与这个 `\n` 是同方向连续插入，按 §4.2 合并成**一个事务**，所以**单次 `u`** 撤销
+  "开行 + 该行全部输入"（Esc/光标移动切事务——§4.2）。空文件 `o` ⇒ 造出第一行（`"\n"`）；
+  末行 `o`（文件无结尾换行）⇒ 补 `\n` 得到空行。
+- **`d` 单按（pending 前缀）**：`d` 之后的键**不是** `d` ⇒ **取消 pending、不删任何东西，并
+  吸收该键**（该键不执行），只重绘一帧：无未定义行为、不崩、不留奇怪状态。pending 前缀
+  （`d`、`g`）每次按键各出一帧；同一批输入里的 `dd` 由 drain 串行吃下，只多出一帧。
+- **事务边界**：`dd`/`p`/`o` 动手前先 `BUndoSettle`（§4.2 settle）⇒ **一条命令 = 一个可撤销
+  事务**（连续两次 `p` 各自可 `u`，`dd` 与随后的 `p` 也是两个事务）；`o` 内部仍与后续输入
+  合并（见上）。
+- **`u-after-open`（R3 修的语义缺陷）**：**加载文件不是编辑**。打开走 `BLoad`（写内容 +
+  清空 undo 事务日志），所以"打开后没做任何编辑直接 `u`"⇒ **缓冲内容不得被清空或改变**，
+  只在消息行提示 `Already at oldest change`，`:w` 写回与原文件逐字节一致。编辑后 `u` 照常
+  撤销（`x` ⇒ `u` 恢复内容与光标）；再按 `u` 只提示、不崩。三处打开路径全走 `BLoad`：
+  `app/main.ta`（真 TUI）、`app/replay.ta`（`--virtual --replay` 会话）、`app/buffer.ta` 的
+  `BLoad` 实现本身。
+- **与 vim 的显式偏离（R3-FIX1 汇总归档，行为不变）**：以下五处要么真的与 vim 不同、要么只有
+  对照 vim 才能读懂；逐条都有测试或实况核对（`test/r3_keys_test.ta` 98 项 + R3-FIX1 复核）：
+  ① **首行 `dd`+`p` = 两行换位**（`a\nb\n` ⇒ `b\na\n`）—— 与 vim **相同**（vim 也是"粘到当前行
+  下方"，首行没有上一行可回，所以同样是换位）；② **非首行 `dd`+`p` = round-trip**（`a\nb\nc\n`
+  在 `b` 上 `dd` 再 `p` ⇒ 原样）—— 与 vim **不同**：vim 的 `dd` 后光标停在接位的那行（`c`），
+  `p` 于是变成向下交换（⇒ `a\nc\nb\n`）；③ **有结尾换行的文件上 `G,dd` = no-op**（`a\nb\nc\n`
+  ⇒ 不变）—— 与 vim **不同**：vim 的 `G` 停在末行**内容**（`c`）上，`dd` 会把末行删掉
+  （⇒ `a\nb\n`）；④ **charwise `x`+`p` = 原处还原**（`abc\n` ⇒ `abc\n`，光标停在贴回的字节上）
+  —— 与 vim **不同**：vim 的 `p` 粘在光标**之后**（⇒ `bac\n`）；⑤ **单行无结尾换行文件的
+  `dd`+`p` = 逐字节还原**（`z` ⇒ `z`，1 字节、不补 `\n`）—— 与 vim **不同**：vim 会留下幻影空行
+  /把换行补上（⇒ `\nz\n`）。以上五条都是**已知且有意**的：动其中任何一条都要先改本节清单。
 
 ### P0 Feature: M0 编辑竖切
 **Acceptance Scenarios:**
@@ -510,11 +564,12 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 8. 压测清单：10MB 文件 open/save 各 10 次记录耗时（审查 L5）；input 突发（按住键连发）无消息丢失
 9. `--virtual` + replay：给定事件 jsonl，最终 Screen 与 golden 逐帧一致
 
-### P0 Feature: buffer actor + undo（M0 基础 undo；redo/`dd` 归 M1——审查 H2，原稿此处与里程碑表矛盾）
+### P0 Feature: buffer actor + undo（M0 基础 undo；redo 归 M1——审查 H2，原稿此处与里程碑表矛盾；`dd` 原稿归 M1，R3 已提前进 §5.1 清单）
 **Acceptance Scenarios:**
 1. INSERT 内连续输入 n 字符 → 单次 `u` 整段撤销
-2. `x` 删字符后 `u` → 文本恢复且光标回原位（`dd` 同理，M1）
+2. `x` 删字符后 `u` → 文本恢复且光标回原位（`dd` 同理；R3 起 `dd`/`p`/`o` 在 M0 清单内，语义见 §5.1）
 3. undo 记录不持有 text.c handle，只有数据 → buffer 关闭重开后 undo 栈语义仍自洽（M1 多 buffer 时验证）
+4. 打开文件后未编辑直接 `u` ⇒ 内容不变（加载走 `BLoad`，不入 undo 日志——R3 修的缺陷，§5.1）
 
 ### P0 Feature: 调试设施
 **Acceptance Scenarios:**

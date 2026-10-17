@@ -8,8 +8,12 @@
 //      same final Screen (golden dump) and buffer content as the same script
 //      run against a direct (zero-delay) buffer.
 //   3. closed key list (§5.1) regression: every in-list NORMAL key produces
-//      exactly one frame; out-of-list keys (d, o, A) produce none and change
+//      exactly one frame; out-of-list keys (A y ? N @) produce none and change
 //      nothing; x/u mutate and restore content.
+//      R3 NOTE (adapted, not weakened): the out-of-list sample used to be
+//      (d, o, A). `d` and `o` are IN the list since R3 (§5.1), so the sample
+//      moved to keys that are still backlog (yy/A/redo/? N/@) — assertion
+//      strength (zero frames + zero content change) is unchanged.
 //   4. :w failure -> message row shows the error, buffer content intact,
 //      header still dirty; :w success -> file on disk matches, dirty cleared.
 //   5. :q on dirty buffer -> does not exit, message shown; editor stays alive;
@@ -380,12 +384,13 @@ fn main() {
   let ok34c = check_int("3: / frame", n_sl, n_ce + 1)
   let ok34d = check_int("3: search esc frame", n_se, n_sl + 1)
 
-  // out-of-list keys: no frames, no changes
+  // out-of-list keys: no frames, no changes (R3: d/p/o left this set — they
+  // are in-list now; the sample is the remaining backlog: yy/A/redo/? N/@).
   let before_d = sdump(s3)
   let cbefore_d = whole(p_buf(p3))
-  keys(e3, "doA")
+  keys(e3, "Ay?N@")
   let n_out = quiesce(s3, 250)
-  let ok35 = check_int("3: out-of-list d/o/A -> zero frames", n_out, n_se)
+  let ok35 = check_int("3: out-of-list A/y/?/N/@ -> zero frames", n_out, n_se)
   let ok36 = check_str("3: out-of-list keys change nothing", sdump(s3), before_d)
   let ok37 = check_str("3: out-of-list keys: content intact", whole(p_buf(p3)), cbefore_d)
 
