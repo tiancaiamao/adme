@@ -24,6 +24,9 @@
 // Closed key list (§5.1) ONLY — everything else is ignored, no yy/A/redo.
 // The list is the authority (design §5.1): a new key is added to the list
 // FIRST, then key_id() is extended. R3 keys: `dd` (18), `p` (19), `o` (20).
+// B4 keys: `^` (21) and the viewport family `ctrl+e/y/d/u/f/b` — control bytes,
+// so they are dispatched on the decoded code (1..26), not through key_id.
+// INSERT `Tab` (Key("tab")) is NOT a command: it inserts one `\t` byte.
 //
 // UNDO SETTLE (T4): BUndoSettle closes the open undo transaction before a
 // cursor-position change (h/j/k/l/w/b/0/$/gg/G/n search) and on INSERT
@@ -262,7 +265,8 @@ fn undone_ev(st, ops, pos) {
   }
 }
 
-// ---- NORMAL mode (§5.1 closed list: h j k l w b 0 $ g g x i a u n) --------
+// ---- NORMAL mode (§5.1 closed list: h j k l w b 0 $ ^ g g x i a u n
+// + dd p o + ctrl+e/y/d/u/f/b) --------------------------------------------
 
 fn normal_ev(st, ev) {
   match st {
@@ -297,6 +301,9 @@ fn normal_ev(st, ev) {
 fn dispatch_norm(st, ev) {
   match ev {
     KeyCh(ch) -> normal_ch(st, ch)
+    // B4: the viewport family arrives as raw control bytes (input.Ctrl),
+    // never as KeyCh — a control key has no printable channel.
+        Ctrl(code) -> normal_ctrl(st, code)
     _ -> st
   }
 }
@@ -441,11 +448,139 @@ fn normal_ch(st, ch) {
           // o: open a line below and enter INSERT
           do_o(st)
         }
+        21 -> {
+          // ^: first non-blank byte of the line (§5.1 B4)
+          do_caret(st)
+        }
         _ -> st
       }
     }
   }
 }
+
+// ---- §5.1 B4: viewport translation (ctrl+e/y/d/u/f/b) ---------------------
+//
+// Vertical scrolling has exactly ONE state: the viewport top line `top`
+// (M0 has no horizontal scroll). The six keys are "translate `top` by N
+// lines, then let the cursor follow the new window": two clamped steps.
+//   ① top' = clamp(top + N, 0, max(0, nlines - h))   — the SAME clamp as
+//      view.scroll_top, so a file shorter than one screen keeps top == 0
+//      and all six keys are no-ops;
+//   ② cur' = clamp(cur, top', top' + h - 1)          — the cursor is only
+//      pushed when the translation would leave it outside the window;
+//      otherwise it does not move (a mid-screen ctrl+e keeps the cursor).
+// `h` is the body height from screen.body_h(rows) — the SAME source the
+// renderer uses; no "page" constant is introduced. Column is kept (clamped
+// to the target line, exactly like j/k, so the offset is always in range).
+//
+// The render path recomputes top via view.scroll_top every frame; step ② is
+// what keeps that recomputation a fixed point (cur is inside [top', top'+h-1]),
+// so the translation the key asked for is the one that is drawn.
+//
+// Like every other motion key these do not touch the text but still close the
+// open undo transaction first (§4.2/§4.4). At the top/bottom the state is
+// unchanged and one frame is still requested (a defined no-op, never an
+// error, never a wrap-around).
+//
+// Control codes (input.Ctrl): C-e=5, C-y=25, C-d=4, C-u=21, C-f=6, C-b=2.
+// Anything else (ctrl+g, ctrl+a, ...) is off the §5.1 list => ignored.
+
+fn normal_ctrl(st, code) {
+  if code == 5 {
+    do_pan(st, 1)
+  } else {
+    if code == 25 {
+      do_pan(st, 0 - 1)
+    } else {
+      if code == 4 {
+        do_pan(st, half_body(st, 1))
+      } else {
+        if code == 21 {
+          do_pan(st, half_body(st, 0 - 1))
+        } else {
+          if code == 6 {
+            do_pan(st, body_h_of(st))
+          } else {
+            if code == 2 {
+              do_pan(st, 0 - body_h_of(st))
+            } else {
+              st
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn body_h_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rw, _, _, _, _) -> screen.body_h(rw)
+  }
+}
+
+// ⌈h/2⌉ in one rounded step (h >= 1 in practice; a degenerate h <= 0 still
+// yields a well-defined 0 = no-op frame).
+fn half_body(st, dir) {
+  let h = body_h_of(st)
+  let k = if h > 0 { (h + 1) / 2 } else { 0 }
+  if dir > 0 { k } else { 0 - k }
+}
+
+fn do_pan(st, n) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+      send(bufs, BUndoSettle)
+      let h = screen.body_h(rw)
+      let hh = if h > 0 { h } else { 1 }
+      let nn = nlines(b)
+      let maxtop = if nn > hh { nn - hh } else { 0 }
+      let t2 = view.clamp(t + n, 0, maxtop)
+      let lb = lb_of(b, d)
+      let l = car(lb)
+      let cb = car(cdr(lb))
+      let l2 = view.clamp(l, t2, t2 + hh - 1)
+      let cb2 = mi(cb, str.length(line_at(b, l2)))
+      Ed(m, ci, b, abs_of(b, l2, cb2), t2, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+    }
+  }
+}
+
+// ---- §5.1 B4: `^` (first non-blank byte of the line) ----------------------
+
+// The first byte of the line that is neither ' ' nor '\t'; a line that is
+// all-blank (or empty, including the implicit trailing empty line) stops at
+// the line END — the same column family as `$` (the byte length, i.e. the
+// position of the "\n" / the end of the buffer). The scan never crosses the
+// line: a `\n` can only appear at the line end.
+fn do_caret(st) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+      send(bufs, BUndoSettle)
+      let l = car(lb_of(b, d))
+      let cb = fns(line_at(b, l), 0)
+      Ed(m, ci, b, abs_of(b, l, cb), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+    }
+  }
+}
+
+fn fns(ln, i) {
+  if i >= str.length(ln) {
+    i
+  } else {
+    let c = str.char_at(ln, i)
+    if c == 32 {
+      fns(ln, i + 1)
+    } else {
+      if c == 9 {
+        fns(ln, i + 1)
+      } else {
+        i
+      }
+    }
+  }
+}
+
 
 // ---- §5.1 R3: dd / p / o -------------------------------------------------
 
@@ -543,7 +678,7 @@ fn do_o(st) {
   }
 }
 
-// ---- INSERT mode (chars / Enter / Backspace / Esc) ------------------------
+// ---- INSERT mode (chars / Enter / Backspace / Esc / Tab) -------------------
 
 fn insert_ev(st, ev) {
   match st {
@@ -590,7 +725,18 @@ fn insert_ev(st, ev) {
                   Ed(m, ci, del_at(b, d - n, n), d - n, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
                 }
               } else {
-                st
+                if str.eq(nm, "tab") {
+                  // §5.1 B4: INSERT Tab inserts ONE `\t` byte — no
+                  // expandtab, no 8-space folding, no auto-indent (M0 has no
+                  // config §7). Same insert path (and therefore the same undo
+                  // transaction) as a printable char: the display layer
+                  // expands it at the tab stops (§4.5/B2) and `:w` writes the
+                  // raw byte back (§4.8).
+                  send(bufs, BInsert(d, "\t"))
+                  Ed(m, ci, ins_at(b, d, "\t"), d + 1, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+                } else {
+                  st
+                }
               }
             }
           }
@@ -956,7 +1102,9 @@ fn key_id(ch) {
                         if str.eq(ch, "/") { 17 } else {
                           if str.eq(ch, "d") { 18 } else {
                             if str.eq(ch, "p") { 19 } else {
-                              if str.eq(ch, "o") { 20 } else { 0 }
+                              if str.eq(ch, "o") { 20 } else {
+                                if str.eq(ch, "^") { 21 } else { 0 }
+                              }
                             }
                           }
                         }
