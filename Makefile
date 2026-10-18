@@ -42,7 +42,7 @@ else
 TA_ROOT := $(TINYACTOR)
 endif
 ifeq ($(wildcard $(TA_ROOT)/tavm),)
-$(error TINYACTOR='$(TINYACTOR)' 不成工具链树根也不是 <root>/tinyactor: '$(TINYACTOR)/tavm' 与 '$(TA_ROOT)/tavm' 都不存在; 请传树根（例: make TINYACTOR=$(HOME)/project/tinyactor）)
+$(error TINYACTOR='$(TINYACTOR)' 不成工具链树根也不是 <root>/tinyactor: '$(TINYACTOR)/tavm' 与 '$(TA_ROOT)/tavm' 都不存在; 请传树根（例: make TINYACTOR=$(HOME)/project/tinyactor；跑测试: TINYACTOR=/tmp/ta-head/tinyactor make test）)
 endif
 
 ifeq ($(UNAME_S),Darwin)
@@ -121,3 +121,91 @@ $(IMAGE): $(TA_SRCS) $(TOOLCHAIN)
 # 只删构建产物（含镜像与清单），不碰 lib/*.ta 声明文件、不碰源码/符号链接
 clean:
 	rm -f lib/*.dylib lib/*.so $(IMAGE) $(MANIFEST)
+
+# ---------------------------------------------------------------------------
+# 测试入口（task B3）：`make test` / `make test_<组>`
+#
+# 调用方**不需要知道任何环境变量**：这些目标自己保证
+#   ① 工具链可用 —— toolchain-check 真的编译+运行一小段 TA（~30ms）；失败即
+#      响亮报错并给出可照抄的命令，而不是让整轮测试以一堆看不懂的 FAIL 结束。
+#   ② 产物就绪 —— lib/*.$(EXT)（make 管的 dylib）。**故意不依赖 $(IMAGE)**：
+#      镜像的过期判定权威在 scripts/adme（GNU make 3.81 的 mtime 只到秒，看不全），
+#      测试脚本/启动器会自己重建；这正是 pty 就绪握手要覆盖的冷启动场景。
+#   ③ TINYACTOR 规范成 **CLI 路径形态** 传给 runner（test/run_all.sh 的既有约定）。
+#
+# 分组是**互斥划分**（每个用例恰好跑一次，见 test/run_all.sh 头注释）。
+# 已知红基线 = test/known_red.txt（4 条，均在 B3 范围外）⇒ `make test` 报告
+# "known red N / new red M"，**新红即非 0**；用例一律照跑，不 skip、不放宽。
+TA_CLI := $(TA_ROOT)/tinyactor
+RUN_ALL := sh test/run_all.sh
+TEST_ENV := TINYACTOR='$(TA_CLI)'
+TEST_GROUPS := ta golden tty replay bench
+
+.PHONY: toolchain-check test-deps test_ta test_golden test_tty test_replay test_bench help help_check
+
+# 工具链自检：只检查文件存在不够（clone 到一半、tavm 起不来、架构不对都会让
+# 测试以一堆无关 FAIL 结束）。canary 与真实用法同路：build 一段 TA + tavm -q 跑它。
+toolchain-check:
+	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/adme-canary.XXXXXX") || exit 1; \
+	printf 'fn main() { print("canary") }\n' > "$$tmp/canary.ta"; \
+	got=$$($(TA_CLI) build "$$tmp/canary.ta" "$$tmp/canary.tabc" >/dev/null 2>&1 \
+		&& $(TA_ROOT)/tavm -q "$$tmp/canary.tabc" 2>/dev/null); \
+	rm -rf "$$tmp"; \
+	if [ "$$got" != canary ]; then \
+		echo "make: ERROR 工具链不可用（TINYACTOR=$(TINYACTOR)）" >&2; \
+		echo "make:   canary 没跑通: $(TA_CLI) build <x.ta> && $(TA_ROOT)/tavm -q <x.tabc>（输出 '$$got'）" >&2; \
+		echo "make:   换个工具链重试，例如: TINYACTOR=/tmp/ta-head/tinyactor make test" >&2; \
+		exit 1; \
+	fi
+
+test-deps: toolchain-check $(DYLIBS)
+
+# 全套：一个 runner 进程跑完所有分组。
+#
+# ⚠️ `test` 这个名字**同时是仓内目录名**（TA_SRCS 把目录条目当 prerequisite，G1
+# 覆盖范围），而 make 会把 prerequisite `./test` 归一成目标名 `test`；scripts/adme
+# 的冷启动重建是 `make -B app/main.tabc` ⇒ make 会顺势“重建”这个 prerequisite，
+# 把**整个套件在 pty 里跑一遍**，就绪握手 30s 超时（实测：tty_frame.sh rc=124）。
+# 两道闸把它压成 no-op：
+#   ① 依赖只在 `test` 本身是 goal 时才挂 —— `test-deps` 里的 canary 是 phony，
+#      挂上就会连带把 `test` 判成过期（即使是普通 `make`，不是只有 `-B`）；
+#   ② 配方同理只在 `test` 是 goal 时才干活（`:` 是 shell 的 no-op）。
+# 这也是 `test` 故意**不**写进 .PHONY 的原因（phony 会让上面两条失效：
+# `make -B`/普通 `make` 都会把 `./test` 当“永远过期”的 prerequisite 去重跑）。
+# `test_*` 组名不与仓内任何路径同名，不需要这层保护。
+IS_TEST_GOAL := $(filter test,$(MAKECMDGOALS))
+
+test: $(if $(IS_TEST_GOAL),test-deps)
+	@$(if $(IS_TEST_GOAL),echo "  TEST  all groups ($(TEST_GROUPS)) — TINYACTOR=$(TA_CLI)",:)
+	@$(if $(IS_TEST_GOAL),$(TEST_ENV) $(RUN_ALL),:)
+
+# 单组：$(@:test_%=%) 把目标名折成组名（变量名 `@` 的替换引用）
+test_ta test_golden test_tty test_replay test_bench: test-deps
+	@echo "  TEST  group $(@:test_%=%) — TINYACTOR=$(TA_CLI)"
+	@$(TEST_ENV) $(RUN_ALL) $(@:test_%=%)
+
+help:
+	@echo "adme — make 目标（默认目标 = all：构建产物）"
+	@echo "  make              构建 $(DYLIBS) + $(IMAGE)"
+	@echo "  make test         全套测试 = $(TEST_GROUPS)（无需环境变量；TINYACTOR=... 可覆盖）"
+	@echo "  make test_ta      单元测试：test/*_test.ta"
+	@echo "  make test_golden  Screen 结构 golden：test/screen_test.ta vs test/golden/*.txt"
+	@echo "  make test_tty     真 pty 脚本（就绪握手，无固定 sleep）"
+	@echo "  make test_replay  回放 fixture：test/replay/*.jsonl（plain）"
+	@echo "  make test_bench   性能入口：bench-1mb --bench + test/bench_10mb.sh"
+	@echo "  make help         本清单"
+	@echo "  make help_check   自检：上面列出的 test_* 与真实目标集一致"
+	@echo "  make clean        删构建产物（含镜像与清单）"
+
+# 清单与真实目标的机器核对：真实集 = 本文件里所有 `test` / `test_<组>` 目标。
+# 列多/列少都会 FAIL，所以 help 不会随时间漂移成假文档。
+help_check:
+	@listed=$$($(MAKE) -s --no-print-directory help | awk '$$1 == "make" && $$2 ~ /^test/ {print $$2}' | sort -u | tr '\n' ' '); \
+		real=$$(grep -E '^test(_[a-z]+)?[ :]' Makefile | sed 's/:.*//' | tr ' ' '\n' | grep -E '^test(_[a-z]+)?$$' | sort -u | tr '\n' ' '); \
+	if [ "$$listed" != "$$real" ]; then \
+		echo "help_check: FAIL — make help 列出的 test_* 与真实目标不一致" >&2; \
+		echo "  listed: $$listed" >&2; \
+		echo "  real:   $$real" >&2; \
+		exit 1; \
+	fi; \
+	echo "help_check: OK — 清单与真实 test_* 目标一致: $$real"

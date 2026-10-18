@@ -16,6 +16,15 @@
 # repo's own Makefile. The >=2KB case is the one that used to lose its tail.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/pty_ready.sh
+
+# 前置检查（B3-fix1 A）：缺 python3 / 驱动器不在位 ⇒ 一条可照抄的 SKIP 原因 + rc 77。
+# 77 不是洗绿：run_all.sh 的 case_sh 把 77 记成 FAIL（未验证的部分绝不允许看起来是绿的），
+# 也避免 python3 的 127 被下游误读成"握手/会话超时"。
+if ! reason=$(pty_available); then
+    echo "SKIP: $reason"
+    exit 77
+fi
 
 fail=0
 say() { printf '%s\n' "$*"; }
@@ -44,14 +53,21 @@ for f in "$d/small.txt" "$d/full.txt" "$PWD/Makefile"; do
     # virtual sink: exactly one frame (':q!' is consumed as a single batch)
     printf ':q!\n' | sh scripts/adme --virtual "$f" > "$d/v.raw" 2> "$d/v.err"
     vrc=$?
-    # real tty sink
-    { sleep 4; printf ':q!\r'; sleep 1; } |
-        script -q "$d/t.log" sh -c "
-        stty rows $ROWS cols $COLS
+    # real tty sink: the keys go out only after the readiness handshake
+    # (alt-screen + raw mode + first frame drawn). The fixed `sleep 4` this
+    # replaces raced the cold-start image rebuild (~4.1s) and the echoed keys
+    # kept the transcript from starting with the enter sequence (B3).
+    drive_rc=0
+    pty_drive --log "$d/t.log" --rows "$ROWS" --cols "$COLS" --send ':q!\r' \
+        --shell "stty rows $ROWS cols $COLS
         sh '$PWD/scripts/adme' '$f' 2>'$d/t.err'
-        echo ADME-RC=\$? > '$d/rc'" >/dev/null 2>&1
+        echo ADME-RC=\$? > '$d/rc'" 2> "$d/drive.err" || drive_rc=$?
 
     ok=1
+    if [ "$drive_rc" -ne 0 ]; then
+        say "FAIL $name: pty session rc=$drive_rc (readiness handshake or session timeout)"
+        cat "$d/drive.err" 2>/dev/null; ok=0
+    fi
     if [ "$vrc" -ne 0 ]; then
         say "FAIL $name: --virtual exited $vrc"; cat "$d/v.err"; ok=0
     fi

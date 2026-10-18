@@ -26,14 +26,19 @@
 # Each case also asserts collect == tty (frame bytes) and that the row the
 # terminal was handed is the expanded text, not the raw-tab text.
 #
-# Exit 77 = the real-tty half could not run (no `script`/pty): run_all.sh
-# reports that as FAIL on purpose — an unverified part must never look green
-# (same convention as tty_frame.sh / tty_u_after_open.sh).
+# Exit 77 = an UNVERIFIED part of this script did not run, in two cases:
+#   * no real tty can be allocated (no python3 / no pty driver) — nothing ran;
+#   * case 3's premise is gone (Makefile line 91 is no longer tab-indented) —
+#     cases 1-2 ran, case 3 could NOT be verified.
+# run_all.sh reports 77 as FAIL on purpose: an unverified part must never look
+# green (same convention as tty_frame.sh / tty_u_after_open.sh). In particular
+# the case-3 skip must NOT fall through to the whole-script PASS line below.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/pty_ready.sh
 
-if ! command -v script >/dev/null 2>&1; then
-    echo "SKIP: no 'script' command (cannot open a pty)"
+if ! reason=$(pty_available); then
+    echo "SKIP: $reason"
     exit 77
 fi
 
@@ -75,14 +80,24 @@ run_virtual() { # $1 = file, $2 = motion keys ("" = none)
     [ "$vrc" -eq 0 ] || { bad "$1: --virtual exited $vrc"; cat "$d/v.err"; }
 }
 
-# real tty sink: pty via script(1), win size 24x80, same two writes
-# (Enter = CR on a tty).
+# real tty sink: pty via test/lib/pty_drive.py, win size 24x80, same two writes
+# (Enter = CR on a tty). Keys go out only after the readiness handshake
+# (alt-screen + raw mode + first frame drawn), which replaces the old fixed
+# `sleep 4`: a cold start (scripts/adme rebuilds the image, ~4.1s) outlived that
+# guess, the keys were echoed by the line discipline, and the transcript no
+# longer started with the enter sequence — a false FAIL that also skipped this
+# case's remaining assertions (B3).
 run_tty() { # $1 = file, $2 = motion keys ("" = none)
-    { sleep 4; if [ -n "$2" ]; then printf '%s' "$2"; sleep 1; fi; printf ':q!\r'; sleep 2; } |
-        script -q "$d/t.log" sh -c "
-            stty rows $ROWS cols $COLS
+    drive_rc=0
+    pty_drive --log "$d/t.log" --rows "$ROWS" --cols "$COLS" \
+        --send "$2" --sleep 1 --send ':q!\r' \
+        --shell "stty rows $ROWS cols $COLS
             sh '$PWD/scripts/adme' '$1' 2>'$d/t.err'
-            echo ADME-RC=\$? > '$d/rc'" >/dev/null 2>&1
+            echo ADME-RC=\$? > '$d/rc'" 2> "$d/drive.err" || drive_rc=$?
+    if [ "$drive_rc" -ne 0 ]; then
+        bad "$1: pty session rc=$drive_rc (readiness handshake or session timeout)"
+        cat "$d/drive.err" 2>/dev/null
+    fi
     if [ "$(cat "$d/rc" 2>/dev/null)" != "ADME-RC=0" ]; then
         bad "$1: real tty run $(cat "$d/rc" 2>/dev/null)"; cat "$d/t.err"; return 1
     fi
@@ -186,9 +201,16 @@ fi
 say "-- case 3: Makefile, 90 x j + 3 x l (first recipe line, caret after the tab)"
 J90=$(printf '%090d' 0 | tr '0' 'j')
 if ! sed -n 91p "$PWD/Makefile" | grep -q "^${TAB}"; then
-    # the case is about tab-indented recipe lines; if the repo's own Makefile
-    # no longer has one there, say so instead of failing confusingly.
-    say "SKIP case 3: Makefile line 91 is not tab-indented any more"
+    # The case pins how THIS repo's own Makefile recipe line reaches the
+    # terminal; if line 91 is no longer tab-indented the premise is gone and
+    # case 3 CANNOT be verified here. Say why and mark it UNVERIFIED (77), so
+    # it never looks green: `elif` guarantees none of case 3's assertions — and
+    # none of their PASS lines — run in this branch, and the `[ "$fail" -eq 0 ]`
+    # gate below keeps the whole-script PASS line from printing. 77 ⇒ run_all.sh
+    # records FAIL (unverified), the same convention as the pty_available check
+    # at the top of this file.
+    say "SKIP case 3: Makefile line 91 is not tab-indented any more — case 3 NOT verified"
+    fail=77
 elif common "Makefile+91" "$PWD/Makefile" "${J90}lll"; then
 
     has_row "Makefile+91" '        @echo "  CC    $@"'

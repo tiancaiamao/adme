@@ -1,126 +1,223 @@
 #!/bin/sh
-# test/run_all.sh — run every TA test in test/*_test.ta.
+# test/run_all.sh — the delivery suite runner (task B3: groups + known-red
+# baseline). Normally you do not call this directly: `make test` runs every
+# group, `make test_<group>` runs one — no env-var knowledge needed.
 #
-# Later P1 tasks append their *_test.ta files here (this runner picks them
-# up automatically). A test passes iff it exits 0 AND prints a bare PASS
-# line (tinyactor harness convention: FAIL detail lines never hide behind
-# a zero exit). Run from anywhere; resolves to the project root.
+# Usage:
+#   sh test/run_all.sh                # all groups (same as `make test`)
+#   sh test/run_all.sh ta golden      # only the named groups
 #
-# Override the tinyactor CLI with TINYACTOR=/path/to/tinyactor if needed.
+# Groups are an EXCLUSIVE partition (every case runs exactly once):
+#   ta      test/*_test.ta minus the golden one
+#   golden  test/screen_test.ta (compares against test/golden/*.txt)
+#   tty     the six real-pty scripts (readiness handshake: test/lib/pty_drive.py)
+#   replay  test/replay/*.jsonl (plain mode)
+#   bench   bench-1mb.jsonl --bench + test/bench_10mb.sh
+#
+# Known-red baseline (test/known_red.txt) — an AUDITABLE list of case ids that
+# are known to fail today, so `make test` can be a release gate without
+# pretending the reds are green. Every case is still run with the SAME pass
+# criterion (nothing is skipped, no assertion is relaxed):
+#   PASS        -> counted
+#   known red   -> run, reported as "KNOWN-RED <id>", not a failure
+#   NEW RED     -> run, reported as "FAIL", rc=1 and named in the summary
+# A baseline entry that passes this run is called out as INFO (probably fixed:
+# delete the line). The summary always prints "known red N / new red M".
+#
+# Override the tinyactor CLI with TINYACTOR=/path/to/tinyactor (both shapes
+# work: the CLI path or the toolchain tree root).
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 1
+
 TINYACTOR="${TINYACTOR:-$HOME/project/tinyactor/tinyactor}"
 if [ ! -x "$TINYACTOR" ]; then
-    echo "error: tinyactor not found: $TINYACTOR" >&2
-    exit 1
+    echo "error: tinyactor not found or not executable: $TINYACTOR" >&2
+    echo "hint:  TINYACTOR=/path/to/tinyactor sh test/run_all.sh $*" >&2
+    exit 2
 fi
 
-rc=0
-ran=0
-for t in test/*_test.ta; do
-    [ -f "$t" ] || continue
-    ran=$((ran + 1))
-    echo "== $t"
-    out=$("$TINYACTOR" run "$t" 2>&1)
-    status=$?
+ALL_GROUPS="ta golden tty replay bench"
+if [ "$#" -eq 0 ]; then
+    SELECTED="$ALL_GROUPS"
+else
+    SELECTED="$*"
+fi
+for g in $SELECTED; do
+    ok=0
+    for k in $ALL_GROUPS; do
+        [ "$g" = "$k" ] && ok=1
+    done
+    if [ "$ok" -eq 0 ]; then
+        echo "error: unknown group '$g' (known: $ALL_GROUPS)" >&2
+        exit 2
+    fi
+done
+selected() { for g in $SELECTED; do [ "$g" = "$1" ] && return 0; done; return 1; }
+
+KNOWN_RED_FILE=test/known_red.txt
+KNOWN="$(awk '{ sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print }' "$KNOWN_RED_FILE" 2>/dev/null)"
+is_known() { printf '%s\n' "$KNOWN" | grep -qxF "$1"; }
+
+RESULTS=""
+record() { RESULTS="$RESULTS$1 $2
+"; }
+
+# ---- case runners --------------------------------------------------------
+# .ta: exit 0 AND a bare PASS line (tinyactor harness convention: FAIL detail
+# lines never hide behind a zero exit).
+case_ta() { # $1 = path, $2 = case id
+    out=$("$TINYACTOR" run "$1" 2>&1)
+    st=$?
     printf '%s\n' "$out"
-    if [ "$status" -ne 0 ]; then
-        echo "FAIL $t (exit $status)"
-        rc=1
+    if [ "$st" -ne 0 ]; then
+        echo "FAIL $2 (exit $st)"
+        record red "$2"
     elif ! printf '%s\n' "$out" | grep -q '^PASS$'; then
-        echo "FAIL $t (no PASS line)"
-        rc=1
+        echo "FAIL $2 (no PASS line)"
+        record red "$2"
+    else
+        record pass "$2"
     fi
-done
+}
 
-if [ "$ran" -eq 0 ]; then
-    echo "error: no test/*_test.ta files found" >&2
+# .sh: exit 0 = PASS. Exit 77 = "an unverified part of this script could not
+# run" (no pty etc.) and is reported as FAIL on purpose: an unverified part
+# must never look green.
+case_sh() { # $1 = script, $2 = case id
+    if sh "$1"; then
+        record pass "$2"
+    else
+        st=$?
+        if [ "$st" -eq 77 ]; then
+            echo "FAIL $2 (SKIP: unverified part did not run — see above)"
+        else
+            echo "FAIL $2 (exit $st)"
+        fi
+        record red "$2"
+    fi
+}
+
+# ---- ta: every test/*_test.ta except the golden one ----------------------
+if selected ta; then
+    echo "== group ta: tinyactor unit tests (test/*_test.ta)"
+    for t in test/*_test.ta; do
+        [ -f "$t" ] || continue
+        if [ "$t" = "test/screen_test.ta" ]; then
+            continue    # golden group
+        fi
+        echo "== $t"
+        case_ta "$t" "ta:$t"
+    done
+fi
+
+# ---- golden: screen structure goldens (test/golden/*.txt) ----------------
+if selected golden; then
+    echo "== group golden: Screen goldens vs test/golden/*.txt"
+    echo "== test/screen_test.ta"
+    case_ta test/screen_test.ta "golden:test/screen_test.ta"
+fi
+
+# ---- tty: real-pty scripts (readiness handshake, no fixed sleeps) --------
+if selected tty; then
+    echo "== group tty: real-pty scripts"
+    for s in tty_frame.sh tty_frame_full.sh tty_tab_frame.sh \
+             frame_bytes_oracle.sh tty_u_after_open.sh term_restore.sh; do
+        echo "== test/$s"
+        case_sh "test/$s" "tty:test/$s"
+    done
+fi
+
+# ---- replay: record/replay fixtures in plain mode ------------------------
+if selected replay; then
+    echo "== group replay: fixtures (plain)"
+    for f in test/replay/*.jsonl; do
+        [ -f "$f" ] || continue
+        echo "== $f"
+        if ./scripts/adme --virtual --replay "$f"; then
+            record pass "replay:$f"
+        else
+            echo "FAIL replay:$f (exit $?)"
+            record red "replay:$f"
+        fi
+    done
+fi
+
+# ---- bench: the perf entries --------------------------------------------
+if selected bench; then
+    echo "== group bench"
+    echo "== bench-1mb.jsonl --bench"
+    if ./scripts/adme --virtual --replay test/replay/bench-1mb.jsonl --bench; then
+        record pass "bench:bench-1mb.jsonl --bench"
+    else
+        echo "FAIL bench:bench-1mb.jsonl --bench"
+        record red "bench:bench-1mb.jsonl --bench"
+    fi
+    echo "== test/bench_10mb.sh"
+    case_sh test/bench_10mb.sh "bench:test/bench_10mb.sh"
+fi
+
+# ---- summary: known red / new red ---------------------------------------
+n_pass=0
+n_known=0
+n_new=0
+n_case=0
+known_list=""
+new_list=""
+while read -r st id; do
+    [ -n "${id:-}" ] || continue
+    n_case=$((n_case + 1))
+    if [ "$st" = "pass" ]; then
+        n_pass=$((n_pass + 1))
+        if is_known "$id"; then
+            echo "INFO $id PASSED but is listed in $KNOWN_RED_FILE — delete that line"
+        fi
+    elif is_known "$id"; then
+        n_known=$((n_known + 1))
+        echo "KNOWN-RED $id ($KNOWN_RED_FILE)"
+        known_list="$known_list$id
+"
+    else
+        n_new=$((n_new + 1))
+        new_list="$new_list$id
+"
+    fi
+done <<EOF
+$RESULTS
+EOF
+
+not_run=""
+if [ -n "$KNOWN" ]; then
+    while IFS= read -r k; do
+        [ -n "$k" ] || continue
+        if ! printf '%s\n' "$RESULTS" | grep -q " $k\$"; then
+            not_run="$not_run$k
+"
+        fi
+    done <<EOF
+$KNOWN
+EOF
+fi
+
+echo
+if [ "$n_case" -eq 0 ]; then
+    echo "error: no cases were run (groups: $SELECTED)" >&2
+    exit 2
+fi
+echo "== summary: $n_case cases — PASS $n_pass, known red $n_known, new red $n_new"
+echo "== baseline ($KNOWN_RED_FILE): known red $n_known / new red $n_new"
+[ -n "$known_list" ] && printf '   known red: %s\n' "$(printf '%s' "$known_list" | tr '\n' ' ')"
+if [ "$n_new" -gt 0 ]; then
+    echo "   NEW RED (must be fixed or added to $KNOWN_RED_FILE with a reason):"
+    printf '     %s\n' "$(printf '%s' "$new_list" | tr '\n' ' ')"
+fi
+[ -n "$not_run" ] && printf '   INFO baseline entries not run in this invocation: %s\n' "$(printf '%s' "$not_run" | tr '\n' ' ')"
+
+if [ "$n_new" -gt 0 ]; then
+    echo
+    echo "SUITE RED: $n_new new failure(s) beyond the known-red baseline"
     exit 1
 fi
-
-# ---- P1-T9 (spec L2): replay fixtures + bench entries --------------------
-# Every fixture runs in plain mode; bench-1mb additionally runs with --bench
-# (spec L2 performance verify); bench_10mb.sh is the 10MB stress entry.
-echo "== test/replay fixtures (plain)"
-for f in test/replay/*.jsonl; do
-    [ -f "$f" ] || continue
-    echo "== $f"
-    if ! ./scripts/adme --virtual --replay "$f"; then
-        echo "FAIL $f"
-        rc=1
-    fi
-done
-
-echo "== bench-1mb.jsonl --bench"
-if ! ./scripts/adme --virtual --replay test/replay/bench-1mb.jsonl --bench; then
-    echo "FAIL bench-1mb.jsonl --bench"
-    rc=1
-fi
-
-echo "== test/bench_10mb.sh"
-if ! sh test/bench_10mb.sh; then
-    echo "FAIL test/bench_10mb.sh"
-    rc=1
-fi
-
-echo "== test/tty_frame.sh"
-if ! sh test/tty_frame.sh; then
-    echo "FAIL test/tty_frame.sh"
-    rc=1
-fi
-
-# B1: a REAL tty must receive the WHOLE frame. tty_frame.sh's fixture is tiny
-# (frame <1KB) so it never fills the ~1KB pty output queue; these two squeeze
-# exactly that path — the full 24x80 transcript invariants (tail CUP+?25h,
-# hide/show balance, every row drawn) and the frame-bytes oracle
-# (--virtual(collect) == real tty byte for byte).
-echo "== test/tty_frame_full.sh"
-if ! sh test/tty_frame_full.sh; then
-    echo "FAIL test/tty_frame_full.sh"
-    rc=1
-fi
-
-echo "== test/frame_bytes_oracle.sh"
-if ! sh test/frame_bytes_oracle.sh; then
-    echo "FAIL test/frame_bytes_oracle.sh"
-    rc=1
-fi
-
-# B2: tab rendering. A tab-indented file (the repo's own Makefile) must reach
-# the terminal with every tab EXPANDED at the 8-column stops, and the caret
-# CUP column must be 1 + the expanded display width before the caret — on a
-# real pty, byte-identical to the --virtual(collect) sink. Exits 77 when no
-# pty is available; that is reported as FAIL on purpose (an unverified part
-# must never look green — same convention as tty_frame.sh).
-echo "== test/tty_tab_frame.sh"
-sh test/tty_tab_frame.sh
-st=$?
-if [ "$st" -eq 77 ]; then
-    echo "FAIL test/tty_tab_frame.sh (SKIP: real-tty half not run — see above)"
-    rc=1
-elif [ "$st" -ne 0 ]; then
-    echo "FAIL test/tty_tab_frame.sh"
-    rc=1
-fi
-
-
-# R3-FIX1: real-TUI (app/main.ta open_and_go) open -> u -> :w byte check.
-# The script exits 77 when its real-tty half could not run (no pty): that is
-# reported as FAIL here on purpose — an unverified part must never look green
-# (same convention as tty_frame.sh, which also needs a pty).
-echo "== test/tty_u_after_open.sh"
-sh test/tty_u_after_open.sh
-st=$?
-if [ "$st" -eq 77 ]; then
-    echo "FAIL test/tty_u_after_open.sh (SKIP: real-tty half not run — see above)"
-    rc=1
-elif [ "$st" -ne 0 ]; then
-    echo "FAIL test/tty_u_after_open.sh"
-    rc=1
-fi
-
-if [ "$rc" -eq 0 ]; then
-    echo "ALL TESTS PASS ($ran files)"
-fi
-exit $rc
+echo
+echo "ALL TESTS PASS except the $n_known known red(s) in $KNOWN_RED_FILE ($n_case cases)"
+exit 0

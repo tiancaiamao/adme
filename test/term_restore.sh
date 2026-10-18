@@ -2,10 +2,10 @@
 # test/term_restore.sh (spec L2 终端还原): on exit — including the panic
 # (fatal error) path — raw mode / alt-screen / cursor must all be restored.
 #
-# Normal path: run adme under a real pty (script(1), rows 24 cols 80 — the
-# default 0-row pty trips "terminal too short"), capture stty -g before and
-# after, and the pty transcript. Assert: clean exit, termios identical,
-# enter triple ?1049h/?25l/?2004h present, restore sequence
+# Normal path: run adme under a real pty (test/lib/pty_drive.py, rows 24 cols
+# 80 — the default 0-row pty trips "terminal too short"), capture stty -g
+# before and after, and the pty transcript. Assert: clean exit, termios
+# identical, enter triple ?1049h/?25l/?2004h present, restore sequence
 # ?2004l/?25h/?1049l + DECSCUSR reset `ESC[0 q` (A1-R1') present exactly
 # once and LAST, followed by nothing but the pty's own EOF echo (see
 # EOT_ECHO below for the exact allowed bytes).
@@ -17,6 +17,16 @@
 # path here).
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/pty_ready.sh
+
+# 前置检查（B3-fix1 A）：缺 python3 / 驱动器不在位 ⇒ 一条可照抄的 SKIP 原因 + rc 77。
+# 77 不是洗绿：run_all.sh 的 case_sh 把 77 记成 FAIL（未验证的部分绝不允许看起来是绿的），
+# 也避免 python3 的 127 被下游误读成"握手/会话超时"。
+# 放在任何 mktemp / /tmp/adme-term.tr 之前：缺依赖时连临时文件都不写。
+if ! reason=$(pty_available); then
+    echo "SKIP: $reason"
+    exit 77
+fi
 TINYACTOR="${TINYACTOR:-$HOME/project/tinyactor/tinyactor}"
 
 fail=0
@@ -52,13 +62,25 @@ tr_len=$(wc -c < /tmp/adme-term.tr | tr -d ' ')
 d=$(mktemp -d /tmp/adme-tr.XXXXXX) || exit 1
 trap 'rm -rf "$d" /tmp/adme-term.tr /tmp/adme-term-panic' EXIT
 printf 'hello t9\n' > "$d/f.txt"
-{ sleep 4; printf ':q!\n'; } | script -q "$d/pty.log" sh -c "
-    stty rows 24 cols 80
+# The keystroke leaves only after the readiness handshake (alt-screen + raw mode
+# + first frame drawn), which replaces the old fixed `sleep 4`: a cold start
+# (scripts/adme rebuilds the image, ~4.1s) outlived that guess and the echoed
+# keys broke the transcript (B3). The driver also never writes EOT, so the
+# `^D\b\b` echo documented below simply does not happen (trail_k = 0 = the
+# empty suffix, already in the allowlist).
+drive_rc=0
+pty_drive --log "$d/pty.log" --rows 24 --cols 80 --send ':q!\n' \
+    --shell "stty rows 24 cols 80
     stty -g > '$d/before.state'
     sh '$PWD/scripts/adme' '$d/f.txt'
     echo ADME-RC=\$? > '$d/rc'
-    stty -g > '$d/after.state'" >/dev/null 2>&1
+    stty -g > '$d/after.state'" 2> "$d/drive.err" || drive_rc=$?
 say "== normal exit (pty)"
+if [ "$drive_rc" -ne 0 ]; then
+    say "FAIL normal: pty session rc=$drive_rc (readiness handshake or session timeout)"
+    cat "$d/drive.err" 2>/dev/null
+    fail=1
+fi
 if [ "$(cat "$d/rc" 2>/dev/null)" != "ADME-RC=0" ]; then
     say "FAIL normal: $(cat "$d/rc" 2>/dev/null)"
     fail=1

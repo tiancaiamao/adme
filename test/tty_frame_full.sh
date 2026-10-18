@@ -28,6 +28,15 @@
 # any of its assertions.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/pty_ready.sh
+
+# 前置检查（B3-fix1 A）：缺 python3 / 驱动器不在位 ⇒ 一条可照抄的 SKIP 原因 + rc 77。
+# 77 不是洗绿：run_all.sh 的 case_sh 把 77 记成 FAIL（未验证的部分绝不允许看起来是绿的），
+# 也避免 python3 的 127 被下游误读成"握手/会话超时"。
+if ! reason=$(pty_available); then
+    echo "SKIP: $reason"
+    exit 77
+fi
 
 fail=0
 say() { printf '%s\n' "$*"; }
@@ -60,13 +69,21 @@ scenario() {
     sc_min=${4:-0}
     say "== $sc_tag (pty ${ROWS} x ${sc_cols})"
 
-    # Separate stderr keeps the transcript pure pty output; ':q!' is paced on
-    # its own so the session is exactly enter + one full frame + leave.
-    { sleep 4; printf ':q!\r'; sleep 1; } |
-        script -q "$d/pty.log" sh -c "
-        stty rows $ROWS cols $sc_cols
+    # Separate stderr keeps the transcript pure pty output; ':q!' is sent on its
+    # own once the app is READY (alt-screen + raw mode + first frame drawn — the
+    # fixed `sleep 4` this replaces lost that race on a cold start), so the session
+    # is exactly enter + one full frame + leave.
+    drive_rc=0
+    pty_drive --log "$d/pty.log" --rows "$ROWS" --cols "$sc_cols" \
+        --send ':q!\r' \
+        --shell "stty rows $ROWS cols $sc_cols
         sh '$PWD/scripts/adme' '$sc_fixture' 2>'$d/err'
-        echo ADME-RC=\$? > '$d/rc'" >/dev/null 2>&1
+        echo ADME-RC=\$? > '$d/rc'" 2> "$d/drive.err" || drive_rc=$?
+    if [ "$drive_rc" -ne 0 ]; then
+        say "FAIL $sc_tag: pty session rc=$drive_rc (readiness handshake or session timeout)"
+        cat "$d/drive.err" 2>/dev/null
+        fail=1
+    fi
 
     LOG="$d/pty.log"
     if [ ! -s "$LOG" ]; then

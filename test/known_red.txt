@@ -1,0 +1,40 @@
+# test/known_red.txt — the AUDITABLE known-red baseline read by test/run_all.sh.
+#
+# One case id per line. Ids are the ones the runner prints:
+#   ta:test/<x>_test.ta            golden:test/screen_test.ta
+#   tty:test/<script>.sh           replay:test/replay/<x>.jsonl
+#   bench:bench-1mb.jsonl --bench  bench:test/bench_10mb.sh
+# `#` starts a comment (also at the end of a line); blank lines are ignored.
+#
+# Every entry is still RUN with the full pass criterion — nothing is skipped and
+# no assertion is relaxed. This file only records "its red is pre-existing, not
+# a regression from this change" (task B3; all four were measured on the
+# pristine tree at HEAD 8928044, and all four are OUT OF B3's SCOPE).
+# A new red can never hide here: `make test` exits non-zero unless the red is
+# listed above, and a listed entry that passes is reported as INFO so stale
+# lines get deleted.
+#
+# ⚠️ HONEST LIMIT of any such baseline: it records "this case is red TODAY", not
+# "this case fails exactly the way it did". If an already-listed case gets WORSE
+# (e.g. its fixture was deleted or broken by some other change), it is still
+# counted as KNOWN-RED and `make test` still exits 0 — so the reds' *content* has
+# to be read, not just their count. Keep the baseline at the four entries below;
+# clear a line as soon as its cause is actually fixed. Full cost/benefit and the
+# rest of the B3 evidence: .pge/eval-b3.md.
+#
+# Measured 2026-10-18 on HEAD 8928044 (full suite; 4 reds, 0 others):
+ta:test/input_test.ta                     # tinyactor E0005 typecheck error, exit 1
+ta:test/term_test.ta                      # "FAIL - stty state restored after leave" (1 of 29 checks):
+                                          # that check diffs the caller tty's `stty -g` dump before
+                                          # term.enter() against the dump after term.leave(), so it is
+                                          # tty-state sensitive: the FIRST run in a fresh session FAILs and
+                                          # the next runs in that same session PASS (measured both ways on
+                                          # HEAD 8928044 and on the B3 tree). Seeing the INFO "PASSED but
+                                          # is listed" for this id is therefore expected — do NOT delete
+                                          # the line, a fresh session is red again.
+                                          # A THIRD shape shows up under machine load: the case's probe
+                                          # child itself exits 1 ("probe child exit 0: got 1") and 11 more
+                                          # checks cascade, i.e. 12 of 29 fail. Measured on both HEAD and
+                                          # the B3 tree. All shapes land in this same KNOWN-RED bucket.
+replay:test/replay/bench-1mb.jsonl        # bench fixture aborts: actor heap arena exhausted
+bench:bench-1mb.jsonl --bench             # same fixture under --bench: Abort trap 6

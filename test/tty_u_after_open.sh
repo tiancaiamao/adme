@@ -17,7 +17,8 @@
 #     session driver (run_record -> open_and_go, virtual term). It pins the
 #     same function without needing a pty, and lets us read the frames back.
 #   part 2 (real tty): the same keystrokes into the real terminal ("term" sink)
-#     through script(1) — the test/tty_frame.sh convention. If no pty can be
+#     through test/lib/pty_drive.py (readiness handshake) — the tty_frame.sh
+#     convention. If no pty can be
 #     allocated this part prints an explicit `SKIP ... NOT verified` line and
 #     run_all reports a SKIP; it never reports PASS for a part it did not run.
 #
@@ -25,6 +26,7 @@
 # (tty_frame.sh), so `u` and the following `:w` are distinct transactions.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/pty_ready.sh
 
 fail=0
 say() { printf '%s\n' "$*"; }
@@ -72,19 +74,32 @@ fi
 
 # ---------------------------------------------------------------- part 2 ----
 # real tty: the same session through the "term" sink on a pty.
-say "== part 2/2 (real tty, pty + script(1)): open -> u -> :w"
+say "== part 2/2 (real tty, pty + readiness handshake): open -> u -> :w"
 skip_reason=""
-if ! command -v script >/dev/null 2>&1; then
-    skip_reason="script(1) not found"
+if ! reason=$(pty_available); then
+    skip_reason="$reason"
 else
     cp "$d/want.txt" "$d/tty.txt" || exit 1
-    { sleep 3; printf 'u'; sleep 1; printf ':w\n'; sleep 1; printf ':q!\n'; } |
-        script -q "$d/pty.log" sh -c "
-        stty rows 24 cols 80
+    # Keys go out only after the readiness handshake (alt-screen + raw mode +
+    # first frame drawn), which replaces the old fixed `sleep 3`: a cold start
+    # (scripts/adme rebuilds the image, ~4.1s) outlived that guess and the
+    # echoed keys broke the transcript (B3). `:w` additionally waits for the
+    # very message this test asserts ("Already at oldest change") — a real
+    # synchronisation point instead of a sleep.
+    drive_rc=0
+    pty_drive --log "$d/pty.log" --rows 24 --cols 80 \
+        --send 'u' --wait 'Already at oldest change' \
+        --send ':w\n' --sleep 1 --send ':q!\n' \
+        --shell "stty rows 24 cols 80
         sh '$PWD/scripts/adme' '$d/tty.txt'
-        echo ADME-RC=\$? > '$d/rc'" >/dev/null 2>&1
-    if [ ! -s "$d/pty.log" ]; then
-        skip_reason="no pty transcript produced (script(1) could not allocate a pty?)"
+        echo ADME-RC=\$? > '$d/rc'" 2> "$d/drive.err" || drive_rc=$?
+    if [ "$drive_rc" -ne 0 ]; then
+        say "FAIL tty_u_after_open(2): pty session rc=$drive_rc (readiness handshake or session timeout)"
+        cat "$d/drive.err" 2>/dev/null
+        fail=1
+    fi
+    if [ "$drive_rc" -eq 0 ] && [ ! -s "$d/pty.log" ]; then
+        skip_reason="no pty transcript produced (pty unavailable?)"
     fi
 fi
 

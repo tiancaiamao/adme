@@ -248,6 +248,61 @@ POLLOUT + `vm_yield`，唤醒后宿主重执行本条 CALL 续写；不忙等、
 
 这套设施本身就是 M2 session dump/restore 的种子，不是纯测试开销。
 
+#### 测试入口与就绪握手（B3）
+
+`make test` 是**唯一**入口：调用方不需要知道任何环境变量（工具链路径、pty 驱动、
+fixture 目录都由目标自己找齐）。分组是**互斥划分**（每个用例恰好跑一次），
+组名与 `sh test/run_all.sh <组>...` 的位置参数一一对应：
+
+| 目标 | 覆盖 | 用例 id |
+|---|---|---|
+| `make test` | 全套 = 下列 5 组，一个 runner 进程跑完 | — |
+| `make test_ta` | `test/*_test.ta`（去掉 golden 那个） | `ta:test/x_test.ta` |
+| `make test_golden` | Screen 结构 golden：`test/screen_test.ta` vs `test/golden/*.txt` | `golden:test/screen_test.ta` |
+| `make test_tty` | 6 个真 pty 脚本（含 `term_restore.sh`） | `tty:test/x.sh` |
+| `make test_replay` | `test/replay/*.jsonl`（plain 重放） | `replay:test/replay/x.jsonl` |
+| `make test_bench` | `bench-1mb --bench` + `test/bench_10mb.sh` | `bench:bench-1mb.jsonl --bench` |
+
+- **工具链**：`TINYACTOR` 语义与 §4.6 逐字同源（树根 / `<root>/tinyactor` 两种形态都收），
+  目标把它规范成 **CLI 路径形态**传给 runner。`TINYACTOR` 两形态都不成立 ⇒ make 解析期
+  `$(error)`；树根在但工具链坏了（clone 不全、`tavm` 起不来）⇒ `toolchain-check` canary
+  响亮失败并给出可照抄的命令：canary 真的 `tinyactor build` 一段 TA 再 `tavm -q` 跑它
+  （~30ms），因为"文件存在"不足以说明工具链可用，否则整轮测试会以一堆无关 FAIL 收场。
+  失败提示形如 `TINYACTOR=/tmp/ta-head/tinyactor make test`。
+- 目标依赖 canary + `lib/*.dylib`，**故意不依赖镜像 `app/main.tabc`**：镜像过期判定的
+  权威在 `scripts/adme`（§4.6），测试脚本/启动器会自己重建 —— 这正是下面握手要覆盖的冷启动。
+- **已知红基线** `test/known_red.txt`（4 条，理由写在文件里）：`ta:test/input_test.ta`、
+    `ta:test/term_test.ta`、`replay:test/replay/bench-1mb.jsonl`、`bench:bench-1mb.jsonl --bench`。
+  它们**照跑**，不 skip、不放宽断言；`make test` 打印 `known red N / new red M` 且
+  **新红 ⇒ 非 0**（基线里"这轮过了"的条目报 INFO，提示删行，免得基线假绿）。
+  "不放宽"靠逐文件 `ok` 计数与 HEAD 对齐来守（B3 复核实测：26 个既有用例逐条 `ok` 计数
+  与 HEAD 基线**逐字相同**；唯一新增是 tty 组补挂的 `term_restore.sh`，3 项全绿）。
+  注意 `ta:test/term_test.ta` 这条本身是 **tty 状态敏感**的（`stty -g` 快照跨
+  `term.enter/leave` 比对，29 项里的 1 项）：同一会话**首跑红、续跑绿**，HEAD 与 B3 两侧
+  同样如此 —— 所以那行时不时会变成 INFO，别因为一次 INFO 就删（换个新会话又红）。
+- ⚠️ 目标名 `test` 与仓内目录 `test` 同名：`TA_SRCS` 把目录条目当 prerequisite（G1），
+  make 又把 prerequisite `./test` 归一成目标名 `test` —— 于是 scripts/adme 的冷启动重建
+  `make -B app/main.tabc` 会"顺手"把整个套件当 prerequisite 跑一遍。实测踩到的表现随等待长短
+  而不同（同一条因果链）：按旧固定 `sleep 4` 猜早 ⇒ pty 里先跑到的是套件自己的输出，
+  脚本 `rc=1` + `transcript does not start with the enter sequence`（该案剩余断言被跳过）；
+  换成等满就绪握手则 ⇒ 30s 超时 `rc=124`。所以 `test` 的**依赖与配方都只在 `test` 本身
+  是 goal 时才生效**（查 `$(MAKECMDGOALS)`），且它**故意不在 `.PHONY` 里**：phony 会让
+  `./test` 变成"永远过期"的 prerequisite，普通 `make` 也会把镜像判成过期（每次都重建）。
+  `test_*` 组名不与仓内任何路径同名，不需要这层。
+- `make help` 列出的 `test_*` 与真实目标集由 `make help_check` 机器核对（列多列少都 FAIL），
+  help 不会漂移成假文档。
+- **pty 就绪握手**：6 个 pty 脚本共用 `test/lib/pty_ready.sh` + `test/lib/pty_drive.py`
+  （python3 + openpty + select，**不**用 `script(1)` 的日志轮询——那份日志是块缓冲的，
+  2s 时还是 0 字节）。就绪判据 = 先见 `ESC[?1049h`（term.enter：备用屏 + raw 建立）
+  再见首帧尾部 `ESC[?25h`；顺序敏感，只等 `?25h` 会命中 leave 序列。`--send/--wait/--sleep`
+  按 CLI 顺序执行。动机：原稿的固定 `sleep 4` 在冷启动（镜像重建 ~4s）时不够、
+  热启动时白等；握手有界超时（ready 30s / 单步 20s / 会话 120s），超时**响亮 FAIL**
+  （rc=124 + stderr 驱动诊断，"raise --ready-timeout for a slow cold build"），
+  子进程就绪前退出 rc=125、用法错误 rc=126。脚本也不再 sleep 收尾（驱动等 EOF + waitpid）。
+  驱动器需要 `python3`：缺它（或驱动器不在位）时脚本以非 0 退出并给出可照抄的安装提示，
+  runner 一律记 **FAIL**（不许静默跳过、不许洗绿）。
+
+
 ### 4.6 仓库布局
 
 ```

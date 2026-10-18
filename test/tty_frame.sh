@@ -25,6 +25,15 @@
 # render once.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/pty_ready.sh
+
+# 前置检查（B3-fix1 A）：缺 python3 / 驱动器不在位 ⇒ 一条可照抄的 SKIP 原因 + rc 77。
+# 77 不是洗绿：run_all.sh 的 case_sh 把 77 记成 FAIL（未验证的部分绝不允许看起来是绿的），
+# 也避免 python3 的 127 被下游误读成"握手/会话超时"。
+if ! reason=$(pty_available); then
+    echo "SKIP: $reason"
+    exit 77
+fi
 
 fail=0
 say() { printf '%s\n' "$*"; }
@@ -33,12 +42,23 @@ d=$(mktemp -d /tmp/adme-ttyframe.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 printf 'hello world tty frame\n' > "$d/f.txt" || exit 1
 
-{ sleep 4; printf 'i'; sleep 1; printf 'X'; sleep 1; printf '\033'
-  sleep 1; printf ':'; sleep 1; printf 'q!\n'; } |
-    script -q "$d/pty.log" sh -c "
-    stty rows 24 cols 80
+# Readiness handshake (B3): this used to be a fixed `sleep 4` before typing. A cold
+# start (scripts/adme rebuilds the image, ~4.1s) outlives that guess, so the keys
+# were echoed by the line discipline and the transcript no longer started with the
+# enter sequence => false FAIL. Now we wait until the app really is in alt-screen +
+# raw mode AND has drawn its first frame, with a bounded timeout.
+drive_rc=0
+pty_drive --log "$d/pty.log" --rows 24 --cols 80 \
+    --send 'i' --sleep 1 --send 'X' --sleep 1 \
+    --send '\e' --sleep 1 --send ':' --sleep 1 --send 'q!\n' \
+    --shell "stty rows 24 cols 80
     sh '$PWD/scripts/adme' '$d/f.txt'
-    echo ADME-RC=\$? > '$d/rc'" >/dev/null 2>&1
+    echo ADME-RC=\$? > '$d/rc'" 2> "$d/drive.err" || drive_rc=$?
+if [ "$drive_rc" -ne 0 ]; then
+    say "FAIL tty_frame: pty session rc=$drive_rc (readiness handshake or session timeout)"
+    cat "$d/drive.err"
+    fail=1
+fi
 
 ESC=$(printf '\033')
 LOG="$d/pty.log"
