@@ -7,9 +7,11 @@
 ## 0. Goals / Non-Goals
 
 **Goals**
-- G1: 一个**日常可用**的键盘/vim 模态编辑器，达到 ad 的日常水线（用户以 ad 为基准）
-- G2: **验证 tinyactor** 在真实长驻交互程序中的实用性；发现的 bug 单开 PR 修复（tinyactor 仓库政策）
-- G3: 吸收 acme 三个灵魂：Execute dot（文本即命令）、一切皆文本可编程（文件接口）、可组合的外部性（管道/plumb 式消息）
+- G1（灵魂）: **live in the editor** —— 编辑区就是工作台：在 buffer 里写命令文本 → 选中它（dot）→ 执行 → 输出回到 buffer → 对结果再选、再执行。它替换的是「在终端/REPL 里输命令、看结果」的循环（**live in the shell → live in the editor**）。
+- G2（工程）: **验证 tinyactor** 在真实长驻交互程序中的实用性；发现的 bug 单开 PR 修复（tinyactor 仓库政策）
+- G3（构件）: acme 的三个灵魂 = G1 的落地构件 —— ①Execute dot（文本即命令）②一切皆文本可编程（文件接口/9p）③可组合的外部性（管道/plumb 式消息）
+
+> **定位说明（用户 2026-10-18 定调，纠正 v2 稿的重心）**：G1 是主目标，G3 是它的构件，G2 是工程副产。v2 稿把 G1 写成「键盘/vim 模态编辑器」是**把载体当成了目标**：vim 键位只是肌肉记忆载体（§5.1/D7），键位清单封闭，清单外的 vim 项（redo/`? N`/`yy A`/OSC 52…）一律 backlog，优先级让给 G1/G3。M0 的「极简 vim」形态是载体，不是终点。
 
 **Non-Goals**
 - 不是 acme 的 1:1 复刻：三键 chording 不是核心（用户键盘优先）；无 GUI（不做 devdraw 类图形层）
@@ -544,10 +546,66 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 | 里程碑 | 内容 | 验收线 |
 |---|---|---|
 | **M0 竖切** | 单窗；open/edit/save；NORMAL/INSERT **封闭键位清单（§5.1，清单外一律 backlog）**；基础 `u`（undo；redo 归 M1）；`:` `/` 命令行 + 单行消息/错误显示；文件 I/O 语义（§4.8）；VirtualTerm+golden+replay 骨架；dylib 启动自检；poller 外部 fd 核实（D3） | 已确认：单手键盘完成 打开→编辑→保存，`:w/:q/:/搜索` 全可用，KB 级文件无卡顿。行数预估 **~1600-2400 TA + ~350 C**（±2×，原估偏乐观，审查 L4）。内部三步：①开屏+按键上屏 → ②编辑+保存+undo → ③`:`/`/`+debug 设施收口 |
-| **M1 日常级单窗** | 多 buffer 切换；redo；`? N` `yy A`（`dd p x o` 已由 R3 提前进 M0 清单，见 §5.1）；命令行扩充；`+Output`（shell 输出进 scratch，**开工前先读 lib/process.c 确认管道读是否流式（审查 L6）**）；yank→系统剪贴板（OSC 52，exec actor pbcopy 兜底，审查 M8） | 验收命令化：`adme --virtual --replay test/replay/m1-daily.jsonl` 全帧一致 + 一周 dogfood 记录（原验收「用户肯挪过来」不可测，审查文档质量 3） |
-| **M2 acme 灵魂** | `@` ExecuteDot；tag 行；多窗/列；`s///` | Execute dot 工作流成立（验收：buffer 内 `@` 执行 `date`，输出出现在 +Output） |
-| **M3 可编程** | fs actor（unix socket 9p：ctl/body/addr/event 子集）；`adme -9p` CLI；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器 + 9p golden 测试全绿 |
+| **M1 Execute 竖切（= G1 最小闭环）** | ①**exec actor**（**唯一** actor + **spawn 串行** —— 并发 spawn 有真实数据竞争（实测会串/丢数据）；`sh -c`；stdout 经 `net.read` + VM poller **非阻塞流式**读入，绝不阻塞 editor；**必须先 drain 到 `'eof` 再 `wait`**（反序丢输出 + 污染退出码）；语义与实测见 §4.7.1/§4.7.2）②**`+output` buffer**（per-dir、**追加**、`dirty=false`、`:w` 拒绝并提示）③**dot 选区**（字符级 + 行吸附，渲染层反显）④**`@` ExecuteDot**（无选区⇒光标所在行；有选区⇒选区文本；逐行当命令执行）⑤**`\|`**（dot 喂给命令 stdin，**stdout 替换 dot**）⑥**布局 A：上下两窗**（编辑窗/输出窗）+ **leader 键基建**（`space` 前缀，§5.1）+ `SPC w w`/`SPC w k`/`SPC w j` 焦点切换 ⑦多 buffer 切换（`+output` 与文件 buffer 并存所必需）；stderr 归处见 §4.7.2 | 真 pty 闭环：输入 `echo hi` → `@` → `+output` 出现 `hi`（**流式**，非退出后一次性）；`\|tr a-z A-Z` 原地替换选区；对 `+output` 里的行再 `@`；**`SPC w w` 在两窗间切焦点，按键作用于焦点窗**；`adme --virtual --replay test/replay/m1-exec.jsonl` 全帧一致；`make test_exec_*` 全绿 |
+| **M1.5 vim 长尾（插入式，非里程碑）** | redo；`? N` `yy A`；命令行扩充；yank→系统剪贴板（OSC 52 / pbcopy 兜底，审查 M8） | 用户日常**先用到谁就先做谁**（2026-10-18 定调：按键绑定不是关键） |
+| **M2 可组合与结构化编辑** | `s///`；**sam 地址文法 + `a/i/d/p`**（地址 + 动词，dot 选区是其特例；「结构化编辑的基础」，用户 2026-10-18 同意后挪）；`\|`/`<`/`>` 三向补齐（acme §4.7.1）；tag 行；多窗/列完善（任意分列、resize） | 结构化编辑成立：地址 + 动词驱动文本；tag 行可点/可执行 |
+| **M3 可编程（9p）** | fs actor（unix socket 9p：ctl/body/addr/data/event/rdsel/wrsel 子集）；`adme -9p` CLI；**把 M1 的 exec 协议按 `ExecuteBody`/`ExecuteScratch` 形状暴露到 9p**（§4.7.1「执行协议与 9p 同形」）；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器（含：**外部客户端替编辑器执行 dot**）+ 9p golden 测试全绿 |
 | **M4 润色** | 语法高亮（tokenizer 风格）；`K` look/plumb；SGR 鼠标（选择/滚动）；session dump；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题） | 对标 ad 日常全功能 |
+
+### 4.7.1 「执行」在 acme / ad 里的参照语义（M1 的直接依据）
+
+两个参照物都把「执行」定义成**一个把编辑器文本/选区接到 shell 上的协议**，分歧只在**输出回哪里**。
+
+**acme（edwood 为 Go 移植，源码 `~/project/edwood`）—— tag 命令首字符决定三向：**
+
+| tag 命令 | stdin | stdout | stderr |
+|---|---|---|---|
+| `\|cmd` | 窗口 `rdsel`（= dot/选区） | 窗口 `wrsel` ⇒ **替换选区（原地）** | `cons` ⇒ `{dir}/+Errors` |
+| `<cmd` | — | 窗口 `wrsel` ⇒ **插入到选区处** | `cons` |
+| `>cmd` | `rdsel` | `cons`（丢弃） | `cons` |
+| 无前三者（如 `date`） | — | `cons` | `cons` |
+| `Edit = cmd` | — | `{winid}/editout` | — |
+
+证据：`exec.go:888-1000`（`runproc` 的 `pipechar` 分支 + `rdsel`/`wrsel`/`cons` 打开）；`util.go:60-105`（`{dir}/+Errors` 惰性创建、**追加到最后一列尾部**）；`dat.go:104`。
+
+**ad（Rust，`~/project/ad`）—— `@` ExecuteDot = 「9p 事件优先，内置兜底」：**
+
+1. `default_execute_dot`（`src/editor/actions.rs:861`）：展开 dot → `notify_execute` 把 `ExecuteBody`/`ExecuteScratch` **事件写进 9p event 文件**（`src/fsys/event.rs:71-94`）。有客户端在听 ⇒ **外部客户端**执行、把输出写回 `wrsel`/`body`（**原地**；`Req::ExecuteInBuffer`，`event.rs:148-150`）。
+2. 没人听时兜底：先当 ad 命令解析，否则 `run_shell_cmd`（`actions.rs:1028`）→ `system.rs:276` spawn `sh -c`，**stdout 与 stderr 各起一线程按行流式**（`send_lines`，`system.rs:297`）→ `AppendToOutputBuffer` → **`{dir}/+output`**（`buffer/buffers.rs:360`、`buffer/mod.rs:55/267`：`DEFAULT_OUTPUT_BUFFER="+output"`、`dirty=false`、**追加**）。该 buffer 不可见时 `show_buffer_in_new_window`（`ui/layout.rs:931`：单列 ⇒ 右侧**新列**；多列 ⇒ **末列尾部**）。
+
+**我们的裁决（M1）**：
+
+- **目的地两种**（与 acme 同构）：`@` ⇒ 进 `+output`（**新窗**）；`|` ⇒ **原地替换 dot**。
+- **`+output` = per-dir、追加、`dirty=false`、`:w` 拒绝**，命名照 ad（不叫 `+Errors`，理由见 §4.7.2）。
+- **布局 A（用户 2026-10-18 选定）**：上下两窗 + 焦点切换键。acme 的 `+Errors`（末列尾部）与 ad 的 `+output`（新列）都是**开新窗**，与 A 同向；选上下而非左右是终端宽度所迫（代码行比 acme 的文本行更长）。
+- **`|`/`<`/`>` 三向里 M1 只做 `@` + `|`**：`>`（纯副作用）与 `<`（插入而非替换）差别细，等选区模型稳了再分（M2）。
+- **执行协议与 9p 同形**：内部消息按 `ExecuteBody`/`ExecuteScratch` 的形状定义（谁执行、输出回哪里是消息字段）。M3 只是把同一组消息暴露到 9p —— 这是 ad 的做法，也让「外部客户端替编辑器执行 dot」不需要重写执行路径。
+
+### 4.7.2 stderr 归哪里（裁决 + tinyactor 现状约束）
+
+参照物的做法不同，且**不是随意选的**：
+
+- **acme**：`|`/`<` 的 stdout 已占 `wrsel`（原地），stderr **必须另找地方** ⇒ `cons` ⇒ `{dir}/+Errors`。「`+Errors` 的必要性来自原地替换这个模式」。
+- **ad**：`@` 的 stdout 是**追加**而非替换，于是干脆 **stdout + stderr 合并**进同一个 `{dir}/+output`（`system.rs` 两线程都 `send_lines` 到同一 buffer；`run_command_blocking` 先 `stdout.push_str(&stderr)`）。
+
+**我们的规则（一条判据覆盖两种目的地）：**
+
+- `@`（追加模式）：**stdout + stderr 都进 `+output`**（合并，ad 式 —— 一个窗里完成「读错误 → 改命令 → 再 `@`」）。
+- `|`（原地替换模式）：**stdout 替换 dot，stderr 进 `+output`**（acme 式 —— 绝不把错误信息插进正文）。
+
+⇒ **M1 不需要两个 buffer**：`+output` 兼作 acme 的 `cons`/`+Errors`。将来若要严格对齐 acme（stderr 单列 `+Errors`），只换规则里的目的地，**协议不变**。
+
+**tinyactor 现状约束（M1-T0 spike 实测，2026-10-18；证据 `.pge/m1-t0-spike.md`，独立复核 `.pge/eval-m1-t0.md`；工具链 `~/project/tinyactor@8ac759e`）**：
+
+- **流式成立**：`process.run(cmd, argv)` ⇒ child 的 **stdin/stdout 是管道**，父端 **O_NONBLOCK**，fd 裸交给 `net.read`/`net.write` + VM poller（词汇：`string`=数据 / `'eof`=子进程关闭 / `nil`=未就绪需重试 / `-1`=错误）。3 段输出实测**分时到达**（+2ms / +1014ms / +2024ms）⇒ **「live in the editor」不靠「退出后一次性读」**；纯读循环期间调度器不阻塞（ticker 每 ~102ms 连续跳）。
+- **`wait`/`close` 阻塞 worker 线程**（`lib/process.c` 里是阻塞 `waitpid(…,0)`）：NWORKERS=1（默认）时 `wait` 期间**整个 VM 冻结** ≈2s ⇒ **绝不能放在 editor 的关键路径上**；`close` 阻塞到子进程自行退出且**不杀**它（重复调用返回 1，别当信号用）。
+- **必须「先 drain 到 `'eof`，再 `wait`」**：反序会**丢输出**且退出码被 EPIPE 污染（实测连 `echo` 都变 `code=1`、输出全丢）；正序实测 204800 字节 + `code=0`。
+- **stderr 被继承**（写进我们 raw mode 的 fd2 = 花屏）⇒ 统一经 `sh -c` 且按目的地需要 `exec 2>&1` **在子进程侧合并**（已验证 `exec 2>&1` / `{ …; } 2>&1` 都可）⇒ **不需要**给 tinyactor 加 stderr 管道。
+- **并发 spawn 有真实数据竞争**（C 侧全局注册表/自由表无锁，站点 `lib/process.c:134/135/137/139/295/296/332`；并发下实测**串数据/丢数据** `total_bad=2`）⇒ **exec actor 唯一 + spawn 串行**是**硬约束**，不是保守选择（「plain 底座全绿」≠ 安全）。
+- **`cmd` 必须是路径、无 PATH 搜索**（裸名 ⇒ `Err(spawn failed)`）⇒ 统一 `process.run("/bin/sh", ["-c", script])`。exit 码**原样**返回；`-1` 无法区分「信号死亡 / 陈旧句柄」。
+- **模块可达性不是障碍**：加载器是**两级**兜底——「CWD 相对 `lib/<mod>.dylib`」→「**宿主可执行文件旁 `lib/`**」（`src/main.c:270` / `:321-330`），而 `scripts/adme` 用的是**工具链树**的 `tavm`（旁边就有 `lib/`，含 `_tsan` 等变体）⇒ **M1 零接线改动**（不改 `Makefile`、不加 symlink）。加载失败是**响亮 `exit(1)`**（不是静默 nil；`state.md` 里那几条 #203 旧笔记已过期）。
+
+⇒ **M1 不需要任何 tinyactor 改动，也就不触发 G2 上游 PR（决策来自实测，不是保守估计）**。
 
 ### 4.8 文件 I/O 语义（审查 M7，原稿完全缺失）
 
@@ -583,13 +641,18 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 实现里出现本节没有的键位即违约。新增/删除键位时必须同步修正受影响的条文（§4.7 里程碑表、
 下面各 Feature 段、本节的"清单外"名单），保持文档自洽。
 
-- **NORMAL**：`h j k l` 移动；`w b` 词移动；`0 $` 行首尾；`gg G` 文件首尾；`x` 删字符；
+- **NORMAL**：`h j k l` 移动；`w b` 词移动；`0 $` 行首尾；**`^`** 行内首个非空白；`gg G` 文件首尾；`x` 删字符；
+  **`space`** 前缀键（leader；**M1 新增**，语义见下）；
   `i a` 进 INSERT；`u` undo；`n` 下一匹配；`:` `/` 进命令行/搜索；**`dd`** 删当前整行；
-  **`p`** 粘贴最近一次删除；**`o`** 在光标行下方开新行并进 INSERT
+  **`p`** 粘贴最近一次删除；**`o`** 在光标行下方开新行并进 INSERT；**`ctrl+e` `ctrl+y`** 视口下/上滚一行、
+  **`ctrl+d` `ctrl+u`** 视口下/上翻半屏、**`ctrl+f` `ctrl+b`** 视口下/上翻一屏（B4 新增，语义见下）；
+  **`@`** 执行 dot（**M1 新增**，语义见下与 §4.7.1）；**`|`** dot 喂 stdin + stdout 替换 dot（**M1 新增**，§4.7.2）
 - **INSERT**：可打印字符（含 `d` `p` `o`——模式决定语义，INSERT 里它们永远是普通字符）、
-  Enter、Backspace、Esc
+  Enter、Backspace、Esc、**Tab**（插入一个 `\t` 字节；B4 新增，语义见下）
 - **命令行**：`:` 后接 `w` `q` `q!` `wq`；`/` 后接模式 Enter 跳转、Esc 取消
-- 清单外一律 backlog（R3 后仍未做：`yy`、`A`、redo、多 buffer、`? N` `@`、OSC 52 剪贴板）
+- 清单外一律 backlog（B4 后仍未做：`yy`、`A`、redo、多 buffer、`? N`、OSC 52 剪贴板、
+  `ctrl+o`/`ctrl+i` 跳转表与 `zz` 系列、`}`/`{` 段移动；**M1 后仍未做**：窗口菜单其余项
+  `SPC w s`（分割）/`SPC w d`（关闭）/`SPC w h l`（左右窗）、which-key 提示、`SPC b` 多 buffer 菜单）
 - ESC 与转义序列消歧超时 **40ms**（input.ta 状态机参数）
 
 **R3 新增键位语义**（用户可见行为，逐条可测；实现在 `app/editor.ta`）
@@ -634,6 +697,53 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   —— 与 vim **不同**：vim 的 `p` 粘在光标**之后**（⇒ `bac\n`）；⑤ **单行无结尾换行文件的
   `dd`+`p` = 逐字节还原**（`z` ⇒ `z`，1 字节、不补 `\n`）—— 与 vim **不同**：vim 会留下幻影空行
   /把换行补上（⇒ `\nz\n`）。以上五条都是**已知且有意**的：动其中任何一条都要先改本节清单。
+
+**B4 新增键位语义**（用户可见行为，逐条可测；实现在 `app/editor.ta`）
+
+- **视口平移族（`ctrl+e/y/d/u/f/b`）——竖直滚动只有一个状态：视口顶行 `top`**：M0 无水平滚动
+  （§4.8 截断显示），`top` 是**唯一**的竖直滚动状态。`app/view.ta` 的 `scroll_top` 早已是它的最小
+  滚动算子，但 B4 之前它**只被光标移动被动推动**（每帧由"让光标可见"重算）；B4 让键位能**主动**推它。
+  六个键都是"把 `top` 平移 N 行，再让光标跟着新窗口走"：`ctrl+e`=`+1`、`ctrl+y`=`−1`、
+  `ctrl+d`=`+⌈h/2⌉`、`ctrl+u`=`−⌈h/2⌉`、`ctrl+f`=`+h`、`ctrl+b`=`−h`，其中 `h` = body 高
+  （`screen.body_h(rows)`，与渲染同一来源；**不引入"页"这个新常量**）。规则两步，且**平移量按
+  clamp 后实际生效的量算**：① `top' = clamp(top + N, 0, max(0, nlines − h))`（与 `scroll_top` 同一个
+  clamp ⇒ 文件短于一屏时 `top` 恒 0、六键全 no-op）；② `cur' = clamp(cur, top', top' + h − 1)`。
+  两条推论都是**有意的**：光标在屏中部时按 `ctrl+e`/`ctrl+y` ⇒ **光标不动**（vim 同）；按
+  `ctrl+f`/`ctrl+b` ⇒ 光标被带到新屏的**边界行**（vim 的 `ctrl+f` 也把光标送到新屏首行附近）。
+  另：列（`cb`）不变；**不切 undo 事务**（不动文本，但仍与所有移动键一致先 `BUndoSettle`）；到顶/到底
+  继续按 ⇒ **no-op**（只重绘一帧，不报错、不绕回）；`top` 只被 clamp、不被"修正"——渲染侧
+  `place_cursor` 把落在体区外的光标 clamp 进体区（§4.4），所以任何路径下光标都在屏内、不 panic；
+  平移后紧跟 `j`/`k`/`l`/`h` 从 clamp 后的**实际**位置继续（不跳回平移前的位置）。
+- **`^`（行内首个非空白字节）**：跳到本行第一个既非空格也非 `\t` 的字节；**整行全空白或空行**
+  ⇒ 停在**行尾**（= 该行字节长度处；隐式行尾空行 ⇒ 0）；跨行不动；列语义与 `0`/`$` 同族。
+- **INSERT `Tab`**：插入**一个 `\t` 字节**——不做 expandtab、不折算 8 空格、不做自动缩进（M0 无
+  config，§7 `config/` 归 M4）。显示层按 §4.5 的 tab stop 展开（B2 已落地）⇒"插入 tab 后屏幕列按
+  制表位跳"可测；`:w` 落盘是**原始 `\t` 字节**（§4.8 字节保真）。与相邻可打印字符同方向连续插入 ⇒
+  同一个 undo 事务（§4.2），即"打完一行含 tab 的文本，单次 `u` 整段撤销"。
+- **与 vim 的显式偏离（B4）**：① `ctrl+f`/`ctrl+b` **没有** vim 的"保留两行上下文"（vim 翻页留两行
+  重叠，我们就是"平移一屏 + 光标 clamp 到边界"）；② `ctrl+d`/`ctrl+u` **没有** vim 接近文件尾/首时的
+  保底对齐特例，一律 clamp；③ 文件短于一屏时 `ctrl+e`/`ctrl+y` **恒为 no-op**（vim 会滚出屏幕外留空行）。
+  三处都是**已知且有意**：动其中任何一条都要先改本节清单。
+
+**M1 新增键位语义（leader 键基建 + 窗口；用户 2026-10-18 拍板）**
+
+- **`space`（NORMAL）= 前缀键 / leader**（spacemacs 式）：按 `space` 进入 **pending** 状态，后续一个键走
+  **leader 键表**；键表里没有的键或 `Esc` ⇒ **取消 pending 并吸收该键**（不执行、只重绘一帧；与
+  `d` 单按的 pending 语义同族，见上一段）；pending **不设超时**（M0/M1 无 which-key 提示，M4 再谈）。
+  INSERT 里 `space` 仍是**普通空格字符**；命令行里 `space` 也是普通字符。**与 vim 的显式偏离（M1）**：
+  NORMAL 的 `space` 不再是「右移一字符」——这是**有意**让渡给前缀键（spacemacs/doom 同做法），
+  右移请用 `l`。本键是**长期基建**：`space` 开头的键位以后会成批增加，新增时先改本节。
+- **`SPC w` = 窗口前缀（leader 子表）**：
+  - `SPC w w` 焦点切到**下一个窗口**（M1 两窗时即「上下互切」）；
+  - `SPC w k` 焦点切到**上**窗；`SPC w j` 焦点切到**下**窗；
+  - **焦点在哪个窗，后续按键就作用于哪个窗的 buffer**（编辑窗/输出窗同权）。
+- **M1 窗口模型 = 布局 A**（用户 2026-10-18 选定）：编辑窗与输出窗**上下两窗**；窗高由 **Screen 层
+  （唯一几何来源，§4.7 的 `screen.*` 契约）**给出；**多窗口是确定方向**（用户 2026-10-18「多窗口
+  肯定是会有的呀」）⇒ M1 的窗口模型要按「**窗口列表 + 唯一焦点**」建，**不要**写成「两窗特例的
+  补丁」；但 M1 只落上面三键（分割/关闭/左右窗/which-key 提示进 backlog，见上一段）。
+- **`@` ExecuteDot**（M1 新增）：无选区 ⇒ 光标所在行；有选区 ⇒ 选区文本；**输出进 `+output`**（新窗，
+  stdout+stderr 合并）。语义与证据见 §4.7.1/§4.7.2 与附录 A。
+- **`|`**（M1 新增）：dot 喂给命令 stdin，stdout **替换 dot**；stderr 进 `+output`（§4.7.2）。
 
 ### P0 Feature: M0 编辑竖切
 **Acceptance Scenarios:**
@@ -737,7 +847,7 @@ regexp/unicode：✅ 来自 tinyactor-pkgs；termios/raw-mode：✅ 新 C 模块
 
 - **poller retry 协议**（tinyactor `src/net.c` listen-fd 注册路径）：fd 就绪回调可返回 nil 表示需要重试；M0 第一周核实 C module 能否走同一注册路径注册 self-pipe 读端。实现时以 net.c 源码为准
 - **undo 事务合并规则**：相邻同方向 insert 且光标位置连续 → 同一事务；INSERT 退出或光标跳转 → 切新事务；删除事务记录 {pos, 被删文本}，undo 时恢复文本并回置光标
-- **`@` ExecuteDot 语义**（ad `src/mode/normal.rs:235`）：取 dot 覆盖的文本（无选区则光标所在行），逐行把行文本当作命令执行，输出进 +Output buffer——「文本即命令」，命令就是 buffer 里的正文本身
+- **`@` ExecuteDot 语义**（ad `src/mode/normal.rs:235`）＝**文本即命令**：取 dot 覆盖的文本（无选区则光标所在行），逐行把行文本当命令执行。**输出目的地**与 `|` 的区别（acme 证据见 §4.7.1/§4.7.2）：`@` ⇒ 追加进 `+output`（新窗，stdout+stderr 合并）；`|` ⇒ stdout **替换 dot**、stderr 进 `+output`。dot 选区模型（M1：字符级 + 行吸附）与 sam 地址文法（M2）的关系见 §4.7 里程碑表
 - **转义序列解码表**：以 ad `src/key.rs` 全表为准（ESC [ A/B/C/D=方向、ESC O P-S=F1-F4 等），input.ta 实现时照抄
 
 ### B. 审查处置记录（GLM-5.3 独立审查，报告 /tmp/acme-ta/design-review.md）
@@ -746,4 +856,5 @@ regexp/unicode：✅ 来自 tinyactor-pkgs；termios/raw-mode：✅ 新 C 模块
 - M4→§4.2/§6；M5→§6；M6→§5.1；M7→§4.8；M8→M1/§7；M9→D3/§6/M4；M10→§4.9；M11→M3；M12→§4.5/场景 7
 - L1→§4.6；L2→§4.3；L3→§4.5；L4→§4.7 行数；L5→场景 8；L6→M1；L7/L8→§4.8
 - 文档质量项：附录 A 内联外部语义；验收命令化（M1/M2）；§7 补 system//config/；R4 乱码已清理
-- 挂起项：附录 A 的 poller 协议细节、M5 的 buffer.c 结论、L6 的 process.c 结论——均需 M0/M1 开工首周读源码核实后写回
+- 挂起项：附录 A 的 poller 协议细节、M5 的 buffer.c 结论——均需 M0/M1 开工首周读源码核实后写回
+- **L6（process.c 管道读是否流式）已闭环**（2026-10-18 读 `/tmp/ta-head/lib/process.ta` 文件头）：**流式可得**（父端 fd O_NONBLOCK + `net.read`/poller），但 **stderr 继承**（须 `2>&1` 或走 G2 加 stderr 管道）、**并发 spawn v1-unsafe**（exec actor 唯一）、`close` 阻塞。结论已写进 §4.7.2
