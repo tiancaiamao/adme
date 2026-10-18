@@ -202,6 +202,20 @@ DECSCUSR 复位（`ESC[0 q`），把光标形状还给命令行。
 逐帧只用 §4.9 已启用序列的子集（`?25l` / `?25h` / DECSCUSR / CUP / `ESC[2K` / SGR 0/7/31/33）。
 Screen 摘要（`screen.dump`）不含光标字节，故存量 replay fixture 不受本轮影响。
 
+**帧必须完整送达终端（B1 不变量）**：`term.write(帧)` 是**整帧**语义——渲染器产出的字节串必须
+一片不丢地送达终端，帧尾（caret CUP + `?25h`）绝不允许半路蒸发。这条不变量在此节定义（帧结构、
+hide/show 括弧、caret CUP 都在本节点名），可断言形式有三：(1) 每帧 hide 一次、show 一次 ⇒ 整个
+会话 `?25l` 计数 == `?25h` 计数；(2) 帧尾是「caret CUP 紧跟 `?25h`」；(3) 画出的行数 == 终端高度；
+外加 (4) 同一屏在 `--virtual`(collect) 与真 tty 下的**帧字节逐字节相同**（collect 的帧间 `\n` 与
+tty 转写的 enter/leave 模式序列不是帧负载，比对前剥离）。为什么必须显式写死：tty 上 fd0/1/2 共享
+同一个 open file description，`src/term.c` 为 `term.read` 的 EAGAIN→poller 路径把 fd0 置
+`O_NONBLOCK`，**连带**把 stdout 也变成非阻塞；而 pty 输出队列只有 ~1KB，满屏一帧（24×80 ≈ 2.0KB）
+一次 `write` 收不下、返回 `EAGAIN`。于是帧写入必须把没写完的尾巴挂进 VM poller（`vm_watch_fd`
+POLLOUT + `vm_yield`，唤醒后宿主重执行本条 CALL 续写；不忙等、不阻塞调度器）——旧实现遇 `EAGAIN`
+直接失败且不回滚已写前缀，症状正是用户看到的「光标不显示 / 快速 j-k 留残留 / 长行走廊卡住」。回归：
+`test/tty_frame_full.sh`（真 pty 三条不变量）+ `test/frame_bytes_oracle.sh`（虚/实帧字节一致）；
+既有的 `test/tty_frame.sh` 用例帧 <1KB 从未触发该路径，故不变量虽已写在其头注释里也没抓到 B1。
+
 **帧一致性语义**（本设计唯一显式状态机，异步点全在此收口）：
 - 键盘事件到达 → 更新状态、标 dirty；若无 in-flight BView 则发起新请求（epoch+1）
 - in-flight 期间到达的输入**只入队**，不触发新请求

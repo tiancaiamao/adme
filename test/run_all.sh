@@ -70,6 +70,23 @@ if ! sh test/tty_frame.sh; then
     rc=1
 fi
 
+# B1: a REAL tty must receive the WHOLE frame. tty_frame.sh's fixture is tiny
+# (frame <1KB) so it never fills the ~1KB pty output queue; these two squeeze
+# exactly that path — the full 24x80 transcript invariants (tail CUP+?25h,
+# hide/show balance, every row drawn) and the frame-bytes oracle
+# (--virtual(collect) == real tty byte for byte).
+echo "== test/tty_frame_full.sh"
+if ! sh test/tty_frame_full.sh; then
+    echo "FAIL test/tty_frame_full.sh"
+    rc=1
+fi
+
+echo "== test/frame_bytes_oracle.sh"
+if ! sh test/frame_bytes_oracle.sh; then
+    echo "FAIL test/frame_bytes_oracle.sh"
+    rc=1
+fi
+
 # R3-FIX1: real-TUI (app/main.ta open_and_go) open -> u -> :w byte check.
 # The script exits 77 when its real-tty half could not run (no pty): that is
 # reported as FAIL here on purpose — an unverified part must never look green

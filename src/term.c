@@ -17,6 +17,17 @@
  *     只出现在「已挂起等待 fd」路径（宿主协议：pc 回退重执行本条 CALL，
  *     nil 永不返回给 TA；见 tavm.c OP_CCALL 与 vm.c OP_CCALL_NAME）；
  *     'eof 是 read 的流结束信号。
+ *   - 帧写入完整性（B1）：write 收到的一帧渲染结果必须**完整**送达终端，
+ *     一片字节都不许丢。tty 上 fd0/1/2 共享一个 open file description，
+ *     enter() 给 fd0 置的 O_NONBLOCK 连带把 stdout 也变成非阻塞，而 pty
+ *     输出队列只有 ~1KB（满屏一帧 ≈ 2.0KB）⇒ 一次 write 收不下、返回
+ *     EAGAIN。此时 write 把没写完的尾巴挂进 poller(POLLOUT) 并在唤醒后续
+ *     写（见 g_pend 与 term_write）——绝不静默丢尾：丢了帧尾（caret CUP +
+ *     收尾 ?25h）光标就一直隐藏、未重绘的行留旧内容（B1 的用户现象）。
+ *     由此可断言的不变量（test/tty_frame_full.sh + frame_bytes_oracle.sh）：
+ *     每帧 hide 一次 show 一次（整个会话 ?25l 计数 == ?25h 计数）、帧尾是
+ *     「caret CUP 紧跟 ?25h」、画出的行数 == 终端高度，且同一屏在
+ *     --virtual(collect) 与真 tty 下的帧字节逐字节相同。
  *
  * poller 外部 fd 核实（task 第一步，结论已记 .pge/progress.md）：
  *   ta.h 公开 vm_watch_fd(vm, fd, events) + vm_yield(vm)；C 函数返回时宿主
@@ -24,10 +35,11 @@
  *   fd 就绪后整条 C 调用重执行（net.c EAGAIN 路径同款）。term.c 的 stdin
  *   与 self-pipe 读端均走此协议 → design D3 主路线成立，无需 winsz 轮询退路。
  *
- * 模块级状态说明（对 spec「无模块级可变全局」的唯一例外）：终端是进程级
+ * 模块级状态说明（对 spec「无模块级可变全局」的例外，共两处）：终端是进程级
  * 单例，且 design D3 要求的 atexit 与 SIGWINCH handler 必须能从任意时刻
- * 到达保存的 termios/self-pipe——句柄化不可行。状态面仅含终端单例本身
- * （saved termios / self-pipe / 打点时钟），不含任何编辑器状态。
+ * 到达保存的 termios/self-pipe——句柄化不可行。状态面含终端单例本身
+ * （saved termios / self-pipe / 打点时钟）与输出侧半帧续写缓冲 g_pend
+ * （term.write 的 EAGAIN 挂起态，见其定义处），均不含任何编辑器状态。
  */
 #include "ta.h"
 
@@ -42,6 +54,13 @@
 #include <time.h>
 #include <unistd.h>
 
+/* 等 pty 输出队列可写的上限（毫秒）与重试次数。只给 enter/leave/restore 的
+ * 定长模式序列用（见 write_all）：序列 <64B、队列 ~1KB，正常一次就够；真的
+ * 塞不进（终端挂了不排空）就重试到上限后报硬错误 —— 有界等待，不忙等、不吊死
+ * 在 atexit 里。整帧走 term_write 的 poller 挂起，不在这里等。 */
+#define WRITE_POLL_MS 1000
+#define WRITE_POLL_RETRIES 3
+
 /* 终端单例状态（见文件头说明）。 */
 static struct termios g_saved_tios;
 static int g_have_tios;   /* tcgetattr 成功（stdin 是 tty）且已存原始属性 */
@@ -52,6 +71,25 @@ static int g_inited;      /* init 成功（self-pipe + SIGWINCH + atexit 就位�
 static int g_nontty;      /* nontty() 已调用：term.read 遇 EAGAIN 返回 nil 不挂起 */
 static int g_sp[2] = {-1, -1}; /* SIGWINCH self-pipe：[0] 读端 [1] 写端 */
 static struct sigaction g_prev_winch;
+
+/* 输出侧「半帧续写」态（term.write 的 EAGAIN 路径专用，见文件头「帧写入
+ * 完整性」）。tty 上 fd0/1/2 共享同一个 open file description，enter() 给
+ * fd0 置的 O_NONBLOCK 连带把 stdout 也置成非阻塞；pty 输出队列只有 ~1KB，
+ * 一帧（24×80 满屏 ≈ 2.1KB）一次写不完，非阻塞 write 返回 EAGAIN —— 旧
+ * write_all 只重试 EINTR、遇 EAGAIN 直接 -1，已送出的前缀不回滚 ⇒ 整帧
+ * 尾部（剩余行 + caret CUP + 收尾 ?25h）静默蒸发。
+ *
+ * 处置：尾巴拷进 C 堆，stdout 注册进 VM poller(POLLOUT) 后 vm_yield，可写时
+ * 宿主重执行本条 CALL，按「源串逐字节相同」认出同一帧并接着写（绝不从头重
+ * 写：已送达的前缀不能重复送进终端）。不忙等、不阻塞调度器。buf == NULL
+ * 即「无挂起帧」；整帧送达后清态，只有硬错误才会丢帧。同一时刻只有一个帧
+ * 写者（vterm 的 sink actor），故单缓冲足够；proc 在挂起中夭折时这块 C 堆
+ * 会留到进程退出（帧级小泄漏，可接受，不影响正确性）。 */
+static struct {
+    char *buf;  /* 整帧副本（挂起时拷一份）：续写源 + 身份校验基准 */
+    size_t len; /* 整帧字节数 */
+    size_t off; /* 已送达字节数 */
+} g_pend;
 
 static long long now_ms(void) {
     struct timespec ts;
@@ -88,14 +126,32 @@ static void atexit_restore(void) { restore_terminal(); }
 
 static ssize_t write_all(int fd, const char *s, size_t n) {
     size_t off = 0;
+    int polls = 0;
     while (off < n) {
         ssize_t w = write(fd, s + off, n - off);
-        if (w < 0) {
-            if (errno == EINTR)
-                continue;
-            return -1;
+        if (w > 0) {
+            off += (size_t)w;
+            continue;
         }
-        off += (size_t)w;
+        if (w < 0 && errno == EINTR)
+            continue;
+        /* 非阻塞 fd（tty 上 fd1 与 fd0 共享 open file description，见 g_pend
+         * 注释）：EAGAIN = 输出队列满。poll(POLLOUT) 有界等待后重试 ——
+         * 不忙等、不丢字节、也不无限吊死。调用点只有 enter 的模式序列与
+         * leave/restore 的还原序列（都是 <64B 常量；restore 还可能跑在
+         * atexit 里、没有 VM 可挂起，所以这里用 poll 而不是
+         * vm_watch_fd/vm_yield）。整帧一律走 term_write 的 poller 续写路径。 */
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd;
+            if (polls++ >= WRITE_POLL_RETRIES)
+                return -1; /* 有界：队列长时间不排空 = 硬错误 */
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            if (poll(&pfd, 1, WRITE_POLL_MS) >= 0)
+                continue; /* 可写（或超时后再试一次 write 判定真伪）*/
+        }
+        return -1;
     }
     return (ssize_t)off;
 }
@@ -222,17 +278,71 @@ static Val term_leave(VM *vm, Val *args, int nargs) {
     return val_int(1);
 }
 
-/* write：整体写 stdout（EINTR 重试），返回写入字节数；硬错误 -1。 */
+/* write：整体写 stdout（一帧渲染结果），返回写入字节数；硬错误 -1。
+ * 帧必须完整送达：fd1 在 tty 上是非阻塞的（与 fd0 共享 description，见
+ * g_pend 注释），一次 write 只能收下 pty 队列能吞的部分 —— 写不完就把尾巴
+ * 挂进 g_pend、注册 POLLOUT、vm_yield，唤醒后宿主重执行本条 CALL 续写
+ * （返回值 nil，协议同 read）。若把返回值当"已写全"丢弃、或遇 EAGAIN 直接
+ * 失败，帧尾（caret CUP + ?25h）就消失：光标一直隐藏、已画的行留旧内容。 */
 static Val term_write(VM *vm, Val *args, int nargs) {
-    (void)vm;
     (void)nargs;
     if (!val_is_string(args[0]))
         return val_int(-1);
     HeapString *hs = val_get_string(args[0]);
-    ssize_t n = write_all(STDOUT_FILENO, hs->data, (size_t)hs->len);
-    if (n < 0)
+
+    const char *src;
+    if (g_pend.buf) {
+        /* 宿主重执行本条 CALL：核对确实是挂起的那一帧（内容逐字节相同）。
+         * 不是同一帧（并发写者会把 CUP 寻址的帧互相咬坏）→ 响亮报错，
+         * 绝不静默错帧。 */
+        if ((size_t)hs->len != g_pend.len ||
+            memcmp(hs->data, g_pend.buf, g_pend.len) != 0) {
+            free(g_pend.buf);
+            g_pend.buf = NULL;
+            g_pend.len = g_pend.off = 0;
+            return val_int(-1);
+        }
+        src = g_pend.buf;
+    } else {
+        src = hs->data;
+        g_pend.len = (size_t)hs->len;
+        g_pend.off = 0;
+    }
+    if (g_pend.len == 0)
+        return val_int(0);
+
+    while (g_pend.off < g_pend.len) {
+        ssize_t w = write(STDOUT_FILENO, src + g_pend.off, g_pend.len - g_pend.off);
+        if (w > 0) {
+            g_pend.off += (size_t)w;
+            continue;
+        }
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!g_pend.buf) { /* 首次挂起：把整帧拷进 C 堆当续写基准 */
+                g_pend.buf = malloc(g_pend.len);
+                if (!g_pend.buf) {
+                    g_pend.len = g_pend.off = 0;
+                    return val_int(-1);
+                }
+                memcpy(g_pend.buf, src, g_pend.len);
+            }
+            vm_watch_fd(vm, STDOUT_FILENO, POLLOUT);
+            vm_yield(vm);
+            return val_nil(); /* 唤醒后重执行本条 CALL，从 off 续写 */
+        }
+        /* 硬错误（stdout 断了 / write 返回 0）：丢态报错，帧确实送不出去 */
+        free(g_pend.buf);
+        g_pend.buf = NULL;
+        g_pend.len = g_pend.off = 0;
         return val_int(-1);
-    return val_int(n);
+    }
+    size_t done = g_pend.len;
+    free(g_pend.buf);
+    g_pend.buf = NULL;
+    g_pend.len = g_pend.off = 0;
+    return val_int((int)done);
 }
 
 /* read：读 stdin 一批字节。EAGAIN/EWOULDBLOCK → 挂起（vm_watch_fd +
