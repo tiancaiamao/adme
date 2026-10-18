@@ -187,6 +187,20 @@ editor 状态 {windows, focused, dirty, render_epoch, pending_events}
   → term.write(String) 一次写
 ```
 
+**Tab 在显示层展开（B2，用户实况：tab 缩进的文件列错位 / caret 落错格）**：缓冲里的 `\t` 是**字节**
+（§4.8 逐字节保存，`:w` 写回必须逐字节一致），但**屏幕模型里没有"tab 这个单位"**——布局宽度、
+行尾裁剪、caret 列全部是**展开后的列坐标**，且只有一套：tab 从它所在的列推进到下一个 **8 列制表位**
+（vim / `ad` 基线；**命名常量** `view.TAB_STOP`，不是调用点字面量）。管线上这是"Screen 构造"那一步的
+职责：每行文本按制表位展开成 `\t` → `view.tabw(col)` 个空格（`view.cell`），所以 **Screen 的行串
+是无 tab 的**，逐字节发给终端的帧里也**不许出现裸 `\t`**——裸 tab 一到终端，列由**终端的**制表位
+决定，模型列与画出的列当场漂移，这正是错位与 caret 落错格的根因（防御式双保险：`renderer.plain`
+也走 `view.advw` + `view.cell`，手工构造的 Screen 同样不会漏）。
+裁剪（§4.8 长行截断，无软换行）与 caret 的 CUP 列**共用同一个** `view.advw(cp, col)` 步进：cutoff 落在
+展开列上、宽字符不被劈开、tab 也不会被截成半截空格（"与 CJK/长行截断同源"）。证据：
+`test/tab_test.ta`（38 项：展开步进/`width`/`col_of_byte`/裁剪边界/Screen.dump/帧内无裸 tab/CUP 列）
++ `test/tty_tab_frame.sh`（真 pty：仓库自己的 `Makefile` 第 91 行 `\t@echo`、6×`l` 与 90×`j`+3×`l`
+后的 caret `CUP` 列、帧内裸 tab 字节数 = 0、collect == 真 tty 逐字节）。
+
 **原生光标 + DECSCUSR（A1-R1'，用户裁定 Q1——推翻 P2-T1 的软件光标）**：帧内**不自绘任何
 光标字形**，光标由终端绘制，形状随模式切换：NORMAL = 稳定实心块（DECSCUSR `ESC[2 q`），
 INSERT 与 cmd = 稳定竖杠（`ESC[6 q`）——ad/vim 同款。P2-T1 的自绘光标已回退，因为它遮挡光标

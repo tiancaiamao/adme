@@ -133,27 +133,41 @@ pub fn message_row(rows) {
   }
 }
 
-// ---- truncation (display columns, never splits a wide char) ----
-
+// ---- display text: tabs expanded at their stops, then truncated --------
+//
+// This is the display-layer entry point ("what the terminal is told to
+// show", design §4.4): a tab becomes `view.tabw(col)` spaces — the terminal
+// must never see the raw `\t` byte, because its own tab stop is what would
+// then decide the column and the model's columns would drift away from the
+// drawn ones (task B2). Truncation is measured in the SAME expanded display
+// columns (§4.8: long lines truncate, no soft wrap): a char — or a whole tab
+// — that does not fit at `cols` ends the row, so a wide char is never split
+// and a tab never becomes a partial run of spaces. Single pass, bounded by
+// `cols`, so a very long line costs the same as before.
+//
+// The buffer is untouched: the `\t` byte stays where it is (§4.8 byte-
+// faithful save); only this display string is expanded.
 pub fn truncate(s, cols) {
   if cols <= 0 {
     ""
   } else {
-    trunc_at(s, 0, cols, 0)
+    str.join(list.reverse(trunc_at(s, 0, cols, 0, nil)), "")
   }
 }
 
-fn trunc_at(s, i, cols, col) {
+fn trunc_at(s, i, cols, col, acc) {
   if i >= str.length(s) {
-    s
+    acc
   } else {
     match view.step(s, i) {
-      Cp(cp, k) ->
-        if col + view.charw(cp) > cols {
-          str.substr(s, 0, i)
+      Cp(cp, k) -> {
+        let w = view.advw(cp, col)
+        if col + w > cols {
+          acc
         } else {
-          trunc_at(s, i + k, cols, col + view.charw(cp))
+          trunc_at(s, i + k, cols, col + w, cons(view.cell(s, i, k, cp, w), acc))
         }
+      }
     }
   }
 }

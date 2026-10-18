@@ -8,8 +8,14 @@
 // design §4.8): text.c speaks bytes, the view speaks display columns.
 //   - UTF-8 is decoded byte-wise here (step); truncated / invalid / lone
 //     continuation bytes decode to U+FFFD (width 1, §4.8 "显示 U+FFFD 占位");
-//   - tab (char_width(9) = 1) is NOT expanded — fixtures and M0 content are
-//     tab-free; row alignment follows wcwidth only, no tab stops;
+//   - TAB IS A DISPLAY THING (task B2, design §4.4): the buffer keeps its
+//     `\t` byte (§4.8 byte-faithful save), but every column computation
+//     here — width / col_of_byte / truncation — advances a tab to the next
+//     TAB_STOP column, exactly like the terminal does. char_width(9) is 1
+//     and is never used for a tab; advw(cp, col) is the column-aware step.
+//     Without that, the model's columns and the terminal's rendering drift
+//     apart on any tab-indented file (the repo's Makefile: caret lands in
+//     the wrong cell);
 //   - a wide char (width 2) starts at an even column when preceded only by
 //     ASCII/CJK; a byte offset INSIDE a wide char resolves to the NEXT
 //     char's start column (col_of_byte semantics — cursors always sit on
@@ -189,17 +195,71 @@ pub fn charw(cp) {
   }
 }
 
-// Display width of a whole string (sum over decoded chars).
-pub fn width(s) {
-  width_at(s, 0)
+// ---- tab stops (task B2, design §4.4) ----
+//
+// A tab is ONE byte in the buffer but a VARIABLE number of display columns:
+// it advances to the next multiple of TAB_STOP. 8 is the vim / `ad` baseline
+// (M4's config may make it tunable); it is this ONE named constant, never a
+// literal at a call site.
+const TAB_STOP = 8
+
+// Columns a tab starting at display column `col` occupies: 1..TAB_STOP.
+pub fn tabw(col) {
+  TAB_STOP - col % TAB_STOP
 }
 
-fn width_at(s, i) {
+// Display advance of one codepoint STARTING AT column `col` — the column
+// -aware step everything else builds on (tab -> next stop, everything else
+// charw). A wide char is still 2 columns wherever it starts.
+pub fn advw(cp, col) {
+  if cp == 9 {
+    tabw(col)
+  } else {
+    charw(cp)
+  }
+}
+
+// n spaces — the filler count of a tab expansion.
+pub fn spaces(n) {
+  sp_at(n, "")
+}
+
+fn sp_at(n, acc) {
+  if n <= 0 {
+    acc
+  } else {
+    sp_at(n - 1, str.concat(acc, " "))
+  }
+}
+
+// Display bytes of the char (s, i, k, cp) whose advance is `w`: a tab is
+// emitted as `w` spaces, everything else passes through verbatim. A raw `\t`
+// must never reach the terminal — its width there is the TERMINAL's tab
+// stop, not this model's, which is exactly the B2 misalignment. This is the
+// single place that decides it (screen.truncate + renderer.walk both call
+// it), so no code path can send an un-expanded tab.
+pub fn cell(s, i, k, cp, w) {
+  if cp == 9 {
+    spaces(w)
+  } else {
+    str.substr(s, i, k)
+  }
+}
+
+// Display width of a whole string (sum over decoded chars, tab-aware).
+pub fn width(s) {
+  width_at(s, 0, 0)
+}
+
+fn width_at(s, i, col) {
   if i >= str.length(s) {
     0
   } else {
     match step(s, i) {
-      Cp(cp, k) -> charw(cp) + width_at(s, i + k)
+      Cp(cp, k) -> {
+        let w = advw(cp, col)
+        w + width_at(s, i + k, col + w)
+      }
     }
   }
 }
@@ -222,7 +282,7 @@ fn col_walk(s, i, off, col) {
       col
     } else {
       match step(s, i) {
-        Cp(cp, k) -> col_walk(s, i + k, off, col + charw(cp))
+        Cp(cp, k) -> col_walk(s, i + k, off, col + advw(cp, col))
       }
     }
   }

@@ -1,0 +1,272 @@
+// test/tab_test.ta — task B2: tabs must live in the DISPLAY column
+// coordinate system (view.TAB_STOP = 8, vim/`ad` baseline), so the column
+// model and the terminal's own rendering agree.
+//
+// The defect this pins down (user report, reproduced on a real pty): the
+// frame carried the raw `\t` byte while the model counted it as ONE column
+// (text.char_width(9) == 1). The terminal expands a tab to the next 8-column
+// stop, so everything after it on that row shifts right — the frame's row
+// bytes and the caret CUP column no longer describe the same screen, and the
+// caret lands in the wrong cell on any tab-indented file (the repo's own
+// Makefile).
+//
+// What is asserted (acceptance 1a/1b/1c):
+//   (a) no raw `\t` byte survives in the frame or in the Screen row text —
+//       the display layer expands tabs to spaces at the tab stops;
+//   (b) the caret CUP column == 1 + the EXPANDED display width of the bytes
+//       before the caret (view.col_of_byte / view.width are tab-aware);
+//   (c) the whole screen (every row, in order) == the exact text you get by
+//       expanding every tab to the next 8-column stop — including the
+//       interaction with CJK wide chars (width 2) and long-line truncation
+//       (truncation boundaries measured in EXPANDED columns, §4.8: no wrap).
+//
+// Buffer bytes are NOT involved: expansion happens on the way to the screen
+// only (design §4.4/§4.8); `:w` writes the original `\t`. test/editor_test +
+// test/fileio_test own that side, the pty test tty_tab_frame.sh checks the
+// frame the terminal actually receives.
+//
+// Every check prints "ok - <label>" or "FAIL - <label>: ..."; PASS only when
+// all pass, and any failure also exits nonzero (run_all.sh is red either way).
+//
+// 38 checks. Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import screen
+import renderer
+import view
+import str
+import os
+
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+    print("---- got ----")
+    print(got)
+    print("---- want ----")
+    print(want)
+  }
+  if pass { 1 } else { 0 }
+}
+
+// ---- small string helpers (same style as test/screen_test.ta) ----
+
+fn rep_at(ch, i, n, acc) {
+  if i >= n { acc } else { rep_at(ch, i + 1, n, str.concat(acc, ch)) }
+}
+
+// n copies of a 1-byte string
+fn rep(ch, n) {
+  if n <= 0 { "" } else { rep_at(ch, 0, n, "") }
+}
+
+fn count_at(s, sub, i, n, m) {
+  if m <= 0 {
+    0
+  } else {
+    if i + m > n {
+      0
+    } else {
+      if str.eq(str.substr(s, i, m), sub) {
+        1 + count_at(s, sub, i + 1, n, m)
+      } else {
+        count_at(s, sub, i + 1, n, m)
+      }
+    }
+  }
+}
+
+fn count_sub(s, sub) {
+  count_at(s, sub, 0, str.length(s), str.length(sub))
+}
+
+fn suffix(s, k) {
+  let n = str.length(s)
+  if k >= n { s } else { str.substr(s, n - k, k) }
+}
+
+fn csi_final(s, j, n) {
+  if j >= n {
+    n
+  } else {
+    let c = str.char_at(s, j)
+    if c >= 64 && c <= 126 { j } else { csi_final(s, j + 1, n) }
+  }
+}
+
+// Drop every CSI (ESC [ ... final) — leaves the row texts concatenated in
+// screen order, i.e. "what the terminal would show", minus styling.
+fn strip_at(s, i, n) {
+  if i >= n {
+    ""
+  } else {
+    if str.char_at(s, i) == 27 {
+      if i + 1 < n && str.char_at(s, i + 1) == 91 {
+        let j = csi_final(s, i + 2, n)
+        if j >= n { "" } else { strip_at(s, j + 1, n) }
+      } else {
+        strip_at(s, i + 1, n)
+      }
+    } else {
+      str.concat(str.substr(s, i, 1), strip_at(s, i + 1, n))
+    }
+  }
+}
+
+fn strip(s) {
+  strip_at(s, 0, str.length(s))
+}
+
+// ---- fixtures -------------------------------------------------------------
+
+const WIDE = "\xe4\xb8\xad"        // U+4E2D, display width 2
+const TAB = "\t"
+
+// The adme repo Makefile's shape: a recipe line (leading tab), a nested one,
+// a doubly-indented line, and a CJK+tab line. cols=20 keeps every row short
+// enough that nothing truncates here.
+fn tablines() {
+  cons(str.concat("alpha", str.concat(TAB, "beta")),
+    cons(str.concat(TAB, "indent"),
+      cons(str.concat(TAB, str.concat(TAB, "x")),
+        cons(str.concat(str.concat("wide:", WIDE), str.concat(TAB, "x")), nil))))
+}
+
+// Caret after the tab on line 1 (byte 6 = just past "alpha\t").
+fn tsrc() {
+  screen.build(7, 20, "Makefile", tablines(), 0, 0, 6, "", "", 0, nil, "normal")
+}
+
+// Expected display rows, written out by hand from the 8-column stops:
+//   "alpha\tbeta"  : alpha -> col 5, tab -> next stop 8 (3 spaces), beta
+//   "\tindent"     : tab from col 0 -> stop 8 (8 spaces), indent
+//   "\t\tx"        : tab 0->8, tab 8->16 (8 spaces), x
+//   "wide:中\tx"   : wide: = 5, 中 = 2 (cols 5,6), tab from 7 -> stop 8
+//                    (1 space), x at col 8
+fn want_rows() {
+  str.concat(str.concat("alpha   beta", str.concat(rep(" ", 8), "indent")),
+    str.concat(str.concat(rep(" ", 16), "x"),
+      str.concat(str.concat(str.concat("wide:", WIDE), " "), "x")))
+}
+
+fn main() {
+  // ================= view.ta: the tab stop is one named constant ==========
+  let ok1 = check_int("TAB_STOP is 8 columns", view.TAB_STOP, 8)
+  let ok2 = check_int("tab advance from col 0", view.tabw(0), 8)
+  let ok3 = check_int("tab advance from col 5 (alpha)", view.tabw(5), 3)
+  let ok4 = check_int("tab advance from col 7 (after CJK)", view.tabw(7), 1)
+  let ok5 = check_int("tab advance on an exact stop is a full stop", view.tabw(8), 8)
+  let ok6 = check_int("advw(tab) is the tab stop, not 1", view.advw(9, 5), 3)
+  let ok7 = check_int("advw(ascii) stays 1", view.advw(97, 5), 1)
+  let ok8 = check_int("advw(CJK) stays 2", view.advw(20013, 5), 2)
+
+  // ================= view.ta: widths/columns are tab-aware ================
+  let ok9 = check_int("width alpha<TAB>beta = 12", view.width("alpha\tbeta"), 12)
+  let ok10 = check_int("width <TAB>x = 9", view.width("\tx"), 9)
+  let ok11 = check_int("col_of_byte before tab", view.col_of_byte("alpha\tbeta", 5), 5)
+  let ok12 = check_int("col_of_byte after tab (alpha=5, tab->8)",
+    view.col_of_byte("alpha\tbeta", 6), 8)
+  let ok13 = check_int("col_of_byte one char past the tab", view.col_of_byte("alpha\tbeta", 7), 9)
+  let ok14 = check_int("col_of_byte at line end", view.col_of_byte("alpha\tbeta", 10), 12)
+  // CJK + tab: the tab stop is computed from DISPLAY columns (中 takes 2).
+  let ok15 = check_int("width CJK<TAB>x = 9", view.width(str.concat(WIDE, "\tx")), 9)
+  let ok16 = check_int("col_of_byte after CJK", view.col_of_byte(str.concat(WIDE, "\tx"), 3), 2)
+  let ok17 = check_int("col_of_byte after CJK+tab (=8, not 3)",
+    view.col_of_byte(str.concat(WIDE, "\tx"), 4), 8)
+  let ok18 = check_int("col_of_byte CJK+tab+x end",
+    view.col_of_byte(str.concat(WIDE, "\tx"), 5), 9)
+
+  // ================= screen.truncate: expand + truncate, one pass =========
+  let ok19 = check_str("expand alpha<TAB>beta", screen.truncate("alpha\tbeta", 80), "alpha   beta")
+  let ok20 = check_str("expand leading tab", screen.truncate("\tx", 80), str.concat(rep(" ", 8), "x"))
+  let ok21 = check_str("expand two tabs", screen.truncate("\t\tx", 80),
+    str.concat(rep(" ", 16), "x"))
+  let ok22 = check_int("no raw tab in display text",
+    count_sub(screen.truncate(str.concat("a", str.concat(TAB, str.concat(TAB, "b"))), 80), TAB), 0)
+  // Truncation boundary is measured in EXPANDED columns (§4.8: no wrap).
+  let ok23 = check_str("truncate cuts inside the expanded tab's spaces",
+    screen.truncate("abc\tdef", 7), "abc")
+  let ok24 = check_str("tab fits exactly to the edge", screen.truncate("abc\tdef", 8), "abc     ")
+  let ok25 = check_str("char after the tab fits", screen.truncate("abc\tdef", 9), "abc     d")
+  // 70 a's then a tab: stop 70 -> next stop 72 (2 spaces), then 'b'.
+  let ok26 = check_str("long line: tab cannot fit at the cut -> dropped",
+    screen.truncate(str.concat(rep("a", 70), str.concat(TAB, "b")), 71), rep("a", 70))
+  let ok27 = check_str("long line: tab fills to the cut",
+    screen.truncate(str.concat(rep("a", 70), str.concat(TAB, "b")), 72),
+    str.concat(rep("a", 70), "  "))
+  let ok28 = check_str("long line: 20-col cut of a 70-col prefix",
+    screen.truncate(str.concat(rep("a", 70), str.concat(TAB, "b")), 20), rep("a", 20))
+  let ok29 = check_str("CJK+tab expands from the display column",
+    screen.truncate(str.concat(WIDE, "\tx"), 80), str.concat(WIDE, str.concat(rep(" ", 6), "x")))
+  let ok30 = check_str("CJK+tab: truncated to the stop",
+    screen.truncate(str.concat(WIDE, "\tx"), 8), str.concat(WIDE, rep(" ", 6)))
+
+  // ================= Screen: rows + caret share the expanded columns ======
+  let ok31 = check_str("screen dump: rows expanded, caret on the expanded column",
+    screen.dump(tsrc()),
+    str.concat("screen 7 20\nheader \"NORMAL Makefile\" -\nbody 4\n",
+      str.concat("row \"alpha   beta\" -\n",
+        str.concat("row \"        indent\" -\n",
+          str.concat("row \"                x\" -\n",
+            str.concat("row \"wide:中 x\" -\n",
+              "cmdline \"\"\ncursor 1 8\nmessage \"\" -\n"))))))
+
+  // ================= renderer: frame bytes are the expanded screen ========
+  let fr = renderer.render(tsrc())
+  let ok32 = check_int("frame carries no raw tab byte", count_sub(fr, TAB), 0)
+  let ok33 = check_str("frame rows == expanded rows, in screen order",
+    strip(fr), str.concat(str.concat("NORMAL Makefile", want_rows()), ""))
+  let ok34 = check_str("caret CUP = 1 + expanded columns before the caret (8 -> 9)",
+    suffix(fr, 12), "\x1b[2;9H\x1b[?25h")
+  // A caret BEFORE the tab is unaffected by it (byte 3 = after "alp" -> col
+  // 3 -> CUP col 4): the tab only moves what comes after it.
+  let ok35 = check_str("caret before the tab keeps its own column",
+    suffix(renderer.render(screen.build(7, 20, "Makefile", tablines(), 0, 0, 3, "", "", 0, nil, "normal")), 12),
+    "\x1b[2;4H\x1b[?25h")
+  // A caret on the CJK+tab line, one char past the tab (byte 9 = before "x"):
+  // 中 occupies cols 0-1, the tab jumps 2 -> 8, so the caret column is 8.
+  let ok36 = check_str("CJK+tab caret CUP column",
+    suffix(renderer.render(screen.build(7, 20, "Makefile", tablines(), 0, 3, 9, "", "", 0, nil, "normal")), 12),
+    "\x1b[5;9H\x1b[?25h")
+  // Long tab line truncated to the window: 20 a's, no tab, caret clamped.
+  let ok37 = check_str("truncated tab line renders as the cut prefix",
+    strip(renderer.render(screen.build(4, 20, "long.txt",
+      cons(str.concat(rep("a", 70), str.concat(TAB, "b")), nil),
+      0, 0, 70, "", "", 0, nil, "normal"))),
+    str.concat("NORMAL long.txt", rep("a", 20)))
+
+  // Search-hit columns come from view.col_of_byte on the RAW line too, so a
+  // hit that follows a tab must land on the EXPANDED columns of the drawn
+  // row: "beta" starts at expanded col 8, and the caret (byte 6) is at 8 as
+  // well -> row text, highlight run and caret all share one coordinate space.
+  // (Before the fix the run said 6:4 while the terminal drew "beta" at 9.)
+  let ok38 = check_str("search run + caret on the expanded columns of a tab row",
+    screen.dump(screen.build(4, 20, "t.txt", cons(str.concat("alpha", str.concat(TAB, "beta")), nil),
+      0, 0, 6, "", "", 0, cons(Hit(0, 6, 10), nil), "normal")),
+    str.concat("screen 4 20\nheader \"NORMAL t.txt\" -\nbody 1\n",
+      str.concat("row \"alpha   beta\" 8:4:search\n",
+        "cmdline \"\"\ncursor 1 8\nmessage \"\" -\n")))
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
+    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38
+  if total == 38 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(38 - total), " of 38 checks failed")))
+    os.exit(1)
+  }
+}

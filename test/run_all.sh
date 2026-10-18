@@ -87,6 +87,24 @@ if ! sh test/frame_bytes_oracle.sh; then
     rc=1
 fi
 
+# B2: tab rendering. A tab-indented file (the repo's own Makefile) must reach
+# the terminal with every tab EXPANDED at the 8-column stops, and the caret
+# CUP column must be 1 + the expanded display width before the caret — on a
+# real pty, byte-identical to the --virtual(collect) sink. Exits 77 when no
+# pty is available; that is reported as FAIL on purpose (an unverified part
+# must never look green — same convention as tty_frame.sh).
+echo "== test/tty_tab_frame.sh"
+sh test/tty_tab_frame.sh
+st=$?
+if [ "$st" -eq 77 ]; then
+    echo "FAIL test/tty_tab_frame.sh (SKIP: real-tty half not run — see above)"
+    rc=1
+elif [ "$st" -ne 0 ]; then
+    echo "FAIL test/tty_tab_frame.sh"
+    rc=1
+fi
+
+
 # R3-FIX1: real-TUI (app/main.ta open_and_go) open -> u -> :w byte check.
 # The script exits 77 when its real-tty half could not run (no pty): that is
 # reported as FAIL here on purpose — an unverified part must never look green

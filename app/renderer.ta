@@ -120,7 +120,7 @@ fn walk(t, i, col, cur, runs, acc) {
     tail(cur, acc)
   } else {
     match view.step(t, i) {
-      Cp(cp, k) -> plain(t, i, k, col, view.charw(cp), cur, runs, acc)
+      Cp(cp, k) -> plain(t, i, k, cp, col, view.advw(cp, col), cur, runs, acc)
     }
   }
 }
@@ -135,11 +135,16 @@ fn tail(cur, acc) {
   }
 }
 
-// One char: switch the style run covering it, then emit its bytes.
-fn plain(t, i, k, col, w, cur, runs, acc) {
+// One char: switch the style run covering it, then emit its display bytes.
+// The column step is view.advw (tab -> next tab stop) and the bytes are
+// view.cell (tab -> spaces), so run columns and drawn cells agree even for a
+// Screen whose row still carries a `\t`: a raw tab on the wire lets the
+// TERMINAL's tab stop pick the column, which is the B2 misalignment.
+// screen.truncate has already expanded every row this renderer receives.
+fn plain(t, i, k, cp, col, w, cur, runs, acc) {
   let key = run_key(runs, col)
   let acc2 = if key == cur { acc } else { cons(sgr_from(cur, key), acc) }
-  walk(t, i + k, col + w, key, runs, cons(str.substr(t, i, k), acc2))
+  walk(t, i + k, col + w, key, runs, cons(view.cell(t, i, k, cp, w), acc2))
 }
 
 // First run covering display column col (0 = none). Key form avoids ADT
