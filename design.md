@@ -573,7 +573,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 | 里程碑 | 内容 | 验收线 |
 |---|---|---|
 | **M0 竖切** | 单窗；open/edit/save；NORMAL/INSERT **封闭键位清单（§5.1，清单外一律 backlog）**；基础 `u`（undo；redo 归 M1）；`:` `/` 命令行 + 单行消息/错误显示；文件 I/O 语义（§4.8）；VirtualTerm+golden+replay 骨架；dylib 启动自检；poller 外部 fd 核实（D3） | 已确认：单手键盘完成 打开→编辑→保存，`:w/:q/:/搜索` 全可用，KB 级文件无卡顿。行数预估 **~1600-2400 TA + ~350 C**（±2×，原估偏乐观，审查 L4）。内部三步：①开屏+按键上屏 → ②编辑+保存+undo → ③`:`/`/`+debug 设施收口 |
-| **M1 Execute 竖切（= G1 最小闭环）** | ①**exec actor**（**唯一** actor + **spawn 串行** —— 并发 spawn 有真实数据竞争（实测会串/丢数据）；`sh -c`；stdout 经 `net.read` + VM poller **非阻塞流式**读入，绝不阻塞 editor；**必须先 drain 到 `'eof` 再 `wait`**（反序丢输出 + 污染退出码）；语义与实测见 §4.7.1/§4.7.2）②**`+output` buffer**（per-dir、**追加**、`dirty=false`、`:w` 拒绝并提示）③**dot 选区**（字符级 + 行吸附，渲染层反显）④**`@` ExecuteDot**（无选区⇒光标所在行；有选区⇒选区文本；逐行当命令执行）⑤**`\|`**（dot 喂给命令 stdin，**stdout 替换 dot**）⑥**布局 A：上下两窗**（编辑窗/输出窗）+ **leader 键基建**（`space` 前缀，§5.1）+ `SPC w w`/`SPC w k`/`SPC w j` 焦点切换 ⑦多 buffer 切换（`+output` 与文件 buffer 并存所必需）；stderr 归处见 §4.7.2 | 真 pty 闭环：输入 `echo hi` → `@` → `+output` 出现 `hi`（**流式**，非退出后一次性）；`\|tr a-z A-Z` 原地替换选区；对 `+output` 里的行再 `@`；**`SPC w w` 在两窗间切焦点，按键作用于焦点窗**；`adme --virtual --replay test/replay/m1-exec.jsonl` 全帧一致；`make test_exec_*` 全绿 |
+| **M1 Execute 竖切（= G1 最小闭环）** | ①**exec actor**（**唯一** actor + **spawn 串行** —— 并发 spawn 有真实数据竞争（实测会串/丢数据）；`sh -c`；stdout 经 `net.read` + VM poller **非阻塞流式**读入，绝不阻塞 editor；**必须先 drain 到 `'eof` 再 `wait`**（反序丢输出 + 污染退出码）；语义与实测见 §4.7.1/§4.7.2）②**`+output` buffer**（per-dir、**追加**、`dirty=false`、`:w` 拒绝并提示）③**dot 选区**（`Cur|Range` + charwise/linewise **粒度标记**；选择键 `v`/`V`/`*` 与动作键**正交**，渲染层反显）④**`@` ExecuteDot**（**执行 dot 选中的内容**；裸光标 = no-op + 状态提示，**不隐式扩行/扩词**；整段当**一个** `sh -c` 脚本，不逐行；§4.7.1/§4.7.3）⑤**`\|`**（dot 喂给命令 stdin，**stdout 替换 dot**）⑥**布局 A：上下两窗**（编辑窗/输出窗）+ **leader 键基建**（`space` 前缀，§5.1）+ `SPC w w`/`SPC w k`/`SPC w j` 焦点切换 ⑦多 buffer 切换（`+output` 与文件 buffer 并存所必需）；stderr 归处见 §4.7.2 | 真 pty 闭环：输入 `echo hi` → `V`（选整行）→ `@` → `+output` 出现 `hi`（**流式**，非退出后一次性）；`\|tr a-z A-Z` 原地替换选区；对 `+output` 里的行再 `@`；**`SPC w w` 在两窗间切焦点，按键作用于焦点窗**；`adme --virtual --replay test/replay/m1-exec.jsonl` 全帧一致；`make test_exec_*` 全绿 |
 | **M1.5 vim 长尾（插入式，非里程碑）** | redo；`? N` `yy A`；命令行扩充；yank→系统剪贴板（OSC 52 / pbcopy 兜底，审查 M8） | 用户日常**先用到谁就先做谁**（2026-10-18 定调：按键绑定不是关键） |
 | **M2 可组合与结构化编辑** | `s///`；**sam 地址文法 + `a/i/d/p`**（地址 + 动词，dot 选区是其特例；「结构化编辑的基础」，用户 2026-10-18 同意后挪）；`\|`/`<`/`>` 三向补齐（acme §4.7.1）；tag 行；多窗/列完善（任意分列、resize） | 结构化编辑成立：地址 + 动词驱动文本；tag 行可点/可执行 |
 | **M3 可编程（9p）** | fs actor（unix socket 9p：ctl/body/addr/data/event/rdsel/wrsel 子集）；`adme -9p` CLI；**把 M1 的 exec 协议按 `ExecuteBody`/`ExecuteScratch` 形状暴露到 9p**（§4.7.1「执行协议与 9p 同形」）；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器（含：**外部客户端替编辑器执行 dot**）+ 9p golden 测试全绿 |
@@ -821,6 +821,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   （唯一几何来源，§4.7 的 `screen.*` 契约）**给出；**多窗口是确定方向**（用户 2026-10-18「多窗口
   肯定是会有的呀」）⇒ M1 的窗口模型要按「**窗口列表 + 唯一焦点**」建，**不要**写成「两窗特例的
   补丁」；但 M1 只落上面三键（分割/关闭/左右窗/which-key 提示进 backlog，见上一段）。
+- **选择键（M1 新增，三档并列、只写 dot）**：`v` + motion = charwise 选择；**`V` + motion = linewise 选择（选整行）**；`*` = ExpandDot（成对定界符 / 文件路径[`:地址`] / URL / word 的智能扩，等价 vim `viw`/`vi"`）。三者与动作键（`@` `|` `d`…）**正交**；**选区反显可见**；空选区下动作 = no-op + 状态提示。模型与理由见 §4.7.3。
 - **`@` ExecuteDot**（M1 新增）：**执行 dot 选中的内容**（裸光标 = 无选区 ⇒ **no-op + 状态提示**，**不隐式扩行/不隐式扩词**）；多行 = 一个脚本交给 `sh -c`；**输出进 `+output`**（新窗，stdout+stderr 合并）。选择键（`v`/`V`/`*`）见 §4.7.3；语义与证据见 §4.7.1/§4.7.2 与附录 A。
 - **`|`**（M1 新增）：dot 喂给命令 stdin，stdout **替换 dot**；stderr 进 `+output`（§4.7.2）。
 
@@ -926,7 +927,7 @@ regexp/unicode：✅ 来自 tinyactor-pkgs；termios/raw-mode：✅ 新 C 模块
 
 - **poller retry 协议**（tinyactor `src/net.c` listen-fd 注册路径）：fd 就绪回调可返回 nil 表示需要重试；M0 第一周核实 C module 能否走同一注册路径注册 self-pipe 读端。实现时以 net.c 源码为准
 - **undo 事务合并规则**：相邻同方向 insert 且光标位置连续 → 同一事务；INSERT 退出或光标跳转 → 切新事务；删除事务记录 {pos, 被删文本}，undo 时恢复文本并回置光标
-- **`@` ExecuteDot 语义**（ad `src/mode/normal.rs:235`）＝**文本即命令**：取 **dot 选中的内容**（裸光标 = 无选区 ⇒ no-op + 提示，**不隐式扩行/扩词**），**整段**交给 `sh -c`（多行 = 一个脚本，不逐行；ad 自己其实无 shell，我们取 acme/shell 的超集语义）。**输出目的地**与 `|` 的区别（acme 证据见 §4.7.1/§4.7.2）：`@` ⇒ 追加进 `+output`（新窗，stdout+stderr 合并）；`|` ⇒ stdout **替换 dot**、stderr 进 `+output`。dot 选区模型（M1：字符级 + 行吸附）与 sam 地址文法（M2）的关系见 §4.7 里程碑表
+- **`@` ExecuteDot 语义**（ad `src/mode/normal.rs:235`）＝**文本即命令**：取 **dot 选中的内容**（裸光标 = 无选区 ⇒ no-op + 提示，**不隐式扩行/扩词**），**整段**交给 `sh -c`（多行 = 一个脚本，不逐行；ad 自己其实无 shell，我们取 acme/shell 的超集语义）。**输出目的地**与 `|` 的区别（acme 证据见 §4.7.1/§4.7.2）：`@` ⇒ 追加进 `+output`（新窗，stdout+stderr 合并）；`|` ⇒ stdout **替换 dot**、stderr 进 `+output`。dot 选区模型（M1：`Cur|Range` + charwise/linewise 粒度，选择键 `v`/`V`/`*` 正交于动作键，**无隐式扩行**）与 sam 地址文法（M2）的关系见 §4.7 里程碑表
 - **转义序列解码表**：以 ad `src/key.rs` 全表为准（ESC [ A/B/C/D=方向、ESC O P-S=F1-F4 等），input.ta 实现时照抄
 
 ### B. 审查处置记录（GLM-5.3 独立审查，报告 /tmp/acme-ta/design-review.md）
