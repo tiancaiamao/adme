@@ -50,6 +50,7 @@ import arg
 import bool
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/exec"
 import file
 import "github.com/tiancaiamao/adme:app/fileio"
 import os
@@ -238,6 +239,15 @@ fn open_and_go(path, rows, cols, md, rec) {
 fn go(buf, path, crlf, rows, cols, md, rec) {
   let snk = if null?(rec) { vterm.start(md, nil) } else { vterm.start("replay", rec) }
   let ed = editor.start(buf, snk, path, crlf, rows, cols)
+  // M1-T1b: assemble the ONE exec actor (app/exec.ta) and hand its pid to the
+  // editor — the editor is spawned first, so the link is a message, not an
+  // argument. Nothing here triggers a child: M1-T1b has no user key for it
+  // (`@` is M1-T3), the injection is internal. The actor parks in recv until
+  // the editor asks it something; if it never does, VM teardown collects it
+  // with the editor (§4.1's exit handshake below monitors the editor and the
+  // sink only).
+  let ex = exec.start()
+  let _x = send(ed, EdExecLink(ex))
   feed(ed, rec)
   quiesce(ed, snk)
   if null?(rec) {

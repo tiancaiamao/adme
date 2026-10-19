@@ -1,0 +1,139 @@
+// app/exec.ta — the ONE actor that runs child processes (task M1-T1b; the
+// protocol is design §4.7.1, the stderr rule is §4.7.2).
+//
+// WHY AN ACTOR, AND WHY EXACTLY ONE: process.run allocates children out of
+// C-side GLOBALS with no locking at all (lib/process.c procs[]/free_head/
+// next_slot, sites 134/135/137/139/295/296/332). TSAN reports the races, and a
+// concurrent load was observed handing one actor ANOTHER's output (spike
+// `.pge/m1-t0-spike.md` §2.5(b): 3 runs, 1 produced total_bad=2; upstream
+// issue #385). Serializing every spawn inside a single actor is therefore a
+// hard constraint, not a conservative choice.
+//
+// The serialization is this actor's SHAPE, not a mutex: exec_loop() handles one
+// request to completion (spawn -> drain -> wait) before its next recv, so the
+// mailbox IS the queue — a second ExecReq waits in it until the first child has
+// been reaped. That also keeps `wait` off every other actor's path: process.wait
+// is a blocking waitpid, and with NWORKERS=1 (the default) whoever calls it
+// freezes the whole VM for the child's lifetime (spike §2.2).
+//
+// PROTOCOL (caller = the editor; both directions are ordinary messages):
+//
+//   caller --ExecReq(script, dest, who)--> exec
+//   exec   --ExecOut(chunk) * N----------> caller   one per pipe chunk, in order
+//          --ExecExit(code)--------------> caller   after the pipe reached 'eof
+//          --ExecErr(why)----------------> caller   nothing was started
+//
+// `who` is the caller's own pid, carried in the request (self() at the send
+// site): this actor keeps NO state between requests, one request in, one child,
+// its stream, its code, back to recv.
+//
+// ORDER — "drain to 'eof, THEN wait" (spike §2.6/Q6): every byte has to be out
+// of the pipe before wait(), because wait() reaps the child and closes the pipe
+// fds. Reversed, output is LOST and the code is poisoned by EPIPE (in the spike
+// even `echo` came back as code=1 with empty output). drain() below is the only
+// wait point in the loop.
+//
+// STDOUT IS A PIPE, STDERR IS NOT (§4.7.2): the parent's end of stdout is an
+// O_NONBLOCK fd handed to net.read, whose EAGAIN path parks on the VM fd poller
+// instead of blocking the worker (lib/net.c:714-735) — that is what lets output
+// stream while the editor keeps drawing frames. stderr, by contrast, is
+// INHERITED from the VM (raw-mode fd 2 = garbage painted over the screen), so
+// the APPEND destination merges it inside the CHILD's own shell with
+// `exec 2>&1`. That is a per-destination decision (§4.7.2's rule table), which
+// is exactly why `dest` is a protocol field: XReplace (M1-T4) sends stderr
+// elsewhere, and this file must not guess for it.
+
+import net
+import process
+import str
+
+// Where the child's output goes. §4.7.2 has two rows; M1-T1b implements the
+// append row (`+output`) and only SHAPES the replace row (stdout replaces the
+// dot, stderr does not land in the text). The field exists now so that T4 does
+// not have to change the protocol.
+pub type XDest {
+  XAppend
+  XReplace
+}
+
+// One request: the script, the destination, the reply address.
+// `script` is the whole selection for `sh -c` — multi-line input is ONE script,
+// never split per line (design §4.7.1's ruling).
+pub type ExecMsg {
+  ExecReq(script, dest, who)
+}
+
+// What the caller gets back. ExecOut is a raw chunk, not a line: the caller
+// owns the semantics (M1-T1b appends it to `+output`).
+// ExecErr means no child was started at all (spawn failure, unsupported
+// destination) — it is not "the child printed nothing".
+pub type ExecNote {
+  ExecOut(txt)
+  ExecExit(code)
+  ExecErr(why)
+}
+
+// start: spawn THE exec actor (one per process — design §4.7.1/§4.7.2).
+// main.ta wires it to the editor at startup; the test driver does the same.
+pub fn start() {
+  spawn(fn { exec_loop() })
+}
+
+// exec_loop: one request at a time, to completion. A request that arrives while
+// a child is running waits in the mailbox (no concurrent spawn, ever).
+fn exec_loop() {
+  let m = recv()
+  match m {
+    ExecReq(script, dest, who) -> {
+      run_req(script, dest, who)
+      exec_loop()
+    }
+    _ -> exec_loop()
+  }
+}
+
+// run_req: check the destination before touching the process table. An
+// unsupported request answers ExecErr — answering nothing would be
+// indistinguishable from a child that produced no output.
+fn run_req(script, dest, who) {
+  match dest {
+    XAppend -> spawn_sh(script, who)
+    XReplace -> send(who, ExecErr("exec: XReplace (replace the dot) is M1-T4, not implemented"))
+  }
+}
+
+// spawn_sh: ONE child. The first argument must be a PATH (there is no PATH
+// search; a bare name is an Err(spawn failed)), and the module appends argv[0]
+// itself, so the list carries only the flags: /bin/sh -c <script>.
+fn spawn_sh(script, who) {
+  match process.run("/bin/sh", ["-c", str.concat("exec 2>&1; ", script)]) {
+    Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
+    Ok(p) -> {
+      let fd = process.stdout_r(p)
+      let _n = drain(fd, who)
+      // 'eof ⇒ the child closed its stdout, i.e. it has exited or is about to:
+      // wait() reaps it and returns immediately instead of blocking the worker.
+      let code = process.wait(p)
+      send(who, ExecExit(code))
+    }
+  }
+}
+
+// drain: read the child's stdout until 'eof, forwarding every chunk the moment
+// it ARRIVES — that is the streaming (`printf a; sleep 1; printf b` yields two
+// notes about a second apart, so the caller can already show `a` while the
+// child is alive; a "read it after the child exits" loop would produce one).
+// nil = nothing ready ⇒ ask again (the fd poller makes that a yield, not a
+// spin); -1 = hard read error ⇒ stop and let wait report the child's fate.
+// Returns the number of bytes forwarded (informational).
+fn drain(fd, who) {
+  match net.read(fd, 4096) {
+    nil -> drain(fd, who)
+    -1 -> -1
+    'eof -> 0
+    s -> {
+      send(who, ExecOut(s))
+      str.length(s) + drain(fd, who)
+    }
+  }
+}

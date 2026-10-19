@@ -8,16 +8,19 @@
 //
 //     the byte 0x0e (ctrl-N) on stdin is SWALLOWED here and becomes
 //     `send(ed, EdOutput(M1_INJ))`, i.e. "append this text to +output"
+//     the byte 0x0f (ctrl-O) on stdin is SWALLOWED here and becomes
+//     `send(ed, EdExec(M1_EXEC))`, i.e. "run this script" (M1-T1b)
 //
 // — so the pty test can drive the internal injection with a real keystroke
-// without inventing a user-visible key (`\x0e` never reaches the editor's
-// decoder, so it cannot become a §5.1 key binding). M1-T1b's exec driver calls
+// without inventing a user-visible key (`\x0e`/`\x0f` never reach the editor's
+// decoder, so they cannot become a §5.1 key binding). M1-T1b's exec driver calls
 // the editor with the very same EdOutput message, so this stands for it byte
 // for byte; nothing else about it is special.
 //
-// Environment (the pty test sets both):
+// Environment (the pty test sets them):
 //   M1_FILE  the file to open ("" = empty buffer)
 //   M1_INJ   the text appended to +output on every 0x0e ("\n" = newline)
+//   M1_EXEC  the script run by sh -c on every 0x0f (M1-T1b)
 //
 // A stdin batch WITHOUT 0x0e is forwarded as one Bytes batch, unchanged, so
 // the "one frame per settled input batch" rule of §4.6 still holds: a lone
@@ -28,6 +31,7 @@
 // with process.run's signature. app/main.ta dodges this with run_virt/run_term.
 import buffer
 import editor
+import exec
 import file
 import fileio
 import os
@@ -35,11 +39,13 @@ import str
 import "github.com/tiancaiamao/tinyactor:lib/term"
 import vterm
 
-const INJ = 14 // 0x0e — this driver's injection byte
+const INJ = 14 // 0x0e — this driver's +output injection byte
+const XINJ = 15 // 0x0f — this driver's "run this script" injection byte (M1-T1b)
 
 fn main() {
   let path = env_of("M1_FILE")
   let inj = env_of("M1_INJ")
+  let xsc = env_of("M1_EXEC")
   let ti = term.init()
   if null?(ti) {
     fail("m1_driver: C module term not loadable (run make in the repo root)", 1)
@@ -47,7 +53,7 @@ fn main() {
     if ti == -1 {
       fail("m1_driver: term.init failed", 1)
     } else {
-      boot(path, inj)
+      boot(path, inj, xsc)
     }
   }
 }
@@ -59,10 +65,10 @@ fn env_of(name) {
   }
 }
 
-fn boot(path, inj) {
+fn boot(path, inj, xsc) {
   let te = term.enter()
   if te == 1 {
-    sized(path, inj)
+    sized(path, inj, xsc)
   } else {
     fail("m1_driver: cannot enter terminal mode (not a tty?)", 1)
   }
@@ -70,51 +76,55 @@ fn boot(path, inj) {
 
 // sized: TIOCGWINSZ; rows<3 is the design §4.9 error, exactly like main.ta's
 // run_term.
-fn sized(path, inj) {
+fn sized(path, inj, xsc) {
   let sz = term.size()
   if pair?(sz) {
-    open_or_fail(path, car(sz), cdr(sz), inj)
+    open_or_fail(path, car(sz), cdr(sz), inj, xsc)
   } else {
     fail("m1_driver: no terminal size (not a tty?)", 1)
   }
 }
 
-fn open_or_fail(path, rows, cols, inj) {
+fn open_or_fail(path, rows, cols, inj, xsc) {
   if rows < 3 {
     fail("m1_driver: terminal too short (rows<3)", 1)
   } else {
-    open_go(path, rows, cols, inj)
+    open_go(path, rows, cols, inj, xsc)
   }
 }
 
-fn open_go(path, rows, cols, inj) {
+fn open_go(path, rows, cols, inj, xsc) {
   let buf = buffer.start()
   if str.eq(path, "") {
-    go(buf, "", 0, rows, cols, inj)
+    go(buf, "", 0, rows, cols, inj, xsc)
   } else {
     let fd = fileio.open_file(path)
     let e = fileio.fd_err(fd)
     if str.eq(e, "") {
       let txt = fileio.fd_text(fd)
       send(buf, BLoad(txt))
-      go(buf, path, fileio.fd_crlf(fd), rows, cols, inj)
+      go(buf, path, fileio.fd_crlf(fd), rows, cols, inj, xsc)
     } else {
       fail(str.concat("m1_driver: ", e), 1)
     }
   }
 }
 
-fn go(buf, path, crlf, rows, cols, inj) {
+fn go(buf, path, crlf, rows, cols, inj, xsc) {
   let snk = vterm.start("term", nil)
   let ed = editor.start(buf, snk, path, crlf, rows, cols)
-  feed(ed, inj)
+  // M1-T1b: same assembly as app/main.ta — the ONE exec actor, linked to the
+  // editor by message. The pty test's 0x0f byte drives this actor for real.
+  let ex = exec.start()
+  let _x = send(ed, EdExecLink(ex))
+  feed(ed, inj, xsc)
   quiesce(ed, snk)
 }
 
 // feed: stdin batches -> editor. Same shape as app/main.ta's loop (short-poll
 // with recv_after(5), forced ":q!\n" at 'eof/-1), with the 0x0e split done by
 // scan().
-fn feed(ed, inj) {
+fn feed(ed, inj, xsc) {
   let r = term.read()
   if r == 'eof {
     kick(ed, ":q!\n")
@@ -124,10 +134,10 @@ fn feed(ed, inj) {
     } else {
       if null?(r) {
         let _t = recv_after(5)
-        feed(ed, inj)
+        feed(ed, inj, xsc)
       } else {
-        scan(ed, r, 0, inj)
-        feed(ed, inj)
+        scan(ed, r, 0, inj, xsc)
+        feed(ed, inj, xsc)
       }
     }
   }
@@ -135,8 +145,10 @@ fn feed(ed, inj) {
 
 // scan: forward the batch as runs of ordinary bytes (ONE Bytes batch per run,
 // so the frame-per-batch rule is preserved), turning every 0x0e into one
-// EdOutput(inj) at the position it appeared.
-fn scan(ed, s, i, inj) {
+// EdOutput(inj) and every 0x0f into one EdExec(xsc) at the position it appeared.
+// 0x0e's behavior is byte-for-byte what it was (tty_m1_win.sh counts frames):
+// with no 0x0f in the batch this is the 0x0e-only scan it always was.
+fn scan(ed, s, i, inj, xsc) {
   let j = next_inj(s, i)
   let run = str.substr(s, i, j - i)
   if str.length(run) > 0 {
@@ -148,8 +160,13 @@ fn scan(ed, s, i, inj) {
   if j >= str.length(s) {
     nil
   } else {
-    let _e = send(ed, EdOutput(inj))
-    scan(ed, s, j + 1, inj)
+    if str.char_at(s, j) == INJ {
+      let _e = send(ed, EdOutput(inj))
+      scan(ed, s, j + 1, inj, xsc)
+    } else {
+      let _x = send(ed, EdExec(xsc))
+      scan(ed, s, j + 1, inj, xsc)
+    }
   }
 }
 
@@ -157,7 +174,12 @@ fn next_inj(s, i) {
   if i >= str.length(s) {
     i
   } else {
-    if str.char_at(s, i) == INJ { i } else { next_inj(s, i + 1) }
+    let c = str.char_at(s, i)
+    if c == INJ {
+      i
+    } else {
+      if c == XINJ { i } else { next_inj(s, i + 1) }
+    }
   }
 }
 

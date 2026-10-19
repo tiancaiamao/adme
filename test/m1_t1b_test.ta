@@ -1,0 +1,341 @@
+// test/m1_t1b_test.ta — task M1-T1b, editor level: the exec actor wired into
+// the editor (design §4.7.1/§4.7.2), with REAL /bin/sh children.
+//
+// test/exec_test.ta pins the actor's own contract; test/tty_m1_t1b.sh pins the
+// bytes a real terminal receives. This file pins what the EDITOR does with the
+// actor's notes — and, like every test in this repo, it is written to go RED on
+// the one thing it is about (the mutation log in .pge/gen-m1t1b-report.md §⑥ is
+// the evidence per check family):
+//
+//   C1  an editor that was never linked refuses `EdExec` with a status line and
+//       creates no `+output` window (the injection is the only way in, so a
+//       silent drop would be indistinguishable from a child that printed
+//       nothing)
+//   C2  `EdExecLink` is SILENT: adopting the exec actor draws no frame
+//   C3  the child's output lands in `+output` (the window appears lazily) and
+//       the file's buffer is NOT touched (the append path is one path, §2.5)
+//   C4  the exit code is VISIBLE in the frame: `exec: exit 0` / `exec: exit 3`
+//   C5  STREAMING (acceptance 2, frame level): a frame exists that shows the
+//       first chunk and NOT the second one — a drain-after-exit implementation
+//       produces no such frame, and this check is the one that goes red
+//   C6  NO FREEZE (acceptance 3): while the child is still running, a real key
+//       (the focus switch back to the file window) produces a frame within
+//       ~500ms (the child needs 1500ms, so a 2s freeze cannot produce it), that
+//       frame does not contain the child's later output, and a following `iQ`
+//       reaches the file's buffer
+//   C7  one request outstanding: a second `EdExec` is QUEUED (while the first
+//       child runs, the second script's output is nowhere) and the final text
+//       is PA1PB2PC3 — in order, never interleaved
+//   C8  `:q!` still quits after all of that
+//   C9  a ~200KB output: the frame shows the `+output` window with the bulk of
+//       it and the exit code, and `G` in that window brings the LAST line back
+//       on screen (the pane shows a window's FIRST lines, so the tail is one
+//       scroll away)
+//
+// Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
+// pass (run_all.sh is red either way).
+//
+// 21 checks. Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import editor
+import buffer
+import exec
+import screen
+import str
+import os
+
+const NCHECKS = 21
+const PAT = "0123456789012345678901234567890123456789"
+
+// ---- sink actor: latest Screen dump, frame count, exit count ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('dump, from) -> {
+      send(from, last)
+      sink(last, ex, cnt)
+    }
+    cons('count, from) -> {
+      send(from, cnt)
+      sink(last, ex, cnt)
+    }
+    cons('exit, from) -> {
+      send(from, ex)
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sdump(snk) {
+  send(snk, cons('dump, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn sexit(snk) {
+  send(snk, cons('exit, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+// wait_exit: the sink's EdExit count, polled in 50ms slices up to `ms`. The
+// quit is a message like any other, so a SINGLE query can legitimately be
+// answered before the editor's EdExit lands (verified: the same query flips to
+// 1 ~250ms later) -- every other wait in this file polls for the same reason.
+fn wait_exit(snk, ms) {
+  let x = sexit(snk)
+  if x > 0 {
+    x
+  } else {
+    if ms <= 0 { x } else { let _t = recv_after(50) wait_exit(snk, ms - 50) }
+  }
+}
+
+// wait_dump: poll the sink until its latest dump contains `needle`, in 50ms
+// slices, up to `ms` of budget. Returns the LAST dump seen (so a caller can
+// assert on what was on screen even when the needle never appears).
+fn wait_dump(snk, needle, ms) {
+  let d = sdump(snk)
+  if has(d, needle) {
+    d
+  } else {
+    if ms <= 0 {
+      d
+    } else {
+      let _t = recv_after(50)
+      wait_dump(snk, needle, ms - 50)
+    }
+  }
+}
+
+// quiesce: wait until the sink's frame count stops moving (two consecutive
+// slices agree), up to `ms` of budget. Two frames arrive on their own before a
+// test injects anything -- the editor's boot frame and the "+output" redraw --
+// so a check that counts frames must fix its baseline AFTER they land.
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 {
+    c1
+  } else {
+    let _t = recv_after(250)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 250) }
+  }
+}
+
+// wait_frames: wait until at least `want` frames have been drawn, in 50ms
+// slices, up to `ms` of budget. Returns the count reached (so a caller can
+// assert "a frame appeared within ~500ms" as a number).
+fn wait_frames(snk, want, ms) {
+  let c = scount(snk)
+  if c >= want {
+    c
+  } else {
+    if ms <= 0 {
+      c
+    } else {
+      let _t = recv_after(50)
+      wait_frames(snk, want, ms - 50)
+    }
+  }
+}
+
+// ---- checks (tab_test / m1_win_test convention) ----
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(got, str.concat(", want ", want))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn has(txt, sub) { has_at(txt, sub, 0) }
+
+// lacks: the repo's .ta has no `!` operator (parse error, verified), so a
+// negation is a function like this one.
+fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
+
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// ---- fixture: a 30-line file, a sink, an editor (NOT yet linked) ----
+
+const FIXTURE = "l00\nl01\nl02\nl03\nl04\nl05\nl06\nl07\nl08\nl09\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20\nl21\nl22\nl23\nl24\nl25\nl26\nl27\nl28\nl29"
+
+fn mk(rows, cols) {
+  let buf = buffer.start()
+  seed(buf, FIXTURE)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "t1b.txt", 0, rows, cols)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn inj(ed, txt) { send(ed, EdExec(txt)) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+fn main() {
+  // ---- C1: an unlinked editor refuses, loudly and without a window ----
+  let q = mk(24, 80)
+  inj(p_ed(q), "printf NL1")
+  let d1 = wait_dump(p_snk(q), "exec: no exec actor linked", 2000)
+  let c1a = check_bool("C1 an unlinked editor answers EdExec with a status line",
+    has(d1, "exec: no exec actor linked"))
+  let c1b = check_bool("C1 ... and creates no +output window (nothing ran)",
+    lacks(d1, "--- [win"))
+  keys(p_ed(q), ":q!\r")
+  wait_exit(p_snk(q), 3000)
+
+  // ---- C2/C3/C4: the linked editor ----
+  let p = mk(24, 80)
+  let ed = p_ed(p)
+  let snk = p_snk(p)
+  let buf = p_buf(p)
+  let before = quiesce(snk, 2000)
+  let ex = exec.start()
+  send(ed, EdExecLink(ex))
+  let after = wait_frames(snk, before + 1, 200)
+  let c2 = check_bool("C2 EdExecLink is silent: adopting the exec actor draws no frame",
+    after == before)
+
+  inj(ed, "printf HX1")
+  let d3 = wait_dump(snk, "HX1", 3000)
+  let c3a = check_bool("C3 the child's output is appended into +output (the window appears)",
+    has(d3, "HX1") && has(d3, "--- [win"))
+  let c3b = check_bool("C3 ... the +output window is named +output",
+    has(d3, "+output"))
+  let c3c = check_str("C3 ... and the file's own buffer is untouched", whole(buf), FIXTURE)
+
+  let d4 = wait_dump(snk, "exec: exit 0", 3000)
+  let c4a = check_bool("C4 a successful child's code is visible in the frame (exec: exit 0)",
+    has(d4, "exec: exit 0"))
+  inj(ed, "printf FX3; exit 3")
+  let d4b = wait_dump(snk, "exec: exit 3", 3000)
+  let c4b = check_bool("C4 a failing child's code is visible too (exec: exit 3)",
+    has(d4b, "exec: exit 3"))
+  let c4c = check_bool("C4 ... and its output is there as well", has(d4b, "FX3"))
+
+  // ---- C5: streaming, at the frame level (acceptance 2) ----
+  inj(ed, "printf AX1; sleep 1.5; printf BX2")
+  let d5a = wait_dump(snk, "AX1", 3000)
+  let c5a = check_bool("C5 a frame shows the FIRST chunk (AX1) while the child is alive", has(d5a, "AX1"))
+  let c5b = check_bool("C5 ... and that frame does NOT show the second (BX2): the output STREAMED",
+    lacks(d5a, "BX2"))
+  let d5c = wait_dump(snk, "BX2", 4000)
+  let c5c = check_bool("C5 ... a later frame has both, i.e. the rest arrived after", has(d5c, "BX2"))
+
+  // ---- C7: the second request is queued (acceptance 1, editor side) ----
+  // The first child is deliberately slow (2.5s): the "PC3 is nowhere yet"
+  // assertion below needs a window that is wide compared to the 50ms polling
+  // slice, so a slow machine cannot turn a correct implementation red.
+  inj(ed, "printf PA1; sleep 2.5; printf PB2")
+  inj(ed, "printf PC3")
+  let d7a = wait_dump(snk, "PA1", 3000)
+  let c7a = check_bool("C7 while the first child runs, the queued script's output is nowhere (PC3 absent)",
+    lacks(d7a, "PC3"))
+  let d7b = wait_dump(snk, "PA1PB2PC3", 8000)
+  let c7b = check_bool("C7 ... and the final text is PA1PB2PC3: in order, never interleaved",
+    has(d7b, "PA1PB2PC3"))
+
+  // ---- C9: ~200KB, head and tail both reach the pane ----
+  // The pane shows the FIRST lines of a window, so the tail is pinned by
+  // scrolling to it (`G` in the focused +output window, T1a's key map). The
+  // LAST line is a unique marker on purpose: every other line is identical, so
+  // only a unique tail can show that the END of the stream arrived (a lost last
+  // chunk, or a "read it all after the child exits" truncation, leaves the
+  // marker off the screen). Exact byte/line counts are pinned by test/exec_test
+  // E8 at the actor level.
+  inj(ed, "awk 'BEGIN{for(i=0;i<4000;i++){if(i==3999)print \"ZZLAST\"; else print \"0123456789012345678901234567890123456789\"}}'")
+  let d9 = wait_dump(snk, PAT, 10000)
+  let c9b = check_bool("C9 a ~200KB child's bulk is in +output, with its exit code",
+    has(d9, PAT) && has(d9, "exec: exit 0"))
+  keys(ed, "G")
+  let d9b = wait_dump(snk, "ZZLAST", 3000)
+  let c9a = check_bool("C9 ... and its LAST line comes back on screen (nothing was truncated)",
+    has(d9b, "ZZLAST"))
+
+  // ---- C6: no freeze while a child runs (acceptance 3) ----
+  // The first append focused `+output` (T1a spec §2.5(2)), so the frame the key
+  // draws is the focus switch back to the file window: `SPC w k` is the real
+  // key, and it is the one that proves the loop is not blocked on the child.
+  inj(ed, "printf GX1; sleep 1.5; printf GX2")
+  let d6a = wait_dump(snk, "GX1", 3000)
+  keys(ed, " wk")
+  let _fp = recv_after(200)
+  let c0 = scount(snk)
+  keys(ed, "iQ")
+  let c1 = wait_frames(snk, c0 + 1, 500)
+  let d6b = sdump(snk)
+  let c6a = check_bool("C6 a real key draws a frame within ~500ms while the child still runs",
+    c1 >= c0 + 1)
+  let c6b = check_bool("C6 ... and that frame cannot be a post-exit frame: GX2 is not on it",
+    lacks(d6b, "GX2"))
+  let c6c = check_bool("C6 ... the key's EDIT reached the buffer (the editor was not frozen)",
+    has(whole(buf), "Ql00"))
+
+  // ---- C8: the editor still quits ----
+  let d6ok = check_bool("C6 ... (the child's tail arrived after all of that)", has(wait_dump(snk, "GX2", 4000), "GX2"))
+  keys(ed, "\x1b")
+  let _see = recv_after(200)
+  keys(ed, ":q!\r")
+  let xe = wait_exit(snk, 3000)
+  let c8 = check_str("C8 :q! still quits after all of that", str.from_int(xe), "1")
+
+  let total = c1a + c1b + c2 + c3a + c3b + c3c + c4a + c4b + c4c +
+    c5a + c5b + c5c + c6a + c6b + c6c + c7a + c7b + c8 + c9a + c9b + d6ok
+
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
+      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}
