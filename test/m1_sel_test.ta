@@ -23,13 +23,19 @@
 //   B  nothing here touches the body (the buffer is byte-identical afterwards)
 //   M  multibyte: an endpoint inside a UTF-8 char rounds out to whole chars and
 //      the run is measured in DISPLAY columns (a wide char is 2)
+//   C  the run is CLAMPED to the pane width (`cols`): a selection wider than the
+//      pane is cut at the last column, one entirely past it draws no run at all
+//   S  `v` pressed on a LIVE linewise range EXITS (goal: `V` then `v`) instead
+//      of re-anchoring with the other granularity
+//   T  `top != 0` (vertical scroll) + a live selection: the run is matched by
+//      the ABSOLUTE body line, so an off-screen line never paints a visible row
 //   F  a selection is per WINDOW: switching focus keeps both, and a pane that
 //      is not focused draws no inverse run
 //
 // Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
 // pass (run_all.sh is red either way).
 //
-// 57 checks. Expected: "ok - <label>" for every check, then PASS.
+// 72 checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
 import editor
 import buffer
@@ -37,11 +43,16 @@ import screen
 import str
 import os
 
-const NCHECKS = 57
+const NCHECKS = 72
 
 const FIX = "echo hi\nfoo bar baz\n  indented line\n\"quoted txt\" here\nsq 'in single' end\ncall(a + b) now\nsrc/exec.ta:12 x\nhttp://x.y/z\n中文mixed\nsrc/中文\nlast no newline"
 
 const NROWS = 11
+
+// the clamp fixture: ONE 60-byte line, so a 20-column pane cuts the run strictly
+// inside the selection (C group below)
+const CLAMPFIX = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\nshort"
+const CLL = "llllllllllllllllllllllllllllll"
 
 // ---- sink actor: latest Screen dump + frame count ----
 
@@ -194,9 +205,11 @@ fn whole(pid) {
 
 fn cat(a, b) { str.concat(a, b) }
 
-fn mk(rows, cols) {
+fn mk(rows, cols) { mk_with(rows, cols, FIX) }
+
+fn mk_with(rows, cols, txt) {
   let buf = buffer.start()
-  seed(buf, FIX)
+  seed(buf, txt)
   let snk = spawn(fn { sink("", 0) })
   let ed = editor.start(buf, snk, "sel.txt", 0, rows, cols)
   let _q = recv_after(400)
@@ -395,6 +408,72 @@ fn main() {
     row_i(dF7, 0), "row \"echo hi\" -")
   let f8 = check_str("F8 the body of the file window is still byte-identical", whole(buf2), FIX)
 
+  // ============ C: the inverse run is CLAMPED to the pane width ============
+  // A 60-byte line in a 20-column pane puts the clamp strictly INSIDE the
+  // selection: the run must stop at the last visible column (never overflow),
+  // and a selection that starts past that column must draw no run at all
+  // (not a negative length, not a panic).
+  let pc = mk_with(24, 20, CLAMPFIX)
+  let edc = p_ed(pc)
+  let snkc = p_snk(pc)
+  let _qc = quiesce(snkc, 2000)
+  let c1 = check_str("C1 `V` on a 60-char line, cols=20 => the run is clipped to 0:20:inv",
+    runs_i(at(edc, snkc, "V"), 0), "0:20:inv")
+  let c2 = check_str("C2 `v` + 30 `l` => 31 selected columns, still clipped to 0:20:inv",
+    runs_i(at(edc, snkc, cat("v", CLL)), 0), "0:20:inv")
+  let c3 = check_str("C3 `v` + 19 `l` => exactly 20 columns, not clipped short (0:20:inv)",
+    runs_i(at(edc, snkc, cat("v", str.substr(CLL, 0, 19))), 0), "0:20:inv")
+  let c4 = check_str("C4 anchor and dot both past column 19 => no run at all (no negative length)",
+    runs_i(at(edc, snkc, cat("l", cat(CLL, "v"))), 0), "-")
+
+  // ============ S: `v` on a LIVE linewise range EXITS (goal: `V` then `v`) ===
+  // S0 is the control: `V` alone really does select, so the `-` below means
+  // "exited to Cur", not "never selected".
+  let s0 = check_str("S0 `V` alone does select the whole line 0 (0:7:inv)",
+    runs_i(at(ed, snk, "V"), 0), "0:7:inv")
+  let s1 = check_str("S1 `V` then `v` => exits to Cur: line 0 has no run",
+    runs_i(at(ed, snk, "Vv"), 0), "-")
+  let dS2 = at(ed, snk, "Vjv")
+  let s2a = check_str("S2 `V` `j` then `v` => exits: line 0 has no run", runs_i(dS2, 0), "-")
+  let s2b = check_str("S2 ... and line 1 keeps no run either (not re-anchored linewise)",
+    runs_i(dS2, 1), "-")
+
+  // ============ T: top != 0 (scrolled) with a LIVE selection ============
+  // Body height 5: `V` + 6 `j` puts dot on line 6, so the viewport scrolls to
+  // top = 2 with the range covering lines 0..6. The run has to be matched by the
+  // ABSOLUTE body line: line 2 must be drawn with ITS length (15), not line 0's
+  // (7), and lines 7/8 — visible, but outside the range — must stay clean.
+  let pt = mk_with(8, 80, FIX)
+  let edt = p_ed(pt)
+  let snkt = p_snk(pt)
+  let _qt = quiesce(snkt, 2000)
+  let dT1 = at(edt, snkt, "Vjjjjjj")
+  let t1 = check_str("T1 top=2: the first visible row is line 2, drawn as ITS whole line (0:15:inv)",
+    runs_i(dT1, 0), "0:15:inv")
+  let t1b = check_str("T1 ... and the caret row (line 6 = the moving end) is 0:16:inv",
+    runs_i(dT1, 4), "0:16:inv")
+  let dT2 = again(edt, snkt, "\x05\x05")
+  let t2 = check_str("T2 2x ctrl-e (top=4, the caret stays on line 6): row 0 is line 4 (0:18:inv)",
+    runs_i(dT2, 0), "0:18:inv")
+  let t2b = check_str("T2 ... row 3 is line 7, visible but OUTSIDE the range => no run",
+    runs_i(dT2, 3), "-")
+  let t2c = check_str("T2 ... row 4 is line 8 (wide chars), also outside => no run",
+    runs_i(dT2, 4), "-")
+  let dT3 = again(edt, snkt, "\x05\x05\x05")
+  let t3 = check_str("T3 top clamps at 6: row 0 is line 6, the range's end (0:16:inv)",
+    runs_i(dT3, 0), "0:16:inv")
+  let t3b = check_str("T3 ... the scrolled-out lines 0..5 leak no run onto row 1",
+    runs_i(dT3, 1), "-")
+
+  keys(edc, "\x1b")
+  let _q5 = recv_after(200)
+  keys(edc, ":q!\r")
+  let _ex3 = recv_after(500)
+  keys(edt, "\x1b")
+  let _q6 = recv_after(200)
+  keys(edt, ":q!\r")
+  let _ex4 = recv_after(500)
+
   keys(ed2, "\x1b")
   let _q3 = recv_after(200)
   keys(ed2, ":q!\r")
@@ -408,7 +487,8 @@ fn main() {
     k9a + k9b + k10 + k11a + k11b + k12a + k12b + k13 + l1 + l2a + l2b + l3 + l4 +
     l5 + l6 + l7 + x1 + x1b + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x8b + b1 +
     m1 + m1b + m2 + m3 + m4 + m4b + f1 + f2 + f2b + f3 + f4 + f5 + f6 + f6b +
-    f7 + f7b + f8
+    f7 + f7b + f8 + c1 + c2 + c3 + c4 + s0 + s1 + s2a + s2b +
+    t1 + t1b + t2 + t2b + t2c + t3 + t3b
 
   if total == NCHECKS {
     print("PASS")

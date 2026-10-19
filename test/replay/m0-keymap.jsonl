@@ -51,6 +51,7 @@
 {"in": "A", "dt": 257}
 {"in": "y", "dt": 264}
 {"in": "?", "dt": 258}
+{"noframe": 200}
 {"in": "PrvyA?"}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 5\nrow \"bc\" -\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n", "t1": 1780563500}
 {"noframe": 200}
