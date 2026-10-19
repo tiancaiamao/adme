@@ -1,0 +1,420 @@
+// test/m1_sel_test.ta — task M1-T2, EDITOR level: dot is a VALUE (Cur | Range +
+// granularity marker, design §4.7.3) and the three selection entries of §5.1
+// (`v`, `V`, `*`) write nothing but dot, plus the inverse video the Screen has to
+// draw for the selected cells.
+//
+// test/tty_m1_sel.sh pins the same thing on a REAL pty (the bytes a terminal
+// receives). This file pins the model and the exact COLUMN INTERVALS per body
+// row — "反显出现在帧里" is not enough (a run that is one column too wide also
+// contains `inv`), so every assertion below names the run as `col:len` and the
+// Screen dump prints nothing else (0:3:inv = columns 0,1,2 — a +1/-1 in either
+// direction changes the string).
+//
+// What each group is about (each one goes red on the defect it names):
+//
+//   G  the model / the fixture: no selection = no run at all
+//   K  `v` + motion (charwise): l h w b 0 $ ^ j k gg G — the moving end is the
+//      CURSOR (so the run's last column moves with it), and both `v`/Esc fall
+//      back to Cur
+//   L  `V` + motion (linewise): whole lines, both ends aligned to the line, the
+//      trailing "\n" included, a last line without "\n" NOT inventing one
+//   X  `*` ExpandDot: delimiter pairs, path[:addr], URL, word; already-Range and
+//      blank space are NO-OPS (the dot does not even move)
+//   B  nothing here touches the body (the buffer is byte-identical afterwards)
+//   M  multibyte: an endpoint inside a UTF-8 char rounds out to whole chars and
+//      the run is measured in DISPLAY columns (a wide char is 2)
+//   F  a selection is per WINDOW: switching focus keeps both, and a pane that
+//      is not focused draws no inverse run
+//
+// Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
+// pass (run_all.sh is red either way).
+//
+// 57 checks. Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import editor
+import buffer
+import screen
+import str
+import os
+
+const NCHECKS = 57
+
+const FIX = "echo hi\nfoo bar baz\n  indented line\n\"quoted txt\" here\nsq 'in single' end\ncall(a + b) now\nsrc/exec.ta:12 x\nhttp://x.y/z\n中文mixed\nsrc/中文\nlast no newline"
+
+const NROWS = 11
+
+// ---- sink actor: latest Screen dump + frame count ----
+
+fn sink(last, cnt) {
+  match recv() {
+    EdExit -> sink(last, cnt)
+    cons('dump, from) -> {
+      send(from, last)
+      sink(last, cnt)
+    }
+    cons('count, from) -> {
+      send(from, cnt)
+      sink(last, cnt)
+    }
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+
+fn sdump(snk) {
+  send(snk, cons('dump, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 {
+    c1
+  } else {
+    let _t = recv_after(250)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 250) }
+  }
+}
+
+fn wait_frames(snk, want, ms) {
+  let c = scount(snk)
+  if c >= want {
+    c
+  } else {
+    if ms <= 0 {
+      c
+    } else {
+      let _t = recv_after(50)
+      wait_frames(snk, want, ms - 50)
+    }
+  }
+}
+
+// ---- checks (m1_t1b / m1_win_test convention) ----
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(got, str.concat(", want ", want))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn has(txt, sub) { has_at(txt, sub, 0) }
+
+fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
+
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// ---- dump access ----
+//
+// screen.dump layout (screen.ta "golden serialization"): line 0 "screen R C",
+// line 1 the header row, line 2 "body N", then one line per body row, then
+// cmdline, cursor, message. A row line is `row "<text>" <runs>` with runs "-"
+// when the row has none, so the runs are what follows the LAST quote.
+
+fn nth(l, k) {
+  match l {
+    nil -> "<none>"
+    cons(h, t) -> if k == 0 { h } else { nth(t, k - 1) }
+  }
+}
+
+fn row_i(d, i) { nth(str.split(d, "\n"), 3 + i) }
+
+fn lastq(s) { lastq_at(s, 0, 0 - 1) }
+
+fn lastq_at(s, i, at) {
+  if i >= str.length(s) {
+    at
+  } else {
+    if str.char_at(s, i) == 34 { lastq_at(s, i + 1, i) } else { lastq_at(s, i + 1, at) }
+  }
+}
+
+// the runs of one dumped row: "0:3:inv", "1:10:inv", ... or "-"
+fn runs_i(d, i) {
+  let ln = row_i(d, i)
+  let k = lastq(ln)
+  str.substr(ln, k + 2, str.length(ln) - k - 2)
+}
+
+// the "cursor R C" line: R is 1-based, C is a display column
+fn cursor_of(d) { find_pre(str.split(d, "\n"), "cursor ") }
+
+fn find_pre(l, p) {
+  match l {
+    nil -> "<none>"
+    cons(h, t) -> if str.eq(str.substr(h, 0, str.length(p)), p) { h } else { find_pre(t, p) }
+  }
+}
+
+// ---- buffer / editor ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+fn cat(a, b) { str.concat(a, b) }
+
+fn mk(rows, cols) {
+  let buf = buffer.start()
+  seed(buf, FIX)
+  let snk = spawn(fn { sink("", 0) })
+  let ed = editor.start(buf, snk, "sel.txt", 0, rows, cols)
+  let _q = recv_after(400)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// at: a CLEAN start (Esc drops any selection — absorbed, no frame, when there is
+// none) then `gg` plus the case's keys as ONE batch (§4.6: one frame), returning
+// that frame. Every case below therefore begins at dot = line 0, column 0, with
+// no range, whatever the previous case left behind.
+fn at(ed, snk, s) {
+  keys(ed, "\x1b")
+  let _e = recv_after(250)
+  keys(ed, cat("gg", s))
+  let _t = recv_after(350)
+  sdump(snk)
+}
+
+// again: one more batch from wherever the previous case left off
+fn again(ed, snk, s) {
+  keys(ed, s)
+  let _t = recv_after(350)
+  sdump(snk)
+}
+
+fn main() {
+  // ============ G: the fixture, and the no-selection frame ============
+  let p = mk(24, 80)
+  let ed = p_ed(p)
+  let snk = p_snk(p)
+  let buf = p_buf(p)
+  let _c0 = quiesce(snk, 2000)
+  let d0 = sdump(snk)
+  let g1 = check_str("G1 the fixture is on screen (11 body rows, no runs at all)",
+    row_i(d0, 0), "row \"echo hi\" -")
+  let g2 = check_str("G2 ... and the cursor starts at 1 0", cursor_of(d0), "cursor 1 0")
+
+  // ============ K: `v` + motion (charwise) ============
+  // K1 is also the character-level proof (acceptance 2): three CHARACTERS, i.e.
+  // columns 0..2 — `V` on the same line selects all 7 columns (L1 below).
+  let d1 = at(ed, snk, "vll")
+  let k1a = check_str("K1 `v` `l` `l` => exactly 3 chars of line 0 (0:3:inv)", runs_i(d1, 0), "0:3:inv")
+  let k1b = check_str("K1 ... the moving end is the cursor (col 2)", cursor_of(d1), "cursor 1 2")
+
+  let k2 = check_str("K2 `v` `h` at column 0 => 1 char (0:1:inv)", runs_i(at(ed, snk, "vhh"), 0), "0:1:inv")
+  let k3 = check_str("K3 `v` `w` => through the next word start (0:6:inv)", runs_i(at(ed, snk, "vw"), 0), "0:6:inv")
+  let k4 = check_str("K4 `$` `v` `b` => from the word start to the line end (5:2:inv)",
+    runs_i(at(ed, snk, "$vb"), 0), "5:2:inv")
+  let k5 = check_str("K5 `j` `l`*4 `v` `0` => anchored at column 4 (0:5:inv)",
+    runs_i(at(ed, snk, "jllllv0"), 1), "0:5:inv")
+  let k6 = check_str("K6 `v` `$` => the whole line charwise (0:7:inv)", runs_i(at(ed, snk, "v$"), 0), "0:7:inv")
+  let k7a = check_str("K7 `j` `j` `v` `^` => to the first non-blank (0:3:inv)",
+    runs_i(at(ed, snk, "jjv^"), 2), "0:3:inv")
+  let d7 = at(ed, snk, "jjv^")
+  let k7b = check_str("K7 ... and the cursor sits on that non-blank (col 2)", cursor_of(d7), "cursor 3 2")
+
+  // j/k cross a NEWLINE: the first line is fully covered, the target line only
+  // up to the first char — an implementation that paints "the current line"
+  // fails both of these.
+  let d8 = at(ed, snk, "vj")
+  let k8a = check_str("K8 `v` `j` => line 0 in full (0:7:inv)", runs_i(d8, 0), "0:7:inv")
+  let k8b = check_str("K8 ... and 1 char of line 1 (0:1:inv)", runs_i(d8, 1), "0:1:inv")
+  let d9 = at(ed, snk, "jjvk")
+  let k9a = check_str("K9 `j` `j` `v` `k` => line 1 in full (0:11:inv)", runs_i(d9, 1), "0:11:inv")
+  let k9b = check_str("K9 ... and 1 char of line 2 (0:1:inv)", runs_i(d9, 2), "0:1:inv")
+  let d10 = at(ed, snk, "jjvgg")
+  let k10 = check_str("K10 `j` `j` `v` `g` `g` => back to the top (0:1:inv on line 2)",
+    runs_i(d10, 2), "0:1:inv")
+  let d11 = at(ed, snk, "vG")
+  let k11a = check_str("K11 `v` `G` => line 8 (wide chars) in full (0:9:inv)", runs_i(d11, 8), "0:9:inv")
+  let k11b = check_str("K11 ... and 1 char of the last line (0:1:inv)", runs_i(d11, 10), "0:1:inv")
+
+  // both exits fall back to Cur, and the frame after the exit is the frame of
+  // "no selection at all" — byte for byte (that is the §8 baseline frame too)
+  // the exit comparison is "same dot, no range": `v l l` then the exit key must
+  // produce the very frame that `l l` alone produces (the dot stays on the
+  // moving end, only the range is dropped)
+  let clean = at(ed, snk, "ll")
+  let dsel = at(ed, snk, "vll")
+  let k12a = check_bool("K12 `v` `l` `l` really did select (control for K12/K13)",
+    str.eq(runs_i(dsel, 0), "0:3:inv"))
+  let d132 = again(ed, snk, "v")
+  let k12b = check_str("K12 `v` again => back to Cur: the frame equals the same-dot no-selection frame",
+    d132, clean)
+
+  let _dsel2 = at(ed, snk, "vll")
+  let d133 = again(ed, snk, "\x1b")
+  let k13 = check_str("K13 `Esc` => back to Cur: the frame equals the same-dot no-selection frame",
+    d133, clean)
+
+  // ============ L: `V` + motion (linewise) ============
+  let l1 = check_str("L1 `V` => the WHOLE line 0, all 7 columns (0:7:inv)", runs_i(at(ed, snk, "V"), 0), "0:7:inv")
+  let dL2 = at(ed, snk, "Vj")
+  let l2a = check_str("L2 `V` `j` => line 0 (0:7:inv)", runs_i(dL2, 0), "0:7:inv")
+  let l2b = check_str("L2 ... and line 1 (0:11:inv)", runs_i(dL2, 1), "0:11:inv")
+
+  // both ends align to the LINE: the dot may sit at column 2, the run still
+  // starts at column 0 and covers the whole line
+  let l3 = check_str("L3 `j` `j` `V` `l` `l` => whole line even with dot at col 2 (0:15:inv)",
+    runs_i(at(ed, snk, "jjVll"), 2), "0:15:inv")
+  let l4 = check_str("L4 the same keys with `v` => charwise, 3 columns only (0:3:inv)",
+    runs_i(at(ed, snk, "jjvll"), 2), "0:3:inv")
+
+  // the last line has no trailing "\n": the run stops at its last cell and no
+  // row is invented (the body stays 11 rows / byte-identical, see B1)
+  let dL5 = at(ed, snk, "GV")
+  let l5 = check_str("L5 `G` `V` on the last line (no \"\\n\") => 0:15:inv, no invented row",
+    runs_i(dL5, 10), "0:15:inv")
+  let l6 = check_str("L5 ... the body is still 11 rows", nth(str.split(dL5, "\n"), 2), "body 11")
+
+  let _dL7 = at(ed, snk, "V")
+  let dL8 = again(ed, snk, "V")
+  let l7 = check_str("L7 `V` again => back to Cur (no run left)", runs_i(dL8, 0), "-")
+
+  // ============ X: `*` ExpandDot ============
+  let x1 = check_str("X1 `*` on `\"quoted txt\"` (cursor on the quote) => exactly the 10 bytes inside (1:10:inv)",
+    runs_i(at(ed, snk, "jjj*"), 3), "1:10:inv")
+  let x1b = check_str("X1 ... and the dot lands on the object's last char (col 10)",
+    cursor_of(at(ed, snk, "jjj*")), "cursor 4 10")
+  let x2 = check_str("X2 `*` on `'in single'` => the 9 bytes inside (4:9:inv)",
+    runs_i(at(ed, snk, "jjjjlll*"), 4), "4:9:inv")
+  let x3 = check_str("X3 `*` inside `(a + b)` => the 5 bytes inside (5:5:inv)",
+    runs_i(at(ed, snk, "jjjjjlllll*"), 5), "5:5:inv")
+  let x4 = check_str("X4 `*` on `src/exec.ta:12` => the path WITH its :address (0:14:inv)",
+    runs_i(at(ed, snk, "jjjjjj*"), 6), "0:14:inv")
+  let x5 = check_str("X5 `*` on `http://x.y/z` => the URL (0:12:inv)",
+    runs_i(at(ed, snk, "jjjjjjj*"), 7), "0:12:inv")
+  let x6 = check_str("X6 `*` on a plain word => 0:3:inv", runs_i(at(ed, snk, "j*"), 1), "0:3:inv")
+
+  // already a Range => the expansion is NOT redone (no growth, no re-guess)
+  let dX7a = at(ed, snk, "j*")
+  let dX7b = again(ed, snk, "*")
+  let x7 = check_str("X7 `*` on an existing Range => the frame does not change", dX7b, dX7a)
+
+  // blank space => nothing to expand: the dot does not move either
+  let dX8 = at(ed, snk, "jj*")
+  let x8 = check_str("X8 `*` on blank space (line 2 starts with spaces) => no run at all",
+    row_i(dX8, 2), "row \"  indented line\" -")
+  let x8b = check_str("X8 ... and the dot did not move (col 0)", cursor_of(dX8), "cursor 3 0")
+
+  // ============ B: the body was never touched ============
+  let b1 = check_str("B1 after `v`/`V`/`*` the buffer is byte-identical", whole(buf), FIX)
+
+  // ============ M: multibyte ============
+  // line 8 is 中文mixed: 中 and 文 are 3 bytes / 2 display columns each
+  let dM1 = at(ed, snk, "jjjjjjjjvl")
+  let m1 = check_str("M1 `v` `l` on 中文 => two whole chars, 4 COLUMNS (0:4:inv)", runs_i(dM1, 8), "0:4:inv")
+  let m1b = check_str("M1 ... and the cursor lands on the next char start (col 2)", cursor_of(dM1), "cursor 9 2")
+  let m2 = check_str("M2 `v` on 中 => one whole char, 2 columns, never half a char (0:2:inv)",
+    runs_i(at(ed, snk, "jjjjjjjjv"), 8), "0:2:inv")
+  let m3 = check_str("M3 `v` `l` `l` => 中文 + 1 narrow char = 5 columns (0:5:inv)",
+    runs_i(at(ed, snk, "jjjjjjjjvll"), 8), "0:5:inv")
+  // line 9 is src/中文: the object END is inside a char only if the low end is
+  // not rounded, so the run (8 columns) and the cursor (col 6) both catch it
+  let dM4 = at(ed, snk, "jjjjjjjjj*")
+  let m4 = check_str("M4 `*` on `src/中文` => the whole token, 8 columns (0:8:inv)", runs_i(dM4, 9), "0:8:inv")
+  let m4b = check_str("M4 ... the dot rounds DOWN to the char start (col 6)", cursor_of(dM4), "cursor 10 6")
+
+  // ============ F: the selection belongs to the WINDOW ============
+  let p2 = mk(24, 80)
+  let ed2 = p_ed(p2)
+  let snk2 = p_snk(p2)
+  let buf2 = p_buf(p2)
+  let _q2 = quiesce(snk2, 2000)
+  let dF0 = at(ed2, snk2, "V")
+  let f1 = check_str("F1 window 1: `V` selects line 0 (0:7:inv)", runs_i(dF0, 0), "0:7:inv")
+  send(ed2, EdOutput("out one"))
+  let _fo = recv_after(500)
+  let dF1 = sdump(snk2)
+  let f2 = check_str("F2 after the +output window appears, the FILE pane draws no run (not focused)",
+    row_i(dF1, 0), "row \"echo hi\" -")
+  let f2b = check_bool("F2 ... while the focus moved to +output", has(dF1, "+output"))
+  let dF3 = again(ed2, snk2, " ww")
+  let f3 = check_str("F3 `SPC w w` back to the file: its selection is still there (0:7:inv)",
+    runs_i(dF3, 0), "0:7:inv")
+  let dF4 = again(ed2, snk2, " ww")
+  let f4 = check_bool("F4 ... and the +output pane is focused again", has(dF4, "NORMAL +output"))
+  let dF5 = again(ed2, snk2, "V")
+  let f5 = check_str("F5 a `V` in +output selects ITS line (all 7 columns of out one)",
+    runs_i(dF5, NROWS + 1), "0:7:inv")
+  let dF6 = again(ed2, snk2, " ww")
+  let f6 = check_str("F6 back in the file: still line 0 of the file, not the +output range",
+    runs_i(dF6, 0), "0:7:inv")
+  let f6b = check_str("F6 ... and the +output pane keeps its own (not drawn while unfocused)",
+    row_i(dF6, NROWS + 1), "row \"out one\" -")
+  let dF7 = again(ed2, snk2, " ww")
+  let f7 = check_str("F7 ... and switching back restores the +output selection too",
+    runs_i(dF7, NROWS + 1), "0:7:inv")
+  let f7b = check_str("F7 ... the file pane is the unfocused one now (no run)",
+    row_i(dF7, 0), "row \"echo hi\" -")
+  let f8 = check_str("F8 the body of the file window is still byte-identical", whole(buf2), FIX)
+
+  keys(ed2, "\x1b")
+  let _q3 = recv_after(200)
+  keys(ed2, ":q!\r")
+  let _ex = recv_after(500)
+  keys(ed, "\x1b")
+  let _q4 = recv_after(200)
+  keys(ed, ":q!\r")
+  let _ex2 = recv_after(500)
+
+  let total = g1 + g2 + k1a + k1b + k2 + k3 + k4 + k5 + k6 + k7a + k7b + k8a + k8b +
+    k9a + k9b + k10 + k11a + k11b + k12a + k12b + k13 + l1 + l2a + l2b + l3 + l4 +
+    l5 + l6 + l7 + x1 + x1b + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x8b + b1 +
+    m1 + m1b + m2 + m3 + m4 + m4b + f1 + f2 + f2b + f3 + f4 + f5 + f6 + f6b +
+    f7 + f7b + f8
+
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
+      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}

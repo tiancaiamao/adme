@@ -31,9 +31,30 @@
 
 import list
 
-pub type Win {
-  Win(bufs: Pid, lines: list, dot: int, top: int, isout: int, wname: string, dirty: int, cf: int)
+// M1-T2 (design §4.7.3): the SELECTION a window carries. The dot itself stays an
+// int byte offset (the moving end: every motion, the viewport and the Screen
+// speak byte offsets); this type is the §4.7.3 value domain on top of it —
+//
+//   SelNone          dot is a CUR (nothing selected)
+//   SelChar(anchor)  dot is a RANGE, charwise: [min(anchor,dot), max(...)] inclusive
+//   SelLine(anchor)  dot is a RANGE, linewise: both ends aligned to whole lines
+//                    (including the trailing "\n"; the last line without one just
+//                    runs to the end of the body)
+//
+// The variant IS the granularity marker of §4.2.1 ("进 doc 组"): the editor's doc
+// group stores (dot, sel) side by side, and a window record stores the same pair
+// for a window that is not focused, which is what makes "dot and selection travel
+// with the window" a property of the data (`SPC w w` swaps the pair with the rest).
+pub type Sel {
+  SelNone
+  SelChar(anchor: int)
+  SelLine(anchor: int)
 }
+
+pub type Win {
+  Win(bufs: Pid, lines: list, dot: int, top: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel)
+}
+
 
 // the zipper triple: everything above the focus, the focus, everything below
 pub type Focus {

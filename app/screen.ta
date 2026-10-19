@@ -29,6 +29,15 @@ pub type Style {
   StErr
 }
 
+// M1-T2 (design §4.7.3): the part of a SELECTION that lands on one body line —
+// the absolute line index and the byte range inside that line. The editor derives
+// one per body line (editor.sel_spans) and the layout turns each into an inverse
+// run, so "which cells are selected" is a pure function of the span list and the
+// line text, exactly like a search Hit.
+pub type SelSpan {
+  SelSpan(line: int, start: int, end: int)
+}
+
 // design §4.2 verbatim. col/len are DISPLAY columns (non-overlapping,
 // ascending — layout guarantees it; renderer resolves overlaps by list
 // order, so output stays deterministic either way).
@@ -336,18 +345,51 @@ fn ins_run(r, rs) {
   }
 }
 
-fn runs_of(hits, abs, line_str, cols) {
-  sort_runs(collect_runs(hits, abs, line_str, cols))
+fn runs_of(hits, sel, abs, line_str, cols) {
+  sort_runs(list.append(collect_runs(hits, abs, line_str, cols), collect_sel(sel, abs, line_str, cols)))
+}
+
+// one selection span -> at most one inverse run on line `abs`
+fn sel_run(sp, abs, line_str, cols) {
+  match sp {
+    SelSpan(ln, st, en) ->
+      if ln != abs {
+        nil
+      } else {
+        let n = str.length(line_str)
+        let e = if en > n { n } else { en }
+        let c0 = view.col_of_byte(line_str, st)
+        let c1 = view.col_of_byte(line_str, e)
+        let len = c1 - c0
+        if len <= 0 {
+          nil
+        } else {
+          let len2 = if c0 + len > cols { cols - c0 } else { len }
+          if len2 <= 0 {
+            nil
+          } else {
+            cons(StyleRun(c0, len2, StInv), nil)
+          }
+        }
+      }
+  }
+}
+
+fn collect_sel(sel, abs, line_str, cols) {
+  match sel {
+    nil -> nil
+    cons(h, t) -> list.append(sel_run(h, abs, line_str, cols), collect_sel(t, abs, line_str, cols))
+  }
 }
 
 // ---- body construction ----
 
-fn make_body(bl, abs, cols, hits) {
+fn make_body(bl, abs, cols, hits, sel) {
   match bl {
     nil -> nil
     cons(h, t) ->
-      cons(Row(truncate(h, cols), runs_of(hits, abs, h, cols)),
-        make_body(t, abs + 1, cols, hits))
+      cons(Row(truncate(h, cols), runs_of(hits, sel, abs, h, cols)),
+        make_body(t, abs + 1, cols, hits, sel))
   }
 }
 
@@ -431,11 +473,21 @@ pub type Pane {
 // the frame bytes from BOTH ends (the header carries "[k/n]", the separator
 // carries the highlight). A single pane draws no separator, so the n == 1
 // Screen is byte-identical to the pre-M1 build (the regression golden set).
+// The pre-T2 entry: no selection (every existing caller keeps its arity).
 pub fn build_panes(rows, cols, header, panes, fi, cur_line, cur_byte, cmdline, message, msg_err, hits, mode) {
+  build_panes_sel(rows, cols, header, panes, fi, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, nil)
+}
+
+// build_panes_sel: the same layout with the FOCUS window's selection (`sel`, a
+// list of SelSpan) drawn inverse. Only the focus pane gets spans — a window that
+// is not focused keeps its selection in its own record (app/win.ta) but does not
+// render it, the same policy search hits already follow. `sel = nil` is byte for
+// byte the pre-T2 frame.
+pub fn build_panes_sel(rows, cols, header, panes, fi, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel) {
   let n = list.length(panes)
   let hs = pane_hs(rows, n)
   let sep = sep_n(rows, n)
-  let body = pane_rows(panes, hs, sep, 0, cols, fi, hits, nil)
+  let body = pane_rows(panes, hs, sep, 0, cols, fi, hits, sel, nil)
   let bh = hs_nth(hs, fi)
   let pt = top_of(pane_idx(panes, fi))
   let plines = pane_lines(pane_idx(panes, fi))
@@ -455,24 +507,25 @@ pub fn build_panes(rows, cols, header, panes, fi, cur_line, cur_byte, cmdline, m
 // top pane first, forward accumulation (n is 1 or 2 in M1; a split layout with
 // more panes appends once per pane either way). The separator belongs to the
 // gap between pane i and pane i+1 and points at the window BELOW it.
-fn pane_rows(panes, hs, sep, i, cols, fi, hits, acc) {
+fn pane_rows(panes, hs, sep, i, cols, fi, hits, sel, acc) {
   match panes {
     nil -> acc
     cons(p, t) -> {
       let h = hs_nth(hs, i)
       let ph = if i == fi { hits } else { nil }
+      let ps = if i == fi { sel } else { nil }
       let tp = top_of(p)
-      let rows = make_body(view.visible(pane_lines(p), tp, h), tp, cols, ph)
+      let rows = make_body(view.visible(pane_lines(p), tp, h), tp, cols, ph, ps)
       let acc2 = list.append(acc, rows)
       if null?(t) {
         acc2
       } else {
                 if sep > 0 {
-          pane_rows(t, hs, sep, i + 1, cols, fi, hits,
+          pane_rows(t, hs, sep, i + 1, cols, fi, hits, sel,
             list.append(acc2,
               cons(sep_row(cols, p_of(t), i + 2, list.length(panes), if i + 1 == fi { 1 } else { 0 }), nil)))
         } else {
-          pane_rows(t, hs, sep, i + 1, cols, fi, hits, acc2)
+          pane_rows(t, hs, sep, i + 1, cols, fi, hits, sel, acc2)
         }
       }
     }

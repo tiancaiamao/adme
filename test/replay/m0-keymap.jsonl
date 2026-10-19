@@ -47,10 +47,12 @@
 {"in": "P", "dt": 367}
 {"in": "r", "dt": 264}
 {"in": "v", "dt": 265}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 5\nrow \"bc\" -\nrow \"one two three\" 0:1:inv\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n", "t1": 1780563200}
 {"in": "A", "dt": 257}
 {"in": "y", "dt": 264}
 {"in": "?", "dt": 258}
 {"in": "PrvyA?"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 5\nrow \"bc\" -\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n", "t1": 1780563500}
 {"noframe": 200}
 {"in": ":q!\n", "dt": 258}
 {"in": ":q!\n", "dt": 514}

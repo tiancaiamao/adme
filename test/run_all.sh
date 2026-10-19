@@ -123,7 +123,7 @@ if selected tty; then
     echo "== group tty: real-pty scripts"
     for s in tty_frame.sh tty_frame_full.sh tty_tab_frame.sh \
              frame_bytes_oracle.sh tty_u_after_open.sh term_restore.sh \
-             tty_b4_pan.sh tty_m1_win.sh tty_m1_t1b.sh; do
+             tty_b4_pan.sh tty_m1_win.sh tty_m1_t1b.sh tty_m1_sel.sh; do
         echo "== test/$s"
         case_sh "test/$s" "tty:test/$s"
     done

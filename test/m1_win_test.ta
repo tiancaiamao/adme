@@ -313,9 +313,12 @@ fn dashes(k) { if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) } }
 
 // ---- window model helpers (group G) ----
 
-fn wof(nm2) { Win(self(), cons(nm2, nil), 0, 0, 0, nm2, 0, 0) }
+// M1-T2 note: the Win record gained its 9th field (`sel`, the window's own dot
+// selection). This helper is the ONLY thing in this file that learned about it;
+// every one of the 130 checks below is unchanged.
+fn wof(nm2) { Win(self(), cons(nm2, nil), 0, 0, 0, nm2, 0, 0, SelNone) }
 
-fn nm_of(w) { match w { Win(_, _, _, _, _, nm, _, _) -> nm } }
+fn nm_of(w) { match w { Win(_, _, _, _, _, nm, _, _, _) -> nm } }
 
 fn njoin(ws) { str.join(list.map(nm_of, ws), "/") }
 
