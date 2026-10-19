@@ -82,12 +82,14 @@
 | B. edwood 式全局单例 + owner-letter 锁 | C 移植包袱；TA 有 actor，不需要锁 |
 | **C. buffer actor 唯一持有 C text handle** ✅ | 单一事实源；9p/fs 只是 actor 之上的视图；所有变更经 editor actor 串行化 |
 
-### D3 C 模块边界：只有两个，其余全 TA
+### D3 C 模块边界：第一方两个 + 第三方封装（鼓励）
 
 - `term.c`（~150-250 行）：raw mode；fd0 接入 VM poller（照抄 net.c:715-745 的 listen-fd 注册 retry 协议，语义以源码为准）；write；TIOCGWINSZ；atexit 兜底还原终端；**SIGWINCH→Resize**：handler 内 `write(selfpipe_w, "x", 1)`，self-pipe 读端注册进 poller，读到字节后 ioctl TIOCGWINSZ → 发 `Resize` 事件。**M0 第一周核实任务**：VM poller 是否接受 C module 注册的外部 fd（看 net.c listen fd 的注册路径能否复用）；若不能，退路 = input actor 每事件后 poll WINSZ + 100ms timer 兜底（妥协方案，需在实现记录注明）
 - `text.c`（~250 行）：可变文本存储 + 行索引（必须 C 侧：TA 拷贝 GC 扛不住大 buffer）+ `char_width(rune)`（wcwidth 区间表，只读全局无并发问题——宽度查询进 C 是审查 M4/M9 的对策，unicode pkg 逐字符查宽度跑解释器是已知热点）
 
 理由：硬件邻近 + GC 不可持有的大可变数据，除此之外没有第二个理由把逻辑放 C。TA 面积最大化 = dogfooding 最大化。
+
+**第三方库：封装成 C 模块是被鼓励的姿势（用户 2026-10-18 裁决）** —— 形态是 `src/<lib>.c`（内含或 vendor 一个成熟 C 库）注册成 TA 模块，TA 侧只写薄封装。理由：①要接的东西（终端/图形/协议/文本算法）成熟实现都在 C 生态，用 TA 重写既慢又容易错；②C 模块的 ABI/构建纪律我们已经有（模块 ABI 校验、`Makefile` 构建脚本），封装成本一次性；③这**不违反**「TA 面积最大化」——那说的是**编辑器逻辑**放 TA，不是「凡第三方必用 TA 重写」。纪律只剩两条：**源码随仓库走**（可编译、可审计，不依赖系统预先安装的 `.dylib`/`.so`），**只暴露最小接口**（数据/句柄，不暴露大而全的 API 面）。
 
 ### D4 9p 边界：unix socket wire protocol 先行
 
@@ -604,6 +606,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 - **`+output` = per-dir、追加、`dirty=false`、`:w` 拒绝**，命名照 ad（不叫 `+Errors`，理由见 §4.7.2）。
 - **布局 A（用户 2026-10-18 选定）**：上下两窗 + 焦点切换键。acme 的 `+Errors`（末列尾部）与 ad 的 `+output`（新列）都是**开新窗**，与 A 同向；选上下而非左右是终端宽度所迫（代码行比 acme 的文本行更长）。
 - **`|`/`<`/`>` 三向里 M1 只做 `@` + `|`**：`>`（纯副作用）与 `<`（插入而非替换）差别细，等选区模型稳了再分（M2）。
+- **dot 选中的内容**交给 `sh -c`（多行 = 一个脚本，**不逐行拆**）：`|`/`>`/`&&`/跨行 pipeline/`for`·`if` 全可用——这是 G1 的核心用例。**措辞按用户 2026-10-18 定名：执行的是「选中的内容」（dot），不是「整段」也不是「行」**；选行是独立操作（§4.7.3 的 `V`），空选区 = no-op。逐行是早期草案措辞，与两个参照物都不符（ad 的 `@` 走 `prepare_command`（`system.rs:207`）**按空白拆分后 exec 首词、无 shell**，连单行 pipeline 都跑不了；acme 的 tag 命令走 shell、是选中内容语义），且逐行是它的真子集 ⇒ 取超集。dot/选区怎么来见 §4.7.3。
 - **执行协议与 9p 同形**：内部消息按 `ExecuteBody`/`ExecuteScratch` 的形状定义（谁执行、输出回哪里是消息字段）。M3 只是把同一组消息暴露到 9p —— 这是 ad 的做法，也让「外部客户端替编辑器执行 dot」不需要重写执行路径。
 
 ### 4.7.2 stderr 归哪里（裁决 + tinyactor 现状约束）
@@ -623,7 +626,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 **tinyactor 现状约束（M1-T0 spike 实测，2026-10-18；证据 `.pge/m1-t0-spike.md`，独立复核 `.pge/eval-m1-t0.md`；工具链 `~/project/tinyactor@8ac759e`）**：
 
 - **流式成立**：`process.run(cmd, argv)` ⇒ child 的 **stdin/stdout 是管道**，父端 **O_NONBLOCK**，fd 裸交给 `net.read`/`net.write` + VM poller（词汇：`string`=数据 / `'eof`=子进程关闭 / `nil`=未就绪需重试 / `-1`=错误）。3 段输出实测**分时到达**（+2ms / +1014ms / +2024ms）⇒ **「live in the editor」不靠「退出后一次性读」**；纯读循环期间调度器不阻塞（ticker 每 ~102ms 连续跳）。
-- **`wait`/`close` 阻塞 worker 线程**（`lib/process.c` 里是阻塞 `waitpid(…,0)`）：NWORKERS=1（默认）时 `wait` 期间**整个 VM 冻结** ≈2s ⇒ **绝不能放在 editor 的关键路径上**；`close` 阻塞到子进程自行退出且**不杀**它（重复调用返回 1，别当信号用）。
+- **`wait`/`close` 阻塞 worker 线程**（`lib/process.c` 里是阻塞 `waitpid(…,0)`）：NWORKERS=1 时 `wait` 期间**整个 VM 冻结** ≈2s ⇒ **绝不能放在 editor 的关键路径上**；`close` 阻塞到子进程自行退出且**不杀**它（重复调用返回 1，别当信号用）。**NWORKERS 默认 1 是 tinyactor 的刻意设计**（源码 `src/main.c:575-593` + `api.c:213-215`：单线程是语义基准，池只加并行度、不改语义；多核是显式开的能力，宿主可用环境变量覆盖）⇒ adme 启动器**可以**选择 export `NWORKERS=nproc`（真并行：编辑器不再被 `wait` 冻住、大 buffer 渲染有并行度），代价是 MT 路径成为我们的新失败面（我们的 C 模块 `term.c`/`text.c` 靠「对象归一个 actor 所有」的纪律保 MT 安全）⇒ **列为 M1 收口前的探针（先报数字，不默认改）**。
 - **必须「先 drain 到 `'eof`，再 `wait`」**：反序会**丢输出**且退出码被 EPIPE 污染（实测连 `echo` 都变 `code=1`、输出全丢）；正序实测 204800 字节 + `code=0`。
 - **stderr 被继承**（写进我们 raw mode 的 fd2 = 花屏）⇒ 统一经 `sh -c` 且按目的地需要 `exec 2>&1` **在子进程侧合并**（已验证 `exec 2>&1` / `{ …; } 2>&1` 都可）⇒ **不需要**给 tinyactor 加 stderr 管道。
 - **并发 spawn 有真实数据竞争**（C 侧全局注册表/自由表无锁，站点 `lib/process.c:134/135/137/139/295/296/332`；并发下实测**串数据/丢数据** `total_bad=2`）⇒ **exec actor 唯一 + spawn 串行**是**硬约束**，不是保守选择（「plain 底座全绿」≠ 安全）。
@@ -631,6 +634,58 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 - **模块可达性不是障碍**：加载器是**两级**兜底——「CWD 相对 `lib/<mod>.dylib`」→「**宿主可执行文件旁 `lib/`**」（`src/main.c:270` / `:321-330`），而 `scripts/adme` 用的是**工具链树**的 `tavm`（旁边就有 `lib/`，含 `_tsan` 等变体）⇒ **M1 零接线改动**（不改 `Makefile`、不加 symlink）。加载失败是**响亮 `exit(1)`**（不是静默 nil；`state.md` 里那几条 #203 旧笔记已过期）。
 
 ⇒ **M1 不需要任何 tinyactor 改动，也就不触发 G2 上游 PR（决策来自实测，不是保守估计）**。
+
+**例外：并发 spawn 的竞争值得单独记录到上游**（用户 2026-10-18 问「有没有提交 issue」→ 当时**没有**，证据只落在本设计/`.pge/m1-t0-spike.md` §2.5/§3.3）。已复核：当前 tinyactor HEAD `b662626` 的 `lib/process.c` **仍然无锁**（`free_head`/`free_next`/`procs[]`/`next_slot`，站点 134/135/137/139/295/296/332 原样）。M1 靠串行化规避 ⇒ **不阻塞 M1**；但「实测到真实数据损坏」这种结论该留在上游，做法 = 最小复现（2 actor 并发 spawn × N 轮 + `bad` 校验，TSAN 构建必现）+ issue（**不是** PR：修法涉及全局表加锁，属 M1 范围外）。
+
+### 4.7.3 dot / 选区模型（M1-T2 依据；用户 2026-10-18 选型：**统一 dot 模型 + 正交选择键**）
+
+**模型：dot 不是「位置」，是「值域」** —— `Dot::Cur(字符索引)` 或 `Dot::Range{anchor,cursor}`（sam 式；ad 同构：`src/dot/mod.rs` 的 `Dot::Cur/Range`），外加**一个粒度标记**（charwise / linewise）。**选区不是模式**，是 dot 取 Range 时的自然状态。
+
+**统一模型（回答「vim 选择与 dot 冲突吗」）**：只有一个数据模型（上面的 dot），所以不冲突——
+- **选择键**（`v` / `V` / `*`）只做一件事：把 dot 变成 Range（或改端点、改粒度）。它们是**并列的操作**，不是并列的模型。
+- **动作键**（`@` `|` `d` `x` `p`）只读 dot，**从不自己扩 dot**。
+- **两者正交**：选择键各自独立，动作键对所有选区一视同仁 ⇒ 用户不需要「既懂 vim 又懂 acme」，只需记住「选择键 + 动作键」两组（用户 2026-10-18 明确要求）。
+- vim 贡献的是**按键肌肉记忆**，ad/sam 贡献的是**数据模型**（dot 是值域，而不是 vim 的 `<`/`>` 标记）；两者在本模型里不冲突 —— vim 的 charwise/linewise 差异被降级成 dot 的一个**粒度标记**（`V` 选整行 = `[行首, 含行尾\n]` 的 char range + linewise 标记，动作用它判行对齐）。
+
+**选择必须看得见**：选区**反显**。M1-T2 的硬验收项，不是可选项（用户 2026-10-18 要求「至少能有办法看到自己在选择」）。
+
+**三档入口（M1-T2 落这三档，全部只写 dot）**：
+
+| 键 | 语义 | 参照 |
+|---|---|---|
+| `v` + motion | charwise 选择：`v` 记 anchor，后续**既有** motion（`hjkl w b 0 $ ^ gg G`）移动另一端，`v`/`Esc` 退出（dot 退回 `Cur`） | vim 肌肉记忆；底层实现 = ad `TextObject::extend_dot_forward/backward`（`src/dot/text_object.rs`） |
+| `V` + motion | linewise 选择：两端按**行**对齐（含行尾 `\n`；末行无换行时不造换行），`V`/`Esc` 退出 | vim `V`；**这就是「选行」的独立操作**（用户 2026-10-18：选行是编辑器基本能力，**与执行正交**，不耦合） |
+| `*` | **ExpandDot**（**一次按键的智能扩，定位是便捷别名**，等价 vim 的 `viw`/`vi"`，不是第二套模型）：光标处先试已知对象（文件路径[`:地址`]、URL、成对定界符 `"…"` `'…'` `(…)` `[…]` `{…}` `<…>`），否则 word（`[A-Za-z0-9_-]`）；已是 Range ⇒ 不动 | ad `src/buffer/mod.rs:755`；acme 的对应物是**双击**（`edwood/text.go:1408` `DoubleClick`：`{} [] () <> «»` / 行 / `' " \`` 配对优先，再 alnum 兜底） |
+
+**空选区的行为（用户 2026-10-18 裁决）**：动作（`@`/`|`）遇到裸光标（`Cur`）⇒ **no-op + 状态提示**（「没有选区」），**不做任何隐式扩展**。理由：
+1. ad 的做法是裸光标先 `expand_cur_dot` ⇒ 扩到 **word**（光标在 `echo hi` 上按 `@` 只跑 `echo`；`rm -rf /tmp/x` 退化成只跑 `rm`）——**静默截断参数是危险动作**。
+2. **两个参照物都**没有「隐式扩行」这套：acme 的 `|` 输入就是裸 dot（`xfid.go:134`：`rdsel` = `t.file.Reader(t.q0, t.q1)`）⇒ **空 dot = 空输入**（`|wc -l` 得 0）；它按 **button 2 Execute** 时对空 dot 才 `expandRuneOffsetsToWord`（`exec.go:155`）扩到**词**，与 ad 同一个毛病。我们补上「隐式扩行」只会引入「猜」；而「我要这整行」本来就有独立按键 `V`（用户 2026-10-18 明确否决行吸附：一行常常还有别的内容，`grep foo file | wc -l   # 只要前半段`）。
+3. 正交模型下「我要这整行」有独立按键 `V` ⇒ 隐式扩行省不了多少事，却引入了「猜」。
+
+**如实记录的代价**：acme 的「光标停在行上一键 Execute」在我们这里是两下（`V` `@`）。这是刻意用**显式性**换**不会误执行**。
+
+**dot 的动词**：M1 用 `@`（执行 dot → `+output`）与 `|`（dot 喂 stdin，stdout 原地替换）。M2 补 sam 地址文法后，`:` 行地址（`. $ n /re/ n,m`）与 `a/i/d/p` 共用同一套 dot/range 查询 —— **地址是 dot 的泛化，dot 是地址的特例**（§D5）。
+
+**执行一个「复杂 shell」怎么落地**（用户 2026-10-18 问）：**选中的内容**交给 `sh -c`（多行 = 一个脚本，不逐行拆；理由见 §4.7.1 裁决）—— 「选中的内容」是措辞关键：执行的是 **dot**，不是「行」也不是「整段」（用户 2026-10-18 定名）。于是 `|` `>` `&&` `for`·`if`、**跨行 pipeline** 全都自然可用：
+
+| 想跑的东西 | 操作 |
+|---|---|
+| 单行命令 `ls -l` | `V` 选整行 → `@`（或 `*` 选一部分 → `@`） |
+| 单行 pipeline `find . -name '*.ta'\|xargs grep Win` | `V` → `@`（选中的内容整段给 `sh -c`；`\|` 是 shell 语法，我们不需要懂它） |
+| 多行脚本（`for`/`if`/跨行 `\|` 续行） | `v` + motion（或 `V` + motion 选多行）→ `@`（**多行 = 一个脚本**，不逐行拆） |
+| 选区当 `sh` 的 stdin（= 把选区当脚本跑，acme 肌肉记忆） | 选中 → `\|sh` |
+| 选区当过滤器 stdin，就地看结果 | 选中 → `\|tr a-z A-Z`（stdout 替换 dot） |
+
+**`>` / `<` 在两种语境里是两回事**（用户 2026-10-18 问）：①**shell 重定向** `>` `<` `>>` `2>` —— shell 语法，我们走 `sh -c`，**不需要实现**，写进命令文本即可；②**acme tag 的 `>`/`<`** —— 与 shell 无关，是「选区接到哪个 9p 文件」的三向接线（§4.7.1 表：`>cmd` = rdsel 喂 stdin 且丢弃 stdout；`<cmd` = stdout **插到**选区处）。M1 只做 `@`（≈ acme 无前缀 `cmd` = cons）+ `|`（≈ `|cmd`），另两向 M2 补。
+
+**需要真终端的命令（`nvim` / `emacs` / `ssh` / `less` / `top` / `gdb`…）—— M1 不支持，方向留档（用户 2026-10-18 问）**：
+
+- **为什么不行**：我们占着 tty（raw mode + 备用屏）。子进程拿到同一个 fd 会直接往屏幕上画光标控制序列，它自己的 raw mode/尺寸查询也与我们的终端状态打架。M1 的应对只是**不把这类命令当目标**（`@` 只跑不需要 tty 的命令），并把 stderr 在子进程侧 `exec 2>&1` 收走（否则花屏）。
+- **路线 A（推荐先做，成本最小）：终端交接（suspend/resume）**。`term.c` 已有「进 raw mode + `atexit` 还原」的骨架，加一对 `suspend()`/`resume()`：离开备用屏、还原 termios ⇒ 让子进程用真 tty（fd0/1/2 直通）⇒ 子进程退出后重新 raw mode + 全量重绘。`git rebase -i`、`ssh`、`less` 一次性覆盖。代价：编辑器 UI **让位**（不是内嵌）。
+- **路线 B（真内嵌，里程碑级）：pty + VT 解析器** —— 正好是「第三方库封成 C 模块」的样板：libvterm 这类成熟 C 库封成 `src/vterm.c`（§D3），TA 侧只做「pty 读字节 → 喂解析器 → 把 cell 网格画进我们的 Screen model」；`forkpty` 由 libc 提供（我们已有 pty 测试经验 `test/lib/pty_drive.py`）。键盘转发、resize、mouse、备用屏语义、高频 diff 性能都要接一遍 ⇒ **不塞进 M1**，M1/M2 稳定后单独立项。
+- **不推荐**：只把 pty 原始字节塞进 buffer 而不做 VT 解析（等于 `script(1)` 日志，花屏），除非用途仅是记录/回放。
+
+**明确不在 M1**：`<cmd`（插到选区处）、`>cmd`（纯副作用）、`:|cmd`（dot 当**参数**而非 stdin —— 用户点出的 acme 变种）、`Delimited` 参数化（ad `Alt-i <`/`Alt-i >`）、多选区、regex 与 `g`·`v` 模板（M2）。
 
 ### 4.8 文件 I/O 语义（审查 M7，原稿完全缺失）
 
@@ -766,8 +821,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   （唯一几何来源，§4.7 的 `screen.*` 契约）**给出；**多窗口是确定方向**（用户 2026-10-18「多窗口
   肯定是会有的呀」）⇒ M1 的窗口模型要按「**窗口列表 + 唯一焦点**」建，**不要**写成「两窗特例的
   补丁」；但 M1 只落上面三键（分割/关闭/左右窗/which-key 提示进 backlog，见上一段）。
-- **`@` ExecuteDot**（M1 新增）：无选区 ⇒ 光标所在行；有选区 ⇒ 选区文本；**输出进 `+output`**（新窗，
-  stdout+stderr 合并）。语义与证据见 §4.7.1/§4.7.2 与附录 A。
+- **`@` ExecuteDot**（M1 新增）：**执行 dot 选中的内容**（裸光标 = 无选区 ⇒ **no-op + 状态提示**，**不隐式扩行/不隐式扩词**）；多行 = 一个脚本交给 `sh -c`；**输出进 `+output`**（新窗，stdout+stderr 合并）。选择键（`v`/`V`/`*`）见 §4.7.3；语义与证据见 §4.7.1/§4.7.2 与附录 A。
 - **`|`**（M1 新增）：dot 喂给命令 stdin，stdout **替换 dot**；stderr 进 `+output`（§4.7.2）。
 
 ### P0 Feature: M0 编辑竖切
@@ -872,7 +926,7 @@ regexp/unicode：✅ 来自 tinyactor-pkgs；termios/raw-mode：✅ 新 C 模块
 
 - **poller retry 协议**（tinyactor `src/net.c` listen-fd 注册路径）：fd 就绪回调可返回 nil 表示需要重试；M0 第一周核实 C module 能否走同一注册路径注册 self-pipe 读端。实现时以 net.c 源码为准
 - **undo 事务合并规则**：相邻同方向 insert 且光标位置连续 → 同一事务；INSERT 退出或光标跳转 → 切新事务；删除事务记录 {pos, 被删文本}，undo 时恢复文本并回置光标
-- **`@` ExecuteDot 语义**（ad `src/mode/normal.rs:235`）＝**文本即命令**：取 dot 覆盖的文本（无选区则光标所在行），逐行把行文本当命令执行。**输出目的地**与 `|` 的区别（acme 证据见 §4.7.1/§4.7.2）：`@` ⇒ 追加进 `+output`（新窗，stdout+stderr 合并）；`|` ⇒ stdout **替换 dot**、stderr 进 `+output`。dot 选区模型（M1：字符级 + 行吸附）与 sam 地址文法（M2）的关系见 §4.7 里程碑表
+- **`@` ExecuteDot 语义**（ad `src/mode/normal.rs:235`）＝**文本即命令**：取 **dot 选中的内容**（裸光标 = 无选区 ⇒ no-op + 提示，**不隐式扩行/扩词**），**整段**交给 `sh -c`（多行 = 一个脚本，不逐行；ad 自己其实无 shell，我们取 acme/shell 的超集语义）。**输出目的地**与 `|` 的区别（acme 证据见 §4.7.1/§4.7.2）：`@` ⇒ 追加进 `+output`（新窗，stdout+stderr 合并）；`|` ⇒ stdout **替换 dot**、stderr 进 `+output`。dot 选区模型（M1：字符级 + 行吸附）与 sam 地址文法（M2）的关系见 §4.7 里程碑表
 - **转义序列解码表**：以 ad `src/key.rs` 全表为准（ESC [ A/B/C/D=方向、ESC O P-S=F1-F4 等），input.ta 实现时照抄
 
 ### B. 审查处置记录（GLM-5.3 独立审查，报告 /tmp/acme-ta/design-review.md）
