@@ -1,0 +1,110 @@
+// app/win.ta — the window model (M1-T1a, design §5.1 "M1 窗口模型 = 布局 A").
+//
+// A WINDOW LIST WITH EXACTLY ONE FOCUS. The focus window's live state stays in
+// the editor's own fields (body/dot/top/cf/dirty/path/isout — see editor.ta),
+// so this module carries the OTHER windows as a zipper pair around the focus:
+//
+//   abv : the windows ABOVE the focus, nearest first (abv[0] is just above)
+//   blw : the windows BELOW the focus, nearest first (blw[0] is just below)
+//
+//   layout order = list.reverse(abv) ++ [focus] ++ blw
+//   index of the focus in layout order = list.length(abv)
+//
+// That is a list + a focus, not a two-window patch: every operation below is
+// written against the list, and M1 merely happens to create a second window
+// (`+output`, appended below). Split (`SPC w s`) / close (`SPC w d`) are
+// backlog (design §5.1): each will insert/remove ONE list entry — no new
+// variable, no new special case.
+//
+// The ops are PURE: they take the triple and return the new triple (Focus),
+// never mutating. The caller (editor.ta) owns the focus' live fields and
+// applies a result with set_focus(). At the edge of the list the ops return
+// the triple UNCHANGED: `SPC w k` in the top window is a no-op — and, like the
+// B4 viewport keys at the top/bottom of a file, a DEFINED one that still draws
+// one frame (the caller sets cg=1 and requests).
+//
+// A window OWNS its buffer actor and its whole viewport: `lines` is the
+// editor's mirror of the buffer content (a snapshot line list — the render
+// input, design §4.2 BView), dot/top are its alone. Scrolling one window
+// therefore cannot disturb another (spec §2.3.2); that isolation is a
+// property of the data, not of the key handlers.
+
+import list
+
+pub type Win {
+  Win(bufs: Pid, lines: list, dot: int, top: int, isout: int, wname: string, dirty: int, cf: int)
+}
+
+// the zipper triple: everything above the focus, the focus, everything below
+pub type Focus {
+  Focus(abv: list, cw: Win, blw: list)
+}
+
+// number of windows in the triple (the focus included)
+pub fn nwin(abv, blw) {
+  list.length(abv) + 1 + list.length(blw)
+}
+
+// 0-based index of the focus in layout order (= the position the frame shows
+// as "k" of "[k/n]")
+pub fn idx(abv) {
+  list.length(abv)
+}
+
+// every window, in layout (screen) order: top window first
+pub fn layout(abv, cw, blw) {
+  list.append(list.reverse(abv), cons(cw, blw))
+}
+
+// focus the window directly above: the old focus slides below it.
+pub fn focus_up(abv, cw, blw) {
+  match abv {
+    nil -> Focus(abv, cw, blw)
+    cons(h, t) -> Focus(t, h, cons(cw, blw))
+  }
+}
+
+// focus the window directly below.
+pub fn focus_down(abv, cw, blw) {
+  match blw {
+    nil -> Focus(abv, cw, blw)
+    cons(h, t) -> Focus(cons(cw, abv), h, t)
+  }
+}
+
+// focus the first window of the layout (index 0).
+pub fn focus_top(abv, cw, blw) {
+  match abv {
+    nil -> Focus(abv, cw, blw)
+    _ -> Focus(nil, last_of(abv), list.append(list.reverse(but_last(abv)), cons(cw, blw)))
+  }
+}
+
+// the window AFTER the focus in layout order, wrapping around the ring
+// (`SPC w w`). Written on the list: "down if there is one below, else back to
+// the top" — with two windows that is the up/down toggle, with N it is the
+// `wincmd w` walk, and neither is spelled "if two windows then ...".
+pub fn next(abv, cw, blw) {
+  match blw {
+    nil -> focus_top(abv, cw, blw)
+    _ -> focus_down(abv, cw, blw)
+  }
+}
+
+// last element of a non-empty list (lib/list.ta has no `last`); the nil arm is
+// unreachable — the ops above only call it on a non-empty list.
+pub fn last_of(xs) {
+  match xs {
+    nil -> nil
+    cons(h, t) -> if null?(t) { h } else { last_of(t) }
+  }
+}
+
+// xs without its last element (nil guarded for the same reason)
+fn but_last(xs) {
+  match xs {
+    nil -> nil
+    cons(_, nil) -> nil
+    cons(h, t) -> cons(h, but_last(t))
+  }
+}

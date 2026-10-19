@@ -1,0 +1,81 @@
+// app/leader.ta — the leader (prefix) key infrastructure (M1-T1a, §5.1).
+//
+// NORMAL `space` is a PREFIX KEY: it starts a pending state whose following
+// keys are looked up in the leader KEY TABLE. This module is the table SHAPE +
+// the pure step function; editor.ta owns the table (`leader_table()`) and the
+// per-command handlers (`leader_handlers()`) — see the extension point note
+// there and §2.1.5 of the spec.
+//
+// EXTENSION POINT (spec §2.1.5) — adding a key under the leader is 3 data
+// edits, never a new `if` in the key dispatcher:
+//
+//   1. a row in leader_table():   LGroup("", "b")               // space b = submenu
+//                                 LCommand("", "x", "cmdname")   // space x = command
+//   2. a row in leader_handlers(): cons("cmdname", fn(st) { ... })
+//   3. the §5.1 list in design.md — the LIST is the authority and changes
+//      FIRST (implementing a key it does not contain is a §5.1 violation)
+//
+// `path` is the sequence of keys already typed after `space`: "" = nothing
+// yet, "w" = space w, "wx" = space w x, ... A binding's `path` is the prefix it
+// hangs under, so the lookup is simply `binding.path == path && binding.key ==
+// key`. Nesting is therefore uniform: the pending depth is a string length,
+// there is no "two levels max" anywhere (spec §2.1.6) — the same table drives
+// `space w k` today and `space b n` / `space g g` (M2+) tomorrow.
+//
+// A key that is not in the table, or Esc => LCancel: the pending state ends AND
+// THAT KEY IS ABSORBED (its normal-mode meaning does NOT run) — the same
+// contract as a lone `d` in §5.1 ("d 单按"). There is NO timeout: pending waits
+// for the next key indefinitely (no which-key prompt before M4).
+
+import str
+
+pub type LBind {
+  LGroup(path: string, key: string)
+  LCommand(path: string, key: string, name: string)
+}
+
+pub type LStep {
+  LMore(path: string)
+  LRun(cmd: string)
+  LCancel
+}
+
+// step: look one decoded key up in the table.
+//   LMore(path') -> still pending, now at `path'` (a sub-table was entered)
+//   LRun(cmd)    -> run the named handler (editor.leader_handlers())
+//   LCancel      -> leave pending, absorb this key, draw one frame
+// `key` is the printable key as typed ("w", "k", "j", ...); Esc arrives as
+// "esc" and is never a table key, so it always cancels.
+pub fn step(tbl, path, key) {
+  if str.eq(key, "esc") {
+    LCancel
+  } else {
+    lookup(tbl, path, key)
+  }
+}
+
+fn lookup(tbl, path, key) {
+  match tbl {
+    nil -> LCancel
+    cons(h, t) -> match h {
+      LGroup(p, k) -> if str.eq(p, path) && str.eq(k, key) {
+                        LMore(str.concat(p, k))
+                      } else { lookup(t, path, key) }
+      LCommand(p, k, nm) -> if str.eq(p, path) && str.eq(k, key) {
+                              LRun(nm)
+                            } else { lookup(t, path, key) }
+    }
+  }
+}
+
+// prompt: the pending indicator the editor puts in the header while a leader
+// key sequence is open ("" -> just `space` pressed, "w" -> `space w`).
+// Rendering it is what makes "pending" visible in a frame at all (spec §2.1.1);
+// the frame is requested by the pending key itself either way.
+pub fn prompt(path) {
+  if str.eq(path, "") {
+    "SPC"
+  } else {
+    str.concat("SPC ", path)
+  }
+}

@@ -133,6 +133,109 @@ pub fn message_row(rows) {
   }
 }
 
+// ---- pane geometry (layout A: N windows stacked in the body region) -------
+//
+// One window: the body is entirely that window's (`body_h` above — the
+// pre-M1 behaviour, byte for byte). Two or more: the panes and (n-1) one-row
+// separators share the same body region, so
+//
+//     sum(pane heights) + separator rows == body_h(rows) == rows - 3
+//
+// i.e. "both body heights + the separator/status rows == terminal rows"
+// (design §5.1 / spec §2.3.5). This is the ONLY place that decides a window
+// height: the editor asks pane_h() for the focus window (scrolling, ctrl+e/y/
+// d/u/f/b) and build_panes() draws with the same numbers. Neither may invent
+// a height constant of its own.
+//
+// Separators are dropped (sep_n = 0) when the body is too small to give every
+// pane at least one row: a degenerate window then still lays out, with no
+// negative height and no panic (rows <= 2 has no body at all -> all panes are
+// 0 rows high; view.visible / make_body of an empty window are no-ops).
+
+// separator rows drawn between n panes
+pub fn sep_n(rows, n) {
+  if n <= 1 {
+    0
+  } else {
+    if body_h(rows) >= 2 * n - 1 { n - 1 } else { 0 }
+  }
+}
+
+// rows left for the panes themselves (the body minus its separator rows)
+pub fn pane_avail(rows, n) {
+  body_h(rows) - sep_n(rows, n)
+}
+
+// height of the OUTPUT window inside `a` available rows: about one third,
+// never below 3 rows, never leaving the edit window less than 3 rows
+// (`a < 6` cannot honour both bounds, so the rows are split evenly instead of
+// clamping into a negative height). rows=24, n=2: body 21, a = 20 -> out 7,
+// edit 13, separator 1 (13+1+7 = 21 = rows-3).
+pub fn out_h(a) {
+  if a >= 6 {
+    view.clamp((a + 2) / 3, 3, a - 3)
+  } else {
+    a / 2
+  }
+}
+
+// height of the edit window given the same `a`
+pub fn edit_h(a) {
+  a - out_h(a)
+}
+
+// every pane height, top window first. n <= 1 -> the whole body (identical to
+// the single-window layout); n == 2 -> layout A (edit on top, output below);
+// n > 2 -> the first window takes the remainder, the others split evenly (not
+// reachable in M1, but the model must not be a two-window special case).
+pub fn pane_hs(rows, n) {
+  let a = pane_avail(rows, n)
+  if n <= 1 {
+    [a]
+  } else {
+    if n == 2 { [edit_h(a), out_h(a)] } else { rest_hs(a, n) }
+  }
+}
+
+fn rest_hs(a, n) {
+  let k = a / n
+  cons(a - (n - 1) * k, k_n(k, n - 1))
+}
+
+fn k_n(k, m) {
+  if m <= 0 { nil } else { cons(k, k_n(k, m - 1)) }
+}
+
+// height of pane `i` (0-based, layout order). Out-of-range -> 0: a caller
+// with a stale index gets an empty window, never a panic.
+pub fn pane_h(rows, n, i) {
+  hs_nth(pane_hs(rows, n), i)
+}
+
+fn hs_nth(hs, i) {
+  match hs {
+    nil -> 0
+    cons(h, t) -> if i <= 0 { h } else { hs_nth(t, i - 1) }
+  }
+}
+
+// first screen row of pane `i`: the body starts under the header (row 1) and
+// each pane adds its height plus, when separators are drawn, one separator row.
+fn pane_off(hs, i, sep) {
+  off_walk(hs, i, sep, 1)
+}
+
+fn off_walk(hs, i, sep, acc) {
+  if i <= 0 {
+    acc
+  } else {
+    match hs {
+      nil -> acc
+      cons(h, t) -> off_walk(t, i - 1, sep, acc + h + sep)
+    }
+  }
+}
+
 // ---- display text: tabs expanded at their stops, then truncated --------
 //
 // This is the display-layer entry point ("what the terminal is told to
@@ -257,11 +360,14 @@ fn nth_line(lines, i) {
 
 // ---- cursor placement (all clamped — the "光标 clamp" acceptance) ----
 //
-// Non-empty cmdline => the caret lives on the command line (it is the
-// active input, M0 `:`/`/`); otherwise the caret sits on the cursor line
-// inside the body, clamped to the body region (stale top can't escape).
+// Non-empty cmdline => the caret lives on the command line (it is the active
+// input, M0 `:`/`/`); otherwise the caret sits on the cursor line inside the
+// body, clamped to the body region (stale top can't escape). `bot` is the
+// first screen row of the pane the caret belongs to (1 = the single window's
+// body, the pane's offset in a split layout) so the caret lands in the FOCUS
+// pane, never in another window's rows.
 // Degenerate windows (no body): caret drops to the cmdline row.
-fn place_cursor(rows, cols, bh, top, cur_line, cur_byte, cmdline, lines) {
+fn place_cursor(rows, cols, bh, bot, top, cur_line, cur_byte, cmdline, lines) {
   let maxrow = if rows > 0 { rows - 1 } else { 0 }
   let maxcol = if cols > 0 { cols - 1 } else { 0 }
   if str.length(cmdline) > 0 {
@@ -271,7 +377,7 @@ fn place_cursor(rows, cols, bh, top, cur_line, cur_byte, cmdline, lines) {
     if bh > 0 {
       let idx = view.clamp(cur_line - top, 0, bh - 1)
       let ln = nth_line(lines, top + idx)
-      Cursor(1 + idx, view.clamp(view.col_of_byte(ln, cur_byte), 0, maxcol))
+      Cursor(bot + idx, view.clamp(view.col_of_byte(ln, cur_byte), 0, maxcol))
     } else {
       let r = cmdline_row(rows)
       let r2 = if r >= 0 { r } else { header_row(rows) }
@@ -285,6 +391,10 @@ fn place_cursor(rows, cols, bh, top, cur_line, cur_byte, cmdline, lines) {
 // build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline,
 //       message, msg_err, hits, mode) -> Screen
 //
+// The single-window form (unchanged signature — golden/replay callers and
+// `adme` before a `+output` buffer shows): one Pane covering the whole body.
+// It delegates to build_panes, so the two layouts can never drift apart.
+//
 // `top` is the caller's viewport state: run view.scroll_top FIRST to
 // update it, then build. `top` itself is only clamped, not scrolled —
 // build stays a pure function of its arguments. msg_err != 0 styles the
@@ -294,9 +404,41 @@ fn place_cursor(rows, cols, bh, top, cur_line, cur_byte, cmdline, lines) {
 // cols; nothing panics for any rows/cols (rows<=0 yields the empty
 // body/no drawn rows screen).
 pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, message, msg_err, hits, mode) {
-  let t = if top < 0 { 0 } else { top }
-  let bh = body_h(rows)
-  let body = make_body(view.visible(lines, t, bh), t, cols, hits)
+  build_panes(rows, cols, header, cons(Pane(lines, top, "", 0), nil), 0,
+    cur_line, cur_byte, cmdline, message, msg_err, hits, mode)
+}
+
+// A window as the layout sees it: the snapshot lines to draw, its own viewport
+// top, and the two things the frame must be able to show about a window that is
+// NOT the focus — its name and its dirty mark (`+output` never has one, see
+// editor.any_file_dirty). Lines/top come from the window (design §4.2 BView
+// snapshot); `wname` is the file path or the non-file buffer name (`+output`).
+pub type Pane {
+  Pane(lines: list, top: int, wname: string, dirty: int)
+}
+
+// build_panes(rows, cols, header, panes, fi, cur_line, cur_byte, cmdline,
+//             message, msg_err, hits, mode) -> Screen
+//
+// Layout A: the panes are stacked top-to-bottom in the body region, separated
+// by one-row markers, with the focus pane `fi` (0-based, layout order) owning
+// the caret and the search hits. Heights come from pane_hs/sep_n above — the
+// same numbers the editor used for scrolling, so a pane's drawn height and its
+// scroll math can never disagree.
+//
+// The separator row names the window BELOW it ("--- [win 2/2] /tmp/+output")
+// and is inverse-video while that window is the focus: the focus is visible in
+// the frame bytes from BOTH ends (the header carries "[k/n]", the separator
+// carries the highlight). A single pane draws no separator, so the n == 1
+// Screen is byte-identical to the pre-M1 build (the regression golden set).
+pub fn build_panes(rows, cols, header, panes, fi, cur_line, cur_byte, cmdline, message, msg_err, hits, mode) {
+  let n = list.length(panes)
+  let hs = pane_hs(rows, n)
+  let sep = sep_n(rows, n)
+  let body = pane_rows(panes, hs, sep, 0, cols, fi, hits, nil)
+  let bh = hs_nth(hs, fi)
+  let pt = top_of(pane_idx(panes, fi))
+  let plines = pane_lines(pane_idx(panes, fi))
   let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
   let cmd = truncate(cmdline, cols)
   let mtxt = truncate(message, cols)
@@ -306,8 +448,109 @@ pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, messag
   } else {
     nil
   }
-  let cur = place_cursor(rows, cols, bh, t, cur_line, cur_byte, cmd, lines)
+  let cur = place_cursor(rows, cols, bh, pane_off(hs, fi, sep), pt, cur_line, cur_byte, cmd, plines)
   Screen(rows, cols, body, cmd, cur, hdr, Row(mtxt, mruns), mode)
+}
+
+// top pane first, forward accumulation (n is 1 or 2 in M1; a split layout with
+// more panes appends once per pane either way). The separator belongs to the
+// gap between pane i and pane i+1 and points at the window BELOW it.
+fn pane_rows(panes, hs, sep, i, cols, fi, hits, acc) {
+  match panes {
+    nil -> acc
+    cons(p, t) -> {
+      let h = hs_nth(hs, i)
+      let ph = if i == fi { hits } else { nil }
+      let tp = top_of(p)
+      let rows = make_body(view.visible(pane_lines(p), tp, h), tp, cols, ph)
+      let acc2 = list.append(acc, rows)
+      if null?(t) {
+        acc2
+      } else {
+                if sep > 0 {
+          pane_rows(t, hs, sep, i + 1, cols, fi, hits,
+            list.append(acc2,
+              cons(sep_row(cols, p_of(t), i + 2, list.length(panes), if i + 1 == fi { 1 } else { 0 }), nil)))
+        } else {
+          pane_rows(t, hs, sep, i + 1, cols, fi, hits, acc2)
+        }
+      }
+    }
+  }
+}
+
+// the head of a non-empty pane list (the window the separator points at);
+// the nil arm is unreachable (only called while a pane follows in the list)
+fn p_of(panes) {
+  match panes {
+    nil -> Pane(nil, 0, "", 0)
+    cons(h, _) -> h
+  }
+}
+
+// the i-th pane of the list (0-based; out of range -> the empty pane)
+fn pane_idx(panes, i) {
+  match panes {
+    nil -> Pane(nil, 0, "", 0)
+    cons(h, t) -> if i <= 0 { h } else { pane_idx(t, i - 1) }
+  }
+}
+
+// a window's viewport top, clamped at 0 (the pre-M1 build() clamp — a stale
+// negative top must not walk off the front of the line list)
+fn top_of(p) {
+  let tp = pane_top(p)
+  if tp < 0 { 0 } else { tp }
+}
+
+fn pane_lines(p) {
+  match p {
+    Pane(ls, _, _, _) -> ls
+  }
+}
+
+fn pane_top(p) {
+  match p {
+    Pane(_, tp, _, _) -> tp
+  }
+}
+
+fn pane_name(p) {
+  match p {
+    Pane(_, _, nm, _) -> nm
+  }
+}
+
+fn pane_dirty(p) {
+  match p {
+    Pane(_, _, _, dy) -> dy
+  }
+}
+
+// "--- [win k/n] name *" padded with '-' out to cols; inverse when this
+// window is the focus (`foc`). Widths are display columns (truncate already
+// resolved tabs) so the run matches what the renderer draws.
+fn sep_row(cols, p, k, n, foc) {
+  let tag = truncate(sep_tag(p, k, n), cols)
+  let txt = sep_pad(tag, view.width(tag), cols)
+  let w = view.width(txt)
+  Row(txt, if foc == 1 && w > 0 { cons(StyleRun(0, w, StInv), nil) } else { nil })
+}
+
+fn sep_tag(p, k, n) {
+  let dm = if pane_dirty(p) == 1 { " *" } else { "" }
+  str.concat("--- [win ",
+    str.concat(str.from_int(k),
+      str.concat("/", str.concat(str.from_int(n),
+        str.concat("] ", str.concat(pane_name(p), dm))))))
+}
+
+fn sep_pad(txt, w, cols) {
+  if w >= cols { txt } else { str.concat(txt, dashes(cols - w)) }
+}
+
+fn dashes(k) {
+  if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) }
 }
 
 // ---- golden serialization ----

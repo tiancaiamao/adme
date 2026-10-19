@@ -1,0 +1,851 @@
+// test/m1_win_test.ta — task M1-T1a acceptance (leader keys + window model
+// layout A + `+output`), assertion level.
+//
+// The point of this file is DISCRIMINATION (the B4 lesson: green is not
+// pinning). Every check below is written so that breaking the one place it is
+// about turns THAT check red; the mutation log in .pge/gen-m1t1a-report.md §⑧
+// is the evidence, per check family.
+//
+// What is asserted (spec §2.1-§2.6):
+//   A. leader pending (§2.1): `space` inserts nothing, changes no mode, draws
+//      one frame AND shows the pending sequence in the header (assertable in
+//      the frame, not only by frame count); an unknown key and Esc CANCEL and
+//      ARE ABSORBED (the key's normal meaning must not run — `space`+`l` must
+//      not move the cursor, `space`+`x` must not delete); nesting is data
+//      (`space w` shows "[SPC w]", a third-key cancel drops back); INSERT and
+//      the cmdline keep `space` an ordinary character.
+//   B. `SPC w w|k|j` focus moves (§2.2/§2.3): the frame shows the focus twice
+//      (header position `[k/n]` + inverse separator row), the moves are defined
+//      on the window LIST (with two windows `SPC w w` is the toggle, `SPC w k`
+//      at the top and `SPC w j` at the bottom are no-ops that still draw
+//      exactly one frame).
+//   C. geometry (§2.3(4)/(5)): one source of truth — for every `rows` the pane
+//      heights + separator rows reconstruct the body region exactly; the 24-row
+//      split is 13+1+7 = 21; a cramped 9-row terminal gives 3+1+2 = 6 (the
+//      output's third line is clipped, i.e. the height is real); 5 rows drops
+//      the separator (1+1); 3 rows still lays out without a panic; and the two
+//      windows do not disturb each other's viewport (scroll in A, leave, come
+//      back, A's top is still what it was).
+//   D. key scope (§2.4): with the focus on the output window the SAME keys act
+//      on the output BUFFER (the file's buffer untouched) and vice versa.
+//   E. `+output` (§2.5): name "+output", lazy (before the first append the frame
+//      is the plain single-window frame), append (also while the output is NOT
+//      focused), `:w`/`:wq` refused with an assertable message and NOTHING on
+//      disk (no file, no temp file), never dirty (no star, and `:q` still quits
+//      when only the output is modified).
+//   F. regression (§2.4 first bullet): the pre-M1 single-window keys still do
+//      what they did (insert / `:w` writes / dirty star / `u` / `:q!`).
+//   G. the model itself (§2.3(1)): app/win.ta works on a LIST — the ops are
+//      exercised with THREE windows, so a "two variables, up/down" patch cannot
+//      pass this group.
+//
+// HANDLE EXCLUSIVITY: this test never imports `text`; all buffer access goes
+// through BufMsg (BInsert / BView).
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import editor
+import buffer
+import screen
+import win
+import file
+import str
+import list
+import os
+import bool
+
+const NCHECKS = 130
+
+// ---- sink actor: latest Screen dump, frame count, exit count ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('dump, from) -> {
+      send(from, last)
+      sink(last, ex, cnt)
+    }
+    cons('count, from) -> {
+      send(from, cnt)
+      sink(last, ex, cnt)
+    }
+    cons('exit, from) -> {
+      send(from, ex)
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sdump(snk) {
+  send(snk, cons('dump, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn sexit(snk) {
+  send(snk, cons('exit, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+// frame count stable across an idle window
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+// ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// ---- pairs: (buf, ed, snk) as nested cons ----
+
+fn mk(n, rows, cols) { mkp(n, "f.txt", rows, cols) }
+
+fn mkp(n, path, rows, cols) {
+  let buf = buffer.start()
+  seed(buf, fx(n))
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, rows, cols)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// the internal injection interface (spec §2.6): append to `+output`
+fn inj(ed, txt) { send(ed, EdOutput(txt)) }
+
+// esc disambiguation window (input.ESC_TIMEOUT_MS = 40)
+fn wait_esc() { recv_after(250) }
+
+fn ctrl(c) { str.chr(c) }
+
+// ---- fixtures ----
+
+fn pad2(i) { if i < 10 { str.concat("0", str.from_int(i)) } else { str.from_int(i) } }
+
+fn fline(i) { str.concat("f", pad2(i)) }
+
+// fx(k): "f00".."f(k-1)", "\n"-joined
+fn fx(k) {
+  if k <= 0 { "" } else {
+    if k == 1 { fline(0) } else { str.concat(fx(k - 1), str.concat("\n", fline(k - 1))) }
+  }
+}
+
+// fwin(lo, hi): lines lo..hi inclusive, "\n"-joined
+fn fwin(lo, hi) {
+  if lo > hi { "" } else {
+    if lo == hi { fline(lo) } else { str.concat(fline(lo), str.concat("\n", fwin(lo + 1, hi))) }
+  }
+}
+
+// ---- dump parsing ----
+
+fn is_rowline(h) {
+  if str.length(h) < 6 { false } else { str.eq(str.substr(h, 0, 5), "row \"") }
+}
+
+fn rowtxt(h) { str.substr(h, 5, lastq(h, str.length(h) - 1) - 5) }
+
+fn lastq(h, i) {
+  if i <= 0 { 0 } else {
+    if str.char_at(h, i) == 34 { i } else { lastq(h, i - 1) }
+  }
+}
+
+fn rows_walk(ls, acc) {
+  match ls {
+    nil -> list.reverse(acc)
+    cons(h, t) -> if is_rowline(h) { rows_walk(t, cons(rowtxt(h), acc)) } else { rows_walk(t, acc) }
+  }
+}
+
+fn vrows(snk) { rows_walk(str.split(sdump(snk), "\n"), nil) }
+
+fn vjoin(snk) { join_nl(vrows(snk)) }
+
+fn vrow(snk, i) { list.nth(vrows(snk), i) }
+
+// the body rows lo..hi inclusive, "\n"-joined (one pane's visible lines)
+fn vrange(snk, lo, hi) {
+  if lo > hi { "" } else {
+    if lo == hi { vrow(snk, lo) } else { str.concat(vrow(snk, lo), str.concat("\n", vrange(snk, lo + 1, hi))) }
+  }
+}
+
+fn join_nl(xs) {
+  match xs {
+    nil -> ""
+    cons(h, t) -> if null?(t) { h } else { str.concat(h, str.concat("\n", join_nl(t))) }
+  }
+}
+
+// count of body rows in the dump ("body N")
+fn nbody(snk) { body_walk(str.split(sdump(snk), "\n")) }
+
+fn body_walk(ls) {
+  match ls {
+    nil -> -1
+    cons(h, t) ->
+      if starts_with(h, "body ") {
+        str.to_int(str.substr(h, 5, str.length(h) - 5))
+      } else {
+        body_walk(t)
+      }
+  }
+}
+
+fn starts_with(h, key) {
+  if str.length(h) < str.length(key) { false } else {
+    str.eq(str.substr(h, 0, str.length(key)), key)
+  }
+}
+
+// field_text(dump, "header ") -> the text of that dump line (key WITHOUT the
+// opening quote, so its index is str.length(key))
+fn field_text(dump, key) { fwalk(str.split(dump, "\n"), key) }
+
+fn fwalk(ls, key) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) -> if starts_with(h, key) { qtxt(h, str.length(key)) } else { fwalk(t, key) }
+  }
+}
+
+fn qtxt(h, from) { str.substr(h, from + 1, lastq(h, str.length(h) - 1) - from - 1) }
+
+fn hdr(snk) { field_text(sdump(snk), "header ") }
+fn cmdtext(snk) { field_text(sdump(snk), "cmdline ") }
+fn msgtext(snk) { field_text(sdump(snk), "message ") }
+
+// the separator row's style runs ("0:80:inv" while its window is the focus,
+// "-" otherwise) — the second half of the focus marker (§2.3(6))
+fn sep_runs(snk) { srwalk(str.split(sdump(snk), "\n")) }
+
+fn srwalk(ls) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) -> if starts_with(h, "row \"--- [win") { runs_tail(h) } else { srwalk(t) }
+  }
+}
+
+fn runs_tail(h) {
+  let k = lastq(h, str.length(h) - 1)
+  str.substr(h, k + 2, str.length(h) - k - 2)
+}
+
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 {
+        cur_walk(t)
+      } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else {
+          cur_walk(t)
+        }
+      }
+  }
+}
+
+fn cur_row(snk) { car(cur_of(sdump(snk))) }
+fn cur_col(snk) { car(cdr(cur_of(sdump(snk)))) }
+
+fn contains(txt, sub) { contains_at(txt, sub, 0) }
+
+fn contains_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+fn has(txt, sub) { if contains(txt, sub) { 1 } else { 0 } }
+
+// same(snk, dump): did the frame really stay the same?
+fn same(snk, d) { if str.eq(sdump(snk), d) { 1 } else { 0 } }
+
+// the visible text rows lo..hi of the body, "|"-joined (one pane's rows)
+fn vbar(snk, lo, hi) {
+  if lo > hi { "" } else {
+    if lo == hi { vrow(snk, lo) } else { str.concat(vrow(snk, lo), str.concat("|", vbar(snk, lo + 1, hi))) }
+  }
+}
+
+// the separator row for `cols` and `tag` (the tag padded with dashes)
+fn sep_expect(cols, tag) { str.concat(tag, dashes(cols - str.length(tag))) }
+
+fn dashes(k) { if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) } }
+
+// ---- window model helpers (group G) ----
+
+fn wof(nm2) { Win(self(), cons(nm2, nil), 0, 0, 0, nm2, 0, 0) }
+
+fn nm_of(w) { match w { Win(_, _, _, _, _, nm, _, _) -> nm } }
+
+fn njoin(ws) { str.join(list.map(nm_of, ws), "/") }
+
+fn f_abv(f) { match f { Focus(a, _, _) -> a } }
+fn f_cw(f) { match f { Focus(_, c, _) -> c } }
+fn f_blw(f) { match f { Focus(_, _, b) -> b } }
+
+// the layout order of a triple = what the frame draws, top row first
+fn lay(f) { njoin(win.layout(f_abv(f), f_cw(f), f_blw(f))) }
+
+fn fname(f) { nm_of(f_cw(f)) }
+
+// ---- geometry sweep: the pane heights must reconstruct the body region ----
+
+// the largest |sum(pane_hs) + separators - body_h| over rows 0..40 for n panes
+fn sweep(rows, n, worst) {
+  if rows > 40 { worst } else {
+    let s = pane_sum(rows, n, 0) + screen.sep_n(rows, n) - screen.body_h(rows)
+    let a = if s < 0 { 0 - s } else { s }
+    let w = if a > worst { a } else { worst }
+    sweep(rows + 1, n, w)
+  }
+}
+
+fn pane_sum(rows, n, i) {
+  if i >= n { 0 } else { screen.pane_h(rows, n, i) + pane_sum(rows, n, i + 1) }
+}
+
+// ---- check helpers ----
+
+fn check_int(label : String, got : Int, want : Int) -> Int {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_str(label : String, got : String, want : String) -> Int {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(got, str.concat(" | want ", want))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_true(label : String, pass : Bool) -> Int {
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if pass { 1 } else { 0 }
+}
+
+// ============================ checks ============================
+
+fn main() {
+  // ================= A. leader pending (§2.1) =================
+
+  let pA = mk(30, 24, 80)
+  let bA = p_buf(pA)
+  let eA = p_ed(pA)
+  let sA = p_snk(pA)
+  let cA0 = quiesce(sA, 200)
+  let dA0 = sdump(sA)
+
+  let t1 = check_str("A1 header is the plain single-window header",
+    field_text(dA0, "header "), "NORMAL f.txt")
+  let t2 = check_int("A2 no separator row with one window", has(dA0, "--- [win"), 0)
+  let t3 = check_int("A3 no focus position marker with one window", has(dA0, "[1/2]"), 0)
+  let t4 = check_int("A4 no pending marker before any key", has(dA0, "[SPC"), 0)
+  let t5 = check_str("A5 the single-window body is the whole body region", vjoin(sA), fwin(0, 20))
+
+  keys(eA, " ")
+  let cA1 = quiesce(sA, 250)
+  let t6 = check_str("A6 `space` shows the pending sequence in the header",
+    hdr(sA), "NORMAL f.txt [SPC]")
+  let t7 = check_int("A7 ... and drew exactly one frame", cA1 - cA0, 1)
+  let t8 = check_str("A8 ... and inserted nothing (buffer untouched)", whole(bA), fx(30))
+  let t9 = check_str("A9 ... and the body is unchanged", vjoin(sA), fwin(0, 20))
+
+  keys(eA, "l")
+  let cA2 = quiesce(sA, 250)
+  let t10 = check_str("A10 `space` then `l`: the pending marker is gone",
+    hdr(sA), "NORMAL f.txt")
+  let t11 = check_int("A11 `space` then `l`: the cursor did NOT move (l absorbed)", cur_col(sA), 0)
+  let t12 = check_int("A12 `space` then `l`: exactly one frame", cA2 - cA1, 1)
+  let t13 = check_str("A13 ... and nothing was inserted", whole(bA), fx(30))
+
+  keys(eA, "l")
+  let cA3 = quiesce(sA, 250)
+  let t14 = check_int("A14 control: a bare `l` DOES move the cursor", cur_col(sA), 1)
+  keys(eA, "h")
+  let cA4 = quiesce(sA, 250)
+  let t15 = check_int("A15 control: a bare `h` moves it back", cur_col(sA), 0)
+  let t16 = check_int("A16 ... one frame each", cA4 - cA3, 1)
+
+  keys(eA, " ")
+  let cA5 = quiesce(sA, 250)
+  let t17 = check_str("A17 `space` again is pending", hdr(sA), "NORMAL f.txt [SPC]")
+  keys(eA, "\x1b")
+  wait_esc()
+  let cA6 = quiesce(sA, 250)
+  let t18 = check_str("A18 `space` then Esc: the sequence is cancelled",
+    hdr(sA), "NORMAL f.txt")
+  let t19 = check_int("A19 ... one frame for the Esc", cA6 - cA5, 1)
+  let t20 = check_int("A20 ... no side effect (cursor intact)", cur_col(sA), 0)
+  let t21 = check_str("A21 ... and nothing inserted", whole(bA), fx(30))
+
+  keys(eA, " w")
+  let cA7 = quiesce(sA, 250)
+  let t22 = check_str("A22 `space w` shows the SECOND level (nesting is data)",
+    hdr(sA), "NORMAL f.txt [SPC w]")
+  keys(eA, "x")
+  let cA8 = quiesce(sA, 250)
+  let t23 = check_str("A23 an unknown third key cancels the whole sequence",
+    hdr(sA), "NORMAL f.txt")
+  let t24 = check_str("A24 ... and it was absorbed, not run (no `x` delete)", whole(bA), fx(30))
+  let t25 = check_int("A25 ... one frame", cA8 - cA7, 1)
+
+  keys(eA, "  ")
+  let cA9 = quiesce(sA, 250)
+  let t26 = check_str("A26 `space space` cancels (no re-arm, no insert)",
+    hdr(sA), "NORMAL f.txt")
+  let t27 = check_str("A27 ... the buffer is untouched", whole(bA), fx(30))
+  let t28 = check_int("A28 ... the cursor is untouched", cur_col(sA), 0)
+
+  keys(eA, "i")
+  let cA10 = quiesce(sA, 250)
+  let t29 = check_str("A29 INSERT mode entered", hdr(sA), "INSERT f.txt")
+  keys(eA, " ")
+  let cA11 = quiesce(sA, 250)
+  let t30 = check_str("A30 INSERT: `space` inserts a space (no leader)",
+    whole(bA), str.concat(" ", fx(30)))
+  keys(eA, "\x1b")
+  wait_esc()
+  let cA12 = quiesce(sA, 250)
+  let t31 = check_str("A31 back in NORMAL the inserted space is still there",
+    whole(bA), str.concat(" ", fx(30)))
+  let t32 = check_str("A32 ... and the file window is shown as dirty", hdr(sA), "NORMAL f.txt *")
+
+  keys(eA, ":")
+  let cA13 = quiesce(sA, 250)
+  keys(eA, " ")
+  let cA14 = quiesce(sA, 250)
+  let t33 = check_str("A33 cmdline: `space` is an ordinary character", cmdtext(sA), ": ")
+  keys(eA, "\x1b")
+  wait_esc()
+  let cA15 = quiesce(sA, 250)
+  let t34 = check_str("A34 Esc leaves the cmdline, no leader was started",
+    hdr(sA), "NORMAL f.txt *")
+
+  // ================= B. `SPC w` focus moves (§2.2/§2.3) =================
+
+  let pB = mk(30, 24, 80)
+  let eB = p_ed(pB)
+  let sB = p_snk(pB)
+  let zB0 = quiesce(sB, 200)
+  inj(eB, "o1\no2\no3")
+  let zB1 = quiesce(sB, 250)
+  let t35 = check_str("B1 the header names +output and its position",
+    hdr(sB), "NORMAL +output [2/2]")
+  let t36 = check_int("B2 its separator row marks the focus (inverse runs)",
+    has(sep_runs(sB), "inv"), 1)
+  let t37 = check_int("B3 the caret sits inside the output pane (row 15 = 1+13+1)",
+    cur_row(sB), 15)
+
+  keys(eB, " ww")
+  let zB2 = quiesce(sB, 250)
+  let dB0 = sdump(sB)
+  let t38 = check_str("B4 `SPC w w` from the bottom focuses the top window",
+    hdr(sB), "NORMAL f.txt [1/2]")
+  let t39 = check_str("B5 ... and the separator stops marking a focus", sep_runs(sB), "-")
+  let t40 = check_int("B6 ... the caret is in the edit pane again (row 1)", cur_row(sB), 1)
+
+  keys(eB, " ww")
+  let zB3 = quiesce(sB, 250)
+  let t41 = check_str("B7 `SPC w w` again wraps back to the output (list order)",
+    hdr(sB), "NORMAL +output [2/2]")
+  let t42 = check_int("B8 ... focus marker on the separator again", has(sep_runs(sB), "inv"), 1)
+
+  keys(eB, " wk")
+  let zB4 = quiesce(sB, 250)
+  let t43 = check_str("B9 `SPC w k` goes to the window above", hdr(sB), "NORMAL f.txt [1/2]")
+  let dB1 = sdump(sB)
+  keys(eB, " wk")
+  let zB5 = quiesce(sB, 250)
+  let t44 = check_int("B10 `SPC w k` at the top is a no-op (same screen)", same(sB, dB1), 1)
+  let t45 = check_int("B11 ... but still draws exactly one frame", zB5 - zB4, 1)
+
+  keys(eB, " wj")
+  let zB6 = quiesce(sB, 250)
+  let t46 = check_str("B12 `SPC w j` goes to the window below",
+    hdr(sB), "NORMAL +output [2/2]")
+  let dB2 = sdump(sB)
+  keys(eB, " wj")
+  let zB7 = quiesce(sB, 250)
+  let t47 = check_int("B13 `SPC w j` at the bottom is a no-op (same screen)", same(sB, dB2), 1)
+  let t48 = check_int("B14 ... but still draws exactly one frame", zB7 - zB6, 1)
+
+  keys(eB, " w")
+  let zB8 = quiesce(sB, 250)
+  keys(eB, "x")
+  let zB9 = quiesce(sB, 250)
+  let t49 = check_str("B15 `SPC w` then an unknown key: the focus is unchanged",
+    hdr(sB), "NORMAL +output [2/2]")
+  let t50 = check_int("B16 ... and the `x` was absorbed (its text intact)",
+    has(vrow(sB, 14), "o1"), 1)
+  keys(eB, " ")
+  let zB10 = quiesce(sB, 250)
+  let t51 = check_str("B17 with two windows both markers coexist",
+    hdr(sB), "NORMAL +output [2/2] [SPC]")
+
+  // ================= C. geometry (§2.3(4)/(5)) =================
+
+  let pC = mk(30, 24, 80)
+  let eC = p_ed(pC)
+  let sC = p_snk(pC)
+  let zC0 = quiesce(sC, 200)
+  inj(eC, "o1\no2\no3\no4\no5\no6\no7\no8")
+  let zC1 = quiesce(sC, 250)
+  let t52 = check_int("C1 24 rows / 2 windows: the panes + separator fill the body region (13+1+7 = 21)",
+    nbody(sC), 21)
+  let t53 = check_str("C2 ... the edit pane keeps edit_h(20) = 13 rows (f12 last)", vrow(sC, 12), "f12")
+  let t54 = check_str("C3 ... the separator is row 13",
+    vrow(sC, 13), sep_expect(80, "--- [win 2/2] +output"))
+  let t55 = check_str("C4 ... the output pane starts at row 14 (o1)", vrow(sC, 14), "o1")
+  let t56 = check_str("C5 ... and gets out_h(20) = 7 rows (o3 on its third)", vrow(sC, 16), "o3")
+  let t57 = check_str("C6 ... its 7th row is o7, so o8 is clipped by the height", vrow(sC, 20), "o7")
+
+  let t58 = check_int("C7 pane heights + separators reconstruct the body for all rows (n=1)",
+    sweep(0, 1, 0), 0)
+  let t59 = check_int("C8 ... (n=2, layout A)", sweep(0, 2, 0), 0)
+  let t60 = check_int("C9 ... (n=3: the model is not a two-window special case)", sweep(0, 3, 0), 0)
+
+  let pC2 = mk(30, 9, 40)
+  let eC2 = p_ed(pC2)
+  let sC2 = p_snk(pC2)
+  let zC2 = quiesce(sC2, 200)
+  inj(eC2, "o1\no2\no3")
+  let zC3 = quiesce(sC2, 250)
+  let t61 = check_int("C10 9 rows: body = 6 = 3 + 1 + 2", nbody(sC2), 6)
+  let t62 = check_str("C11 ... the edit pane shows 3 rows (f02 last)", vrow(sC2, 2), "f02")
+  let t63 = check_int("C12 ... the separator is row 3", has(vrow(sC2, 3), "--- [win 2/2] +output"), 1)
+  let t64 = check_str("C13 ... the output pane gets 2 rows: o2 is its last, o3 is clipped",
+    vrow(sC2, 5), "o2")
+
+  let pC3 = mk(30, 5, 40)
+  let eC3 = p_ed(pC3)
+  let sC3 = p_snk(pC3)
+  let zC4 = quiesce(sC3, 200)
+  inj(eC3, "o1")
+  let zC5 = quiesce(sC3, 250)
+  let t65 = check_int("C14 5 rows: body = 2, no separator row fits", nbody(sC3), 2)
+  let t66 = check_str("C15 ... row 0 is the edit window", vrow(sC3, 0), "f00")
+  let t67 = check_str("C16 ... row 1 is the output window", vrow(sC3, 1), "o1")
+  let t68 = check_int("C17 ... and no separator is drawn", has(sdump(sC3), "--- [win"), 0)
+
+  let pC4 = mk(30, 3, 40)
+  let eC4 = p_ed(pC4)
+  let sC4 = p_snk(pC4)
+  let zC6 = quiesce(sC4, 200)
+  inj(eC4, "o1")
+  let zC7 = quiesce(sC4, 250)
+  let t69 = check_int("C18 3 rows: no body region at all, no panic", nbody(sC4), 0)
+  let t70 = check_str("C19 ... the frame still names the focus window",
+    hdr(sC4), "NORMAL +output [2/2]")
+  let t71 = check_int("C20 ... and the editor is alive", sexit(sC4), 0)
+
+  // isolation: each window keeps its own viewport
+  let pD = mk(30, 24, 80)
+  let bD = p_buf(pD)
+  let eD = p_ed(pD)
+  let sD = p_snk(pD)
+  let zD0 = quiesce(sD, 200)
+  inj(eD, "o1\no2\no3")
+  let zD1 = quiesce(sD, 250)
+  keys(eD, " wk")
+  let zD2 = quiesce(sD, 250)
+  keys(eD, ctrl(6))
+  let zD3 = quiesce(sD, 250)
+  let t72 = check_str("C21 ctrl+f in the edit window scrolls by pane_h = 13 (f13..f25)",
+    vrange(sD, 0, 12), fwin(13, 25))
+  keys(eD, " wj")
+  let zD4 = quiesce(sD, 250)
+  let t73 = check_str("C22 focusing the output leaves its own pane untouched",
+    vbar(sD, 14, 16), "o1|o2|o3")
+  keys(eD, " wk")
+  let zD5 = quiesce(sD, 250)
+  let t74 = check_str("C23 back in the edit window: its top survived the round trip",
+        vrow(sD, 0), "f13")
+  let t75 = check_str("C24 ... the pane is still f13..f25", vrange(sD, 0, 12), fwin(13, 25))
+
+  // ================= D. key scope (§2.4) =================
+
+  keys(eD, " wj")
+  let zD6 = quiesce(sD, 250)
+  keys(eD, "iZZ")
+  let zD7 = quiesce(sD, 250)
+  keys(eD, "\x1b")
+  wait_esc()
+  let zD8 = quiesce(sD, 250)
+  let t76 = check_str("D1 the same keys act on the OUTPUT buffer when it is focused",
+    vrow(sD, 14), "ZZo1")
+  let t77 = check_str("D2 ... and the FILE buffer is untouched", whole(bD), fx(30))
+
+  keys(eD, " wk")
+  let zD9 = quiesce(sD, 250)
+  keys(eD, "iYY")
+  let zD10 = quiesce(sD, 250)
+  keys(eD, "\x1b")
+  wait_esc()
+  let zD11 = quiesce(sD, 250)
+  let t78 = check_str("D3 ... while the focus is on the file window they act on the FILE buffer",
+    whole(bD), str.concat(fx(13), str.concat("\n", str.concat("YY", fwin(13, 29)))))
+  let t79 = check_str("D4 ... and the OUTPUT buffer is untouched", vrow(sD, 14), "ZZo1")
+
+  keys(eD, " wj")
+  let zD12 = quiesce(sD, 250)
+  keys(eD, "0x")
+  let zD13 = quiesce(sD, 250)
+  let t80 = check_str("D5 `0x` in the output window deletes in the output buffer",
+    vrow(sD, 14), "Zo1")
+  let t81 = check_str("D6 ... and the file buffer is still what it was",
+    whole(bD), str.concat(fx(13), str.concat("\n", str.concat("YY", fwin(13, 29)))))
+  let t82 = check_str("D7 both windows are drawn from their own content",
+    str.concat(vrow(sD, 0), str.concat("|", vrow(sD, 14))), "YYf13|Zo1")
+  // ================= E. `+output` (§2.5) =================
+
+  let pE = mk(30, 24, 80)
+  let eE = p_ed(pE)
+  let sE = p_snk(pE)
+  let zE0 = quiesce(sE, 200)
+  let cE0 = scount(sE)
+  let dE0 = sdump(sE)
+  inj(eE, "")
+  let wE = recv_after(250)
+  let t83 = check_int("E1 an empty append is a no-op: no frame", scount(sE), cE0)
+  let t84 = check_int("E2 ... and no state change at all", same(sE, dE0), 1)
+  let t85 = check_int("E3 ... and no window appeared (no separator)", has(dE0, "--- [win"), 0)
+
+  inj(eE, "o1\no2\no3")
+  let zE1 = quiesce(sE, 250)
+  let t86 = check_str("E4 the first append creates the window below the focus and focuses it",
+    hdr(sE), "NORMAL +output [2/2]")
+  let t87 = check_str("E5 ... with the edit window still drawn above", vrow(sE, 0), "f00")
+  let t88 = check_str("E6 ... and the appended text visible in the output pane",
+    vbar(sE, 14, 16), "o1|o2|o3")
+
+  inj(eE, "o4\n")
+  let zE2 = quiesce(sE, 250)
+  let t89 = check_str("E7 an append while focused goes to the END (o3o4)",
+    vbar(sE, 14, 17), "o1|o2|o3o4|")
+
+  keys(eE, " wk")
+  let zE3 = quiesce(sE, 250)
+  inj(eE, "o5")
+  let zE4 = quiesce(sE, 250)
+  let t90 = check_str("E8 an append while NOT focused keeps the focus where it was",
+    hdr(sE), "NORMAL f.txt [1/2]")
+  let t91 = check_str("E9 ... and the text still lands in the output window",
+    vbar(sE, 14, 17), "o1|o2|o3o4|o5")
+  let t92 = check_str("E10 ... the edit pane is untouched", vrange(sE, 0, 12), fwin(0, 12))
+
+  keys(eE, " wj")
+  let zE5 = quiesce(sE, 250)
+  keys(eE, ":w\r")
+  let zE6 = quiesce(sE, 250)
+  let t93 = check_str("E11 `:w` on +output is refused with an assertable message",
+    msgtext(sE), "+output is not a file (:w refused)")
+  let t94 = check_int("E12 ... no file was written (cwd is the repo root)", file.exists("+output"), 0)
+  let t95 = check_int("E13 ... and no temporary file was left behind",
+    file.exists("+output.adme.tmp"), 0)
+  let t96 = check_int("E14 ... the editor is still alive", sexit(sE), 0)
+  let t97 = check_str("E15 ... and the output content is unchanged", vrow(sE, 14), "o1")
+
+  keys(eE, ":wq\r")
+  let zE7 = quiesce(sE, 250)
+  let t98 = check_int("E16 `:wq` on +output does not quit", sexit(sE), 0)
+  let t99 = check_str("E17 ... same refusal message", msgtext(sE), "+output is not a file (:w refused)")
+  keys(eE, ":w!\r")
+  let zE8 = quiesce(sE, 250)
+  let t100 = check_str("E18 `:w!` is not in the §5.1 command set: Unknown, as before",
+    msgtext(sE), "Unknown command: w!")
+  let t101 = check_int("E19 ... and nothing on disk either", file.exists("+output"), 0)
+
+  keys(eE, "iZZ")
+  let zE9 = quiesce(sE, 250)
+  keys(eE, "\x1b")
+  wait_esc()
+  let zE10 = quiesce(sE, 250)
+  let t102 = check_str("E20 a modified output window shows no dirty star",
+    hdr(sE), "NORMAL +output [2/2]")
+  let t103 = check_int("E21 ... and its separator carries no star", has(sep_runs(sE), "*"), 0)
+  let t104 = check_str("E22 ... although the edit really happened", vrow(sE, 14), "ZZo1")
+
+  let pF = mk(30, 24, 80)
+  let eF = p_ed(pF)
+  let sF = p_snk(pF)
+  let zF0 = quiesce(sF, 200)
+  inj(eF, "o1")
+  let zF1 = quiesce(sF, 250)
+  keys(eF, "iZZ")
+  let zF2 = quiesce(sF, 250)
+  keys(eF, "\x1b")
+  wait_esc()
+  let zF3 = quiesce(sF, 250)
+  keys(eF, " wk")
+  let zF4 = quiesce(sF, 250)
+  keys(eF, "iW")
+  let zF5 = quiesce(sF, 250)
+  keys(eF, "\x1b")
+  wait_esc()
+  let zF6 = quiesce(sF, 250)
+  let t105 = check_str("E23 control: a modified FILE window does show the star",
+    hdr(sF), "NORMAL f.txt [1/2] *")
+  keys(eF, " wj")
+  let zF7 = quiesce(sF, 250)
+  let t106 = check_str("E24 ... and the star follows the window (the output pane has none)",
+    hdr(sF), "NORMAL +output [2/2]")
+  keys(eF, ":q\r")
+  let zF8 = quiesce(sF, 250)
+  let t107 = check_str("E25 `:q` with a dirty FILE window refuses",
+    msgtext(sF), "No write since last change (:q!)")
+  let t108 = check_int("E26 ... and stays alive", sexit(sF), 0)
+
+  let pG = mk(30, 24, 80)
+  let eG = p_ed(pG)
+  let sG = p_snk(pG)
+  let zG0 = quiesce(sG, 200)
+  inj(eG, "o1")
+  let zG1 = quiesce(sG, 250)
+  keys(eG, "iZZ")
+  let zG2 = quiesce(sG, 250)
+  keys(eG, "\x1b")
+  wait_esc()
+  let zG3 = quiesce(sG, 250)
+  keys(eG, " wk")
+  let zG4 = quiesce(sG, 250)
+  keys(eG, ":q\r")
+  let zG5 = quiesce(sG, 250)
+  let t109 = check_int("E27 `:q` QUITS while the only modified window is +output",
+    sexit(sG), 1)
+
+  // ================= F. regression, single window =================
+
+  let pR = mkp(3, "/tmp/m1_win_test_save.txt", 24, 80)
+  let bR = p_buf(pR)
+  let eR = p_ed(pR)
+  let sR = p_snk(pR)
+  let zR0 = quiesce(sR, 200)
+  keys(eR, "liZ")
+  let zR1 = quiesce(sR, 250)
+  keys(eR, "\x1b")
+  wait_esc()
+  let zR2 = quiesce(sR, 250)
+  let t110 = check_str("F1 insert at the caret still edits the buffer", whole(bR), "fZ00\nf01\nf02")
+  let t111 = check_int("F2 no window machinery in the single-window frame",
+    has(sdump(sR), "--- [win"), 0)
+  keys(eR, ":w\r")
+  let zR3 = quiesce(sR, 400)
+  let t112 = check_int("F3 `:w` on a file window still writes the file",
+    file.exists("/tmp/m1_win_test_save.txt"), 1)
+  let t113 = check_str("F4 ... with the exact content",
+    file.read("/tmp/m1_win_test_save.txt"), "fZ00\nf01\nf02")
+  let t114 = check_str("F5 ... and the header drops the dirty star",
+    hdr(sR), "NORMAL /tmp/m1_win_test_save.txt")
+  keys(eR, "u")
+  let zR4 = quiesce(sR, 250)
+  let t115 = check_str("F6 `u` still undoes the edit", whole(bR), "f00\nf01\nf02")
+  keys(eR, ":q!\r")
+  let zR5 = quiesce(sR, 250)
+  let t116 = check_int("F7 `:q!` still quits", sexit(sR), 1)
+
+  // ================= G. the model is a LIST (N = 3) =================
+
+  let gA = wof("A")
+  let gB = wof("B")
+  let gC = wof("C")
+  let fs = Focus(cons(gB, nil), gC, cons(gA, nil))
+  let t117 = check_str("G1 layout order = above, focus, below", lay(fs), "B/C/A")
+  let t118 = check_int("G2 nwin counts the whole list", win.nwin(cons(gB, nil), cons(gA, nil)), 3)
+  let t119 = check_int("G3 idx of the focus is its layout position", win.idx(cons(gB, nil)), 1)
+  let up = win.focus_up(cons(gB, nil), gC, cons(gA, nil))
+  let t120 = check_str("G4 focus_up moves the focus without moving the layout", lay(up), "B/C/A")
+  let t121 = check_str("G5 ... and the focus is the window that was above", fname(up), "B")
+  let dn = win.focus_down(cons(gB, nil), gC, cons(gA, nil))
+  let t122 = check_str("G6 focus_down moves it down, the layout is untouched",
+    str.concat(lay(dn), str.concat("/", fname(dn))), "B/C/A/A")
+  let nx = win.next(cons(gB, nil), gC, cons(gA, nil))
+  let t123 = check_str("G7 next from the middle goes to the window below", fname(nx), "A")
+  let wr = win.next(cons(gB, cons(gC, nil)), gA, nil)
+  let t124 = check_str("G8 next at the end of the ring wraps to the top", fname(wr), "C")
+  let t125 = check_str("G9 ... with the layout still in list order", lay(wr), "C/B/A")
+  let top0 = win.focus_up(nil, gC, cons(gA, cons(gB, nil)))
+  let t126 = check_str("G10 focus_up at the top is a no-op", fname(top0), "C")
+  let t127 = check_str("G11 ... the layout is unchanged too", lay(top0), "C/A/B")
+  let bot0 = win.focus_down(cons(gB, cons(gC, nil)), gA, nil)
+  let t128 = check_str("G12 focus_down at the bottom is a no-op", fname(bot0), "A")
+  let t129 = check_str("G13 ... the layout is unchanged too", lay(bot0), "C/B/A")
+  let topw = win.focus_top(cons(gB, nil), gC, cons(gA, nil))
+  let t130 = check_str("G14 focus_top moves the focus to layout index 0", fname(topw), "B")
+
+  let total = t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9 + t10 +
+    t11 + t12 + t13 + t14 + t15 + t16 + t17 + t18 + t19 + t20 + t21 + t22 +
+    t23 + t24 + t25 + t26 + t27 + t28 + t29 + t30 + t31 + t32 + t33 + t34 +
+    t35 + t36 + t37 + t38 + t39 + t40 + t41 + t42 + t43 + t44 + t45 + t46 +
+    t47 + t48 + t49 + t50 + t51 +
+    t52 + t53 + t54 + t55 + t56 + t57 + t58 + t59 + t60 + t61 + t62 + t63 +
+    t64 + t65 + t66 + t67 + t68 + t69 + t70 + t71 + t72 + t73 + t74 + t75 +
+    t76 + t77 + t78 + t79 + t80 + t81 + t82 +
+    t83 + t84 + t85 + t86 + t87 + t88 + t89 + t90 + t91 + t92 + t93 + t94 +
+    t95 + t96 + t97 + t98 + t99 + t100 + t101 + t102 + t103 + t104 + t105 +
+    t106 + t107 + t108 + t109 +
+    t110 + t111 + t112 + t113 + t114 + t115 + t116 +
+    t117 + t118 + t119 + t120 + t121 + t122 + t123 + t124 + t125 + t126 +
+    t127 + t128 + t129 + t130
+
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
+      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}

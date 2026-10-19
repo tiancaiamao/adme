@@ -44,14 +44,21 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/cmd"
 import "github.com/tiancaiamao/adme:app/fileio"
 import "github.com/tiancaiamao/adme:app/input"
+import "github.com/tiancaiamao/adme:app/leader"
 import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/view"
+import "github.com/tiancaiamao/adme:app/win"
 import str
 import list
 
 // messages the editor receives
 pub type EdMsg {
   Bytes(b: string) // raw input bytes from the terminal layer
+  // EdOutput(txt): INTERNAL append to the `+output` buffer (spec §2.6). It is
+  // not a key and not a `:` command — the terminal layer never produces it;
+  // M1-T1a's tests send it directly, and M1-T1b's exec plumbing will send the
+  // same message with the child's output (one append path, not two).
+  EdOutput(txt: string)
 }
 
 // one-shot notice the editor sends to its sink actor on exit
@@ -76,10 +83,29 @@ type Reg {
 // destructures and reconstructs. Field order (positional, everywhere):
 //   mode cmdin body dot top pat pend path crlf dirty epoch infl chg
 //   msg merr anchor qsave queue ist rows cols buf snk reg
+//   abv blw lead isout
 // reg is the delete register for `p` (§5.1 R3), see the Reg type above.
+//
+// M1-T1a window/leader tail (design §5.1 "M1 新增键位语义"):
+//   abv/blw — the windows ABOVE/BELOW the FOCUS window, nearest first
+//     (app/win.ta). The focus window's live state IS this record's own fields
+//     (mode/body/dot/top/path/crlf/dirty/buf), so one record holds the focus
+//     window PLUS the list model of all the others; layout order =
+//     reverse(abv) ++ [focus] ++ blw. That is the single "current window =>
+//     current buffer/viewport" take-point (spec §2.4): every key handler above
+//     already reads and writes exactly these fields, so "the same key set on
+//     the focus window" needs no window test anywhere. A focus switch swaps
+//     this record's head fields with a Win record (app/win.ta) and nothing
+//     else moves.
+//   lead — the open leader sequence: nil = none, cons(path, nil) = pending at
+//     `path` ("" right after `space`, "w" after `space w`, ... app/leader.ta).
+//   isout — 1 iff the FOCUS window is the `+output` buffer (a non-file
+//     identity: `:w` is refused, it never counts as dirty — do_write /
+//     any_file_dirty).
 type Editor {
   Ed(mode, cmdin, body, dot, top, pat, pend, path, crlf, dirty, epoch, infl,
-    chg, msg, merr, anchor, qsave, queue, ist, rows, cols, buf, snk, reg)
+    chg, msg, merr, anchor, qsave, queue, ist, rows, cols, buf, snk, reg,
+    abv, blw, lead, isout)
 }
 
 // Spawn the editor actor driving `buf` and reporting Screens to `snk`.
@@ -89,7 +115,14 @@ pub fn start(buf, snk, path, crlf, rows, cols) {
 }
 
 fn init_st(buf, snk, path, crlf, rows, cols) {
-  request(Ed("normal", "", "", 0, 0, "", "", path, crlf, 0, 0, 0, 0, "", 0, -1, 0, nil, input.new(), rows, cols, buf, snk, RegNone))
+  // M1-T1a tail: the focus IS the only window (nothing above/below it), no
+  // leader sequence is open, and the focus is a file window — `+output` is
+  // created lazily, on the first EdOutput (spec §2.5(2)).
+  let wab = nil
+  let wbl = nil
+  let wld = nil
+  let wio = 0
+  request(Ed("normal", "", "", 0, 0, "", "", path, crlf, 0, 0, 0, 0, "", 0, -1, 0, nil, input.new(), rows, cols, buf, snk, RegNone, wab, wbl, wld, wio))
 }
 
 // ---- main loop ------------------------------------------------------------
@@ -121,6 +154,11 @@ fn ed_step(st, r) {
         }
       }
       BViewOk(lines, ep2) -> ed_loop(view_ok(st, lines, ep2))
+      // an internal `+output` append (spec §2.6): it goes through the SAME
+      // dispatch gate as input, so while a frame is in flight it is queued and
+      // applied in stream order by that frame's drain — the editor never
+      // mutates state the in-flight snapshot was requested for.
+      EdOutput(txt) -> ed_loop(settle(feed(st, cons(EdOutput(txt), nil))))
       // acks may leave chg=1 (header/dirty/message changed) — settle them
       // now, not on the next keystroke
       BSaved(pth) -> ed_loop(settle(saved_ev(st, pth)))
@@ -150,8 +188,24 @@ fn dispatch1(st, ev) {
 }
 
 fn handle_ev(st, ev) {
+  // mode-independent entries go here (EdOutput is a buffer append, not a key)
+  match ev {
+    EdOutput(txt) -> output_ev(st, txt)
+    _ -> handle_key(st, ev)
+  }
+}
+
+// the mode machine: NORMAL (with its leader sub-state) / INSERT / cmdline.
+// `lead` pending means a leader sequence is open — then EVERY key is the
+// leader table's business (spec §2.1), so the branch is here, once, and not
+// inside normal_ev.
+fn handle_key(st, ev) {
   if str.eq(mode_of(st), "normal") {
-    normal_ev(st, ev)
+    if null?(lead_of(st)) {
+      normal_ev(st, ev)
+    } else {
+      leader_ev(st, ev)
+    }
   } else {
     if str.eq(mode_of(st), "insert") {
       insert_ev(st, ev)
@@ -169,7 +223,7 @@ fn handle_ev(st, ev) {
 // already in flight — its drain will pick the change up).
 fn settle(st) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       if str.eq(m, "quit") {
         st
       } else {
@@ -177,7 +231,7 @@ fn settle(st) {
           if fl == 1 {
             st
           } else {
-            request(Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg))
+            request(Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio))
           }
         } else {
           st
@@ -190,24 +244,24 @@ fn settle(st) {
 // Send one BView; bump epoch and mark in flight.
 fn request(st) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       send(bufs, BView(0, FULL_LINES, ep + 1, self()))
-      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep + 1, 1, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep + 1, 1, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
     }
   }
 }
 
 fn enqueue(st, ev) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) ->
-      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, list.append(q, cons(ev, nil)), ist, rw, cc, bufs, sn, rg)
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) ->
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, list.append(q, cons(ev, nil)), ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
   }
 }
 
 // BViewOk: epoch-checked snapshot -> Screen -> drain pending -> settle.
 fn view_ok(st, lines, ep2) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       if ep2 == ep {
         let body2 = str.join(lines, "\n")
         let nl2 = list.length(lines)
@@ -215,14 +269,17 @@ fn view_ok(st, lines, ep2) {
         let lb2 = lb_of(body2, dot2)
         let l2 = car(lb2)
         let cb2 = car(cdr(lb2))
-        let t2 = view.scroll_top(t, l2, nl2, screen.body_h(rw))
-        let header = if dy == 1 { str.concat(pa, " *") } else { pa }
-                        let cmdline = if str.eq(m, "cmd") { ci } else { "" }
+                let t2 = view.scroll_top(t, l2, nl2, screen.pane_h(rw, nwin_of(st), idx_of(st)))
+        let cmdline = if str.eq(m, "cmd") { ci } else { "" }
         // P2-T1: the editor's mode travels into the Screen — the view layer
         // turns it into the header tag (indicator) and the caret shape.
-        let scr = screen.build(rw, cc, header, lines, t2, l2, cb2, cmdline, ms, mr, nil, m)
+        // M1-T1a: the body is the whole window list (layout A), with the FOCUS
+        // pane `idx` owning the caret; one window renders byte-identically to
+        // the pre-M1 single window.
+        let scr = screen.build_panes(rw, cc, header_of(st), panes_of(st, lines, t2),
+          idx_of(st), l2, cb2, cmdline, ms, mr, nil, m)
         send(sn, scr)
-        let st2 = Ed(m, ci, body2, dot2, t2, p, pd, pa, cf, dy, ep, 0, cg, ms, mr, -1, qs, nil, ist, rw, cc, bufs, sn, rg)
+        let st2 = Ed(m, ci, body2, dot2, t2, p, pd, pa, cf, dy, ep, 0, cg, ms, mr, -1, qs, nil, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         settle(feed(st2, q))
       } else {
         st
@@ -235,10 +292,10 @@ fn view_ok(st, lines, ep2) {
 // path (header) follows the file actually written.
 fn saved_ev(st, pth) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       // path := pth (position 8) — the file actually written; dirty := 0;
       // message row cleared — all visible in the settled frame
-      let st2 = Ed(m, ci, b, d, t, p, pd, pth, cf, 0, ep, fl, 1, "", 0, an, qs, q, ist, rw, cc, bufs, sn, rg)
+      let st2 = Ed(m, ci, b, d, t, p, pd, pth, cf, 0, ep, fl, 1, "", 0, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
       if qs == 1 {
         quit_now(st2)
       } else {
@@ -254,12 +311,12 @@ fn saved_ev(st, pth) {
 // the update; only a spurious ack with no frame in flight needs one.
 fn undone_ev(st, ops, pos) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       let cg2 = if fl == 1 { cg } else { 1 }
       if ops == 0 {
-        Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg2, "Already at oldest change", 1, pos, qs, q, ist, rw, cc, bufs, sn, rg)
+        Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg2, "Already at oldest change", 1, pos, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
       } else {
-        Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg2, ms, mr, pos, qs, q, ist, rw, cc, bufs, sn, rg)
+        Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg2, ms, mr, pos, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
       }
     }
   }
@@ -270,14 +327,14 @@ fn undone_ev(st, ops, pos) {
 
 fn normal_ev(st, ev) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       if str.eq(pd, "g") {
         if is_gch(ev) {
           // gg -> first line
           send(bufs, BUndoSettle)
-          Ed(m, ci, b, 0, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, 0, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         } else {
-          dispatch_norm(Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg), ev)
+          dispatch_norm(Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio), ev)
         }
       } else {
         if str.eq(pd, "d") {
@@ -288,7 +345,7 @@ fn normal_ev(st, ev) {
             // pending `d` + any other key (§5.1 R3): the prefix is CANCELLED
             // and that key is absorbed — nothing is deleted, no undo entry,
             // one frame. A defined no-op, never a stuck state.
-            Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           }
         } else {
           dispatch_norm(st, ev)
@@ -300,7 +357,12 @@ fn normal_ev(st, ev) {
 
 fn dispatch_norm(st, ev) {
   match ev {
-    KeyCh(ch) -> normal_ch(st, ch)
+    // M1 §5.1: `space` is the leader PREFIX key — it inserts nothing, changes
+    // no mode, and opens a leader sequence (leader_begin). No other NORMAL key
+    // changed: the list stays closed. INSERT/cmdline do not come through here
+    // (they have their own handlers), so there `space` stays an ordinary
+    // character (spec §2.1(4)).
+    KeyCh(ch) -> if str.eq(ch, " ") { leader_begin(st) } else { normal_ch(st, ch) }
     // B4: the viewport family arrives as raw control bytes (input.Ctrl),
     // never as KeyCh — a control key has no printable channel.
         Ctrl(code) -> normal_ctrl(st, code)
@@ -310,7 +372,7 @@ fn dispatch_norm(st, ev) {
 
 fn normal_ch(st, ch) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       match key_id(ch) {
         1 -> {
           // h: one char left (never crosses lines)
@@ -319,7 +381,7 @@ fn normal_ch(st, ch) {
           let l = car(lb)
           let cb = car(cdr(lb))
           let dd = if cb == 0 { d } else { abs_of(b, l, back_char(line_at(b, l), cb)) }
-          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         2 -> {
           // j: one line down, column clamped
@@ -329,7 +391,7 @@ fn normal_ch(st, ch) {
           let cb = car(cdr(lb))
           let nn = nlines(b)
           let dd = if l + 1 >= nn { d } else { abs_of(b, l + 1, mi(cb, str.length(line_at(b, l + 1)))) }
-          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         3 -> {
           // k: one line up, column clamped
@@ -338,7 +400,7 @@ fn normal_ch(st, ch) {
           let l = car(lb)
           let cb = car(cdr(lb))
           let dd = if l == 0 { d } else { abs_of(b, l - 1, mi(cb, str.length(line_at(b, l - 1)))) }
-          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         4 -> {
           // l: one char right (never crosses lines; no-op at eol)
@@ -348,34 +410,34 @@ fn normal_ch(st, ch) {
           let cb = car(cdr(lb))
           let ln = line_at(b, l)
           let dd = if cb >= str.length(ln) { d } else { abs_of(b, l, cb + step_w(ln, cb)) }
-          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         5 -> {
           // w: start of next word
           send(bufs, BUndoSettle)
-          Ed(m, ci, b, wpos(b, d), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, wpos(b, d), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         6 -> {
           // b: start of previous word
           send(bufs, BUndoSettle)
-          Ed(m, ci, b, bpos(b, d), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, bpos(b, d), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         7 -> {
           // 0: first byte of the line
           send(bufs, BUndoSettle)
           let lb = lb_of(b, d)
-          Ed(m, ci, b, abs_of(b, car(lb), 0), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, abs_of(b, car(lb), 0), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         8 -> {
           // $: end of the line
           send(bufs, BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
-          Ed(m, ci, b, abs_of(b, l, str.length(line_at(b, l))), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, abs_of(b, l, str.length(line_at(b, l))), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         9 -> {
           // g: wait for the second g (gg)
-          Ed(m, ci, b, d, t, p, "g", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, d, t, p, "g", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         10 -> {
           // x: delete the char under the cursor (no-op at eol); the deleted
@@ -384,16 +446,16 @@ fn normal_ch(st, ch) {
           let cb = car(cdr(lb))
           let ln = line_at(b, car(lb))
           if cb >= str.length(ln) {
-            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           } else {
             let n = step_w(ln, cb)
             send(bufs, BDelete(d, n))
-            Ed(m, ci, del_at(b, d, n), d, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, RegChar(str.substr(b, d, n)))
+            Ed(m, ci, del_at(b, d, n), d, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, RegChar(str.substr(b, d, n)), wab, wbl, wld, wio)
           }
         }
         11 -> {
           // i: insert before the cursor
-          Ed("insert", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed("insert", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         12 -> {
           // a: insert after the cursor (eol == append at end)
@@ -401,44 +463,44 @@ fn normal_ch(st, ch) {
           let cb = car(cdr(lb))
           let ln = line_at(b, car(lb))
           let dd = if cb >= str.length(ln) { d } else { d + step_w(ln, cb) }
-          Ed("insert", ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed("insert", ci, b, dd, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         13 -> {
           // u: undo — close nothing, ask the buffer, render when it acks
           send(bufs, BUndo(self()))
-          request(Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, -1, qs, q, ist, rw, cc, bufs, sn, rg))
+          request(Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, -1, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio))
         }
         14 -> {
           // n: next search match (wraps)
           if str.eq(p, "") {
-            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "No search pattern", 1, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "No search pattern", 1, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           } else {
             let i1 = cmd.find_next(b, p, d + 1)
             let i2 = if i1 < 0 { cmd.find_next(b, p, 0) } else { i1 }
             if i2 < 0 {
-              Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "Pattern not found", 1, an, qs, q, ist, rw, cc, bufs, sn, rg)
+              Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "Pattern not found", 1, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
             } else {
               send(bufs, BUndoSettle)
-              Ed(m, ci, b, i2, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+              Ed(m, ci, b, i2, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
             }
           }
         }
         15 -> {
           // G: last line, first column
           send(bufs, BUndoSettle)
-          Ed(m, ci, b, abs_of(b, nlines(b) - 1, 0), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, abs_of(b, nlines(b) - 1, 0), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         16 -> {
           // : : cmdline mode, echo the prefix
-          Ed("cmd", ":", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed("cmd", ":", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         17 -> {
           // / : search cmdline mode
-          Ed("cmd", "/", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed("cmd", "/", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         18 -> {
           // d: wait for the second d (dd, §5.1 R3)
-          Ed(m, ci, b, d, t, p, "d", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, b, d, t, p, "d", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         19 -> {
           // p: paste the delete register below / at the cursor
@@ -513,10 +575,12 @@ fn normal_ctrl(st, code) {
   }
 }
 
+// The height every vertical move (ctrl+d/u/f/b) translates by is the height of
+// the FOCUS pane — screen.pane_h is the single geometry source, so a window's
+// drawn height and its page size can never disagree (spec §2.3.4); with one
+// window pane_h returns screen.body_h, i.e. the pre-M1 value exactly.
 fn body_h_of(st) {
-  match st {
-    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rw, _, _, _, _) -> screen.body_h(rw)
-  }
+  screen.pane_h(rows_of(st), nwin_of(st), idx_of(st))
 }
 
 // ⌈h/2⌉ in one rounded step (h >= 1 in practice; a degenerate h <= 0 still
@@ -529,9 +593,9 @@ fn half_body(st, dir) {
 
 fn do_pan(st, n) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       send(bufs, BUndoSettle)
-      let h = screen.body_h(rw)
+            let h = screen.pane_h(rw, nwin_of(st), idx_of(st))
       let hh = if h > 0 { h } else { 1 }
       let nn = nlines(b)
       let maxtop = if nn > hh { nn - hh } else { 0 }
@@ -541,7 +605,7 @@ fn do_pan(st, n) {
       let cb = car(cdr(lb))
       let l2 = view.clamp(l, t2, t2 + hh - 1)
       let cb2 = mi(cb, str.length(line_at(b, l2)))
-      Ed(m, ci, b, abs_of(b, l2, cb2), t2, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+      Ed(m, ci, b, abs_of(b, l2, cb2), t2, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
     }
   }
 }
@@ -555,11 +619,11 @@ fn do_pan(st, n) {
 // line: a `\n` can only appear at the line end.
 fn do_caret(st) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       send(bufs, BUndoSettle)
       let l = car(lb_of(b, d))
       let cb = fns(line_at(b, l), 0)
-      Ed(m, ci, b, abs_of(b, l, cb), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+      Ed(m, ci, b, abs_of(b, l, cb), t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
     }
   }
 }
@@ -597,14 +661,14 @@ fn fns(ln, i) {
 // cursor and register untouched.
 fn do_dd(st) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       let lb = lb_of(b, d)
       let l = car(lb)
       let bol = abs_of(b, l, 0)
       let eol = if l + 1 >= nlines(b) { str.length(b) } else { abs_of(b, l + 1, 0) }
       let ln = eol - bol
       if ln <= 0 {
-        Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+        Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
       } else {
         let txt = str.substr(b, bol, ln)
         send(bufs, BUndoSettle)
@@ -613,7 +677,7 @@ fn do_dd(st) {
         let nl2 = nlines(b2)
         let l2 = if l > 0 { l - 1 } else { 0 }
         let l3 = if l2 >= nl2 { nl2 - 1 } else { l2 }
-        Ed(m, ci, b2, abs_of(b2, l3, 0), t, p, "", pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, RegLine(txt))
+        Ed(m, ci, b2, abs_of(b2, l3, 0), t, p, "", pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, RegLine(txt), wab, wbl, wld, wio)
       }
     }
   }
@@ -628,7 +692,7 @@ fn do_dd(st) {
 // frame). The register is NOT consumed — `p` repeats.
 fn do_p(st) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       // nil/empty register -> "" -> pure no-op below; otherwise the text plus
       // the linewise flag that decides the insertion point.
       let txt = match rg {
@@ -642,7 +706,7 @@ fn do_p(st) {
         RegChar(_) -> 0
       }
       if str.length(txt) == 0 {
-        Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+        Ed(m, ci, b, d, t, p, "", pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
       } else {
         let n = nlines(b)
         let l = car(lb_of(b, d))
@@ -655,7 +719,7 @@ fn do_p(st) {
         let ins = str.concat(pre, txt)
         send(bufs, BUndoSettle)
         send(bufs, BInsert(pos, ins))
-        Ed(m, ci, ins_at(b, pos, ins), pos + str.length(pre), t, p, "", pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+        Ed(m, ci, ins_at(b, pos, ins), pos + str.length(pre), t, p, "", pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
       }
     }
   }
@@ -668,12 +732,12 @@ fn do_p(st) {
 // typed on it (INSERT exit settles the transaction).
 fn do_o(st) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       let l = car(lb_of(b, d))
       let eol = abs_of(b, l, str.length(line_at(b, l)))
       send(bufs, BUndoSettle)
       send(bufs, BInsert(eol, "\n"))
-      Ed("insert", ci, ins_at(b, eol, "\n"), eol + 1, t, p, "", pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+      Ed("insert", ci, ins_at(b, eol, "\n"), eol + 1, t, p, "", pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
     }
   }
 }
@@ -682,24 +746,24 @@ fn do_o(st) {
 
 fn insert_ev(st, ev) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       match ev {
         KeyCh(ch) -> {
           send(bufs, BInsert(d, ch))
-          Ed(m, ci, ins_at(b, d, ch), d + str.length(ch), t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+          Ed(m, ci, ins_at(b, d, ch), d + str.length(ch), t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         }
         Key(nm) -> {
           if str.eq(nm, "esc") {
             // insert-exit settle (T4): close the open insert txn
             send(bufs, BUndoSettle)
-            Ed("normal", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            Ed("normal", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           } else {
             if str.eq(nm, "enter") {
               send(bufs, BInsert(d, "\n"))
               let b2 = ins_at(b, d, "\n")
               let lb = lb_of(b, d)
               let l = car(lb)
-              Ed(m, ci, b2, abs_of(b2, l + 1, 0), t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+              Ed(m, ci, b2, abs_of(b2, l + 1, 0), t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
             } else {
               if str.eq(nm, "bspace") {
                 let lb = lb_of(b, d)
@@ -707,7 +771,7 @@ fn insert_ev(st, ev) {
                 let cb = car(cdr(lb))
                 if cb == 0 {
                   if l == 0 {
-                    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+                    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
                   } else {
                     // join with the previous line: delete the "\n" that
                     // ends line l-1 (the byte at d-1, length 1). Mirror,
@@ -716,13 +780,13 @@ fn insert_ev(st, ev) {
                     // and writes a removed=-1 undo op (fix round 2, P1).
                     send(bufs, BDelete(d - 1, 1))
                     let b2 = del_at(b, d - 1, 1)
-                    Ed(m, ci, b2, d - 1, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+                    Ed(m, ci, b2, d - 1, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
                   }
                 } else {
                   let nb = back_char(line_at(b, l), cb)
                   let n = cb - nb
                   send(bufs, BDelete(d - n, n))
-                  Ed(m, ci, del_at(b, d - n, n), d - n, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+                  Ed(m, ci, del_at(b, d - n, n), d - n, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
                 }
               } else {
                 if str.eq(nm, "tab") {
@@ -733,7 +797,7 @@ fn insert_ev(st, ev) {
                   // expands it at the tab stops (§4.5/B2) and `:w` writes the
                   // raw byte back (§4.8).
                   send(bufs, BInsert(d, "\t"))
-                  Ed(m, ci, ins_at(b, d, "\t"), d + 1, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+                  Ed(m, ci, ins_at(b, d, "\t"), d + 1, t, p, pd, pa, cf, 1, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
                 } else {
                   st
                 }
@@ -751,21 +815,21 @@ fn insert_ev(st, ev) {
 
 fn cmdline_ev(st, ev) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       match ev {
-        KeyCh(ch) -> Ed(m, str.concat(ci, ch), b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+        KeyCh(ch) -> Ed(m, str.concat(ci, ch), b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
         Key(nm) -> {
           if str.eq(nm, "esc") {
-            Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           } else {
             if str.eq(nm, "enter") {
-              exec_cmd(Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg), ci)
+              exec_cmd(Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio), ci)
             } else {
               if str.eq(nm, "bspace") {
                 if str.length(ci) <= 1 {
-                  Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+                  Ed("normal", "", b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
                 } else {
-                  Ed(m, chop(ci), b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+                  Ed(m, chop(ci), b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
                 }
               } else {
                 st
@@ -783,7 +847,7 @@ fn cmdline_ev(st, ev) {
 
 fn exec_cmd(st, line) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
             match cmd.parse(line) {
         Write(pth) -> do_write(st, Write(pth), 0)
         // :wq = save current path, then quit on the BSaved ack
@@ -792,8 +856,10 @@ fn exec_cmd(st, line) {
           if f == 1 {
             quit_now(st)
           } else {
-            if dy == 1 {
-              Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "No write since last change (:q!)", 1, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            // `+output` never blocks the exit (spec §2.5(6)): derived content,
+            // so any_file_dirty ignores isout windows.
+            if any_file_dirty(st) == 1 {
+              Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "No write since last change (:q!)", 1, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
             } else {
               quit_now(st)
             }
@@ -802,9 +868,9 @@ fn exec_cmd(st, line) {
         Search(p2) -> do_search(st, p2)
         Unknown(w) -> {
           if str.eq(w, "") {
-            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "Not an editor command", 1, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, "Not an editor command", 1, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           } else {
-            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, str.concat("Unknown command: ", w), 1, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, str.concat("Unknown command: ", w), 1, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           }
         }
       }
@@ -812,20 +878,41 @@ fn exec_cmd(st, line) {
   }
 }
 
-// :w / :wq — save first (a failed save leaves buffer + dirty flag intact,
+// :w / :w! / :wq — save first (a failed save leaves buffer + dirty flag intact,
 // error on the message row); the BSaved ack commits path/dirty, and qsave
 // turns the ack into an exit.
+//
+// M1-T1a: the FOCUS window decides. A non-file window (`+output`) is refused
+// BEFORE any path resolution or fileio call, so nothing is written and no
+// temporary file is left behind (spec §2.5(4)); the refusal is visible on the
+// message row (merr=1) and requests one frame. `:wq` on `+output` therefore
+// does NOT quit either — qsave is never armed.
 fn do_write(st, c, iswq) {
+  if isout_of(st) == 1 {
+    refuse_write(st)
+  } else {
+    save_write(st, c, iswq)
+  }
+}
+
+fn refuse_write(st) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) ->
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, str.concat(pa, " is not a file (:w refused)"), 1, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
+  }
+}
+
+fn save_write(st, c, iswq) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       match cmd.resolve_write(c, pa) {
         Write(pth) -> {
           let e = fileio.save_file(pth, b, cf)
           if str.eq(e, "") {
             send(bufs, BSave(pth, self()))
-            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, iswq, q, ist, rw, cc, bufs, sn, rg)
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, iswq, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           } else {
-            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, e, 1, an, qs, q, ist, rw, cc, bufs, sn, rg)
+            Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, e, 1, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
           }
         }
         _ -> st
@@ -836,13 +923,13 @@ fn do_write(st, c, iswq) {
 
 fn do_search(st, p2) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       let i1 = cmd.find_next(b, p2, 0)
       if i1 < 0 {
-        Ed(m, ci, b, d, t, p2, pd, pa, cf, dy, ep, fl, 1, "Pattern not found", 1, an, qs, q, ist, rw, cc, bufs, sn, rg)
+        Ed(m, ci, b, d, t, p2, pd, pa, cf, dy, ep, fl, 1, "Pattern not found", 1, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
       } else {
         send(bufs, BUndoSettle)
-        Ed(m, ci, b, i1, t, p2, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+        Ed(m, ci, b, i1, t, p2, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
       }
     }
   }
@@ -850,10 +937,362 @@ fn do_search(st, p2) {
 
 fn quit_now(st) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg) -> {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
       send(sn, EdExit)
-      Ed("quit", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+      Ed("quit", ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 0, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
     }
+  }
+}
+
+// ---- M1-T1a: leader keys (spec §2.1/§2.2) ----------------------------------
+
+// THE EXTENSION POINT (spec §2.1.5). `space` in NORMAL opens a leader sequence;
+// the next key is looked up HERE. Adding a key under the leader is one data row
+// in leader_table() + one data row in leader_handlers() — never another branch
+// in a key dispatcher:
+//
+//   leader_table():  LGroup("", "b")               // space b  = submenu
+//                    LCommand("", "x", "cmdname")  // space x  = command
+//   leader_handlers(): LHandler("cmdname", fn(st) { ... returns the new state })
+//
+// `LGroup`/`LCommand`/`LStep` and the lookup live in app/leader.ta; the `path`
+// field is the whole prefix already typed, so NESTING IS DATA: `space b n` is
+// LGroup("", "b") + LCommand("b", "n", ...) with no second level of code and no
+// depth limit (spec §2.1.6). M1 only hangs the `w` window prefix under `space`:
+fn leader_table() {
+  cons(LGroup("", "w"),
+    cons(LCommand("w", "w", "win_next"),
+      cons(LCommand("w", "k", "win_up"),
+        cons(LCommand("w", "j", "win_down"), nil))))
+}
+
+// name -> handler, same shape (a handler is `fn(st) -> st`; a closure is a value,
+// so the table is plain data). apply_named below walks it.
+fn leader_handlers() {
+  cons(LHandler("win_next", fn(st) { win_move(st, 2) }),
+    cons(LHandler("win_up", fn(st) { win_move(st, 0) }),
+      cons(LHandler("win_down", fn(st) { win_move(st, 1) }), nil)))
+}
+
+type LHandler {
+  LHandler(name: string, run: list)
+}
+
+// Walk the handler table and APPLY the named handler. The walk returns the new
+// STATE — one type — so "name not in the table" (a table/handler mismatch) is a
+// defined no-op instead of a crash or a nil.
+fn apply_named(l, nm, st) {
+  match l {
+    nil -> st
+    cons(h, t) -> match h {
+      LHandler(n, run) -> if str.eq(n, nm) { run(st) } else { apply_named(t, nm, st) }
+    }
+  }
+}
+
+// `space` in NORMAL (spec §2.1(1)): insert nothing, change no mode, open the
+// sequence. The pending path is "" ("only `space` typed so far") and it is
+// RENDERED (header_of appends leader.prompt) — that is what makes "waiting for
+// the next key" assertable in the frame bytes rather than only by frame count.
+//
+// A pending `g`/`d` cannot be open here: `d` absorbs this key and the `g` path
+// clears `pd` before dispatching (normal_ev), so `pd` passes through unchanged
+// on purpose.
+fn leader_begin(st) {
+  leader_set(st, cons("", nil))
+}
+
+// One key while a leader sequence is open (spec §2.1(2)/(3), §2.2): ONLY the key
+// table decides. A key the table does not hold — or Esc — CANCELS the sequence
+// AND IS ABSORBED: the key's normal-mode meaning must not run, so `space` then
+// `l` does not move the cursor and `space` then `d` does not start a delete.
+// No timeout, no which-key (M4): the sequence waits for the next key.
+fn leader_ev(st, ev) {
+  match ev {
+    KeyCh(ch) -> leader_step(st, ch)
+    Key(nm) -> leader_step(st, nm)
+    _ -> st
+  }
+}
+
+fn leader_step(st, key) {
+  match leader.step(leader_table(), car(lead_of(st)), key) {
+    // a sub-table was entered: stay pending, one level deeper
+    LMore(p2) -> leader_set(st, cons(p2, nil))
+    // a command: the sequence ENDS BEFORE the handler runs, so a handler can
+    // never inherit a dangling pending state
+    LRun(nm) -> apply_named(leader_handlers(), nm, leader_set(st, nil))
+    // absorbed (unknown key / Esc): sequence over, this key does nothing else
+    LCancel -> leader_set(st, nil)
+  }
+}
+
+// set the pending leader path; every leader step requests exactly one frame —
+// including the absorbing and the no-op ones (same disclosure the B4 viewport
+// keys give at the top/bottom of a file).
+fn leader_set(st, wld2) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) ->
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld2, wio)
+  }
+}
+
+// ---- M1-T1a: the focus switch (spec §2.3/§2.4) ----------------------------
+
+// `SPC w w | k | j`. 0 = up, 1 = down, 2 = next-in-layout-order (which wraps at
+// the end of the ring, so with two windows it is the up/down toggle). All three
+// leave through ONE path: the current window is handed to app/win.ta as a Win
+// record and the returned triple is swapped in. There is no "if there is a
+// window above" here, and no two-window case — the ints only select which list
+// operation runs (spec §2.2).
+fn win_move(st, which) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
+      let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf)
+      apply_focus(st, win_pick(wab, cw, wbl, which))
+    }
+  }
+}
+
+fn win_pick(wab, cw, wbl, which) {
+  if which == 0 {
+    win.focus_up(wab, cw, wbl)
+  } else {
+    if which == 1 { win.focus_down(wab, cw, wbl) } else { win.next(wab, cw, wbl) }
+  }
+}
+
+// THE TAKE POINT (spec §2.4): the single place where "the focus window" changes,
+// and therefore the single place where "current window => current buffer and
+// viewport" is resolved. Every key handler keeps working on the state's head
+// fields and stays window-agnostic.
+//
+// `f` comes from app/win.ta and already carries the OLD focus as a Win record
+// (win_move split the body mirror back into that window's line snapshot), so
+// after the swap the head fields ARE the new focus' fields — body, dot, top,
+// path, crlf, dirty (the header star follows the window), cursor column and
+// isout (the `:w` refusal follows the window).
+//
+//   * `pd` (a pending `g`/`d`) and `lead` are cleared: a prefix sequence does
+//     not travel into another window;
+//   * anchor := -1 and BUndoSettle closes the buffer we are leaving — the same
+//     discipline every cursor-moving key follows (§4.4); the buffer side owns the
+//     real transaction state, so no undo grouping leaks across the switch;
+//   * cg := 1: exactly one frame is requested next, and its BView goes to the NEW
+//     focus' buffer, which is what refreshes `body` from a snapshot after a
+//     switch (a window that was never focused has only its kept mirror).
+//     The epoch is deliberately untouched: this runs only with no frame in flight
+//     (dispatch1 parks every event, EdOutput included), so no reply can be
+//     mis-attributed to the new focus.
+fn apply_focus(st, f) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
+      send(bufs, BUndoSettle)
+      match f {
+        Focus(ab2, cw2, bl2) -> match cw2 {
+          Win(bu2, ls2, d2, t2, io2, nm2, dy2, cf2) ->
+            Ed(m, ci, str.join(ls2, "\n"), d2, t2, p, "", nm2, cf2, dy2, ep, fl, 1, ms, mr, -1, qs, q, ist, rw, cc, bu2, sn, rg, ab2, bl2, nil, io2)
+        }
+      }
+    }
+  }
+}
+
+// ---- M1-T1a: the `+output` buffer (spec §2.5/§2.6) -------------------------
+
+// EdOutput(txt) = append `txt` to `+output`. This is the INTERNAL injection
+// interface (spec §2.6): no user key, no `:` command, the terminal layer never
+// produces it. M1-T1a's tests send it to the editor actor; M1-T1b's exec plumbing
+// will send the SAME message with the child's output, so there is one append path
+// and not two.
+//
+// The append is atomic with respect to a frame: the bytes go to the buffer actor
+// (BInsert at the end) and the editor's own mirror of that window is updated in
+// the same step ("optimistic local content update", §4.4), then one frame is
+// requested. Both messages reach the same actor in order, so the snapshot of the
+// following frame already contains the append.
+//
+// Lazy (spec §2.5(2)): with no `+output` window yet, the first NON-EMPTY append
+// spawns its buffer actor, creates the window below the focus (layout A) and
+// focuses it. An empty append is a defined no-op: nothing to show, no window, no
+// frame (spec §2.1's one-frame-per-change is about changes).
+//
+// `+output` is a non-file window (isout=1), i.e. its IDENTITY is a buffer name,
+// not a path (spec §2.5(7), design §4.7.1 — `{dir}/+output` per directory; M1
+// opens one): appending never sets the dirty flag (§2.5(6), derived content) and
+// `:w` on it is refused before anything touches the disk (§2.5(4)).
+fn output_ev(st, txt) {
+  if str.eq(txt, "") {
+    st
+  } else {
+    if isout_of(st) == 1 {
+      output_focus(st, txt)
+    } else {
+      if out_count(st) == 1 {
+        output_here(st, txt)
+      } else {
+        output_new(st, txt)
+      }
+    }
+  }
+}
+
+// the focus IS `+output`: append through the head fields, exactly like the edit
+// handlers do (the mirror stays the buffer's content, so a later focus switch
+// splits the right lines back into the window record)
+fn output_focus(st, txt) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
+      send(bufs, BInsert(str.length(b), txt))
+      Ed(m, ci, str.concat(b, txt), d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
+    }
+  }
+}
+
+// `+output` exists but is not focused: append into its Win record (whichever
+// side of the focus holds it) and keep the focus where the user put it. The
+// dot/top of the output window and the focus' own viewport are untouched, so
+// appending cannot scroll the window you are editing (spec §2.3.2 isolation).
+fn output_here(st, txt) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) ->
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, 1, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, out_push_all(wab, txt), out_push_all(wbl, txt), wld, wio)
+  }
+}
+
+fn out_push_all(ws, txt) {
+  list.map(fn(w) { out_push(w, txt) }, ws)
+}
+
+// Append to an output window, leaving file windows alone: the buffer actor gets
+// the bytes and the Win record gets the new mirror (join + concat + split — the
+// mirror is the editor's last-known content, so a non-focused window needs no
+// BView round trip).
+fn out_push(w, txt) {
+  match w {
+    Win(bu, ls, dt, tp, io, nm, dy, cf) -> {
+      if io == 1 {
+        let cur = str.join(ls, "\n")
+        send(bu, BInsert(str.length(cur), txt))
+        Win(bu, str.split(str.concat(cur, txt), "\n"), dt, tp, io, nm, dy, cf)
+      } else {
+        w
+      }
+    }
+  }
+}
+
+// First content: spawn the buffer actor, insert the bytes, put the new window
+// BELOW the focus and focus it, so the next frame shows both the window and its
+// text (spec §2.5(2)). Going through apply_focus keeps this the only place the
+// focus changes; the frame it requests is answered by the new buffer's snapshot
+// (which already contains the insert), so no separate refresh is needed.
+fn output_new(st, txt) {
+  match st {
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) -> {
+      let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf)
+      let ob = buffer.start()
+      send(ob, BInsert(0, txt))
+      apply_focus(st, Focus(cons(cw, nil), Win(ob, str.split(txt, "\n"), 0, 0, 1, "+output", 0, 0), nil))
+    }
+  }
+}
+
+fn out_count(st) {
+  has_out(abv_of(st)) + has_out(blw_of(st))
+}
+
+fn has_out(ws) {
+  match ws {
+    nil -> 0
+    cons(h, t) -> if is_out(h) == 1 { 1 } else { has_out(t) }
+  }
+}
+
+fn is_out(w) {
+  match w {
+    Win(_, _, _, _, io, _, _, _) -> io
+  }
+}
+
+// ---- M1-T1a: render input (spec §2.3(4)/(6)) ------------------------------
+
+// The panes in layout order (top window first): the FRESH `flines` snapshot and
+// the just-scrolled `ftop` for the focus window (the reply being rendered), and
+// every other window's own kept mirror. No geometry is computed here —
+// screen.build_panes derives every height from `rows` (spec §2.3(4)).
+fn panes_of(st, flines, ftop) {
+  list.map(pane_of, win.layout(abv_of(st), cw_win(st, flines, ftop), blw_of(st)))
+}
+
+// the focus window as a Win record whose line snapshot is the reply we hold and
+// whose top is the viewport this very frame was scrolled to (not the state's
+// pre-scroll top: the pane and the caret must agree on one top)
+fn cw_win(st, flines, ftop) {
+  match st {
+    Ed(_, _, _, d, t, _, _, pa, cf, dy, _, _, _, _, _, _, _, _, _, _, _, bufs, _, _, _, _, _, wio) ->
+      Win(bufs, flines, d, ftop, wio, pa, dy, cf)
+  }
+}
+
+fn pane_of(w) {
+  match w {
+    Win(_, ls, _, tp, io, nm, dy, cf) -> Pane(ls, tp, nm, file_dy(io, dy))
+  }
+}
+
+// a `+output` window is never shown as dirty (spec §2.5(6): derived content)
+fn file_dy(io, dy) {
+  if io == 1 { 0 } else { dy }
+}
+
+// Header = focus window name [+ " [k/n]" once the body holds more than one
+// window (its position in the layout — the focus pane is also marked by the
+// inverted separator row, spec §2.3(6))] + the file-dirty star + the leader
+// pending indicator. With one window and no pending sequence this is exactly the
+// pre-M1 header, byte for byte.
+fn header_of(st) {
+  let n = nwin_of(st)
+  let base = if n > 1 {
+    str.concat(pa_of(st), str.concat(" [", str.concat(str.from_int(idx_of(st) + 1),
+      str.concat("/", str.concat(str.from_int(n), "]")))))
+  } else {
+    pa_of(st)
+  }
+  str.concat(str.concat(base, dmark(st)), pend_mark(st))
+}
+
+fn dmark(st) {
+  if isout_of(st) == 0 && dy_of(st) == 1 { " *" } else { "" }
+}
+
+fn pend_mark(st) {
+  match lead_of(st) {
+    nil -> ""
+    cons(p, _) -> str.concat(" [", str.concat(leader.prompt(p), "]"))
+  }
+}
+
+// Is there any FILE window with unsaved changes? Used by `:q` — a `+output`
+// window never blocks the exit (spec §2.5(6)), which is what makes "derived
+// content" mean something on the quit path.
+fn any_file_dirty(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, dy, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wab, wbl, _, wio) ->
+      if wio == 0 && dy == 1 { 1 } else { dirty_wins(abv_of(st)) + dirty_wins(blw_of(st)) }
+  }
+}
+
+fn dirty_wins(ws) {
+  match ws {
+    nil -> 0
+    cons(h, t) -> if is_dirty_file(h) == 1 { 1 } else { dirty_wins(t) }
+  }
+}
+
+fn is_dirty_file(w) {
+  match w {
+    Win(_, _, _, _, io, _, dy, _) -> if io == 0 && dy == 1 { 1 } else { 0 }
   }
 }
 
@@ -861,26 +1300,85 @@ fn quit_now(st) {
 
 fn mode_of(st) {
   match st {
-    Ed(m, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) -> m
+    Ed(m, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wab, wbl, wld, wio) -> m
+  }
+}
+
+// ---- M1-T1a accessors: the window triple and the focus' non-file identity ---
+
+fn abv_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wab, _, _, _) -> wab
+  }
+}
+
+fn blw_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wbl, _, _) -> wbl
+  }
+}
+
+// the open leader sequence: nil = none, cons(path, nil) = pending. The DEPTH is
+// the path string, so nesting is data and not another state field (spec §2.1.6).
+fn lead_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wld, _) -> wld
+  }
+}
+
+// 1 iff the FOCUS window is the `+output` buffer — a buffer NAME identity
+// rather than a file path (spec §2.5(7))
+fn isout_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wio) -> wio
+  }
+}
+
+// how many windows the state holds; app/win.ta owns the arithmetic and the
+// layout, the editor never counts windows itself (spec §2.3(1))
+fn nwin_of(st) {
+  win.nwin(abv_of(st), blw_of(st))
+}
+
+// the focus pane's index in layout order (= which pane owns the caret)
+fn idx_of(st) {
+  win.idx(abv_of(st))
+}
+
+fn rows_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rw, _, _, _, _, _, _, _, _) -> rw
+  }
+}
+
+fn pa_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, pa, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) -> pa
+  }
+}
+
+fn dy_of(st) {
+  match st {
+    Ed(_, _, _, _, _, _, _, _, _, dy, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) -> dy
   }
 }
 
 fn ist_of(st) {
   match st {
-    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ist, _, _, _, _, _) -> ist
+    Ed(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ist, _, _, _, _, _, wab, wbl, wld, wio) -> ist
   }
 }
 
 fn infl_of(st) {
   match st {
-    Ed(_, _, _, _, _, _, _, _, _, _, _, fl, _, _, _, _, _, _, _, _, _, _, _, _) -> fl
+    Ed(_, _, _, _, _, _, _, _, _, _, _, fl, _, _, _, _, _, _, _, _, _, _, _, _, wab, wbl, wld, wio) -> fl
   }
 }
 
 fn set_ist(st, ist) {
   match st {
-    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, _, rw, cc, bufs, sn, rg) ->
-      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg)
+    Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, _, rw, cc, bufs, sn, rg, wab, wbl, wld, wio) ->
+      Ed(m, ci, b, d, t, p, pd, pa, cf, dy, ep, fl, cg, ms, mr, an, qs, q, ist, rw, cc, bufs, sn, rg, wab, wbl, wld, wio)
   }
 }
 
