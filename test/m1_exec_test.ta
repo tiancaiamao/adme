@@ -1,0 +1,474 @@
+// test/m1_exec_test.ta — task M1-T3, editor level: `@` ExecuteDot
+// (design §5.1 `@`, §4.7.1 the request, §4.7.3 the dot ruling).
+//
+// WHAT ONLY THIS FILE PINS: the BYTES `@` hands to the exec actor. A real
+// child's stdout cannot witness its own script byte for byte — a dropped
+// trailing "\n", a trimmed blank, or a swapped endpoint can all print the same
+// thing — so the byte-exact checks link the editor to a FAKE exec actor that
+// records every ExecReq as `<dest|len|script>` and answers questions from the
+// test (the mirror of app/exec.ta's protocol, nothing more). The frame/output
+// side ("did the child's text reach `+output`, did the loop stay live") is
+// checked against the REAL actor, i.e. real /bin/sh children, in E13–E15.
+//
+//   E1  `V` `@`            -> exactly ONE request, and its script is the whole
+//                             line INCLUDING the "\n" (8 bytes), not 7
+//   E2  `V` `j` `@`        -> two lines, ONE script (20 bytes): per-line
+//                             splitting would be two requests
+//   E3  `v` `j` `@`        -> charwise: [lo,hi) verbatim, middle "\n" and all
+//                             (9 bytes: "echo hi\nf")
+//   E4  `j` `w` `*` `@`    -> `*`'s object is what runs ("bar", 3 bytes)
+//   E5  `jjj v @`          -> a WIDE char alone: 3 UTF-8 bytes, never a half
+//                             char (the M1-T2 boundary contract, end to end)
+//   E5b `jjj v l @`        -> two wide chars: 6 bytes
+//   E6  bare `@`           -> ZERO requests + a notice frame; the buffer and
+//                             `+output` are untouched (no implicit line/word)
+//   E7  `V` ESC `@`        -> the range is gone: ZERO requests again
+//   E8  `@` twice, then finish -> the 2nd request appears only AFTER the 1st
+//                             ExecExit (queued, never concurrent)
+//   E9  `i@`               -> INSERT: `@` is an ordinary character
+//   E10 `:@`               -> cmdline: `@` is an ordinary character
+//   E11 `space` `@`        -> a pending leader absorbs it: ZERO requests
+//   E12 `V` `@` (fake, no output) -> `+output` does not exist yet, and `@`
+//                             draws no frame of its own (the child's first
+//                             chunk is what creates the window)
+//   E13 `V` `@` (real sh)  -> the selected line runs: `+output` appears with
+//                             its output, the file buffer is untouched
+//   E14 the line in `+output` -> `V` `@` on it runs that line (G1's loop closes)
+//   E15 `@` streaming      -> a frame has the first chunks and NOT the last
+//
+// Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
+// pass (run_all.sh is red either way).
+//
+// 29 checks. Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import editor
+import buffer
+import exec
+import screen
+import str
+import os
+
+const NCHECKS = 29
+
+// the fake-actor fixture: short lines, one WIDE-char line, a last line without
+// a trailing "\n" (so `V` there must not invent one)
+const FIXE = "echo hi\nfoo bar baz\n  indented line\n中文mixed\nlast no newline"
+
+// the real-actor fixture: the output says `printf H; printf I`, and "HI" (what
+// that command prints) appears NOWHERE in the file — so E14 can prove that the
+// line inside `+output` really ran a second child.
+const FIXS = "echo 'printf H; printf I'; echo\nplain"
+
+// ---- sink actor: latest Screen dump, frame count, exit count ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('dump, from) -> {
+      send(from, last)
+      sink(last, ex, cnt)
+    }
+    cons('count, from) -> {
+      send(from, cnt)
+      sink(last, ex, cnt)
+    }
+    cons('exit, from) -> {
+      send(from, ex)
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sdump(snk) {
+  send(snk, cons('dump, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn sexit(snk) {
+  send(snk, cons('exit, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+// ---- the fake exec actor (app/exec.ta's protocol, recorded) ----------------
+//
+// `log` is one `<dest|len|script>` per ExecReq, concatenated: `len` is
+// str.length (BYTES), so "8 vs 7" is visible as a number even when the text
+// looks the same, and the script itself is in the same string for the failure
+// message. Nothing else is emulated: an ExecReq does NOT finish on its own, so
+// the test decides when ExecExit happens (that is E8's whole point).
+//
+//   'log     -> the log so far
+//   'finish  -> send ExecExit(0) to the last request's reply address
+fn fx(log, pend, from) {
+  match recv() {
+    ExecReq(script, dest, who) ->
+      fx(str.concat(log, req_rec(dest, script)), 1, who)
+    cons('log, ask) -> {
+      send(ask, log)
+      fx(log, pend, from)
+    }
+    cons('finish, ask) -> {
+      fx_finish(pend, from)
+      send(ask, "ok")
+      fx(log, 0, from)
+    }
+    _ -> fx(log, pend, from)
+  }
+}
+
+fn req_rec(dest, script) {
+  str.concat("<", str.concat(dmark(dest), str.concat("|", str.concat(
+    str.from_int(str.length(script)), str.concat("|", str.concat(script, ">"))))))
+}
+
+fn dmark(dest) {
+  match dest {
+    XAppend -> "A"
+    XReplace -> "R"
+  }
+}
+
+fn fx_finish(pend, from) {
+  if pend == 1 { fx_exit(from) } else { nil }
+}
+
+fn fx_exit(from) { send(from, ExecExit(0)) }
+
+fn fxlog(fx1) {
+  send(fx1, cons('log, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn fx_finish_now(fx1) {
+  send(fx1, cons('finish, self()))
+  recv_after(5000)
+}
+
+// wait_log: poll the fake until its log EQUALS `want` (the request is a message
+// like any other, so a single query can legitimately race it), in 20ms slices.
+fn wait_log(fx1, want, ms) {
+  let l = fxlog(fx1)
+  if str.eq(l, want) {
+    l
+  } else {
+    if ms <= 0 { l } else { let _t = recv_after(20) wait_log(fx1, want, ms - 20) }
+  }
+}
+
+// wait_dump / wait_frames / quiesce: the m1_t1b_test.ta helpers, unchanged in
+// behavior (poll in slices so a slow machine cannot turn a correct
+// implementation red).
+fn wait_dump(snk, needle, ms) {
+  let d = sdump(snk)
+  if has(d, needle) {
+    d
+  } else {
+    if ms <= 0 {
+      d
+    } else {
+      let _t = recv_after(50)
+      wait_dump(snk, needle, ms - 50)
+    }
+  }
+}
+
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 {
+    c1
+  } else {
+    let _t = recv_after(250)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 250) }
+  }
+}
+
+fn wait_frames(snk, want, ms) {
+  let c = scount(snk)
+  if c >= want {
+    c
+  } else {
+    if ms <= 0 {
+      c
+    } else {
+      let _t = recv_after(50)
+      wait_frames(snk, want, ms - 50)
+    }
+  }
+}
+
+fn wait_exit(snk, ms) {
+  let x = sexit(snk)
+  if x > 0 {
+    x
+  } else {
+    if ms <= 0 { x } else { let _t = recv_after(50) wait_exit(snk, ms - 50) }
+  }
+}
+
+// ---- checks (tab_test / m1_win_test convention) ----
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(got, str.concat(", want ", want))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn has(txt, sub) { has_at(txt, sub, 0) }
+
+fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
+
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ---
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// ---- fixtures: an editor linked to the FAKE actor / to the REAL one --------
+
+fn mkfx(rows, cols, txt) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "t3.txt", 0, rows, cols)
+  let fx1 = spawn(fn { fx("", 0, nil) })
+  let _l = send(ed, EdExecLink(fx1))
+  cons(buf, cons(ed, cons(snk, cons(fx1, nil))))
+}
+
+fn mkex(rows, cols, txt) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "t3.txt", 0, rows, cols)
+  let ex = exec.start()
+  let _l = send(ed, EdExecLink(ex))
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+fn p_fx(p) { car(cdr(cdr(cdr(p)))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+fn main() {
+  // ---- E1–E5b: the exact bytes of [sel_lo, sel_hi), one actor, one editor ----
+  let p = mkfx(24, 80, FIXE)
+  let ed = p_ed(p)
+  let fx1 = p_fx(p)
+  let _q = quiesce(p_snk(p), 2000)
+
+  keys(ed, "V@")
+  let e1 = check_str("E1 `V` `@` sends exactly ONE request whose script is the whole line WITH its \"\\n\"",
+    wait_log(fx1, "<A|8|echo hi\n>", 3000), "<A|8|echo hi\n>")
+
+  keys(ed, "@")   // the queue: E8 is elsewhere; here it just must not lose the first
+  let _w1 = recv_after(100)
+  keys(ed, "\x1b")  // ESC: back to a bare cursor for the next case
+  let _w2 = recv_after(100)
+
+  let p2 = mkfx(24, 80, FIXE)
+  let _q2 = quiesce(p_snk(p2), 2000)
+  keys(p_ed(p2), "Vj@")
+  let e2 = check_str("E2 `V` `j` `@` is ONE script for two lines (a per-line split would be 2 requests)",
+    wait_log(p_fx(p2), "<A|20|echo hi\nfoo bar baz\n>", 3000), "<A|20|echo hi\nfoo bar baz\n>")
+
+  let p3 = mkfx(24, 80, FIXE)
+  let _q3 = quiesce(p_snk(p3), 2000)
+  keys(p_ed(p3), "vj@")
+  let e3 = check_str("E3 charwise `v` `j` `@` is [lo,hi) verbatim — the middle \"\\n\" included",
+    wait_log(p_fx(p3), "<A|9|echo hi\nf>", 3000), "<A|9|echo hi\nf>")
+
+  let p4 = mkfx(24, 80, FIXE)
+  let _q4 = quiesce(p_snk(p4), 2000)
+  keys(p_ed(p4), "jw*@")
+  let e4 = check_str("E4 `j` `w` `*` `@` runs `*`'s object itself (3 bytes, not the line)",
+    wait_log(p_fx(p4), "<A|3|bar>", 3000), "<A|3|bar>")
+
+  let p5 = mkfx(24, 80, FIXE)
+  let _q5 = quiesce(p_snk(p5), 2000)
+  keys(p_ed(p5), "jjjv@")
+  let e5 = check_str("E5 a WIDE char alone is 3 UTF-8 bytes (never a half char)",
+    wait_log(p_fx(p5), "<A|3|中>", 3000), "<A|3|中>")
+
+  let p6 = mkfx(24, 80, FIXE)
+  let _q6 = quiesce(p_snk(p6), 2000)
+  keys(p_ed(p6), "jjjvl@")
+  let e5b = check_str("E5b two wide chars are 6 bytes (the high end is a boundary too)",
+    wait_log(p_fx(p6), "<A|6|中文>", 3000), "<A|6|中文>")
+
+  // ---- E6/E7: the bare cursor is a no-op WITH a notice, and sends nothing ----
+  let p7 = mkfx(24, 80, FIXE)
+  let _q7 = quiesce(p_snk(p7), 2000)
+  let d7a = sdump(p_snk(p7))
+  keys(p_ed(p7), "@")
+  let d7b = wait_dump(p_snk(p7), "at: no selection", 2000)
+  let e6a = check_str("E6 a bare `@` sends ZERO requests", wait_log(p_fx(p7), "", 500), "")
+  let e6b = check_bool("E6 ... and says so in one frame", has(d7b, "at: no selection"))
+  let e6c = check_bool("E6 ... no `+output` window was created (there was nothing to run)",
+    lacks(d7b, "--- [win") && lacks(d7b, "+output"))
+  let e6d = check_str("E6 ... and the buffer is byte-identical to before", whole(p_buf(p7)), FIXE)
+
+  let p8 = mkfx(24, 80, FIXE)
+  let _q8 = quiesce(p_snk(p8), 2000)
+  keys(p_ed(p8), "V\x1b")
+  let _w8 = recv_after(200)
+  keys(p_ed(p8), "@")
+  let d8 = wait_dump(p_snk(p8), "at: no selection", 2000)
+  let e7a = check_str("E7 `V` ESC `@` sends ZERO requests (ESC really dropped the range)",
+    wait_log(p_fx(p8), "", 500), "")
+  let e7b = check_bool("E7 ... and shows the same notice", has(d8, "at: no selection"))
+
+  // ---- E8: the second `@` is QUEUED behind the first child ----
+  let p9 = mkfx(24, 80, FIXE)
+  let _q9 = quiesce(p_snk(p9), 2000)
+  keys(p_ed(p9), "V@")
+  let e8a = check_str("E8 the first `@` sends its request",
+    wait_log(p_fx(p9), "<A|8|echo hi\n>", 3000), "<A|8|echo hi\n>")
+  keys(p_ed(p9), "@")
+  let _w9 = recv_after(300)
+  let e8b = check_str("E8 a second `@` while that child runs sends NOTHING yet (queued, not concurrent)",
+    fxlog(p_fx(p9)), "<A|8|echo hi\n>")
+  let _f9 = fx_finish_now(p_fx(p9))
+  let e8c = check_str("E8 ... and it goes out after the first ExecExit, in order",
+    wait_log(p_fx(p9), "<A|8|echo hi\n><A|8|echo hi\n>", 3000),
+    "<A|8|echo hi\n><A|8|echo hi\n>")
+
+  // ---- E9/E10/E11: `@` is NOT a key anywhere else ----
+  let pa = mkfx(24, 80, FIXE)
+  let _qa = quiesce(p_snk(pa), 2000)
+  keys(p_ed(pa), "i@")
+  let _wa = recv_after(300)
+  let e9 = check_str("E9 INSERT: `@` is an ordinary character (inserted, no request)",
+    str.concat(whole(p_buf(pa)), str.concat("|", fxlog(p_fx(pa)))),
+    str.concat("@", str.concat(FIXE, "|")))
+
+  let pb = mkfx(24, 80, FIXE)
+  let _qb = quiesce(p_snk(pb), 2000)
+  keys(p_ed(pb), ":@")
+  let db = wait_dump(p_snk(pb), ":@", 2000)
+  let e10a = check_bool("E10 cmdline: `@` is an ordinary character in the minibuffer", has(db, ":@"))
+  let e10b = check_str("E10 ... the buffer is untouched and nothing was requested",
+    str.concat(whole(p_buf(pb)), str.concat("|", fxlog(p_fx(pb)))), str.concat(FIXE, "|"))
+  keys(p_ed(pb), "\x1b")
+
+  let pc = mkfx(24, 80, FIXE)
+  let _qc = quiesce(p_snk(pc), 2000)
+  keys(p_ed(pc), " @")
+  let _wc = recv_after(300)
+  let e11 = check_str("E11 a pending leader absorbs `@` (no request, buffer untouched)",
+    str.concat(whole(p_buf(pc)), str.concat("|", fxlog(p_fx(pc)))), str.concat(FIXE, "|"))
+
+  // ---- E12: `@` itself draws no frame and creates no window ----
+  let pd = mkfx(24, 80, FIXE)
+  let snk_d = p_snk(pd)
+  let _qd = quiesce(snk_d, 2000)
+  keys(p_ed(pd), "V")
+  let _wd = recv_after(200)
+  let n_before = scount(snk_d)
+  let d_before = sdump(snk_d)
+  keys(p_ed(pd), "@")
+  let e12a = check_str("E12 `@` on a good range draws NO frame of its own (the child's chunk does)",
+    str.from_int(wait_frames(snk_d, n_before + 1, 300)), str.from_int(n_before))
+  let e12b = check_str("E12 ... so the frame is byte-identical to the one before it", sdump(snk_d), d_before)
+  let e12c = check_bool("E12 ... and `+output` does not exist yet (lazy: the first chunk creates it)",
+    lacks(sdump(snk_d), "+output"))
+
+  // ---- E13/E14: real sh — the line ran, then the line INSIDE `+output` ran ----
+  let pe = mkex(24, 80, FIXS)
+  let ede = p_ed(pe)
+  let snk_e = p_snk(pe)
+  let _qe = quiesce(snk_e, 2000)
+  keys(ede, "V@")
+  let d13 = wait_dump(snk_e, "+output", 6000)
+  let e13a = check_bool("E13 `V` `@` with real sh creates `+output` (the line really ran)",
+    has(d13, "+output"))
+  let e13b = check_bool("E13 ... its command text is the output line, and nothing printed \"HI\" yet",
+    has(d13, "printf H; printf I") && lacks(d13, "HI"))
+  let e13c = check_str("E13 ... and the file buffer was not touched by the execution", whole(p_buf(pe)), FIXS)
+  // the focus is `+output` (first content focuses it) with dot at 0,0: the line
+  // under it IS the command `printf H; printf I`, so one `V@` runs it again.
+  keys(ede, "V@")
+  let d14 = wait_dump(snk_e, "HI", 6000)
+  let e14 = check_bool("E14 `V` `@` on the line INSIDE `+output` ran it again (the G1 loop closes)",
+    has(d14, "HI"))
+
+  // ---- E15: through `@`, the child's output STREAMS ----
+  let pf = mkex(24, 80, "printf 'R'; printf 'E'; sleep 1.5; printf 'D'\nplain")
+  let snk_f = p_snk(pf)
+  let _qf = quiesce(snk_f, 2000)
+  keys(p_ed(pf), "V@")
+  let d15a = wait_dump(snk_f, "RE", 6000)
+  let e15a = check_bool("E15 a frame shows the first two bytes while the child is still alive", has(d15a, "RE"))
+  let e15b = check_bool("E15 ... and it does NOT show the third: the output STREAMED",
+    lacks(d15a, "RED"))
+  let e15c = check_bool("E15 ... a later frame has all three, with the exit code",
+    has(wait_dump(snk_f, "RED", 6000), "RED") && has(wait_dump(snk_f, "exec: exit 0", 6000), "exec: exit 0"))
+
+  keys(ede, "\x1b")
+  let _q1 = recv_after(200)
+  keys(ede, ":q!\r")
+  let _x1 = wait_exit(snk_e, 3000)
+  keys(p_ed(pf), "\x1b")
+  let _q2 = recv_after(200)
+  keys(p_ed(pf), ":q!\r")
+  let _x2 = wait_exit(snk_f, 3000)
+
+  let total = e1 + e2 + e3 + e4 + e5 + e5b + e6a + e6b + e6c + e6d +
+    e7a + e7b + e8a + e8b + e8c + e9 + e10a + e10b + e11 + e12a + e12b + e12c +
+    e13a + e13b + e13c + e14 + e15a + e15b + e15c
+
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
+      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}

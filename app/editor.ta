@@ -26,6 +26,7 @@
 // FIRST, then key_id() is extended. R3 keys: `dd` (18), `p` (19), `o` (20).
 // B4 keys: `^` (21) and the viewport family `ctrl+e/y/d/u/f/b` — control bytes,
 // so they are dispatched on the decoded code (1..26), not through key_id.
+// M1-T2 selection keys: `v` (22) `V` (23) `*` (24). M1-T3 action key: `@` (25).
 // INSERT `Tab` (Key("tab")) is NOT a command: it inserts one `\t` byte.
 //
 // UNDO SETTLE (T4): BUndoSettle closes the open undo transaction before a
@@ -623,6 +624,10 @@ fn normal_ch(st, ch) {
         24 -> {
           // *: ExpandDot (one-key smart expansion: path/URL, delimiter pair, word)
           sel_expand(st)
+        }
+        25 -> {
+          // @: ExecuteDot — run dot's selected content (§5.1, M1-T3)
+          do_at(st)
         }
         _ -> st
       }
@@ -1815,7 +1820,12 @@ fn key_id(ch) {
                                   // that came before keep their ids and meanings.
                                   if str.eq(ch, "v") { 22 } else {
                                     if str.eq(ch, "V") { 23 } else {
-                                      if str.eq(ch, "*") { 24 } else { 0 }
+                                      if str.eq(ch, "*") { 24 } else {
+                                        // M1-T3 (design §5.1 `@`, §4.7.1/§4.7.3):
+                                        // ExecuteDot — appended; ids 1..24 keep
+                                        // their meaning.
+                                        if str.eq(ch, "@") { 25 } else { 0 }
+                                      }
                                     }
                                   }
                                 }
@@ -2243,6 +2253,43 @@ fn innermost(a, b) {
     Tok(o1, c1) -> match b {
       NoTok -> a
       Tok(o2, c2) -> if c2 - o2 < c1 - o1 { b } else { a }
+    }
+  }
+}
+
+// ---- M1-T3: `@` ExecuteDot (design §5.1 `@`, §4.7.1, §4.7.3) --------------
+//
+// THE ONE KEY THIS TASK ADDS. `@` runs dot's selected content:
+//
+//   dot = Range -> [sel_lo, sel_hi) is ONE `sh -c` script, byte for byte — no
+//     trim, no appended "\n", no status text mixed in. sel_lo/sel_hi already
+//     round both ends to CHARACTER boundaries (M1-T2's contract, above), so a
+//     multibyte selection can never be cut in half; `ch_lo`/`ch_hi` are the
+//     only rounding, and it happens there, not here.
+//   dot = Cur   -> no-op + a status line. NOT an implicit line or word
+//     expansion: design §4.7.3's ruling, and `V` is the explicit "this line"
+//     key. A bare `@` therefore sends NO request at all (a test can tell that
+//     apart from "ran, printed nothing").
+//
+// The request goes out through x_request — the same path EdExec uses. The
+// editor never spawns a child itself (app/exec.ta owns the only actor), and a
+// second `@` while a child is running is queued there (one request
+// outstanding), which is why `@` returns immediately: it only posts a message.
+//
+// On success `@` draws NO frame of its own: the frames the user sees are the
+// ones the child's output triggers (the `+output` window appears with the first
+// non-empty chunk, T1a's lazy path) plus `exec: exit N` from x_exit.
+fn do_at(st) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      let dt = dot_of(d, sl)
+      let lo = sel_lo(b, dt)
+      let hi = sel_hi(b, dt)
+      if lo < 0 || hi <= lo {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("at: no selection (v or V first)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        x_request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)), str.substr(b, lo, hi - lo))
+      }
     }
   }
 }
