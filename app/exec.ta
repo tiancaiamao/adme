@@ -40,12 +40,30 @@
 // INHERITED from the VM (raw-mode fd 2 = garbage painted over the screen), so
 // the APPEND destination merges it inside the CHILD's own shell with
 // `exec 2>&1`. That is a per-destination decision (§4.7.2's rule table), which
-// is exactly why `dest` is a protocol field: XReplace (M1-T4) sends stderr
-// elsewhere, and this file must not guess for it.
+// is exactly why `dest` is a protocol field.
+//
+// REPLACE (M1-T4, §4.7.1/§4.7.2): `|` sends ExecReqIn(cmd, input, XReplace,
+// who) — `cmd` is the command line the user typed, `input` is the dot's raw
+// bytes. The child runs WITHOUT `exec 2>&1` (the two streams must not mix:
+// stdout replaces the dot, stderr must never land in the text), so its
+// inherited stderr is redirected INSIDE the child's own shell to a private
+// temp file (`exec 2>/tmp/adme-err-<n>.err`); after `wait` the file is read,
+// its content — if any — goes to the caller as ExecErrMsg (the editor routes
+// that to `+output`), and the file is removed. The temp file is the only way
+// to separate the streams with the process module's fixed {stdin, stdout}
+// pipe pair; it is created and removed within this one request. The stdin
+// feeding is the process module's own contract (lib/process.c:19/67):
+// stdin_w(p) -> the parent's write end, net.close(fd) on it signals EOF to
+// the child — no temp file for the TEXT, no shell quoting of it anywhere.
+// Known bound: stdin is written to completion BEFORE stdout is drained, so a
+// child that produces more than the pipe buffer (64KB) without ever reading
+// stdin could deadlock; `tr`-shaped filters read stdin to EOF first.
 
 import net
 import process
+import random
 import str
+import file
 
 // Where the child's output goes. §4.7.2 has two rows; M1-T1b implements the
 // append row (`+output`) and only SHAPES the replace row (stdout replaces the
@@ -61,6 +79,10 @@ pub type XDest {
 // never split per line (design §4.7.1's ruling).
 pub type ExecMsg {
   ExecReq(script, dest, who)
+  // M1-T4 (`|`): the command AND the bytes that go to its stdin. The dot's
+  // bytes are NOT shell-quoted into `cmd` — they travel as their own field,
+  // byte for byte, and are written to the child's stdin pipe verbatim.
+  ExecReqIn(cmd, input, dest, who)
 }
 
 // What the caller gets back. ExecOut is a raw chunk, not a line: the caller
@@ -71,6 +93,11 @@ pub type ExecNote {
   ExecOut(txt)
   ExecExit(code)
   ExecErr(why)
+  // M1-T4: a REPLACE child's stderr, read after its exit — the editor routes
+  // it to `+output` (§4.7.2: in replace mode the error text must never be
+  // inserted into the buffer). It is never an ExecOut, so a caller cannot
+  // confuse the replacement text with an error by shape.
+  ExecErrMsg(txt)
 }
 
 // start: spawn THE exec actor (one per process — design §4.7.1/§4.7.2).
@@ -88,6 +115,10 @@ fn exec_loop() {
       run_req(script, dest, who)
       exec_loop()
     }
+    ExecReqIn(cmd, input, dest, who) -> {
+      run_req_in(cmd, input, dest, who)
+      exec_loop()
+    }
     _ -> exec_loop()
   }
 }
@@ -98,7 +129,15 @@ fn exec_loop() {
 fn run_req(script, dest, who) {
   match dest {
     XAppend -> spawn_sh(script, who)
-    XReplace -> send(who, ExecErr("exec: XReplace (replace the dot) is M1-T4, not implemented"))
+    XReplace -> send(who, ExecErr("exec: XReplace carries its stdin (M1-T4: use ExecReqIn)"))
+  }
+}
+
+// run_req_in: same dispatch, for the request that carries stdin bytes.
+fn run_req_in(cmd, input, dest, who) {
+  match dest {
+    XReplace -> spawn_pipe(cmd, input, who)
+    XAppend -> send(who, ExecErr("exec: XAppend carries no stdin (M1-T4: use ExecReq)"))
   }
 }
 
@@ -135,5 +174,83 @@ fn drain(fd, who) {
       send(who, ExecOut(s))
       str.length(s) + drain(fd, who)
     }
+  }
+}
+
+// spawn_pipe (M1-T4): ONE child, `|`'s shape (§4.7.1/§4.7.2 ruling table):
+//   stdin  = the dot's bytes, verbatim, through the process module's own
+//            stdin pipe — written, then net.close(fd) to signal EOF
+//            (lib/process.c:67) — no temp file, no shell quoting;
+//   stdout = streamed to the caller as ExecOut (the caller accumulates and
+//            applies the replacement at ExecExit);
+//   stderr = a private temp file, read after wait and delivered as
+//            ExecErrMsg (the +output route), never merged into stdout.
+// The same drain->wait order as spawn_sh (spike §2.6/Q6): wait only after
+// stdout reached 'eof, or output is lost and the code is poisoned.
+fn spawn_pipe(cmd, input, who) {
+  let errp = err_path()
+  // NOTE ON BRANCH TYPES: send() returns its message, and the two arms here
+  // must unify (run_req_in dispatches `match dest` over spawn_pipe and send
+  // side by side), so both arms END with a bare send — the same shape as
+  // spawn_sh. Inner if/match branch values stay Int (bare `0`s) because those
+  // unify only among themselves, as plain statements.
+  match process.run("/bin/sh", ["-c", str.concat("exec 2>", str.concat(errp, str.concat("; ", cmd)))]) {
+    Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
+    Ok(p) -> {
+      let w = process.stdin_w(p)
+      let _f = if w >= 0 {
+        let _n = feed_stdin(w, input, 0)
+        let _c = net.close(w)
+        0
+      } else {
+        0
+      }
+      let fd = process.stdout_r(p)
+      let _n2 = drain(fd, who)
+      // 'eof ⇒ the child closed its stdout: wait() reaps immediately.
+      let code = process.wait(p)
+      let errs = file.read(errp)
+      let _rm = file.remove(errp)
+      // stderr → ExecErrMsg (the +output route), never merged into stdout.
+      match errs {
+        nil -> 0
+        _ -> {
+          if str.length(errs) > 0 {
+            let _m = send(who, ExecErrMsg(errs))
+            0
+          } else {
+            0
+          }
+        }
+      }
+      send(who, ExecExit(code))
+    }
+  }
+}
+
+// feed_stdin: push `s` into the child's stdin pipe from byte `off`, honoring
+// net.write's vocabulary: nil = EAGAIN (the fd poller parked us — retry),
+// -1 = hard error (stop; the child will see a short read or EOF),
+// n = bytes taken (a partial write is possible on a non-blocking fd).
+fn feed_stdin(fd, s, off) {
+  let n = str.length(s)
+  if off >= n {
+    0
+  } else {
+    match net.write(fd, str.substr(s, off, n - off)) {
+      nil -> feed_stdin(fd, s, off)
+      -1 -> -1
+      k -> feed_stdin(fd, s, off + k)
+    }
+  }
+}
+
+// err_path: the replace child's private stderr file. The name is drawn once
+// per request (random seeds lazily from time ^ pid, so two VMs cannot pick
+// the same name); the file exists only inside spawn_pipe and is removed there.
+fn err_path() {
+  match random.rand_int(1000000000) {
+    Ok(n) -> str.concat("/tmp/adme-err-", str.concat(str.from_int(n), ".err"))
+    Err(_) -> "/tmp/adme-err-anon.err"
   }
 }

@@ -127,8 +127,9 @@ type Reg {
 //   msg ms | merr mr | reg rg
 //   snk sn | ist ist | epoch ep | infl fl | chg cg | queue q
 //   xp = the exec actor's pid (nil until EdExecLink arrives), xq = the exec
-//   queue: nil = nothing running, cons(script, rest) = `script`'s child is
-//   running and `rest` is the FIFO of requests waiting for it (M1-T1b).
+//   queue of XJob records: nil = nothing running, cons(job, rest) = job's
+//   child is running and rest is the FIFO waiting for it (M1-T1b; M1-T4 adds
+//   the replace fields — see XJob above x_request).
 // The group values a pattern carries unchanged are called cmd_st/doc_st/wins_st/
 // msg_st/io_st — not cmd/doc/…, because `cmd` is the imported app/cmd module
 // those arms call, and `io` is a field name of the `Win` type that the nested
@@ -241,9 +242,13 @@ fn ed_step(st, r) {
       // (they are just events), so a chunk that lands while a frame is in
       // flight is drained by that frame — never into the state the in-flight
       // snapshot was requested for.
-      ExecOut(txt) -> ed_loop(settle(feed(st, cons(ExecOut(txt), nil))))
+            ExecOut(txt) -> ed_loop(settle(feed(st, cons(ExecOut(txt), nil))))
       ExecExit(code) -> ed_loop(settle(feed(st, cons(ExecExit(code), nil))))
       ExecErr(why) -> ed_loop(settle(feed(st, cons(ExecErr(why), nil))))
+      // M1-T4: a replace child's stderr — the same gate as the other exec
+      // notes (a chunk that lands while a frame is in flight is drained by
+      // that frame, never applied to the in-flight snapshot's state).
+      ExecErrMsg(txt) -> ed_loop(settle(feed(st, cons(ExecErrMsg(txt), nil))))
       // acks may leave chg=1 (header/dirty/message changed) — settle them
       // now, not on the next keystroke
       BSaved(pth) -> ed_loop(settle(saved_ev(st, pth)))
@@ -279,7 +284,8 @@ fn handle_ev(st, ev) {
     EdOutput(txt) -> output_ev(st, txt)
     EdExecLink(p) -> x_link(st, p)
     EdExec(script) -> x_request(st, script)
-    ExecOut(txt) -> output_ev(st, txt)
+    ExecOut(txt) -> x_out(st, txt)
+    ExecErrMsg(txt) -> output_ev(st, txt)
     ExecExit(code) -> x_exit(st, code)
     ExecErr(why) -> x_err(st, why)
     _ -> handle_key(st, ev)
@@ -625,9 +631,15 @@ fn normal_ch(st, ch) {
           // *: ExpandDot (one-key smart expansion: path/URL, delimiter pair, word)
           sel_expand(st)
         }
-        25 -> {
+                25 -> {
           // @: ExecuteDot — run dot's selected content (§5.1, M1-T3)
           do_at(st)
+        }
+        26 -> {
+          // |: pipe the dot through a shell command (§5.1, M1-T4) — the
+          // existing cmdline UI opens in pipe mode; Enter sends the request,
+          // Esc cancels with buffer and dot untouched.
+          do_pipe_start(st)
         }
         _ -> st
       }
@@ -937,8 +949,16 @@ fn cmdline_ev(st, ev) {
           if str.eq(nm, "esc") {
             Ed(Cmd("normal", "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
           } else {
-            if str.eq(nm, "enter") {
-              exec_cmd(Ed(Cmd("normal", "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)), ci)
+                        if str.eq(nm, "enter") {
+              if str.length(ci) > 0 && str.char_at(ci, 0) == 124 {
+                // M1-T4: a `|` session (the prompt is the first byte of ci —
+                // only do_pipe_start puts "|" there; a typed `:` line can
+                // never collide). The command is ci without its prompt byte,
+                // verbatim — spaces and quotes stay as typed.
+                pipe_enter(Ed(Cmd("normal", "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)), str.substr(ci, 1, str.length(ci) - 1))
+              } else {
+                exec_cmd(Ed(Cmd("normal", "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)), ci)
+              }
             } else {
               if str.eq(nm, "bspace") {
                 if str.length(ci) <= 1 {
@@ -1343,11 +1363,29 @@ fn is_out(w) {
 // (output_ev above), which is what "one append path, not two" means.
 //
 // ONE REQUEST OUTSTANDING. `xq` is the queue: nil = no child running,
-// cons(script, rest) = `script`'s child is running and `rest` waits. A second
-// EdExec while one is running is queued HERE and only sent when the running
-// child's ExecExit/ExecErr arrives. The exec actor's mailbox would serialize it
+// cons(job, rest) = `job`'s child is running and `rest` waits. A second EdExec
+// while one is running is queued HERE and only sent when the running child's
+// ExecExit/ExecErr arrives. The exec actor's mailbox would serialize it
 // anyway, but keeping the queue on this side means the editor never has more
 // than one request in flight, which is a property `xq` can be asserted on.
+//
+// XJob = the request as sent, plus the replace bookkeeping (M1-T4):
+//   script = the command text (ExecReq's script / ExecReqIn's cmd),
+//   input  = the dot's bytes for XReplace ("" for XAppend),
+//   dest   = XAppend (`@`: stream to +output) | XReplace (`|`: stdout
+//            replaces the dot),
+//   lo/hi  = the byte range to replace at ExecExit time, pinned at request
+//            time (keys stay live while the child runs — the range is the
+//            one that was selected when the command was entered);
+//   acc    = the stdout chunks collected so far (XAppend never touches it);
+//   bu     = the buffer the range lives in, pinned at request time. The
+//            focus may move while the child runs (e.g. its stderr creates
+//            and focuses `+output`), and apply_focus rebinds the Doc's bufs
+//            to the newly focused buffer — without this field the
+//            replacement would land in `+output` instead of the text.
+type XJob {
+  XJob(script, input, dest, lo, hi, acc, bu)
+}
 
 // EdExecLink: adopt the exec actor. The pid arrives from the assembler
 // (app/main.ta, or the test driver) because the editor is spawned first.
@@ -1364,16 +1402,59 @@ fn x_link(st, p) {
 // silent no-op would be indistinguishable from a child that printed nothing.
 fn x_request(st, script) {
   match st {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st) ->
+      x_send(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st),
+        XJob(script, "", XAppend, 0 - 1, 0 - 1, "", bufs))
+  }
+}
+
+// x_request_in (M1-T4): `|`'s request — the command, the dot's bytes as
+// stdin, and the pinned [lo, hi) to replace when the child exits.
+fn x_request_in(st, cmd, input, lo, hi) {
+  match st {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st) ->
+      x_send(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st),
+        XJob(cmd, input, XReplace, lo, hi, "", bufs))
+  }
+}
+
+fn x_send(st, job) {
+  match st {
     Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       if null?(xp) {
         Ed(cmd_st, doc_st, wins_st, Msg("exec: no exec actor linked", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
       } else {
         if null?(xq) {
-          send(xp, ExecReq(script, XAppend, self()))
-          Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, cons(script, nil)))
+          x_emit(xp, job)
+          Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, cons(job, nil)))
         } else {
-          Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, list.append(xq, cons(script, nil))))
+          Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, list.append(xq, cons(job, nil))))
         }
+      }
+    }
+  }
+}
+
+// x_emit: the one place that turns an XJob into a protocol message — XAppend
+// keeps the T1b shape, XReplace carries its stdin bytes (M1-T4).
+fn x_emit(xp, job) {
+  match job {
+    XJob(s, inp, XAppend, _, _, _, _) -> send(xp, ExecReq(s, XAppend, self()))
+    XJob(s, inp, XReplace, _, _, _, _) -> send(xp, ExecReqIn(s, inp, XReplace, self()))
+  }
+}
+
+// ExecOut(txt): an XAppend child's chunk streams to +output exactly as before
+// (T1b); an XReplace child's stdout accumulates in the job's acc instead —
+// nothing is drawn and nothing lands in any buffer until the child exits
+// (zero self-drawn frames, like `@`; the replacement is one atomic edit).
+fn x_out(st, txt) {
+  match st {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      match xq {
+        cons(XJob(s, inp, XReplace, lo, hi, acc, _bu), rest) ->
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, XReplace, lo, hi, str.concat(acc, txt), _bu), rest)))
+        _ -> output_ev(st, txt)
       }
     }
   }
@@ -1383,15 +1464,96 @@ fn x_request(st, script) {
 // (the one place a frame shows it without inventing a new window), then the
 // next queued script — if any — starts. Clearing xq is what "正在跑 复位" means:
 // nothing running, queue empty.
+//
+// M1-T4: when the finished job was XReplace, its collected stdout is applied
+// FIRST — [lo, hi) (pinned at request time, clamped to the buffer that may
+// have changed meanwhile) is replaced in ONE undo transaction (BUndoSettle
+// closes whatever was open, BReplace is a single transaction). Afterwards:
+// dirty=1, dot = the byte AFTER the inserted text as a bare Cur, and the
+// selection is cleared (SelNone — no inverse video residue). Empty stdout
+// therefore deletes the range (acme semantics: `|` with empty output makes
+// dot empty).
 fn x_exit(st, code) {
   match st {
-    Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
-      let st2 = Ed(cmd_st, doc_st, wins_st,
-        Msg(str.concat("exec: exit ", str.from_int(code)), if code == 0 { 0 } else { 1 }, rg),
-        Io(sn, ist, ep, fl, 1, q, xp, nil))
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       match xq {
-        nil -> st2
-        cons(_done, rest) -> x_go(st2, rest)
+        cons(XJob(_, _, XReplace, lo, hi, acc, bu), rest) -> {
+          // the replacement goes to the buffer the selection lived in (pinned
+          // at request time), NOT to the currently focused buffer: while the
+          // child ran, its stderr may have created and focused `+output`, and
+          // apply_focus rebinds the Doc's bufs to the focus.
+          send(bu, BUndoSettle)
+          if bu == bufs {
+            // still focused: Doc.b IS that buffer's mirror — replace in place
+            let blo = clampi(lo, 0, str.length(b))
+            let bhi = clampi(hi, blo, str.length(b))
+            send(bu, BReplace(blo, bhi - blo, acc))
+            let b2 = ins_at(del_at(b, blo, bhi - blo), blo, acc)
+            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
+              Doc(b2, blo + str.length(acc), t, pa, cf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc),
+              Msg(str.concat("exec: exit ", str.from_int(code)), if code == 0 { 0 } else { 1 }, rg),
+              Io(sn, ist, ep, fl, 1, q, xp, rest))
+            x_go(st2, rest)
+                    } else {
+            // focus moved while the child ran: the window RECORD of the
+            // replaced buffer gets the new mirror/dot/dirty/selection and
+            // win_repl1 sends the buffer actor the real BReplace (exactly one
+            // window matches bu, so exactly one send) — the same split the
+            // non-focused `+output` appends use (output_here / out_push_all).
+            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
+              Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
+              Wins(win_repl(wab, bu, lo, hi, acc), win_repl(wbl, bu, lo, hi, acc), rw, cc),
+              Msg(str.concat("exec: exit ", str.from_int(code)), if code == 0 { 0 } else { 1 }, rg),
+              Io(sn, ist, ep, fl, 1, q, xp, rest))
+            x_go(st2, rest)
+          }
+        }
+        _ -> {
+          let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc),
+            Msg(str.concat("exec: exit ", str.from_int(code)), if code == 0 { 0 } else { 1 }, rg),
+            Io(sn, ist, ep, fl, 1, q, xp, nil))
+          match xq {
+            nil -> st2
+            cons(_done, rest) -> x_go(st2, rest)
+          }
+        }
+      }
+    }
+  }
+}
+
+// clampi: n forced into [lo, hi] — the pinned replace range may point past
+// the buffer if keys moved the text while the child was running.
+fn clampi(n, lo, hi) {
+  if n < lo {
+    lo
+  } else {
+    if n > hi { hi } else { n }
+  }
+}
+
+// win_repl: stdout replaced [lo, hi) of the buffer `bu` while `bu`'s window is
+// NOT the focus (the child's stderr focused `+output` instead) — patch that
+// window's RECORD (mirror lines, dot at the end of the inserted text, dirty,
+// selection cleared) and send the buffer actor the real BReplace (exactly one
+// window matches bu, so exactly one send). The focused Doc — the `+output`
+// buffer's mirror — is not touched.
+fn win_repl(ws, bu, lo, hi, acc) {
+  list.map(fn(w) { win_repl1(w, bu, lo, hi, acc) }, ws)
+}
+
+fn win_repl1(w, bu, lo, hi, acc) {
+  match w {
+    Win(bu2, ls2, _d2, t2, io2, nm2, _dy2, cf2, _sl2) -> {
+      if bu2 == bu {
+        let bj = str.join(ls2, "\n")
+        let blo = clampi(lo, 0, str.length(bj))
+        let bhi = clampi(hi, blo, str.length(bj))
+        send(bu2, BReplace(blo, bhi - blo, acc))
+        let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, acc)
+        Win(bu2, str.split(b2, "\n"), blo + str.length(acc), t2, io2, nm2, 1, cf2, SelNone)
+      } else {
+        w
       }
     }
   }
@@ -1420,7 +1582,7 @@ fn x_go(st, rest) {
       match rest {
         nil -> st
         cons(nxt, more) -> {
-          send(xp, ExecReq(nxt, XAppend, self()))
+          x_emit(xp, nxt)
           Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(nxt, more)))
         }
       }
@@ -1824,7 +1986,12 @@ fn key_id(ch) {
                                         // M1-T3 (design §5.1 `@`, §4.7.1/§4.7.3):
                                         // ExecuteDot — appended; ids 1..24 keep
                                         // their meaning.
-                                        if str.eq(ch, "@") { 25 } else { 0 }
+                                        if str.eq(ch, "@") { 25 } else {
+                                          // M1-T4 (design §5.1 `|`, §4.7.1/§4.7.2):
+                                          // pipe the dot — appended; ids 1..25
+                                          // keep their meaning.
+                                          if str.eq(ch, "|") { 26 } else { 0 }
+                                        }
                                       }
                                     }
                                   }
@@ -2287,8 +2454,73 @@ fn do_at(st) {
       let hi = sel_hi(b, dt)
       if lo < 0 || hi <= lo {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("at: no selection (v or V first)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
-      } else {
+            } else {
         x_request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)), str.substr(b, lo, hi - lo))
+      }
+    }
+  }
+}
+
+// ---- M1-T4: `|` pipe (design §5.1 `|`, §4.7.1/§4.7.2/§4.7.3) ---------------
+//
+// THE ONE KEY THIS TASK ADDS. `|` feeds the dot's bytes to a shell command's
+// stdin and replaces the dot with the command's stdout (acme's rdsel -> wrsel
+// row of §4.7.1's table); the command's stderr goes to `+output`, never into
+// the text (§4.7.2: in an in-place replace the error must not be inserted).
+//
+// THE COMMAND TEXT uses the EXISTING cmdline UI — no new UI, no key beyond
+// `|` itself: do_pipe_start opens the same minibuffer `:` uses, with the
+// prompt byte "|" as ci's first byte (so the user sees `|tr a-z A-Z` and
+// edits the line exactly like a `:` line; Esc cancels, Enter runs). Only
+// do_pipe_start can put "|" there, so a typed `:` line can never collide.
+//
+// THE DOT RULING is §4.7.3's, shared with `@`: a bare cursor (Cur) is a
+// no-op + a status line — NO implicit line/word expansion, and (unlike an
+// empty output) provably NO request at all. A range is pinned [lo, hi) at
+// Enter time and its bytes become the child's stdin, verbatim: no trim, no
+// appended "\n", no shell quoting (they travel as the request's own field).
+//
+// While the child runs the editor stays live (keys draw; an XReplace child's
+// stdout chunks accumulate silently in the queued XJob). At ExecExit the
+// pinned range is replaced with the collected stdout in ONE undo transaction
+// and the selection is cleared — see x_exit.
+fn do_pipe_start(st) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      let dt = dot_of(d, sl)
+      let lo = sel_lo(b, dt)
+      let hi = sel_hi(b, dt)
+      if lo < 0 || hi <= lo {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("pipe: no selection (v or V first)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        // the cmdline opens in pipe mode; the selection stays exactly as it
+        // is (nothing here writes the buffer or the dot)
+        Ed(Cmd("cmd", "|", pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      }
+    }
+  }
+}
+
+// pipe_enter: Enter on a `|` cmdline. Empty/blank command ⇒ no request at all
+// (never `sh -c ""`), one notice frame. Otherwise the still-standing range's
+// bytes go out as stdin and the request posts; the cmdline is left (mode
+// "normal") either way.
+fn pipe_enter(st, c) {
+  match st {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      if str.eq(str.trim(c), "") {
+        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("pipe: empty command", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        let dt = dot_of(d, sl)
+        let lo = sel_lo(b, dt)
+        let hi = sel_hi(b, dt)
+        if lo < 0 || hi <= lo {
+          // unreachable through §5.1 keys (nothing in the cmdline writes the
+          // dot), but the ruling stands: no range, no request.
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("pipe: no selection (v or V first)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+        } else {
+          x_request_in(st, c, str.substr(b, lo, hi - lo), lo, hi)
+        }
       }
     }
   }
