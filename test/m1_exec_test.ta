@@ -35,11 +35,14 @@
 //                             its output, the file buffer is untouched
 //   E14 the line in `+output` -> `V` `@` on it runs that line (G1's loop closes)
 //   E15 `@` streaming      -> a frame has the first chunks and NOT the last
+//   E16 `V` `@` with NO exec actor linked -> a status line says so (the refusal
+//                             is VISIBLE, not a silent drop), and the editor
+//                             keeps working afterwards
 //
 // Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
 // pass (run_all.sh is red either way).
 //
-// 29 checks. Expected: "ok - <label>" for every check, then PASS.
+// 31 checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
 import editor
 import buffer
@@ -48,7 +51,7 @@ import screen
 import str
 import os
 
-const NCHECKS = 29
+const NCHECKS = 31
 
 // the fake-actor fixture: short lines, one WIDE-char line, a last line without
 // a trailing "\n" (so `V` there must not invent one)
@@ -290,6 +293,19 @@ fn mkex(rows, cols, txt) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
+// mknx: an editor that was never linked to an exec actor — xp stays nil, so an
+// EdExec (and therefore `@`) must be REFUSED with a status line. This is the
+// state of every editor between editor.start and EdExecLink, and of app/main.ta
+// if the exec actor failed to start: dropping the script silently would look
+// exactly like "ran, printed nothing".
+fn mknx(rows, cols, txt) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "t3.txt", 0, rows, cols)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
 fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
@@ -451,6 +467,22 @@ fn main() {
   let e15c = check_bool("E15 ... a later frame has all three, with the exit code",
     has(wait_dump(snk_f, "RED", 6000), "RED") && has(wait_dump(snk_f, "exec: exit 0", 6000), "exec: exit 0"))
 
+  // ---- E16: no exec actor linked — the refusal is visible, the editor lives ----
+  let pg = mknx(24, 80, FIXE)
+  let snk_g = p_snk(pg)
+  let edg = p_ed(pg)
+  let _qg = quiesce(snk_g, 2000)
+  keys(edg, "V@")
+  let d16 = wait_dump(snk_g, "exec: no exec actor linked", 3000)
+  let e16a = check_bool("E16 `V` `@` with NO exec actor linked says so in the status line",
+    has(d16, "exec: no exec actor linked"))
+  keys(edg, "\x1b")
+  let _wg = recv_after(200)
+  keys(edg, "iZ\x1b")
+  let _wg2 = recv_after(300)
+  let e16b = check_str("E16 ... and the editor keeps working after the refusal (`iZ` inserts)",
+    whole(p_buf(pg)), str.concat("Z", FIXE))
+
   keys(ede, "\x1b")
   let _q1 = recv_after(200)
   keys(ede, ":q!\r")
@@ -462,7 +494,7 @@ fn main() {
 
   let total = e1 + e2 + e3 + e4 + e5 + e5b + e6a + e6b + e6c + e6d +
     e7a + e7b + e8a + e8b + e8c + e9 + e10a + e10b + e11 + e12a + e12b + e12c +
-    e13a + e13b + e13c + e14 + e15a + e15b + e15c
+    e13a + e13b + e13c + e14 + e15a + e15b + e15c + e16a + e16b
 
   if total == NCHECKS {
     print("PASS")
