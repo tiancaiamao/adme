@@ -1489,10 +1489,27 @@ fn x_exit(st, code) {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       match xq {
         cons(XJob(_, _, XReplace, lo, hi, acc, bu), rest) -> {
-          // the replacement goes to the buffer the selection lived in (pinned
+          // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
+          // command ourselves — the collected stdout is a truncated fragment
+          // of unknown completeness, so it must NOT be written into the
+          // buffer (an irreversible replace). Buffer, dot and selection stay
+          // untouched; only the status line reports `exec: timeout` (and
+          // `+output` keeps whatever stderr arrived mid-run). Any other exit
+          // code keeps the normal replace semantics below.
+          //
+          // The replacement goes to the buffer the selection lived in (pinned
           // at request time), NOT to the currently focused buffer: while the
           // child ran, its stderr may have created and focused `+output`, and
           // apply_focus rebinds the Doc's bufs to the focus.
+          if code == 143 {
+            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
+              Wins(wab, wbl, rw, cc), Msg(exec_exit_msg(code), 1, rg),
+              Io(sn, ist, ep, fl, 1, q, xp, rest))
+            match rest {
+              nil -> st2
+              cons(_, rest2) -> x_go(st2, rest2)
+            }
+          } else {
           send(bu, BUndoSettle)
           if bu == bufs {
             // still focused: Doc.b IS that buffer's mirror — replace in place
@@ -1517,6 +1534,7 @@ fn x_exit(st, code) {
               Msg(exec_exit_msg(code), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
+          }
           }
         }
         _ -> {

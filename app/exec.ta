@@ -102,8 +102,23 @@ pub type ExecNote {
 
 // start: spawn THE exec actor (one per process — design §4.7.1/§4.7.2).
 // main.ta wires it to the editor at startup; the test driver does the same.
+// Before serving, sweep STALE private stderr files (M1-T5a-FIX1: a VM killed
+// mid-request leaves /tmp/adme-err-*.err behind forever — normal runs remove
+// theirs in spawn_pipe). The 60-minute mtime gate means a concurrently
+// running VM's live files (seconds old) are never touched.
 pub fn start() {
-  spawn(fn { exec_loop() })
+  spawn(fn {
+    match process.run("/bin/sh", ["-c", "find /tmp -maxdepth 1 -name 'adme-err-*.err' -mmin +60 -delete 2>/dev/null; exit 0"]) {
+      Err(_) -> 0
+      Ok(p) -> {
+        let fd = process.stdout_r(p)
+        let _n = drain(fd, self())
+        let _c = process.wait(p)
+        0
+      }
+    }
+    exec_loop()
+  })
 }
 
 // exec_loop: one request at a time, to completion. A request that arrives while
@@ -202,26 +217,33 @@ fn spawn_pipe(cmd, input, who) {
   // note at the top). The fixed deadline covers BOTH wedge shapes — feed-side
   // (child never reads stdin) and drain-side (child writes nothing and never
   // exits): whichever pipe is stuck, the killer is process-parented and fires
-  // regardless. The killer takes the INNER SUBSHELL'S WHOLE TREE: `kill $c`
-  // alone would orphan the command (a `( exec 2>err; cmd )` subshell does not
-  // exec into simple commands) — the orphan keeps the stdout pipe open and
-  // drain would hang until the child died NATURALLY. `pkill -P $c` reaps the
-  // leaf, the pipe closes, drain reaches 'eof and the actor returns to its
-  // loop (reset). The pkill MUST come BEFORE the kill: once $c dies its
-  // children are re-parented to init and `-P $c` would match nothing. The
-  // killed child surfaces as exit 143, which the editor
-  // renders as `exec: timeout` (see app/editor.ta). Exit code and both
-  // stderr redirections are preserved; three noise gates keep the private
-  // stderr FILE clean (any line in it would surface as a bogus ExecErrMsg):
-  // the OUTER sh's own stderr is /dev/null (its "Terminated" job notice when
-  // the watchdog fires), the watchdog subshell's stdout is /dev/null (so the
-  // orphaned `sleep` after `kill $w` never holds the stdout pipe open - it
-  // would delay 'eof to the VM), and the kills' own "no such process" goes to
-  // /dev/null. The command keeps its private `exec 2>err` inside the inner
-  // subshell.
+  // regardless.
+  //
+  // The killer (M1-T5a-FIX1) covers the whole descendant tree, not just the
+  // direct child: `( exec 2>err; cmd )` does not exec into simple commands,
+  // so the command usually runs as a CHILD of the inner subshell — and its
+  // own children (sleep in `sh -c 'x; sleep'`, make, pagers) go deeper.
+  // At the deadline it collects the descendant set with a `pgrep -P`
+  // fixpoint walk (a snapshot of the tree as it stands THEN — no depth
+  // guessing, but descendants forked in the microseconds between snapshot
+  // and kill can escape; that residual is documented), TERMs the snapshot
+  // and only then the inner subshell (children-first, or the dying subshell
+  // would re-parent them to init and hide them). Collected on macOS
+  // /bin/sh (bash 3.2 sh-mode) and /bin/dash — the same interpreter that is
+  // /bin/sh on Debian/Ubuntu Linux.
+  // Exit code and both stderr redirections are preserved; three noise gates
+  // keep the private stderr FILE clean (any line in it would surface as a
+  // bogus ExecErrMsg): the OUTER sh's own stderr is /dev/null (its
+  // "Terminated" job notice when the watchdog fires), the watchdog subshell's
+  // stdout is /dev/null (so the orphaned `sleep` after `kill $w` never holds
+  // the stdout pipe open - it would delay 'eof to the VM), and the kills'
+  // own "no such process" goes to /dev/null. The command keeps its private
+  // `exec 2>err` inside the inner subshell.
   let inner = str.concat("exec 2>", str.concat(errp, str.concat("; ", cmd)))
+  let killer = "( sleep 10; pids=\"\"; f=\"$c\"; while [ -n \"$f\" ]; do n=\"\"; for p in $f; do ks=$(pgrep -P \"$p\" 2>/dev/null); for k in $ks; do case \" $pids \" in *\" $k \"*) ;; *) pids=\"$pids $k\"; n=\"$n $k\";; esac; done; done; f=\"$n\"; done; if [ -n \"$pids\" ]; then kill -TERM $pids 2>/dev/null; fi; kill -TERM $c 2>/dev/null )"
   let script = str.concat("exec 2>/dev/null; ( ", str.concat(inner,
-        " ) <&0 & c=$!; ( sleep 10; pkill -TERM -P $c 2>/dev/null; kill $c 2>/dev/null ) >/dev/null & w=$!; wait $c; r=$?; kill $w 2>/dev/null; exit $r"))
+        str.concat(" ) <&0 & c=$!; ", str.concat(killer,
+        " >/dev/null & w=$!; wait $c; r=$?; kill $w 2>/dev/null; exit $r"))))
   // NOTE ON BRANCH TYPES: send() returns its message, and the two arms here
   // must unify (run_req_in dispatches `match dest` over spawn_pipe and send
   // side by side), so both arms END with a bare send — the same shape as

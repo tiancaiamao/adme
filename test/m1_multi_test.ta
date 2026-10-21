@@ -15,7 +15,7 @@
 //   G2b the `+output` window is on screen with the child's error
 //   G3  three `V@` appends leave the FILE buffer byte-identical
 //   G4  ... and land as exactly three `hi` rows in `+output`
-//   G6  `V|tr a-z A-Z` replaces the FILE buffer in place
+//   G6  `|` stderr+stdout: replace lands in the file buffer, stderr in +output
 //   G6b no ECHO row ever lands in `+output`
 //   G6c the three `hi` rows survive the replace untouched
 //   G7  `:w` on `+output` is refused (message row)
@@ -223,17 +223,23 @@ fn main() {
   // ---- | phase: the replace touches the file buffer only ----
   keys(edm, " ww")
   let _w7 = recv_after(400)
-  keys(edm, "VkV|tr a-z A-Z\r")
+      // FIX1 (multi-side guard): the pipe writes BOTH stderr and stdout while the
+  // two windows coexist — the stderr must land in `+output` and the stdout
+  // replacement must land in the file buffer, each on its own side. (The
+  // strict focus-steal branch — +output CREATED mid-run, replace still pinned
+  // — is exercised by the pipe suite's R6/R9/R15b; an existing `+output`
+  // does not steal focus on append, so this phase keeps the toggle rhythm.)
+  keys(edm, "VkV|sh -c 'echo boom >&2; tr a-z A-Z'\r")
   let _w8 = wait_whole(p_buf(pm), "ECHO HI\neta\n", 8000)
-  let g6 = check_str("G6 `V|tr a-z A-Z` replaces the FILE buffer in place",
+  let g6 = check_str("G6 `|` with stderr+stdout: the replace lands in the file buffer, the stderr in `+output`",
     whole(p_buf(pm)), "ECHO HI\neta\n")
   keys(edm, " ww")
   let _w9 = recv_after(400)
-  let dout4 = sdump(snkm)
+  let dout4 = wait_has(snkm, "boom", 8000)
   // the dump is a SPLIT view: the file window's own `row "ECHO HI"` sits above
   // the separator, so judge `+output` only by the rows after it
-  let g7 = check_bool("G6b no ECHO row ever landed in `+output`",
-    lacks(str.substr(dout4, str.index_of(dout4, "--- [win"), str.length(dout4) - str.index_of(dout4, "--- [win")),
+  let g7 = check_bool("G6b the stderr reached `+output` (boom) and no ECHO row ever landed there",
+    has(dout4, "boom") && lacks(str.substr(dout4, str.index_of(dout4, "--- [win"), str.length(dout4) - str.index_of(dout4, "--- [win")),
       "row \"ECHO HI\""))
   let g8 = check_int("G6c the three `hi` rows survive the replace untouched",
     count_str(dout4, "row \"hi\""), 3)

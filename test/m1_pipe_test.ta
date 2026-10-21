@@ -75,8 +75,9 @@ import exec
 import screen
 import str
 import os
+import time
 
-const NCHECKS = 43
+const NCHECKS = 46
 
 // the fake-actor fixture (the m1_exec_test.ta one, unchanged meaning)
 const FIXE = "echo hi\nfoo bar baz\n  indented line\n中文mixed\nlast no newline"
@@ -594,8 +595,14 @@ fn main() {
   let _wt = wait_dump(snk_o, "exec: timeout", 30000)
   let r22 = check_bool("R15 a wedged child is killed BOUNDED: the status line reports `exec: timeout`",
     has(_wt, "exec: timeout"))
-  let r23 = check_str("R15b the timeout's empty stdout replaces the dot in a bounded way (acme semantics)",
-    wait_whole(p_buf(po), "", 4000), "")
+  let d15 = sdump(snk_o)
+  // FIX1 semantics: 143 = WE killed the command, so the collected (truncated)
+  // stdout is NOT written — the buffer is byte-identical and the V selection
+  // survives (still inverse on screen), ready for the next command.
+  let r23 = check_str("R15b the timeout does NOT touch the buffer (143 = our kill: no replacement, FIX1 semantics)",
+    wait_whole(p_buf(po), "sentry\n", 4000), "sentry\n")
+  let r23b = check_bool("R15c the selection SURVIVES the timeout (the V range is still inverse on screen)",
+    has(d15, "row \"sentry\" 0:6:inv"))
 
   let pq_buf = buffer.start()
   let _sdq = seed(pq_buf, "sentry\n")
@@ -610,6 +617,23 @@ fn main() {
   let dto = wait_dump(snk_q, "not found", 8000)
   let r25 = check_bool("R16b ... and `@` still COMPLETES on the same actor (the script ran, stderr reached `+output`)",
     has(dto, "not found"))
+
+  // ---- R18: the deadline covers the GRANDCHILD shape (M1-T5a-FIX1) --------
+  // `|sh -c 'printf …; sleep 300'`: the leaf sleep is a GRANDchild of the
+  // inner subshell and holds the stdout pipe write-end. The pre-FIX1 killer
+  // (direct children only) left it alive: no 'eof, actor wedged in drain,
+  // `exec: timeout` only at the leaf's NATURAL death (30s version: 30.1s).
+  let pr = mkex(24, 80, "abcdefghij\n")
+  let snk_r = p_snk(pr)
+  let _qr = quiesce(snk_r, 2000)
+  let t_r18 = time.monotonic_ms()
+  keys(p_ed(pr), "V|sh -c 'printf 0123456789; sleep 300'\r")
+  let _wr = wait_dump(snk_r, "exec: timeout", 30000)
+  let el_r18 = time.monotonic_ms() - t_r18
+    let r26 = check_bool(str.concat("R18 a grandchild holding the stdout pipe cannot outrun the deadline within 12s (got ", str.concat(str.from_int(el_r18), "ms) (`sh -c` + sleep 300)")),
+    has(_wr, "exec: timeout") && el_r18 <= 12000)
+  let r27 = check_str("R18b ... and the truncated partial stdout is NOT written into the buffer (143 semantics)",
+    wait_whole(p_buf(pr), "abcdefghij\n", 4000), "abcdefghij\n")
 
   // ---- quit the real-sh editors that are idle (P12/P13 left them dirty) ---
   keys(ede, "\x1b")
@@ -660,12 +684,16 @@ fn main() {
   let _xo2 = recv_after(200)
   keys(edq, ":q!\r")
   let _xe12 = wait_exit2(snk_q, 3000)
+  keys(p_ed(pr), "\x1b")
+  let _xo3 = recv_after(200)
+  keys(p_ed(pr), ":q!\r")
+  let _xe13 = wait_exit2(snk_r, 3000)
 
   let total = f1a + f1b + f2 + f3 + f4a + f4b + f4c + f5a + f5b + f6a + f6b +
     f7a + f7b + f8a + f8b + f8c +
     r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9a + r9b + r9c + r10 + r11 +
     r12 + r13 + r14 + r15 + r16 + r17 + r18 + r19 + r20 + r21 +
-    r22 + r23 + r24 + r25
+    r22 + r23 + r23b + r24 + r25 + r26 + r27
 
   if total == NCHECKS {
     print("PASS")
