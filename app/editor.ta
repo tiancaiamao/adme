@@ -1467,7 +1467,18 @@ fn x_out(st, txt) {
 //
 // M1-T4: when the finished job was XReplace, its collected stdout is applied
 // FIRST — [lo, hi) (pinned at request time, clamped to the buffer that may
-// have changed meanwhile) is replaced in ONE undo transaction (BUndoSettle
+// have changed meanwhile) — in ONE undo transaction (BUndoSettle closes
+// whatever was open, BReplace is a single transaction).
+
+// exec_exit_msg: 143 is the spawn_pipe watchdog's SIGTERM signature — a child
+// that wedged (no feed progress, no drain progress) for 10s. Render it as an
+// identifiable timeout instead of a bare exit code.
+fn exec_exit_msg(code) {
+  if code == 143 { "exec: timeout" } else { str.concat("exec: exit ", str.from_int(code)) }
+}
+
+// x_exit: the pipe's ExecExit — the stdout ACC (everything the child wrote)
+// is replaced in ONE undo transaction (BUndoSettle
 // closes whatever was open, BReplace is a single transaction). Afterwards:
 // dirty=1, dot = the byte AFTER the inserted text as a bare Cur, and the
 // selection is cleared (SelNone — no inverse video residue). Empty stdout
@@ -1491,7 +1502,7 @@ fn x_exit(st, code) {
             let b2 = ins_at(del_at(b, blo, bhi - blo), blo, acc)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b2, blo + str.length(acc), t, pa, cf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc),
-              Msg(str.concat("exec: exit ", str.from_int(code)), if code == 0 { 0 } else { 1 }, rg),
+              Msg(exec_exit_msg(code), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
                     } else {
@@ -1503,14 +1514,14 @@ fn x_exit(st, code) {
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
               Wins(win_repl(wab, bu, lo, hi, acc), win_repl(wbl, bu, lo, hi, acc), rw, cc),
-              Msg(str.concat("exec: exit ", str.from_int(code)), if code == 0 { 0 } else { 1 }, rg),
+              Msg(exec_exit_msg(code), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
           }
         }
         _ -> {
           let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc),
-            Msg(str.concat("exec: exit ", str.from_int(code)), if code == 0 { 0 } else { 1 }, rg),
+            Msg(exec_exit_msg(code), if code == 0 { 0 } else { 1 }, rg),
             Io(sn, ist, ep, fl, 1, q, xp, nil))
           match xq {
             nil -> st2

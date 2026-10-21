@@ -141,6 +141,14 @@ fn run_req_in(cmd, input, dest, who) {
   }
 }
 
+// start_feeder: the spawn lives OUTSIDE the `match process.run` arm — the
+// typechecker mis-unifies a lambda spawned inside that arm (seen as a bogus
+// str.length List/String error), and a module-level indirection avoids it.
+fn start_feeder(w, s) {
+  let _f = spawn(fn { feeder(w, s, 0) })
+  0
+}
+
 // spawn_sh: ONE child. The first argument must be a PATH (there is no PATH
 // search; a bare name is an Err(spawn failed)), and the module appends argv[0]
 // itself, so the list carries only the flags: /bin/sh -c <script>.
@@ -189,23 +197,54 @@ fn drain(fd, who) {
 // stdout reached 'eof, or output is lost and the code is poisoned.
 fn spawn_pipe(cmd, input, who) {
   let errp = err_path()
+  // The command runs under an internal POSIX-sh watchdog: `( cmd ) &` with a
+  // sibling subshell that SIGTERMs it after 10s (see the bounded-wedge
+  // note at the top). The fixed deadline covers BOTH wedge shapes — feed-side
+  // (child never reads stdin) and drain-side (child writes nothing and never
+  // exits): whichever pipe is stuck, the killer is process-parented and fires
+  // regardless. The killer takes the INNER SUBSHELL'S WHOLE TREE: `kill $c`
+  // alone would orphan the command (a `( exec 2>err; cmd )` subshell does not
+  // exec into simple commands) — the orphan keeps the stdout pipe open and
+  // drain would hang until the child died NATURALLY. `pkill -P $c` reaps the
+  // leaf, the pipe closes, drain reaches 'eof and the actor returns to its
+  // loop (reset). The pkill MUST come BEFORE the kill: once $c dies its
+  // children are re-parented to init and `-P $c` would match nothing. The
+  // killed child surfaces as exit 143, which the editor
+  // renders as `exec: timeout` (see app/editor.ta). Exit code and both
+  // stderr redirections are preserved; three noise gates keep the private
+  // stderr FILE clean (any line in it would surface as a bogus ExecErrMsg):
+  // the OUTER sh's own stderr is /dev/null (its "Terminated" job notice when
+  // the watchdog fires), the watchdog subshell's stdout is /dev/null (so the
+  // orphaned `sleep` after `kill $w` never holds the stdout pipe open - it
+  // would delay 'eof to the VM), and the kills' own "no such process" goes to
+  // /dev/null. The command keeps its private `exec 2>err` inside the inner
+  // subshell.
+  let inner = str.concat("exec 2>", str.concat(errp, str.concat("; ", cmd)))
+  let script = str.concat("exec 2>/dev/null; ( ", str.concat(inner,
+        " ) <&0 & c=$!; ( sleep 10; pkill -TERM -P $c 2>/dev/null; kill $c 2>/dev/null ) >/dev/null & w=$!; wait $c; r=$?; kill $w 2>/dev/null; exit $r"))
   // NOTE ON BRANCH TYPES: send() returns its message, and the two arms here
   // must unify (run_req_in dispatches `match dest` over spawn_pipe and send
   // side by side), so both arms END with a bare send — the same shape as
   // spawn_sh. Inner if/match branch values stay Int (bare `0`s) because those
   // unify only among themselves, as plain statements.
-  match process.run("/bin/sh", ["-c", str.concat("exec 2>", str.concat(errp, str.concat("; ", cmd)))]) {
+  match process.run("/bin/sh", ["-c", script]) {
     Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
     Ok(p) -> {
       let w = process.stdin_w(p)
+      let fd = process.stdout_r(p)
+      // The two pipe directions run in two procs (M1-T5a): the feeder owns
+      // the stdin write end (parked on POLLOUT while the pipe is full), this
+      // proc drains stdout (parked on POLLIN while the pipe is empty). One
+      // proc cannot watch two fds (Proc.wait_fd is a single slot), so this
+      // split — not a different recv order — is what removes the T4 wedge.
+      // The feeder needs no protocol back: it always closes w (EOF on the
+      // happy path, EPIPE when the child left early), and this proc learns
+      // everything else from stdout's 'eof and wait().
       let _f = if w >= 0 {
-        let _n = feed_stdin(w, input, 0)
-        let _c = net.close(w)
-        0
+        start_feeder(w, input)
       } else {
         0
       }
-      let fd = process.stdout_r(p)
       let _n2 = drain(fd, who)
       // 'eof ⇒ the child closed its stdout: wait() reaps immediately.
       let code = process.wait(p)
@@ -252,5 +291,23 @@ fn err_path() {
   match random.rand_int(1000000000) {
     Ok(n) -> str.concat("/tmp/adme-err-", str.concat(str.from_int(n), ".err"))
     Err(_) -> "/tmp/adme-err-anon.err"
+  }
+}
+
+// feeder (M1-T5a)
+fn feeder(w, s, off) {
+  let n = str.length(s)
+  if off >= n {
+    let _c = net.close(w)
+    0
+  } else {
+    match net.write(w, str.substr(s, off, n - off)) {
+      nil -> feeder(w, s, off)
+      -1 -> {
+        let _c = net.close(w)
+        -1
+      }
+      k -> feeder(w, s, off + k)
+    }
   }
 }

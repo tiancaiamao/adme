@@ -52,11 +52,22 @@
 //                             PINNED body buffer (`zzz` -> `ZZZ`), and the new
 //                             focus `+output` is NOT polluted by it (M5 guard:
 //                             "always the focused buffer" turns these red)
+//   R10 `V | tr a-z A-Z` on a 128KB line -> COMPLETES (T4 wedged forever: the
+//                             stdin feed and the stdout drain now run in two
+//                             procs, M1-T5a's interleaved feed/drain)
+//   R11 `V | cat` on 128KB   -> byte-exact roundtrip (partial writes on the
+//                             non-blocking stdin MUST advance the offset)
+//   R12 `V | seq 1 30000` on 128KB -> the child never reads stdin: the feed
+//                             ends in EPIPE, the ~81KB stdout still replaces
+//   R13 `V | head -c 5` on 128KB -> the child leaves after 5 bytes: bounded
+//                             end, the buffer keeps exactly those 5 bytes
+//   R14 right after R13      -> `V | tr a-z A-Z` still completes: a bounded
+//                             failure must NOT poison the exec actor
 //
 // Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
 // pass (run_all.sh is red either way).
 //
-// 32 checks. Expected: "ok - <label>" for every check, then PASS.
+// 39 checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
 import editor
 import buffer
@@ -65,7 +76,7 @@ import screen
 import str
 import os
 
-const NCHECKS = 32
+const NCHECKS = 43
 
 // the fake-actor fixture (the m1_exec_test.ta one, unchanged meaning)
 const FIXE = "echo hi\nfoo bar baz\n  indented line\n中文mixed\nlast no newline"
@@ -307,8 +318,40 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 fn p_fx(p) { car(cdr(cdr(cdr(p)))) }
+fn p_ex(p) { car(cdr(cdr(cdr(p)))) }
+
+// mkexx: mkex with the exec actor's pid kept, so a SECOND editor can share
+// one actor (R16's actor-survival assertion).
+fn mkexx(rows, cols, txt) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "t4.txt", 0, rows, cols)
+  let ex = exec.start()
+  let _l = send(ed, EdExecLink(ex))
+  cons(buf, cons(ed, cons(snk, cons(ex, nil))))
+}
 
 fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// big_str/up_str: 2^n copies of "a" / "A" by doubling (131072 at n=17).
+fn big_str(n) {
+  if n == 0 {
+    "a"
+  } else {
+    let h = big_str(n - 1)
+    str.concat(h, h)
+  }
+}
+
+fn up_str(n) {
+  if n == 0 {
+    "A"
+  } else {
+    let h = up_str(n - 1)
+    str.concat(h, h)
+  }
+}
 
 fn main() {
   // ---- F1–F3: the exact bytes of the request — cmd and stdin both ----------
@@ -493,6 +536,81 @@ fn main() {
   let r14 = check_bool("R9 ... the +output error text survived the replace untouched",
     has(d9r, "/nonexistent-adme-zz"))
 
+  // ---- R10–R14: interleaved feed/drain (M1-T5a) — 128KB past the 64KB ------
+  // pipe buffer, the four deadlock shapes of eval-m1-t4.md SHOULD-FIX 2: a
+  // filter with a huge dot (R10/R11), a child that ignores stdin (R12), a
+  // child that leaves early (R13), and the actor's health after all that
+  // (R14). Every wait is bounded; a regression to the T4 serial feed turns
+  // R10/R11/R12 into timeouts (their wait_whole deadlines) and fails.
+  // (pad_end/pad_start return "" in the current dylib — build by doubling.)
+  let big = big_str(17)
+  let bigup = up_str(17)
+
+  let pk = mkex(24, 80, big)
+  let snk_k = p_snk(pk)
+  let _qk = quiesce(snk_k, 2000)
+  keys(p_ed(pk), "V|tr a-z A-Z\r")
+  let r15 = check_str("R10 `V` `|tr a-z A-Z` on a 128KB line COMPLETES (T4 shape wedged forever)",
+    wait_whole(p_buf(pk), bigup, 15000), bigup)
+
+  let pl = mkex(24, 80, big)
+  let snk_l = p_snk(pl)
+  let _ql = quiesce(snk_l, 2000)
+  keys(p_ed(pl), "V|cat\r")
+  let r16 = check_str("R11 `V` `|cat` on 128KB is a byte-exact roundtrip (partial writes advance the offset)",
+    wait_whole(p_buf(pl), big, 15000), big)
+
+  let pm = mkex(24, 80, big)
+  let snk_m = p_snk(pm)
+  let _qm = quiesce(snk_m, 2000)
+  keys(p_ed(pm), "V|seq 1 30000\r")
+  let _wd12 = wait_dump(snk_m, "exec: exit", 15000)
+  let w12 = whole(p_buf(pm))
+  let r17 = check_bool("R12 `V` `|seq 1 30000` (stdin ignored) COMPLETES: the head of the sequence replaced the dot",
+    has(w12, "1\n2\n3\n4\n5\n"))
+  let r18 = check_bool("R12 ... the tail of the sequence is in the buffer too (all ~81KB were drained)",
+    has(w12, "29998\n29999\n30000"))
+  let r19 = check_bool("R12 ... the dot's own bytes never leaked into stdout (no aaaa run)", lacks(w12, "aaaa"))
+
+  let pn = mkex(24, 80, big)
+  let snk_n = p_snk(pn)
+  let _qn = quiesce(snk_n, 2000)
+  keys(p_ed(pn), "V|head -c 5\r")
+  let r20 = check_str("R13 `V` `|head -c 5` (child leaves early) ends BOUNDED: exactly the 5 bytes replace the dot",
+    wait_whole(p_buf(pn), "aaaaa", 15000), "aaaaa")
+  keys(p_ed(pn), "V|tr a-z A-Z\r")
+  let r21 = check_str("R14 after the bounded failure `V` `|tr a-z A-Z` still COMPLETES (the actor was not poisoned)",
+    wait_whole(p_buf(pn), "AAAAA", 15000), "AAAAA")
+
+  // ---- R15/R16: the watchdog (M1-T5a acceptance (c)) -----------------------
+  // A child that produces nothing and never exits (`|sleep 120`) wedges both
+  // pipes; the spawn-side watchdog SIGTERMs the child tree after 10s, the
+  // editor reports `exec: timeout`, and the SAME actor still serves `|` and
+  // `@` afterwards (R16/R16b run on a fresh editor linked to po's actor).
+  let po = mkexx(24, 80, "sentry\n")
+  let snk_o = p_snk(po)
+  let _qo = quiesce(snk_o, 2000)
+  keys(p_ed(po), "V|sleep 120\r")
+  let _wt = wait_dump(snk_o, "exec: timeout", 30000)
+  let r22 = check_bool("R15 a wedged child is killed BOUNDED: the status line reports `exec: timeout`",
+    has(_wt, "exec: timeout"))
+  let r23 = check_str("R15b the timeout's empty stdout replaces the dot in a bounded way (acme semantics)",
+    wait_whole(p_buf(po), "", 4000), "")
+
+  let pq_buf = buffer.start()
+  let _sdq = seed(pq_buf, "sentry\n")
+  let snk_q = spawn(fn { sink("", 0, 0) })
+  let edq = editor.start(pq_buf, snk_q, "t4c.txt", 0, 24, 80)
+  let _lq = send(edq, EdExecLink(p_ex(po)))
+  let _qq = recv_after(800)
+  keys(edq, "V|tr a-z A-Z\r")
+  let r24 = check_str("R16 after the timeout `|` still COMPLETES on the SAME exec actor",
+    wait_whole(pq_buf, "SENTRY\n", 8000), "SENTRY\n")
+    keys(edq, "kV@")
+  let dto = wait_dump(snk_q, "not found", 8000)
+  let r25 = check_bool("R16b ... and `@` still COMPLETES on the same actor (the script ran, stderr reached `+output`)",
+    has(dto, "not found"))
+
   // ---- quit the real-sh editors that are idle (P12/P13 left them dirty) ---
   keys(ede, "\x1b")
   let _x1 = recv_after(200)
@@ -518,11 +636,36 @@ fn main() {
   let _x6 = recv_after(200)
   keys(edj, ":q!\r")
   let _xe6 = wait_exit2(snk_j, 3000)
+  keys(p_ed(pk), "\x1b")
+  let _x7 = recv_after(200)
+  keys(p_ed(pk), ":q!\r")
+  let _xe7 = wait_exit2(snk_k, 3000)
+  keys(p_ed(pl), "\x1b")
+  let _x8 = recv_after(200)
+  keys(p_ed(pl), ":q!\r")
+  let _xe8 = wait_exit2(snk_l, 3000)
+  keys(p_ed(pm), "\x1b")
+  let _x9 = recv_after(200)
+  keys(p_ed(pm), ":q!\r")
+  let _xe9 = wait_exit2(snk_m, 3000)
+  keys(p_ed(pn), "\x1b")
+  let _x10 = recv_after(200)
+  keys(p_ed(pn), ":q!\r")
+  let _xe10 = wait_exit2(snk_n, 3000)
+  keys(p_ed(po), "\x1b")
+  let _xo1 = recv_after(200)
+  keys(p_ed(po), ":q!\r")
+  let _xe11 = wait_exit2(snk_o, 3000)
+  keys(edq, "\x1b")
+  let _xo2 = recv_after(200)
+  keys(edq, ":q!\r")
+  let _xe12 = wait_exit2(snk_q, 3000)
 
   let total = f1a + f1b + f2 + f3 + f4a + f4b + f4c + f5a + f5b + f6a + f6b +
     f7a + f7b + f8a + f8b + f8c +
     r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9a + r9b + r9c + r10 + r11 +
-    r12 + r13 + r14
+    r12 + r13 + r14 + r15 + r16 + r17 + r18 + r19 + r20 + r21 +
+    r22 + r23 + r24 + r25
 
   if total == NCHECKS {
     print("PASS")

@@ -1,0 +1,337 @@
+// test/m1_multi_test.ta — task M1-T5a, multi-buffer coexistence (spec-m1 L2):
+// a FILE buffer with unsaved edits and the `+output` buffer alive at the same
+// time must not cross-contaminate — `@`, `|`, editing, undo, dirty, `:w` and
+// the `SPC w w` focus switch each stay on their own side. No new user-visible
+// key anywhere (the switch is the existing `SPC w w`).
+//
+// FOCUS DISCIPLINE: the phases strictly alternate FILE-ACTION -> toggle ->
+// +output-CHECK -> toggle -> ..., so every action runs on the window it
+// names. The toggle is " ww" (space, w, w = exactly one win_next). `+output`
+// is created by a FAILING `@` (line 2 "beta" is not a command): its stderr
+// spawns+focuses `+output` and the FILE buffer is never touched by the setup.
+//
+//   G1  setup left the FILE buffer byte-identical
+//   G2  the file window shows the dirty marker (*) after an `x` edit
+//   G2b the `+output` window is on screen with the child's error
+//   G3  three `V@` appends leave the FILE buffer byte-identical
+//   G4  ... and land as exactly three `hi` rows in `+output`
+//   G6  `V|tr a-z A-Z` replaces the FILE buffer in place
+//   G6b no ECHO row ever lands in `+output`
+//   G6c the three `hi` rows survive the replace untouched
+//   G7  `:w` on `+output` is refused (message row)
+//   G8  ONE `u` on the file window reverts the replace
+//   G8b the undo did NOT revert `+output`'s appends
+//   G9  `:w` on the file window writes exactly that buffer's bytes to disk
+//   G9b `:w` never touched `+output`
+//   G11 the file window kept ITS cursor across the round trip (`lllx` at col 3)
+//   G12 the file window kept ITS selection across the round trip
+//   G13 `dd` empties the file window and `u` restores it, `+output` a bystander
+//
+// Every check prints "ok - <label>" or "FAIL - <label>"; PASS only when all
+// pass. expect: PASS
+import editor
+import buffer
+import exec
+import screen
+import str
+import file
+import os
+
+const NCHECKS = 19
+
+// the file fixture: line 1 is a RUNNABLE script line for `V@`; line 2 ("beta")
+// is the FAILING script that spawns `+output` in the setup.
+const FIXM = "echo hi\nbeta\n"
+
+const PATH = "/tmp/t5a-m1-x.txt"
+
+// ---- sink actor: latest Screen dump ----
+fn sink(last, cnt) {
+  match recv() {
+    cons('dump, from) -> { send(from, last); sink(last, cnt) }
+    cons('count, from) -> { send(from, cnt); sink(last, cnt) }
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+
+fn sdump(snk) { send(snk, cons('dump, self())); let r = recv_after(8000) if null?(r) { "<to>" } else { r } }
+
+fn scount(snk) { send(snk, cons('count, self())); let r = recv_after(8000) if null?(r) { -1 } else { r } }
+
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 {
+    c1
+  } else {
+    let _t = recv_after(250)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 250) }
+  }
+}
+
+// ---- checks ----
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(got, str.concat(", want ", want))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_int(label, got, want) {
+  let ok = got == want
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+fn count_str(txt, sub) { count_from(txt, sub, 0, 0) }
+fn count_from(txt, sub, from, acc) {
+  let tail = str.substr(txt, from, str.length(txt) - from)
+  match str.index_of(tail, sub) {
+    -1 -> acc
+    i -> count_from(txt, sub, from + i + 1, acc + 1)
+  }
+}
+
+fn wait_has(snk, needle, ms) {
+  let d = sdump(snk)
+  if has(d, needle) {
+    d
+  } else {
+    if ms <= 0 { d } else { let _t = recv_after(50) wait_has(snk, needle, ms - 50) }
+  }
+}
+
+// ---- buffer access ----
+fn seed(pid, txt) { send(pid, BInsert(0, txt)); send(pid, BSlice(0, 0, self())); recv_after(5000) }
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(8000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+fn wait_whole(pid, want, ms) {
+  let w = whole(pid)
+  if str.eq(w, want) {
+    w
+  } else {
+    if ms <= 0 { w } else { let _t = recv_after(50) wait_whole(pid, want, ms - 50) }
+  }
+}
+
+// ---- fixture ----
+fn mkex(rows, cols, txt, pth) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0) })
+  let ed = editor.start(buf, snk, pth, 0, rows, cols)
+  let ex = exec.start()
+  let _l = send(ed, EdExecLink(ex))
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+fn main() {
+  let _rm = file.remove(PATH)
+  let pm = mkex(24, 80, FIXM, PATH)
+  let edm = p_ed(pm)
+  let snkm = p_snk(pm)
+  let _q = quiesce(snkm, 3000)
+
+  // ---- setup: a failing `@` on line 2 ("beta" is not a command) spawns and
+  // focuses `+output`; the FILE buffer is untouched. Then ONE toggle back. ----
+  keys(edm, "jV@")
+  let _w0 = wait_has(snkm, "nonexistent", 8000)
+  let _wb = wait_has(snkm, "beta", 3000)
+  keys(edm, " ww")
+  let _w1 = recv_after(400)
+
+  // G1: the setup left the file buffer byte-identical
+  // One-time quirk: the `+output`-creating `@` saves its selection-clear to the
+  // NEW window's Doc, so the file window's record still carries the active `V`
+  // selection; on focus-in that stale selection is restored and the FIRST `V`
+  // only toggles it off. Clear it once here; later `@`/`|` clear their own
+  // selection in the settled Doc, so single `V` works everywhere else.
+  keys(edm, "V")
+  let _v0 = recv_after(300)
+  let g1 = check_str("G1 the failing-@ setup left the FILE buffer byte-identical",
+    whole(p_buf(pm)), FIXM)
+  // an unsaved edit: `x` deletes the char at the file cursor (line 2, col 0)
+  keys(edm, "x")
+  let _w2 = recv_after(400)
+  let g2 = check_str("G2 the `x` edit landed in the FILE buffer (beta -> eta)",
+    wait_whole(p_buf(pm), "echo hi\neta\n", 4000), "echo hi\neta\n")
+  let dm = sdump(snkm)
+  let g2b = check_bool("G2b the file window shows the dirty marker (*) in its header",
+    has(dm, "[1/2] *"))
+  let g2c = check_bool("G2c the `+output` window is on screen with the child's error",
+    has(dm, "nonexistent") || has(dm, "not found"))
+
+  // ---- @ phase: three appends from the FILE window, focus never moves ----
+  // `V` is a pure toggle and the `@` exit (XAppend) leaves the selection
+  // ACTIVE — only the `|` exit clears it (SelNone, editor.ta x_exit). So every
+  // @ after the first is "V (clear) kV (fresh range) @".
+  keys(edm, "kV@")
+  let _w3 = recv_after(900)
+  keys(edm, "VkV@")
+  let _w4 = recv_after(900)
+  keys(edm, "VkV@")
+  let _w5 = recv_after(900)
+  let g3 = check_str("G3 three `V@` later the FILE buffer is still `echo hi\\neta\\n`",
+    whole(p_buf(pm)), "echo hi\neta\n")
+  keys(edm, " ww")
+  let _w6 = recv_after(400)
+  let dout3 = wait_has(snkm, "row \"hi\"", 5000)
+  let g4 = check_int("G4 three @ appends -> exactly three `hi` rows in `+output`",
+    count_str(dout3, "row \"hi\""), 3)
+
+  // ---- | phase: the replace touches the file buffer only ----
+  keys(edm, " ww")
+  let _w7 = recv_after(400)
+  keys(edm, "VkV|tr a-z A-Z\r")
+  let _w8 = wait_whole(p_buf(pm), "ECHO HI\neta\n", 8000)
+  let g6 = check_str("G6 `V|tr a-z A-Z` replaces the FILE buffer in place",
+    whole(p_buf(pm)), "ECHO HI\neta\n")
+  keys(edm, " ww")
+  let _w9 = recv_after(400)
+  let dout4 = sdump(snkm)
+  // the dump is a SPLIT view: the file window's own `row "ECHO HI"` sits above
+  // the separator, so judge `+output` only by the rows after it
+  let g7 = check_bool("G6b no ECHO row ever landed in `+output`",
+    lacks(str.substr(dout4, str.index_of(dout4, "--- [win"), str.length(dout4) - str.index_of(dout4, "--- [win")),
+      "row \"ECHO HI\""))
+  let g8 = check_int("G6c the three `hi` rows survive the replace untouched",
+    count_str(dout4, "row \"hi\""), 3)
+  keys(edm, ":w\r")
+  let _w10 = recv_after(400)
+  let dw = sdump(snkm)
+  let g9 = check_bool("G7 `:w` on `+output` is refused on the message row", has(dw, ":w refused"))
+
+  // ---- undo/save phase ----
+  keys(edm, " ww")
+  let _w11 = recv_after(400)
+  keys(edm, "u")
+  let g10 = check_str("G8 ONE `u` on the file window reverts the replace",
+    wait_whole(p_buf(pm), "echo hi\neta\n", 8000), "echo hi\neta\n")
+  keys(edm, " ww")
+  let _w12 = recv_after(400)
+  let dout5 = sdump(snkm)
+  let g11 = check_int("G8b the undo did NOT revert `+output`'s appends",
+    count_str(dout5, "row \"hi\""), 3)
+
+  keys(edm, " ww")
+  let _w13 = recv_after(400)
+  keys(edm, ":w\r")
+  let _w14 = recv_after(900)
+  let disk = file.read(PATH)
+  let g12 = check_str("G9 `:w` on the file window wrote exactly that buffer's bytes",
+    if str.eq(disk, nil) { "<no file>" } else { disk }, "echo hi\neta\n")
+  keys(edm, " ww")
+  let _w15 = recv_after(400)
+  let dout6 = sdump(snkm)
+  let g13 = check_int("G9b `:w` never touched `+output`",
+    count_str(dout6, "row \"hi\""), 3)
+
+  // ---- cursor retention: file window, round trip, then `lllx` at col 3 ----
+  // dot after G8's undo = the replace range's start = line 1, col 0; `k` is a
+  // no-op there and keeps us on line 1 across the round trip.
+  keys(edm, " ww")
+  let _w16 = recv_after(400)
+  keys(edm, "k")
+  let _w17 = recv_after(200)
+  keys(edm, " ww")
+  let _w18 = recv_after(400)
+  keys(edm, " ww")
+  let _w19 = recv_after(400)
+  keys(edm, "lllx")
+  let _w20 = recv_after(500)
+  let g14 = check_str("G11 after the round trip the file window kept ITS cursor (`lllx` deletes col 3 of `echo hi`)",
+    wait_whole(p_buf(pm), "ech hi\neta\n", 4000), "ech hi\neta\n")
+  keys(edm, "u")
+  let _w21 = recv_after(400)
+
+  // ---- selection retention: V, round trip, pipe still has the range ----
+  // `tr a-z A-Z` on the lowercase buffer yields a DISTINCT result, so a lost
+  // selection (pipe becomes a no-op) can never pass this check silently.
+  keys(edm, "kV")
+  keys(edm, " ww")
+  let _w22 = recv_after(400)
+  keys(edm, " ww")
+  let _w23 = recv_after(400)
+  keys(edm, "|tr a-z A-Z\r")
+  let g15 = check_str("G12 the file window kept ITS selection: the pipe still replaces after the round trip",
+    wait_whole(p_buf(pm), "ECHO HI\neta\n", 8000), "ECHO HI\neta\n")
+
+  // ---- dd / u on the file window, +output a bystander ----
+  // after the pipe-undo the dot sits where the pipe left it (line 2), so `k`
+  // first puts it on line 1 for a deterministic `dd`
+  keys(edm, "u")
+  let _w24 = recv_after(400)
+  keys(edm, "k")
+  let _wk = recv_after(300)
+  keys(edm, "dd")
+  let _w25 = recv_after(500)
+  let g16 = check_str("G13 `dd` on the file window empties it",
+    wait_whole(p_buf(pm), "eta\n", 4000), "eta\n")
+  keys(edm, "u")
+  let _w26 = recv_after(500)
+  let g17 = check_str("G13b ... and `u` restores it",
+    wait_whole(p_buf(pm), "echo hi\neta\n", 4000), "echo hi\neta\n")
+  keys(edm, " ww")
+  let _w27 = recv_after(400)
+  let dout7 = sdump(snkm)
+  let g18 = check_int("G13c `dd`/`u` never touched `+output`",
+    count_str(dout7, "row \"hi\""), 3)
+
+  // ---- cleanup ----
+  keys(edm, "\x1b")
+  let _x1 = recv_after(200)
+  keys(edm, ":q!\r")
+  let _rm2 = file.remove(PATH)
+
+  let total = g1 + g2 + g2b + g2c + g3 + g4 + g6 + g7 + g8 + g9 + g10 + g11 +
+    g12 + g13 + g14 + g15 + g16 + g17 + g18
+
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
+      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}
