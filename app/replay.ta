@@ -70,6 +70,7 @@
 import bool
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/exec"
 import file
 import "github.com/tiancaiamao/adme:app/fileio"
 import list
@@ -977,6 +978,15 @@ fn open_sess(path, bs) {
         let b2 = Bs(on, st0, str.length(txt), nil, lats, opens)
         let snk = vterm.start("replay", self())
         let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
+        // M1-T5b: assemble the ONE exec actor and link it, exactly like
+        // main.go() does for the tty/virtual/record paths. Without this the
+        // replay driver's sessions run with xp = nil: `@`/`|` answer
+        // "exec: no exec actor linked" and the M1 fixtures cannot even be
+        // expressed (record mode worked because go() wires the actor;
+        // open_sess is the replay-side session assembly and had no exec
+        // wiring — evidence in .pge/gen-m1-t5b-report.md §2).
+        let ex = exec.start()
+        let _xl = send(ed, EdExecLink(ex))
         let eref = monitor(ed)
         let sref = monitor(snk)
         cons('ok, cons(Se(ed, snk, eref, sref, 0, "", false), cons(b2, nil)))

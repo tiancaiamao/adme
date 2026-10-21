@@ -48,6 +48,7 @@ for g in $SELECTED; do
     for k in $ALL_GROUPS; do
         [ "$g" = "$k" ] && ok=1
     done
+    [ "$g" = "m1" ] && ok=1    # meta-group: the M1 subset, selected alone
     if [ "$ok" -eq 0 ]; then
         echo "error: unknown group '$g' (known: $ALL_GROUPS)" >&2
         exit 2
@@ -98,6 +99,73 @@ case_sh() { # $1 = script, $2 = case id
     fi
 }
 
+# case_sh_tmo: case_sh + an OUTER per-script hard timeout (M1-T5b OPEN-GAP:
+# eval-m1-t3 §11 — a wedged pty session used to hang the whole tty group;
+# pty_drive.py now reaps bounded, this is the belt to its suspenders).
+# The wrapper runs the script in its own session (setsid) so the kill takes
+# the whole tree (script + pty_drive + tavm), reports the timeout loudly and
+# returns 124 = red; the runner moves on to the next case. Default 240s (>
+# pty_drive's own 120s session timeout, so the inner layer fires first);
+# TTY_HARD_TMO=<s> overrides.
+case_sh_tmo() { # $1 = script, $2 = case id
+    lim="${TTY_HARD_TMO:-240}"
+    if ! command -v python3 >/dev/null 2>&1; then
+        case_sh "$1" "$2"      # no python3: tty scripts need it anyway
+        return
+    fi
+    python3 -c '
+import os, signal, subprocess, sys, time
+lim, cmd = float(sys.argv[1]), sys.argv[2:]
+p = subprocess.Popen(cmd, preexec_fn=os.setsid)
+t0 = time.time()
+while p.poll() is None and time.time() - t0 < lim:
+    time.sleep(0.25)
+if p.poll() is None:
+    print("HARD TIMEOUT after %.0fs: %s" % (time.time() - t0, " ".join(cmd)),
+          file=sys.stderr)
+    try:
+        os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+    except OSError:
+        pass
+    for _ in range(20):
+        if p.poll() is not None:
+            break
+        time.sleep(0.1)
+    if p.poll() is None:
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+    sys.exit(124)
+sys.exit(p.returncode)
+' "$lim" sh "$1"
+    st=$?
+    if [ "$st" -eq 124 ]; then
+        echo "FAIL $2 (outer hard timeout ${lim}s — the script hung; pty tree killed)"
+        record red "$2"
+        return
+    fi
+    if [ "$st" -eq 0 ]; then
+        record pass "$2"
+    elif [ "$st" -eq 77 ]; then
+        echo "FAIL $2 (SKIP: unverified part did not run — see above)"
+        record red "$2"
+    else
+        echo "FAIL $2 (exit $st)"
+        record red "$2"
+    fi
+}
+
+case_replay() { # $1 = fixture, $2 = case id
+    if ./scripts/adme --virtual --replay "$1"; then
+        record pass "$2"
+    else
+        echo "FAIL $2 (exit $?)"
+        record red "$2"
+    fi
+}
+
 # ---- ta: every test/*_test.ta except the golden one ----------------------
 if selected ta; then
     echo "== group ta: tinyactor unit tests (test/*_test.ta)"
@@ -120,13 +188,13 @@ fi
 
 # ---- tty: real-pty scripts (readiness handshake, no fixed sleeps) --------
 if selected tty; then
-    echo "== group tty: real-pty scripts"
+    echo "== group tty: real-pty scripts (outer hard timeout, TTY_HARD_TMO=${TTY_HARD_TMO:-240}s)"
     for s in tty_frame.sh tty_frame_full.sh tty_tab_frame.sh \
              frame_bytes_oracle.sh tty_u_after_open.sh term_restore.sh \
              tty_b4_pan.sh tty_m1_win.sh tty_m1_t1b.sh tty_m1_sel.sh \
-             tty_m1_exec.sh tty_m1_pipe.sh; do
+             tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh; do
         echo "== test/$s"
-        case_sh "test/$s" "tty:test/$s"
+        case_sh_tmo "test/$s" "tty:test/$s"
     done
 fi
 
@@ -136,13 +204,43 @@ if selected replay; then
     for f in test/replay/*.jsonl; do
         [ -f "$f" ] || continue
         echo "== $f"
-        if ./scripts/adme --virtual --replay "$f"; then
-            record pass "replay:$f"
-        else
-            echo "FAIL replay:$f (exit $?)"
-            record red "replay:$f"
-        fi
+        case_replay "$f" "replay:$f"
     done
+fi
+
+# ---- m1: the M1 vertical slice as ONE command (`make test_m1`) -----------
+# A META-group, not part of ALL_GROUPS: its cases are the M1 subset of the
+# exclusive groups above, so `make test` (which runs every group) must NOT
+# also run this one — selecting m1 alone runs exactly the M1 delivery.
+# The count assertion is a registration tripwire: adding/removing an M1 case
+# without updating M1_EXPECTED fails the group loudly (drift = a case that
+# silently stopped being part of the one-command M1 run).
+if selected m1; then
+    echo "== group m1: the M1 vertical slice (ta + tty + replay subset)"
+    n_m1=0
+    for t in m1_t1b_test.ta m1_win_test.ta m1_sel_test.ta \
+             m1_exec_test.ta m1_pipe_test.ta m1_multi_test.ta; do
+        echo "== test/$t"
+        case_ta "test/$t" "ta:test/$t"
+        n_m1=$((n_m1 + 1))
+    done
+    for s in tty_m1_t1b.sh tty_m1_win.sh tty_m1_sel.sh \
+             tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh; do
+        echo "== test/$s"
+        case_sh_tmo "test/$s" "tty:test/$s"
+        n_m1=$((n_m1 + 1))
+    done
+    for f in m1-exec.jsonl m1-pipe.jsonl; do
+        echo "== test/replay/$f"
+        case_replay "test/replay/$f" "replay:test/replay/$f"
+        n_m1=$((n_m1 + 1))
+    done
+    M1_EXPECTED=14
+    if [ "$n_m1" -ne "$M1_EXPECTED" ]; then
+        echo "FAIL m1 group ran $n_m1 cases, expected $M1_EXPECTED — case registration drifted"
+        RESULTS="${RESULTS}red m1:registration-drift
+"
+    fi
 fi
 
 # ---- bench: the perf entries --------------------------------------------

@@ -1,0 +1,17 @@
+{"create": "/tmp/adme-fx-m1pipe.txt", "content": "abcdefghij\nzzz\n"}
+{"open": "/tmp/adme-fx-m1pipe.txt"}
+{"in": "V|tr a-z A-Z\r"}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1pipe.txt\" -\nbody 3\nrow \"abcdefghij\" -\nrow \"zzz\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 2593015002}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1pipe.txt\" -\nbody 3\nrow \"abcdefghij\" 0:10:inv\nrow \"zzz\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 2593015002}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1pipe.txt *\" -\nbody 3\nrow \"ABCDEFGHIJ\" -\nrow \"zzz\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"exec: exit 0\" -\n", "t1": 2593015009}
+{"in": "V|sh -c 'echo boom >&2; tr a-z A-Z'\r", "dt": 1493}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1pipe.txt *\" -\nbody 3\nrow \"ABCDEFGHIJ\" -\nrow \"zzz\" 0:3:inv\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"exec: exit 0\" -\n", "t1": 2593016497}
+{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 6\nrow \"ABCDEFGHIJ\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"boom\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 0\" -\n", "t1": 2593016519}
+{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 6\nrow \"ABCDEFGHIJ\" -\nrow \"ZZZ\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"boom\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 0\" -\n", "t1": 2593016520}
+{"in": " ww", "dt": 2001}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1pipe.txt [1/2] *\" -\nbody 6\nrow \"ABCDEFGHIJ\" -\nrow \"ZZZ\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" -\nrow \"boom\" -\nrow \"\" -\ncmdline \"\"\ncursor 3 0\nmessage \"exec: exit 0\" -\n", "t1": 2593018497}
+{"in": ":w\n", "dt": 506}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1pipe.txt [1/2]\" -\nbody 6\nrow \"ABCDEFGHIJ\" -\nrow \"ZZZ\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" -\nrow \"boom\" -\nrow \"\" -\ncmdline \"\"\ncursor 3 0\nmessage \"\" -\n", "t1": 2593019004}
+{"in": ":q!\n", "dt": 600}
+{"file": "/tmp/adme-fx-m1pipe.txt", "eq": "ABCDEFGHIJ\nZZZ\n"}
+{"exit": 0}

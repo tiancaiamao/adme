@@ -184,11 +184,20 @@ test_ta test_golden test_tty test_replay test_bench: test-deps
 	@echo "  TEST  group $(@:test_%=%) — TINYACTOR=$(TA_CLI)"
 	@$(TEST_ENV) $(RUN_ALL) $(@:test_%=%)
 
+# M1 专属目标（task T5b）：一条命令跑完 M1 竖切 = M1 的 6 个 .ta + 6 条真 pty
+# 脚本（含 tty_m1_e2e.sh）+ 2 条 M1 replay fixture。m1 是 run_all.sh 的
+# META 组（不进 `make test` 的全量互斥划分，单独选中才跑）；组内有 14 案的
+# 登记闸（case 数漂移即红）。pty 脚本外层硬超时 TTY_HARD_TMO（默240s）。
+test_m1: test-deps
+	@echo "  TEST  group m1 (M1 vertical slice: 6 ta + 6 tty + 2 replay) — TINYACTOR=$(TA_CLI)"
+	@$(TEST_ENV) $(RUN_ALL) m1
+
 help:
 	@echo "adme — make 目标（默认目标 = all：构建产物）"
 	@echo "  make              构建 $(DYLIBS) + $(IMAGE)"
 	@echo "  make test         全套测试 = $(TEST_GROUPS)（无需环境变量；TINYACTOR=... 可覆盖）"
 	@echo "  make test_ta      单元测试：test/*_test.ta"
+	@echo "  make test_m1      M1 竖切一条命令：6 个 m1 .ta + 6 条真 pty（含 e2e）+ 2 条 m1 replay"
 	@echo "  make test_golden  Screen 结构 golden：test/screen_test.ta vs test/golden/*.txt"
 	@echo "  make test_tty     真 pty 脚本（就绪握手，无固定 sleep）"
 	@echo "  make test_replay  回放 fixture：test/replay/*.jsonl（plain）"
@@ -201,7 +210,7 @@ help:
 # 列多/列少都会 FAIL，所以 help 不会随时间漂移成假文档。
 help_check:
 	@listed=$$($(MAKE) -s --no-print-directory help | awk '$$1 == "make" && $$2 ~ /^test/ {print $$2}' | sort -u | tr '\n' ' '); \
-		real=$$(grep -E '^test(_[a-z]+)?[ :]' Makefile | sed 's/:.*//' | tr ' ' '\n' | grep -E '^test(_[a-z]+)?$$' | sort -u | tr '\n' ' '); \
+				real=$$(grep -E '^test(_[a-z0-9]+)?[ :]' Makefile | sed 's/:.*//' | tr ' ' '\n' | grep -E '^test(_[a-z0-9]+)?$$' | sort -u | tr '\n' ' '); \
 	if [ "$$listed" != "$$real" ]; then \
 		echo "help_check: FAIL — make help 列出的 test_* 与真实目标不一致" >&2; \
 		echo "  listed: $$listed" >&2; \

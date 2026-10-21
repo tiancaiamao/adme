@@ -218,6 +218,25 @@ class Session(object):
         if p:
             self.child_rc = st
 
+    def reap_bounded(self, secs=5.0):
+        """Non-blocking reap loop, hard-capped (M1-T5b OPEN-GAP fix).
+
+        The old timeout paths called the BLOCKING reap(): a child stuck in
+        the uninterruptible 'E' state (observed in eval-m1-t3 §11: the pty
+        shell wedged exiting while adme held the tty) never returns from
+        waitpid, so the process hung AFTER its own --wait deadline had
+        fired — the 124 was never delivered and the driver leaked. Every
+        reap after a kill goes through here: give the child a bounded
+        grace window, then report and move on (the kernel reaps the zombie
+        when it finally unwedges; we never wait for that)."""
+        t = time.time()
+        while time.time() - t < secs:
+            self.reap(block=False)
+            if self.child_rc is not None:
+                return True
+            time.sleep(0.05)
+        return False
+
     def exit_code(self):
         st = self.child_rc
         if st is None:
@@ -294,7 +313,9 @@ def main(argv):
                         return 125
                     if now >= ready_deadline:
                         s.kill()
-                        s.reap()
+                        if not s.reap_bounded():
+                            s.diag("child survived SIGKILL (uninterruptible); "
+                                   "not waiting for it")
                         s.diag("ready timeout after %.1fs: no %s + %s in the pty "
                                "output — the app never entered alt-screen/raw mode "
                                "(keys would be echoed); raise --ready-timeout for a "
@@ -325,7 +346,9 @@ def main(argv):
                         steps.pop(0)
                     elif now >= cur[2]:
                         s.kill()
-                        s.reap()
+                        if not s.reap_bounded():
+                            s.diag("child survived SIGKILL (uninterruptible); "
+                                   "not waiting for it")
                         s.diag("--wait timeout after %.1fs for %r (never appeared "
                                "in the pty output)" % (opt["step_timeout"], cur[1]))
                         return 124
@@ -341,7 +364,9 @@ def main(argv):
                 break
             if now >= session_deadline:
                 s.kill()
-                s.reap()
+                if not s.reap_bounded():
+                    s.diag("child survived SIGKILL (uninterruptible); "
+                           "not waiting for it")
                 s.diag("session timeout after %.1fs: child still running"
                        % opt["session_timeout"])
                 return 124
@@ -351,7 +376,13 @@ def main(argv):
         except OSError:
             pass
 
-    s.reap()
+    # bounded reap: the child already exited its loop; if it is wedged in a
+    # state waitpid can't cut through (eval-m1-t3 §11), report 124 instead of
+    # hanging the whole tty group on the final wait (the OPEN-GAP fix).
+    if not s.reap_bounded():
+        s.diag("child did not exit after SIGKILL (stuck uninterruptible); "
+               "giving up without reaping — the zombie goes to init")
+        return 124
     return s.exit_code()
 
 
