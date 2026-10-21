@@ -10,7 +10,8 @@
 # Groups are an EXCLUSIVE partition (every case runs exactly once):
 #   ta      test/*_test.ta minus the golden one
 #   golden  test/screen_test.ta (compares against test/golden/*.txt)
-#   tty     the ten real-pty scripts (readiness handshake: test/lib/pty_drive.py)
+#   tty     the real-pty scripts (count asserted by the m1 group's tripwire;
+#           readiness handshake: test/lib/pty_drive.py)
 #   replay  test/replay/*.jsonl (plain mode)
 #   bench   bench-1mb.jsonl --bench + test/bench_10mb.sh
 #
@@ -136,7 +137,18 @@ if p.poll() is None:
             os.killpg(os.getpgid(p.pid), signal.SIGKILL)
         except OSError:
             pass
-        p.wait()
+        # bounded reap (T5b-fix2 F3): a SIGKILLed child can still be stuck in
+        # an uninterruptible state (eval-m1-t3 §11 class) — never wait for it
+        # unboundedly; report and take the 124 either way.
+        reaped = False
+        for _ in range(50):
+            if p.poll() is not None:
+                reaped = True
+                break
+            time.sleep(0.1)
+        if not reaped:
+            print("TIMEOUT-WRAPPER: child survived SIGKILL (uninterruptible); "
+                  "not waiting for it", file=sys.stderr)
     sys.exit(124)
 sys.exit(p.returncode)
 ' "$lim" sh "$1"

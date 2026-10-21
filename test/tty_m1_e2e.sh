@@ -239,15 +239,16 @@ if run_tty; then
         # 'SPC w k' left the focus there). NOTE: @ leaves the selection
         # alive on purpose (acme: the dot stays for re-runs), so the pipe
         # uses THAT selection — a fresh V here would TOGGLE it off.
-        r=$(first_frame_with 'SLEEP 1; ECHO HI; SLEEP 1; ECHO OK')
+                r=$(first_frame_with 'SLEEP 1; ECHO HI; SLEEP 1; ECHO OK')
         if [ -n "$r" ]; then
             ok "e2e-14 '|tr a-z A-Z' replaced the line IN PLACE (f$r)"
-            frame_has "$r" "$d/e.txt [1/2]" "e2e-15 ... in the FILE window (the mid-run 'SPC w k' focus)"
-            check_count "$r" 'sleep 1; echo hi' 0 "e2e-16 ... the lowercase line is GONE (replaced, not appended)"
-            frame_has "$r" '+output' "e2e-17 the run's +output is still on screen (stderr/stdout destination untouched)"
         else
-            bad "no frame with 'SLEEP 1; ECHO HI; ...': the pipe replace never landed"
+                        bad "e2e-14 no frame with 'SLEEP 1; ECHO HI; ...': the pipe replace never landed"
+            r=$nf      # fail-through: 15/16/17 still report on the last frame
         fi
+        frame_has "$r" "$d/e.txt [1/2]" "e2e-15 ... in the FILE window (the mid-run 'SPC w k' focus)"
+        check_count "$r" 'sleep 1; echo hi' 0 "e2e-16 ... the lowercase line is GONE (replaced, not appended)"
+        frame_has "$r" '+output' "e2e-17 the run's +output is still on screen (stderr/stdout destination untouched)"
 
                 # --- step 10: SPC w w back to +output, re-run a line of the OUTPUT --
         if o=$(first_frame_with '+output [2/2]' $(( r + 1 ))); then

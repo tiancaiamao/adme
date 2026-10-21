@@ -13,5 +13,6 @@
 {"in": ":w\n", "dt": 506}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1pipe.txt [1/2]\" -\nbody 6\nrow \"ABCDEFGHIJ\" -\nrow \"ZZZ\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" -\nrow \"boom\" -\nrow \"\" -\ncmdline \"\"\ncursor 3 0\nmessage \"\" -\n", "t1": 2593019004}
 {"in": ":q!\n", "dt": 600}
+{"frame_closed": true}
 {"file": "/tmp/adme-fx-m1pipe.txt", "eq": "ABCDEFGHIJ\nZZZ\n"}
 {"exit": 0}

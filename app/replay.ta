@@ -24,6 +24,12 @@
 //                      {"delay": ms}                sleep, no input
 //                      {"frame": dump}              next frame == dump
 //                      {"frame_next": true}         next frame, no check
+//                      {"frame_closed": true}         no further frame may
+//                                                   arrive after a 400ms
+//                                                   quiet window (opt-in
+//                                                   per fixture; without
+//                                                   it surplus frames are
+//                                                   not asserted)
 //                      {"frames": n}                session frame count
 //                      {"final_frame": d, "settle": ms?}  wait ms of frame
 //                                                   silence, then last ==
@@ -51,6 +57,13 @@
 // exception is a burst with dt=0: decode batches nondeterministically, so
 // burst fixtures assert only the frame COUNT mid-burst and the exact final
 // frame after a settle window (serial-equivalence per design §4.4/H1).
+//
+// FRAME MATCHING SEMANTICS (T5b-fix2): by default the driver only checks
+// the frames a fixture EXPECTS; frames the session draws beyond that list
+// are NOT asserted (a fixture with every "frame" line deleted still
+// replays green). Fixtures that are per-frame regression anchors opt in
+// with {"frame_closed": true}: after the last expected frame, any further
+// frame inside a 400ms quiet window is an error.
 //
 // ESC timing: the decoder flushes a lone ESC (0x1b) as a single key after
 // 40ms with no following bytes (input.ta); a chunk ending in ESC therefore
@@ -503,7 +516,7 @@ type Se {
 // FIFO of send-side t0s awaiting their frame; lats/opens accumulate
 // newest-first, reversed once for the report.
 type Bs {
-  Bs(on: bool, ot0: int, obytes: int, pend, lats, opens)
+  Bs(on: bool, ot0: int, obytes: int, pend, lats, opens, fc: bool, fexp: int)
 }
 
 // Wf: wait_frame/settle outcome (a typed pair — the ad-hoc cons('ok, ...)
@@ -513,7 +526,7 @@ type Wf {
   WErr(m: string)
 }
 
-fn bs_off() { Bs(false, -1, 0, nil, nil, nil) }
+fn bs_off() { Bs(false, -1, 0, nil, nil, nil, false, 0) }
 
 // ---- entry point ----------------------------------------------------------
 
@@ -529,7 +542,15 @@ pub fn run(fixture, bench) -> int {
     match load_lines(str.split(txt, "\n"), 1) {
       cons('err, ln) -> err(str.concat("fixture line ", str.concat(str.from_int(ln), ": parse error")))
       cons('ok, nil) -> err("empty fixture")
-      cons('ok, dirs) -> loop(dirs, NoSess, if bench { Bs(true, -1, 0, nil, nil, nil) } else { bs_off() })
+      cons('ok, dirs) -> {
+        // T5b-fix2 F2: frame-closure is opt-in per fixture (presence of a
+        // {"frame_closed": true} line) and the expectation is harness-counted
+        // (number of {"frame"} directives), NOT a literal — deleting frame
+        // lines therefore cannot move the goalposts.
+        let fc = count_dir_key(dirs, "frame_closed") > 0
+        let fexp = count_dir_key(dirs, "frame")
+        loop(dirs, NoSess, Bs(bench, -1, 0, nil, nil, nil, fc, fexp))
+      }
     }
   }
 }
@@ -555,6 +576,15 @@ fn load_lines(ls, n) {
         }
       }
     }
+  }
+}
+
+// count_dir_key: how many directives carry key k (used for the frame-closed
+// expectation count; see run).
+fn count_dir_key(dirs, k) {
+  match dirs {
+    nil -> 0
+    cons(o, rest) -> if has(o, k) { 1 + count_dir_key(rest, k) } else { count_dir_key(rest, k) }
   }
 }
 
@@ -590,22 +620,26 @@ fn loop(dirs, se, bs) {
                   if has(o, "frame_next") {
                     d_frame_next(rest, se, bs)
                   } else {
-                    if has(o, "frames") {
-                      d_frames(o, rest, se, bs)
+                    if has(o, "frame_closed") {
+                      d_frame_closed(rest, se, bs)
                     } else {
-                      if has(o, "final_frame") {
-                        d_final(o, rest, se, bs)
+                      if has(o, "frames") {
+                        d_frames(o, rest, se, bs)
                       } else {
-                        if has(o, "noframe") {
-                          d_noframe(o, rest, se, bs)
+                        if has(o, "final_frame") {
+                          d_final(o, rest, se, bs)
                         } else {
-                          if has(o, "alive") {
-                            d_alive(rest, se, bs)
+                          if has(o, "noframe") {
+                            d_noframe(o, rest, se, bs)
                           } else {
-                            if has(o, "exit") {
-                              d_exit(o, se, bs)
+                            if has(o, "alive") {
+                              d_alive(rest, se, bs)
                             } else {
-                              err(str.concat("unknown directive: ", str.join(list.map(fn(kv) { car(kv) }, o), " ")))
+                              if has(o, "exit") {
+                                d_exit(o, se, bs)
+                              } else {
+                                err(str.concat("unknown directive: ", str.join(list.map(fn(kv) { car(kv) }, o), " ")))
+                              }
                             }
                           }
                         }
@@ -711,7 +745,7 @@ fn d_in(o, rest, se, bs) {
         NoSess -> err("in: no session (put {\"open\": ...} first)")
         Se(ed, snk, eref, sref, nf, last, esc) -> {
           match bs {
-            Bs(on, ot0, obytes, pend, lats, opens) -> {
+            Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
               let dt = jint_of(o, "dt", 0)
               let w = if esc && dt < 41 { 41 } else { dt }
               if w > 0 {
@@ -735,11 +769,11 @@ fn d_in2(s, se, bs, rest) {
     NoSess -> err("in: no session")
     Se(ed, snk, eref, sref, nf, last, esc) -> {
       match bs {
-        Bs(on, ot0, obytes, pend, lats, opens) -> {
+        Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
           let t0 = if on { term.stamp_t0() } else { 0 }
           send(ed, Bytes(s))
           let b2 = if on {
-            Bs(true, ot0, obytes, list.append(pend, [t0]), lats, opens)
+            Bs(true, ot0, obytes, list.append(pend, [t0]), lats, opens, fc, fexp)
           } else {
             bs
           }
@@ -778,6 +812,16 @@ fn d_frame_next(rest, se, bs) {
     WOk(se2, bs2) -> loop(rest, se2, bs2)
     WErr(m) -> err(m)
   }
+}
+
+// d_frame_closed (T5b-fix2 F2): a marker directive, not an active check —
+// its PRESENCE flips the fixture into frame-closed mode (run() counts it,
+// finish() enforces "frames drawn == frame directives expected"). The
+// expectation is harness-counted, so deleting frame lines cannot move the
+// goalposts; without this line the old tolerant semantics apply (only the
+// frames a fixture expects are checked).
+fn d_frame_closed(rest, se, bs) {
+  loop(rest, se, bs)
 }
 
 fn d_frames(o, rest, se, bs) {
@@ -863,17 +907,23 @@ fn d_alive(rest, se, bs) {
 // session is gone; the run ends here).
 fn d_exit(o, se, bs) {
   let code = jint_of(o, "exit", 0)
-  match qsess(se, "exit") {
+  match fc_check(se, bs) {
     'ok -> {
-      let rc = report(bs)
-      if rc != 0 {
-        rc
-      } else {
-        if code == 0 { 0 } else { err(str.concat("fixture exit code ", str.from_int(code))) }
+      match qsess(se, "exit") {
+        'ok -> {
+          let rc = report(bs)
+          if rc != 0 {
+            rc
+          } else {
+            if code == 0 { 0 } else { err(str.concat("fixture exit code ", str.from_int(code))) }
+          }
+        }
+        cons('err, cons(m, nil)) -> err(m)
+        _ -> err("exit: internal quiesce error")
       }
     }
     cons('err, cons(m, nil)) -> err(m)
-    _ -> err("exit: internal quiesce error")
+    _ -> err("exit: internal frame-closed check error")
   }
 }
 
@@ -943,7 +993,7 @@ fn settle(se, bs, ms) {
 // (key latency) and, for the session's first frame, with the open stamp.
 fn fv_bs(bs, t1) {
   match bs {
-    Bs(on, ot0, obytes, pend, lats, opens) -> {
+    Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
       if bool.not(on) {
         bs
       } else {
@@ -951,7 +1001,7 @@ fn fv_bs(bs, t1) {
         let lats2 = if null?(pend) { lats } else { cons(t1 - car(pend), lats) }
         let opens2 = if ot0 >= 0 { cons(cons(obytes, t1 - ot0), opens) } else { opens }
         let ot02 = if ot0 >= 0 { -1 } else { ot0 }
-        Bs(true, ot02, obytes, pop, lats2, opens2)
+        Bs(true, ot02, obytes, pop, lats2, opens2, fc, fexp)
       }
     }
   }
@@ -965,7 +1015,7 @@ fn fv_bs(bs, t1) {
 // read. Returns cons(se', cons(bs', nil)) or cons('err, m).
 fn open_sess(path, bs) {
   match bs {
-    Bs(on, ot0, obytes, pend, lats, opens) -> {
+    Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
       let st0 = if on { term.stamp_t0() } else { ot0 }
       let fd = fileio.open_file(path)
       let e = fileio.fd_err(fd)
@@ -975,7 +1025,7 @@ fn open_sess(path, bs) {
         let buf = buffer.start()
         let txt = fileio.fd_text(fd)
         send(buf, BLoad(txt))
-        let b2 = Bs(on, st0, str.length(txt), nil, lats, opens)
+        let b2 = Bs(on, st0, str.length(txt), nil, lats, opens, fc, fexp)
         let snk = vterm.start("replay", self())
         let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
         // M1-T5b: assemble the ONE exec actor and link it, exactly like
@@ -1071,11 +1121,43 @@ fn d_open(o, rest, se, bs) {
   }
 }
 
+// fc_check (T5b-fix2 F2): frame-closed fixtures must have drawn EXACTLY the
+// expected number of frames. nf counts every frame the driver saw (directives,
+// pacing settles, trailing drains all included), so deleting a golden frame
+// directive leaves the surplus visible here no matter how early the pacing
+// settles swallowed it. Same pair protocol as qsess.
+fn fc_check(se, bs) {
+  match bs {
+    Bs(_, _, _, _, _, _, fc, fexp) -> {
+      if bool.not(fc) {
+        'ok
+      } else {
+        match se {
+          NoSess -> 'ok
+          Se(_, _, _, _, nf, _, _) -> {
+            if nf == fexp {
+              'ok
+            } else {
+              cons('err, cons(str.concat("frame_closed: the session drew ", str.concat(str.from_int(nf), str.concat(" frames but the fixture expects ", str.concat(str.from_int(fexp), " — the replay is INCONSISTENT (missing or surplus frames)")))), nil))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 fn finish(se, bs) {
-  match qsess(se, "eof") {
-    'ok -> report(bs)
+  match fc_check(se, bs) {
+    'ok -> {
+      match qsess(se, "eof") {
+        'ok -> report(bs)
+        cons('err, cons(m, nil)) -> err(m)
+        _ -> err("eof: internal quiesce error")
+      }
+    }
     cons('err, cons(m, nil)) -> err(m)
-    _ -> err("eof: internal quiesce error")
+    _ -> err("frame_closed: internal check error")
   }
 }
 
@@ -1084,7 +1166,7 @@ fn finish(se, bs) {
 // behind a red suite).
 fn report(bs) -> int {
   match bs {
-    Bs(on, ot0, obytes, pend, lats, opens) -> {
+    Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
       if bool.not(on) {
         0
       } else {
