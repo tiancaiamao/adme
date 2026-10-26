@@ -144,7 +144,9 @@ fn has_sub_at(txt, sub, i) {
 }
 
 fn main() {
-  let ex = exec.start()
+  // start() returns the ExecLink (pid + this VM's kill-flag path, M1.1-FIX1);
+  // these tests talk to the actor directly, so they need the pid half.
+  let ex = exec.link_pid(exec.start())
 
   // ---- E1: the plain case ----
   let a = slurp(ex, "printf hi", XAppend)

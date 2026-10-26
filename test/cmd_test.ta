@@ -53,6 +53,7 @@ fn cmd_repr(c) {
     Quit(f) -> str.concat("Quit(", str.concat(str.from_int(f), ")"))
     WriteQuit -> "WriteQuit"
     Search(p) -> str.concat("Search(", str.concat(p, ")"))
+    Kill -> "Kill"
     Unknown(m) -> str.concat("Unknown(", str.concat(m, ")"))
   }
 }
@@ -118,14 +119,23 @@ fn main() {
   let fb = str.concat("a", str.concat("\xff", "b"))
   let ok40 = check_int("find matches \\xff byte", cmd.find_next(fb, "\xff", 0), 1)
 
+  // ============ M1.1: :kill (design §4.7.4) ============
+  // The command carries NO argument: everything about "which child" is decided
+  // by the editor's own queue, so `:kill stuff` must not parse as Kill.
+  let ok41 = check_str("kill", pline("kill"), "Kill")
+  let ok42 = check_str(":kill", pline(":kill"), "Kill")
+  let ok43 = check_str(":  kill  (lexing rules same as the rest)", pline(":  kill  "), "Kill")
+  let ok44 = check_str("kill with an argument is not Kill", pline(":kill now"), "Unknown(kill)")
+
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
     ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
     ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
-    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40
-  if total == 40 {
+    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
+    ok41 + ok42 + ok43 + ok44
+  if total == 44 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(40 - total), " of 40 checks failed")))
+    print(str.concat("FAIL - ", str.concat(str.from_int(44 - total), " of 44 checks failed")))
     os.exit(1)
   }
 }

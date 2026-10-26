@@ -303,16 +303,17 @@ fn main() {
   let g15 = check_str("G12 the file window kept ITS selection: the pipe still replaces after the round trip",
     wait_whole(p_buf(pm), "ECHO HI\neta\n", 8000), "ECHO HI\neta\n")
 
-  // ---- dd / u on the file window, +output a bystander ----
+  // ---- V d / u on the file window, +output a bystander ----
   // after the pipe-undo the dot sits where the pipe left it (line 2), so `k`
-  // first puts it on line 1 for a deterministic `dd`
+  // first puts it on line 1 for a deterministic `V` `d` (M1.1 §4.7.4: line
+  // deletion is `V` `d`; the retired `dd` means "two characters" now)
   keys(edm, "u")
   let _w24 = recv_after(400)
   keys(edm, "k")
   let _wk = recv_after(300)
-  keys(edm, "dd")
+  keys(edm, "Vd")
   let _w25 = recv_after(500)
-  let g16 = check_str("G13 `dd` on the file window empties it",
+  let g16 = check_str("G13 `V d` on the file window empties it",
     wait_whole(p_buf(pm), "eta\n", 4000), "eta\n")
   keys(edm, "u")
   let _w26 = recv_after(500)
@@ -321,7 +322,7 @@ fn main() {
   keys(edm, " ww")
   let _w27 = recv_after(400)
   let dout7 = sdump(snkm)
-  let g18 = check_int("G13c `dd`/`u` never touched `+output`",
+  let g18 = check_int("G13c `V d`/`u` never touched `+output`",
     count_str(dout7, "row \"hi\""), 3)
 
   // ---- cleanup ----

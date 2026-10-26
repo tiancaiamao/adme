@@ -62,11 +62,13 @@ pub type EdMsg {
   // same message with the child's output (one append path, not two).
   EdOutput(txt: string)
   // M1-T1b (spec/design §4.7.1): the exec actor lives outside this file, so the
-  // editor needs its pid before it can ask for anything. EdExecLink(pid) is that
-  // one-shot wiring step, sent by app/main.ta (and by the test driver) right
-  // after editor.start; until it arrives, xp is nil and an EdExec is refused
-  // with a status line rather than silently dropped.
-  EdExecLink(pid)
+  // editor needs a way to reach it before it can ask for anything.
+  // EdExecLink(link) is that one-shot wiring step, sent by app/main.ta (and by
+  // the test driver) right after editor.start; `link` is exec.start()'s
+  // ExecLink (pid + this VM's `:kill` flag path, M1.1-FIX1). Until it arrives,
+  // xp is nil and an EdExec is refused with a status line rather than silently
+  // dropped.
+  EdExecLink(link)
   // EdExec(script): INTERNAL "run this script" — the same shape of injection as
   // EdOutput above (no user key, no `:` command; §5.1's list is untouched, `@`
   // is M1-T3). One script = one `sh -c`; multi-line input is still ONE script
@@ -126,10 +128,12 @@ type Reg {
 //   abv wab | blw wbl | rows rw | cols cc
 //   msg ms | merr mr | reg rg
 //   snk sn | ist ist | epoch ep | infl fl | chg cg | queue q
-//   xp = the exec actor's pid (nil until EdExecLink arrives), xq = the exec
-//   queue of XJob records: nil = nothing running, cons(job, rest) = job's
-//   child is running and rest is the FIFO waiting for it (M1-T1b; M1-T4 adds
-//   the replace fields — see XJob above x_request).
+//   xp = the exec actor's ExecLink (nil until EdExecLink arrives): the pid to
+//   send requests to, plus the flag path `:kill` writes (exec.link_pid /
+//   exec.link_flag, M1.1-FIX1). xq = the exec queue of XJob records: nil =
+//   nothing running, cons(job, rest) = job's child is running and rest is the
+//   FIFO waiting for it (M1-T1b; M1-T4 adds the replace fields — see XJob above
+//   x_request).
 // The group values a pattern carries unchanged are called cmd_st/doc_st/wins_st/
 // msg_st/io_st — not cmd/doc/…, because `cmd` is the imported app/cmd module
 // those arms call, and `io` is a field name of the `Win` type that the nested
@@ -165,7 +169,7 @@ type DocState {
 }
 
 type WinsState {
-  Wins(abv, blw, rows, cols)
+  Wins(abv, blw, rows, cols, park)
 }
 
 type MsgState {
@@ -194,10 +198,10 @@ fn init_st(buf, snk, path, crlf, rows, cols) {
   let wbl = nil
   let wld = nil
   let wio = 0
-  // M1-T1b: xp (the exec actor) is nil until EdExecLink arrives and xq (the
-  // exec queue) is empty — an editor that was never linked simply refuses an
-  // EdExec with a status line, which is what every pre-T1b test sees.
-  request(Ed(Cmd("normal", "", "", wld, "", 0), Doc("", 0, 0, path, crlf, 0, wio, buf, -1, SelNone), Wins(wab, wbl, rows, cols), Msg("", 0, RegNone), Io(snk, input.new(), 0, 0, 0, nil, nil, nil)))
+  // M1-T1b: xp (the exec actor's link) is nil until EdExecLink arrives and xq
+  // (the exec queue) is empty — an editor that was never linked simply refuses
+  // an EdExec with a status line, which is what every pre-T1b test sees.
+  request(Ed(Cmd("normal", "", "", wld, "", 0), Doc("", 0, 0, path, crlf, 0, wio, buf, -1, SelNone), Wins(wab, wbl, rows, cols, nil), Msg("", 0, RegNone), Io(snk, input.new(), 0, 0, 0, nil, nil, nil)))
 }
 
 // ---- main loop ------------------------------------------------------------
@@ -358,7 +362,7 @@ fn enqueue(st, ev) {
 // BViewOk: epoch-checked snapshot -> Screen -> drain pending -> settle.
 fn view_ok(st, lines, ep2) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       if ep2 == ep {
         let body2 = str.join(lines, "\n")
         let nl2 = list.length(lines)
@@ -380,7 +384,7 @@ fn view_ok(st, lines, ep2) {
         let scr = screen.build_panes_sel(rw, cc, header_of(st), panes_of(st, lines, t2),
           idx_of(st), l2, cb2, cmdline, ms, mr, nil, m, spans)
         send(sn, scr)
-        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl), Wins(wab, wbl, rw, cc), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq))
+        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq))
         settle(feed(st2, q))
       } else {
         st
@@ -438,19 +442,10 @@ fn normal_ev(st, ev) {
           dispatch_norm(Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)), ev)
         }
       } else {
-        if str.eq(pd, "d") {
-          if is_dch(ev) {
-            // dd -> linewise delete of the current line (§5.1 R3)
-            do_dd(st)
-          } else {
-            // pending `d` + any other key (§5.1 R3): the prefix is CANCELLED
-            // and that key is absorbed — nothing is deleted, no undo entry,
-            // one frame. A defined no-op, never a stuck state.
-            Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
-          }
-        } else {
-          dispatch_norm(st, ev)
-        }
+        // M1.1 (design §4.7.4): `d` is an IMMEDIATE action, so it is no longer
+        // a pending prefix — `dd` is retired and line deletion is `V` `d`. The
+        // only prefix left in NORMAL is `g`.
+        dispatch_norm(st, ev)
       }
     }
   }
@@ -545,18 +540,10 @@ fn normal_ch(st, ch) {
           Ed(Cmd(m, ci, "g", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
         }
         10 -> {
-          // x: delete the char under the cursor (no-op at eol); the deleted
-          // bytes go into the charwise register for `p` (§5.1 R3)
-          let lb = lb_of(b, d)
-          let cb = car(cdr(lb))
-          let ln = line_at(b, car(lb))
-          if cb >= str.length(ln) {
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
-          } else {
-            let n = step_w(ln, cb)
-            send(bufs, BDelete(d, n))
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(del_at(b, d, n), d, t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, Msg(ms, mr, RegChar(str.substr(b, d, n))), Io(sn, ist, ep, fl, 1, q, xp, xq))
-          }
+          // x: the ALIAS of `d` (M1.1, design §4.7.4): the selection when
+          // there is one, else the char under the cursor — byte for byte what
+          // `d` does, so the two can never drift apart.
+          sel_del(st)
         }
         11 -> {
           // i: insert before the cursor
@@ -604,8 +591,10 @@ fn normal_ch(st, ch) {
           Ed(Cmd("cmd", "/", pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
         }
         18 -> {
-          // d: wait for the second d (dd, §5.1 R3)
-          Ed(Cmd(m, ci, "d", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          // d: delete the selection; with NO selection, the one-character
+          // "selection" under the cursor (§4.7.4). Never a pending prefix:
+          // `d` `d` deletes two characters, line deletion is `V` `d`.
+          sel_del(st)
         }
         19 -> {
           // p: paste the delete register below / at the cursor
@@ -640,6 +629,12 @@ fn normal_ch(st, ch) {
           // existing cmdline UI opens in pipe mode; Enter sends the request,
           // Esc cancels with buffer and dot untouched.
           do_pipe_start(st)
+        }
+        27 -> {
+          // c: change — delete the selection (an empty selection is the char
+          // under the cursor, i.e. vim's `s`), then INSERT over the hole.
+          // Delete + typed bytes = ONE undo transaction (§4.7.4, BUndoGroup).
+          sel_change(st)
         }
         _ -> st
       }
@@ -720,7 +715,7 @@ fn half_body(st, dir) {
 
 fn do_pan(st, n) {
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       send(bufs, BUndoSettle)
             let h = screen.pane_h(rw, nwin_of(st), idx_of(st))
       let hh = if h > 0 { h } else { 1 }
@@ -732,7 +727,7 @@ fn do_pan(st, n) {
       let cb = car(cdr(lb))
       let l2 = view.clamp(l, t2, t2 + hh - 1)
       let cb2 = mi(cb, str.length(line_at(b, l2)))
-      Ed(cmd_st, Doc(b, abs_of(b, l2, cb2), t2, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+      Ed(cmd_st, Doc(b, abs_of(b, l2, cb2), t2, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
     }
   }
 }
@@ -773,41 +768,149 @@ fn fns(ln, i) {
 }
 
 
-// ---- §5.1 R3: dd / p / o -------------------------------------------------
-
-// dd — linewise delete of the current line. The line's bytes AND its
-// terminating "\n" go away (so exactly one line disappears); the register
-// holds them as linewise text. Each dd/p/o closes the previous undo
-// transaction first (§4.2 settle), so ONE command = ONE undoable
-// transaction. Cursor: the first column of the line ABOVE
-// the deleted one — that is the position from which `p` ("below the current
-// line") pastes the line back exactly where it was, giving the §5.1 R3
-// round-trip. The first line has nothing above: the cursor stays on the line
-// that took its place. The implicit trailing empty line (cursor after the
-// last "\n") owns no bytes: dd there is a no-op — no BDelete, no undo entry,
-// cursor and register untouched.
-fn do_dd(st) {
+// ---- §5.1 R3 + M1.1 §4.7.4: d / x / c on a selection, then p / o -------
+//
+// `d` and `c` take the same range and differ only in what follows (§4.7.4's
+// table). The EMPTY selection is not a separate table row — it IS the
+// one-character selection under the cursor — so one body covers every shape:
+//
+//   selection (charwise/linewise) -> [sel_lo, sel_hi)
+//   no selection                  -> [dot, dot + display width of the char)
+//   nothing there (end of line, an empty line, the implicit trailing line
+//   after the last "\n", an empty buffer) -> the EMPTY range: `d` is a no-op,
+//   `c` only enters INSERT — still exactly one transaction, never a crash and
+//   never a second code path.
+//
+// ONE ACTION = ONE UNDO TRANSACTION (§4.2):
+//   - `d`/`x` settle first, then BDelete — the register gets the range's
+//     granularity ('V' -> RegLine, so `p` pastes a whole line), dot lands on
+//     the deletion start;
+//   - `c` declares an explicit buffer GROUP (BUndoGroup) before the deletion,
+//     so the delete and every byte typed afterwards are ONE `u` (the merge
+//     heuristics alone would not join them — they only chain same-direction
+//     ops). The group closes with the INSERT-exit settle, exactly like a typed
+//     run, so a later `d` + `i` stays two undo steps as vim's does.
+fn sel_del(st) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
-      let lb = lb_of(b, d)
-      let l = car(lb)
-      let bol = abs_of(b, l, 0)
-      let eol = if l + 1 >= nlines(b) { str.length(b) } else { abs_of(b, l + 1, 0) }
-      let ln = eol - bol
-      if ln <= 0 {
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
-      } else {
-        let txt = str.substr(b, bol, ln)
-        send(bufs, BUndoSettle)
-        send(bufs, BDelete(bol, ln))
-        let b2 = del_at(b, bol, ln)
-        let nl2 = nlines(b2)
-        let l2 = if l > 0 { l - 1 } else { 0 }
-        let l3 = if l2 >= nl2 { nl2 - 1 } else { l2 }
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b2, abs_of(b2, l3, 0), t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, Msg(ms, mr, RegLine(txt)), Io(sn, ist, ep, fl, 1, q, xp, xq))
+    Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl), _, _, _) -> match sl {
+      SelNone -> del_char1(st)
+      _ -> {
+        let dt = dot_of(d, sl)
+        del_sel(st, sel_lo(b, dt), sel_hi(b, dt), is_linewise(sl))
       }
     }
   }
+}
+
+// del_char1: the one-char case — the pre-M1.1 `x` body plus the §4.2 SETTLE
+// `del_sel` already had (`design.md:207`/:823-825: `d` (one char), `c`, `p`,
+// `o` settle first ⇒ ONE COMMAND = ONE TRANSACTION). Without it `x x` landed in
+// ONE undo entry through del_merges' same-position rule — one keystroke pair
+// undone by one `u`, which is exactly what the frozen rule forbids (ruling
+// M1.1-B; `test/r3_keys_test.ta`'s "one u takes the d+x chain back" was the
+// assertion that had memorized the violation and now expects two steps).
+fn del_char1(st) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      let lb = lb_of(b, d)
+      let cb = car(cdr(lb))
+      let ln = line_at(b, car(lb))
+      if cb >= str.length(ln) {
+        // no char under the cursor: nothing to delete, no undo entry
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        let n = step_w(ln, cb)
+        send(bufs, BUndoSettle)
+        send(bufs, BDelete(d, n))
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(del_at(b, d, n), d, t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, Msg(ms, mr, RegChar(str.substr(b, d, n))), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      }
+    }
+  }
+}
+
+// del_sel: delete [lo, hi) as one transaction. `hi <= lo` is the empty range:
+// no BufMsg, no undo entry, no register write — only the selection drops.
+fn del_sel(st, lo, hi, lw) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      if hi <= lo {
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, SelNone), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        let txt = str.substr(b, lo, hi - lo)
+        send(bufs, BUndoSettle)
+        send(bufs, BDelete(lo, hi - lo))
+        let b2 = del_at(b, lo, hi - lo)
+        let d2 = if lw == 1 { line_dot(b, b2, lo) } else { mi(lo, str.length(b2)) }
+        let rg2 = if lw == 1 { RegLine(txt) } else { RegChar(txt) }
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b2, d2, t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, Msg(ms, mr, rg2), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      }
+    }
+  }
+}
+
+// line_dot: where the cursor lands after a LINEWISE deletion — the first
+// column of the line ABOVE the deleted block, clamped. That is the position
+// from which `p` ("below the current line") pastes the block back exactly
+// where it was: the §5.1 R3 round-trip, unchanged from the retired `dd`.
+// The first line has nothing above it, so the cursor stays on the line that
+// took its place.
+fn line_dot(b, b2, lo) {
+  let l = car(lb_of(b, lo))
+  let nl2 = nlines(b2)
+  let l2 = if l > 0 { l - 1 } else { 0 }
+  let l3 = if l2 >= nl2 { nl2 - 1 } else { l2 }
+  abs_of(b2, l3, 0)
+}
+
+fn is_linewise(sl) {
+  match sl {
+    SelLine(_) -> 1
+    _ -> 0
+  }
+}
+
+// sel_change: the same deletion, then INSERT at the deletion start. With
+// nothing to delete the cursor stays put and only INSERT opens — the typed
+// bytes still form that one transaction, because the group is declared either
+// way. The delete register is left alone: §4.7.4's register row is `d`'s.
+fn sel_change(st) {
+  match st {
+    Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl), _, _, _) -> match sl {
+      SelNone -> chg_at(st, d, ch_width(b, d))
+      _ -> {
+        let dt = dot_of(d, sl)
+        let lo = sel_lo(b, dt)
+        chg_at(st, lo, sel_hi(b, dt) - lo)
+      }
+    }
+  }
+}
+
+// chg_at: open the group, drop [lo, lo+n) (n == 0: nothing), enter INSERT at
+// `lo`. BReplace is one transaction whose head is the empty UndoIns at `lo`,
+// and the group keeps every following op in it until the INSERT-exit settle.
+fn chg_at(st, lo, n) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      send(bufs, BUndoGroup)
+      let b2 = if n > 0 {
+        send(bufs, BReplace(lo, n, ""))
+        del_at(b, lo, n)
+      } else {
+        b
+      }
+      let dy2 = if n > 0 { 1 } else { dy }
+      Ed(Cmd("insert", ci, "", wld, p, qs), Doc(b2, lo, t, pa, cf, dy2, wio, bufs, an, SelNone), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+    }
+  }
+}
+
+// ch_width: display width of the char at `d` (0 when there is none).
+fn ch_width(b, d) {
+  let lb = lb_of(b, d)
+  let cb = car(cdr(lb))
+  let ln = line_at(b, car(lb))
+  if cb >= str.length(ln) { 0 } else { step_w(ln, cb) }
 }
 
 // p — paste the delete register. Linewise (from dd): the text becomes a new
@@ -921,7 +1024,7 @@ fn insert_ev(st, ev) {
                   // expandtab, no 8-space folding, no auto-indent (M0 has no
                   // config §7). Same insert path (and therefore the same undo
                   // transaction) as a printable char: the display layer
-                  // expands it at the tab stops (§4.5/B2) and `:w` writes the
+                  // expands it at the tab stops (§4.4/B2) and `:w` writes the
                   // raw byte back (§4.8).
                   send(bufs, BInsert(d, "\t"))
                   Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, "\t"), d + 1, t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
@@ -1001,6 +1104,8 @@ fn exec_cmd(st, line) {
           }
         }
         Search(p2) -> do_search(st, p2)
+        // M1.1 (design §4.7.4): stop the running child, windows untouched
+        Kill -> do_kill(st)
         Unknown(w) -> {
           if str.eq(w, "") {
             Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("Not an editor command", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
@@ -1056,6 +1161,48 @@ fn save_write(st, c, iswq) {
   }
 }
 
+// ---- M1.1 `:kill` (design §4.7.4) -----------------------------------------
+//
+// Stop the child the exec actor is running right now, and its descendants, with
+// the SAME tree-TERM snippet the 10s watchdog uses (app/exec.ta tree_kill): one
+// implementation of "kill the tree", two triggers (deadline / this command).
+//
+// The request cannot be a MESSAGE — the exec actor sits inside drain() for as
+// long as its child runs — so the editor raises the flag file that the child's
+// watchdog sibling polls (exec.kill_now) and marks the head job killed. The
+// mark is what lets the status line tell `exec: killed` from the watchdog's
+// `exec: timeout`: both arrive as exit code 143.
+//
+// The path written here is the ONE the exec actor drew at start() and handed
+// over in EdExecLink (`Io.xp` holds both halves; exec.link_flag reads it back).
+// There is no lookup and no global pointer, so "the flag my child polls" and
+// "the flag I write" cannot drift apart — that drift is what M1.1-FIX1 removed
+// (two VMs used to share /tmp/adme-kill.path: A's `:kill` killed B's child and
+// then reported `exec: killed` while its own child ran to completion).
+//
+// Windows and already-collected output STAY (§4.7.4: `:kill` is not a window
+// operation), and the code is never rewritten to 0 — 143 is what a TERMed child
+// reports, and the replace path already refuses to write a killed child's
+// truncated stdout. Nothing running ⇒ no-op + status line, never an error.
+fn do_kill(st) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      if null?(xp) {
+        Ed(cmd_st, doc_st, wins_st, Msg("exec: no exec actor linked", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        match xq {
+          nil ->
+            Ed(cmd_st, doc_st, wins_st, Msg("exec: nothing running", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          cons(XJob(s, inp, dst, lo, hi, acc, bu, _kl), rest) -> {
+            let _f = exec.kill_now(exec.link_flag(xp))
+            Ed(cmd_st, doc_st, wins_st, Msg("exec: killed", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, cons(XJob(s, inp, dst, lo, hi, acc, bu, 1), rest)))
+          }
+        }
+      }
+    }
+  }
+}
+
 fn do_search(st, p2) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
@@ -1093,12 +1240,14 @@ fn quit_now(st) {
 // `LGroup`/`LCommand`/`LStep` and the lookup live in app/leader.ta; the `path`
 // field is the whole prefix already typed, so NESTING IS DATA: `space b n` is
 // LGroup("", "b") + LCommand("b", "n", ...) with no second level of code and no
-// depth limit (spec §2.1.6). M1 only hangs the `w` window prefix under `space`:
+// depth limit (spec §2.1.6). M1 hangs the `w` window prefix under `space`, and
+// M1.1 adds `SPC w c` (close the focus window) as one more data row:
 fn leader_table() {
   cons(LGroup("", "w"),
     cons(LCommand("w", "w", "win_next"),
       cons(LCommand("w", "k", "win_up"),
-        cons(LCommand("w", "j", "win_down"), nil))))
+        cons(LCommand("w", "j", "win_down"),
+          cons(LCommand("w", "c", "win_close"), nil)))))
 }
 
 // name -> handler, same shape (a handler is `fn(st) -> st`; a closure is a value,
@@ -1106,7 +1255,8 @@ fn leader_table() {
 fn leader_handlers() {
   cons(LHandler("win_next", fn(st) { win_move(st, 2) }),
     cons(LHandler("win_up", fn(st) { win_move(st, 0) }),
-      cons(LHandler("win_down", fn(st) { win_move(st, 1) }), nil)))
+      cons(LHandler("win_down", fn(st) { win_move(st, 1) }),
+        cons(LHandler("win_close", fn(st) { win_close(st) }), nil))))
 }
 
 type LHandler {
@@ -1182,7 +1332,7 @@ fn leader_set(st, wld2) {
 // operation runs (spec §2.2).
 fn win_move(st, which) {
   match st {
-    Ed(_, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc), _, _) -> {
+    Ed(_, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), _, _) -> {
       let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
       apply_focus(st, win_pick(wab, cw, wbl, which))
     }
@@ -1221,7 +1371,7 @@ fn win_pick(wab, cw, wbl, which) {
 //     mis-attributed to the new focus.
 fn apply_focus(st, f) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       send(bufs, BUndoSettle)
       match f {
         Focus(ab2, cw2, bl2) -> match cw2 {
@@ -1229,10 +1379,63 @@ fn apply_focus(st, f) {
             // M1-T2: the whole dot VALUE (cursor + selection) comes back with the
             // window — `sl2` is the pair the window record kept, so a selection
             // survives a `SPC w w` and is not shared between windows.
-            Ed(Cmd(m, ci, "", nil, p, qs), Doc(str.join(ls2, "\n"), d2, t2, nm2, cf2, dy2, io2, bu2, -1, sl2), Wins(ab2, bl2, rw, cc), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+            Ed(Cmd(m, ci, "", nil, p, qs), Doc(str.join(ls2, "\n"), d2, t2, nm2, cf2, dy2, io2, bu2, -1, sl2), Wins(ab2, bl2, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
         }
       }
     }
+  }
+}
+
+// `SPC w c` (M1.1, design §4.7.4): close the focus window; the focus moves to
+// a remaining one (the window below, else the last one above) through
+// app/win.ta's `close` and the same TAKE POINT every focus change uses.
+//
+// Closing HIDES, it does not destroy: the closed window's Win record goes to
+// `Wins.park`, so its buffer actor and its last mirror stay alive. That is what
+// makes "关 `+output` 只影响可见性" true — the next `@` re-shows the SAME buffer
+// (output_unpark) with everything it already collected. No process is killed
+// here: closing a window and `:kill` are independent (§4.7.4).
+//
+// With one window left there is nothing to close (`win.close` answers nil): the
+// status line says so and the state is otherwise untouched — one frame, no
+// crash, no exit (`:q` is the way out).
+//
+// A FILE WINDOW IS NEVER PARKED (M1.1-FIX1, ruling §4.7.4 / F1): `park` is a
+// hiding place with no way back — `output_unpark` is its only reader and it
+// re-shows `+output` — so parking the last file window would strand its buffer
+// and its unsaved edits where no key can reach them. The refusal happens BEFORE
+// win.close, so nothing is parked and only the message row changes. `+output`
+// (the only window that can sit next to a file window in M1) still closes
+// normally, which is what W5–W11 and "close hides, the next `@` re-shows" need.
+fn win_close(st) {
+  match st {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      if wio == 0 && nfile_of(st) == 1 {
+        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(close_last_file_msg(st), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
+        match win.close(wab, cw, wbl) {
+          nil ->
+            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg("Only one window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          f ->
+            apply_focus(park_add(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)), cw), f)
+        }
+      }
+    }
+  }
+}
+
+// close_last_file_msg: the sentence the last file window gets. With ONE window
+// `Only one window` is the literal truth (and the W1 wording); with `+output`
+// beside it the count is not what is being protected, so say what is.
+fn close_last_file_msg(st) {
+  if nwin_of(st) == 1 { "Only one window" } else { "Last file window (:q to quit)" }
+}
+
+fn park_add(st, cw) {
+  match st {
+    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, pk), msg_st, io_st) ->
+      Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, cons(cw, pk)), msg_st, io_st)
   }
 }
 
@@ -1269,7 +1472,7 @@ fn output_ev(st, txt) {
       if out_count(st) == 1 {
         output_here(st, txt)
       } else {
-        output_new(st, txt)
+        if out_parked(st) == 1 { output_unpark(st, txt) } else { output_new(st, txt) }
       }
     }
   }
@@ -1293,8 +1496,8 @@ fn output_focus(st, txt) {
 // appending cannot scroll the window you are editing (spec §2.3.2 isolation).
 fn output_here(st, txt) {
   match st {
-    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
-      Ed(cmd_st, doc_st, Wins(out_push_all(wab, txt), out_push_all(wbl, txt), rw, cc), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
+      Ed(cmd_st, doc_st, Wins(out_push_all(wab, txt), out_push_all(wbl, txt), rw, cc, pk), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
   }
 }
 
@@ -1333,6 +1536,45 @@ fn output_new(st, txt) {
       send(ob, BInsert(0, txt))
       apply_focus(st, Focus(cons(cw, nil), Win(ob, str.split(txt, "\n"), 0, 0, 1, "+output", 0, 0, SelNone), nil))
     }
+  }
+}
+
+// a closed (`SPC w c`) `+output` window waits in `Wins.park`
+fn out_parked(st) {
+  match st {
+    Ed(_, _, Wins(_, _, _, _, pk), _, _) -> has_out(pk)
+  }
+}
+
+// re-show the parked `+output` instead of making a new one: its buffer actor
+// still holds everything collected before the close, so the new bytes are
+// APPENDED (out_push: BInsert at the mirror's end) and the window comes back
+// below the focus with its old content in the same frame (design §4.7.4).
+fn output_unpark(st, txt) {
+  match st {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
+      apply_focus(
+        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, out_drop(pk)), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)),
+        Focus(cons(cw, nil), out_push(out_find(pk), txt), nil))
+    }
+  }
+}
+
+// first parked output window (there is at most one: output_new only runs while
+// no `+output` window is visible)
+fn out_find(pk) {
+  match pk {
+    nil -> nil
+    cons(h, tl) -> if is_out(h) == 1 { h } else { out_find(tl) }
+  }
+}
+
+// `park` without its first output window (the other parked records stay)
+fn out_drop(pk) {
+  match pk {
+    nil -> nil
+    cons(h, tl) -> if is_out(h) == 1 { tl } else { cons(h, out_drop(tl)) }
   }
 }
 
@@ -1384,15 +1626,24 @@ fn is_out(w) {
 //            to the newly focused buffer — without this field the
 //            replacement would land in `+output` instead of the text.
 type XJob {
-  XJob(script, input, dest, lo, hi, acc, bu)
+  // `kl` = `:kill` was asked for while this job ran (M1.1, design §4.7.4): the
+  // exit code of a TERMed child is 143 either way, so only this bit can tell
+  // `exec: killed` from the watchdog's `exec: timeout`.
+  XJob(script, input, dest, lo, hi, acc, bu, kl)
 }
 
-// EdExecLink: adopt the exec actor. The pid arrives from the assembler
-// (app/main.ta, or the test driver) because the editor is spawned first.
+// EdExecLink: adopt the exec actor. What arrives from the assembler
+// (app/main.ta, or the test driver) is exec.start()'s ExecLink — the pid to
+// send requests to PLUS this VM's `:kill` flag path, decided once there. The
+// editor is spawned first, so this is the only way it can learn the path; and
+// keeping the path HERE (in the same slot as the pid) is what makes "spawn and
+// `:kill` use the same string" a property of the data instead of a file two
+// sides read at different times (M1.1-FIX1). `as_link` normalizes a bare Pid
+// (a test driver's fake actor) into a link with NO flag path.
 fn x_link(st, p) {
   match st {
     Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
-      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, p, xq))
+      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, exec.as_link(p), xq))
   }
 }
 
@@ -1404,7 +1655,7 @@ fn x_request(st, script) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st) ->
       x_send(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st),
-        XJob(script, "", XAppend, 0 - 1, 0 - 1, "", bufs))
+        XJob(script, "", XAppend, 0 - 1, 0 - 1, "", bufs, 0))
   }
 }
 
@@ -1414,7 +1665,7 @@ fn x_request_in(st, cmd, input, lo, hi) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st) ->
       x_send(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st),
-        XJob(cmd, input, XReplace, lo, hi, "", bufs))
+        XJob(cmd, input, XReplace, lo, hi, "", bufs, 0))
   }
 }
 
@@ -1439,8 +1690,8 @@ fn x_send(st, job) {
 // keeps the T1b shape, XReplace carries its stdin bytes (M1-T4).
 fn x_emit(xp, job) {
   match job {
-    XJob(s, inp, XAppend, _, _, _, _) -> send(xp, ExecReq(s, XAppend, self()))
-    XJob(s, inp, XReplace, _, _, _, _) -> send(xp, ExecReqIn(s, inp, XReplace, self()))
+    XJob(s, inp, XAppend, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReq(s, XAppend, self()))
+    XJob(s, inp, XReplace, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReqIn(s, inp, XReplace, self()))
   }
 }
 
@@ -1452,8 +1703,8 @@ fn x_out(st, txt) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       match xq {
-        cons(XJob(s, inp, XReplace, lo, hi, acc, _bu), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, XReplace, lo, hi, str.concat(acc, txt), _bu), rest)))
+        cons(XJob(s, inp, XReplace, lo, hi, acc, _bu, kl), rest) ->
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, XReplace, lo, hi, str.concat(acc, txt), _bu, kl), rest)))
         _ -> output_ev(st, txt)
       }
     }
@@ -1473,8 +1724,22 @@ fn x_out(st, txt) {
 // exec_exit_msg: 143 is the spawn_pipe watchdog's SIGTERM signature — a child
 // that wedged (no feed progress, no drain progress) for 10s. Render it as an
 // identifiable timeout instead of a bare exit code.
-fn exec_exit_msg(code) {
-  if code == 143 { "exec: timeout" } else { str.concat("exec: exit ", str.from_int(code)) }
+// `:kill` produces the same 143, so the job's `kl` bit decides which one it
+// was — the message must not claim a timeout the user did not have.
+fn exec_exit_msg(code, kl) {
+  if code == 143 {
+    if kl == 1 { "exec: killed" } else { "exec: timeout" }
+  } else {
+    str.concat("exec: exit ", str.from_int(code))
+  }
+}
+
+// head_kl: the killed bit of the job that just exited (0 with no job).
+fn head_kl(xq) {
+  match xq {
+    nil -> 0
+    cons(XJob(_, _, _, _, _, _, _, kl), _) -> kl
+  }
 }
 
 // x_exit: the pipe's ExecExit — the stdout ACC (everything the child wrote)
@@ -1486,9 +1751,9 @@ fn exec_exit_msg(code) {
 // dot empty).
 fn x_exit(st, code) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       match xq {
-        cons(XJob(_, _, XReplace, lo, hi, acc, bu), rest) -> {
+        cons(XJob(_, _, XReplace, lo, hi, acc, bu, kl), rest) -> {
           // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
           // command ourselves — the collected stdout is a truncated fragment
           // of unknown completeness, so it must NOT be written into the
@@ -1503,7 +1768,7 @@ fn x_exit(st, code) {
           // apply_focus rebinds the Doc's bufs to the focus.
           if code == 143 {
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
-              Wins(wab, wbl, rw, cc), Msg(exec_exit_msg(code), 1, rg),
+              Wins(wab, wbl, rw, cc, pk), Msg(exec_exit_msg(code, kl), 1, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             match rest {
               nil -> st2
@@ -1518,8 +1783,8 @@ fn x_exit(st, code) {
             send(bu, BReplace(blo, bhi - blo, acc))
             let b2 = ins_at(del_at(b, blo, bhi - blo), blo, acc)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b2, blo + str.length(acc), t, pa, cf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc),
-              Msg(exec_exit_msg(code), if code == 0 { 0 } else { 1 }, rg),
+              Doc(b2, blo + str.length(acc), t, pa, cf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc, pk),
+              Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
                     } else {
@@ -1530,16 +1795,16 @@ fn x_exit(st, code) {
             // non-focused `+output` appends use (output_here / out_push_all).
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
-              Wins(win_repl(wab, bu, lo, hi, acc), win_repl(wbl, bu, lo, hi, acc), rw, cc),
-              Msg(exec_exit_msg(code), if code == 0 { 0 } else { 1 }, rg),
+              Wins(win_repl(wab, bu, lo, hi, acc), win_repl(wbl, bu, lo, hi, acc), rw, cc, pk),
+              Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
           }
           }
         }
         _ -> {
-          let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc),
-            Msg(exec_exit_msg(code), if code == 0 { 0 } else { 1 }, rg),
+          let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk),
+            Msg(exec_exit_msg(code, head_kl(xq)), if code == 0 { 0 } else { 1 }, rg),
             Io(sn, ist, ep, fl, 1, q, xp, nil))
           match xq {
             nil -> st2
@@ -1680,10 +1945,19 @@ fn pend_mark(st) {
 // Is there any FILE window with unsaved changes? Used by `:q` — a `+output`
 // window never blocks the exit (spec §2.5(6)), which is what makes "derived
 // content" mean something on the quit path.
+//
+// M1.1-FIX1 (ruling §4.7.4 / F1): the windows above/below the focus are not the
+// only place a file window can live — `Wins.park` holds the ones closed with
+// `SPC w c`, and a parked `Win` record keeps its dirty flag. Scanning `park`
+// too means `:q` cannot be talked out of the `No write since last change` guard
+// by hiding the dirty window first. (win_close now also refuses to park the
+// last file window, so in practice `park` holds `+output` only — this check is
+// the belt to that braces: free when the invariant holds, edits saved when it
+// does not.)
 fn any_file_dirty(st) {
   match st {
-    Ed(_, Doc(_, _, _, _, _, dy, wio, _, _, sl), _, _, _) ->
-      if wio == 0 && dy == 1 { 1 } else { dirty_wins(abv_of(st)) + dirty_wins(blw_of(st)) }
+    Ed(_, Doc(_, _, _, _, _, dy, wio, _, _, sl), Wins(_, _, _, _, pk), _, _) ->
+      if wio == 0 && dy == 1 { 1 } else { dirty_wins(abv_of(st)) + dirty_wins(blw_of(st)) + dirty_wins(pk) }
   }
 }
 
@@ -1700,6 +1974,26 @@ fn is_dirty_file(w) {
   }
 }
 
+// nfile_of: how many FILE windows the state holds, focus included. `win_close`
+// uses it to refuse parking the last one (see win_close).
+fn nfile_of(st) {
+  let f = if isout_of(st) == 0 { 1 } else { 0 }
+  f + file_wins(abv_of(st)) + file_wins(blw_of(st))
+}
+
+fn file_wins(ws) {
+  match ws {
+    nil -> 0
+    cons(h, t) -> is_file_win(h) + file_wins(t)
+  }
+}
+
+fn is_file_win(w) {
+  match w {
+    Win(_, _, _, _, io, _, _, _, _) -> if io == 0 { 1 } else { 0 }
+  }
+}
+
 // ---- state accessors (ADT fields have no record selection) ----------------
 
 fn mode_of(st) {
@@ -1712,13 +2006,13 @@ fn mode_of(st) {
 
 fn abv_of(st) {
   match st {
-    Ed(_, _, Wins(wab, _, _, _), _, _) -> wab
+    Ed(_, _, Wins(wab, _, _, _, _), _, _) -> wab
   }
 }
 
 fn blw_of(st) {
   match st {
-    Ed(_, _, Wins(_, wbl, _, _), _, _) -> wbl
+    Ed(_, _, Wins(_, wbl, _, _, _), _, _) -> wbl
   }
 }
 
@@ -1751,7 +2045,7 @@ fn idx_of(st) {
 
 fn rows_of(st) {
   match st {
-    Ed(_, _, Wins(_, _, rw, _), _, _) -> rw
+    Ed(_, _, Wins(_, _, rw, _, _), _, _) -> rw
   }
 }
 
@@ -2019,7 +2313,13 @@ fn key_id(ch) {
                                           // M1-T4 (design §5.1 `|`, §4.7.1/§4.7.2):
                                           // pipe the dot — appended; ids 1..25
                                           // keep their meaning.
-                                          if str.eq(ch, "|") { 26 } else { 0 }
+                                          if str.eq(ch, "|") { 26 } else {
+                                            // M1.1 (design §4.7.4 `c`): change —
+                                            // the same deletion as `d`, then
+                                            // INSERT. Appended; ids 1..26 keep
+                                            // their meaning.
+                                            if str.eq(ch, "c") { 27 } else { 0 }
+                                          }
                                         }
                                       }
                                     }
@@ -2054,12 +2354,6 @@ fn is_gch(ev) {
   }
 }
 
-fn is_dch(ev) {
-  match ev {
-    KeyCh(c) -> str.eq(c, "d")
-    _ -> false
-  }
-}
 // ---- M1-T2: the dot VALUE (design §4.7.3) ---------------------------------
 //
 // The state keeps the pair (dot, sel) in the doc group: `dot` is the byte offset
@@ -2088,7 +2382,7 @@ fn dot_of(d, sl) {
 }
 
 // sel_lo / sel_hi: the selected byte range [lo, hi) of the body, both rounded to
-// CHARACTER boundaries (design §4.7.3 + §4.6):
+// CHARACTER boundaries (design §4.7.3 端点对齐):
 //   * charwise  — inclusive at both ends (vim visual): the char under the moving
 //     end is part of the selection, so hi steps past that whole char.
 //   * linewise  — both ends aligned to whole lines: lo is the first byte of its

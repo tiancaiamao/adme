@@ -223,7 +223,7 @@ fn p_snk(p) { car(cdr(cdr(p))) }
 fn keys(ed, s) { send(ed, Bytes(s)) }
 
 // at: a CLEAN start (Esc drops any selection — absorbed, no frame, when there is
-// none) then `gg` plus the case's keys as ONE batch (§4.6: one frame), returning
+// none) then `gg` plus the case's keys as ONE batch (§4.4: one frame), returning
 // that frame. Every case below therefore begins at dot = line 0, column 0, with
 // no range, whatever the previous case left behind.
 fn at(ed, snk, s) {
@@ -289,7 +289,7 @@ fn main() {
   let k11b = check_str("K11 ... and 1 char of the last line (0:1:inv)", runs_i(d11, 10), "0:1:inv")
 
   // both exits fall back to Cur, and the frame after the exit is the frame of
-  // "no selection at all" — byte for byte (that is the §8 baseline frame too)
+  // "no selection at all" — byte for byte (that is §4.4's 选区基线帧 rule too)
   // the exit comparison is "same dot, no range": `v l l` then the exit key must
   // produce the very frame that `l l` alone produces (the dot stays on the
   // moving end, only the range is dropped)

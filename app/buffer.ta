@@ -13,7 +13,12 @@
 //   - direction change (insert vs delete) or a position jump (cursor moved
 //     elsewhere) closes the open transaction — no settle message needed;
 //   - BUndoSettle explicitly closes the open transaction (T7 sends it on
-//     INSERT exit / cursor jumps).
+//     INSERT exit / cursor jumps);
+//   - BUndoGroup opens an EXPLICIT group: until the next BUndoSettle every
+//     op joins the open transaction whatever its direction (M1.1 `c`, where
+//     delete-then-type must be ONE undoable step). It is not a relaxation of
+//     the heuristic above — `d` then `i`+typing stays two steps, because
+//     nothing opens a group there.
 // A transaction stores its ops newest-first, so BUndo inverts them in
 // exactly reverse application order (each op is inverted against the state
 // it was applied to).
@@ -45,6 +50,10 @@ pub type BufMsg {
   BSave(path: string, reply: Pid)
   BUndo(reply: Pid)
   BUndoSettle
+  // M1.1 (design §4.7.4 `c`): explicit undo grouping — see the header. One
+  // `c` = delete + typed bytes = ONE `u`; the group ends at BUndoSettle
+  // (INSERT exit) like any open transaction.
+  BUndoGroup
   BDirty(reply: Pid)
   BUndoLog(reply: Pid)
 }
@@ -76,21 +85,24 @@ pub fn start() {
 }
 
 fn buffer_init() {
-  buffer_loop(text.new(), nil, nil)
+  buffer_loop(text.new(), nil, nil, 0)
 }
 
 // Main loop. State: h = text handle (actor-private), closed = finished
 // transactions (newest first), cur = open transaction's ops (newest first,
-// nil = no open transaction).
-fn buffer_loop(h, closed, cur) {
+// nil = no open transaction), grp = 1 while an explicit group is open
+// (BUndoGroup .. BUndoSettle) so merge heuristics are bypassed.
+fn buffer_loop(h, closed, cur, grp) {
   match recv() {
         BInsert(pos, t) -> {
       let newlen = text.insert(h, pos, t)
       let op = UndoIns(pos, t)
-      if ins_merges(cur, pos, t) {
-        buffer_loop(h, closed, cons(op, cur))
+      // grp: inside an explicit group every op joins the open transaction
+      let merge = if grp == 1 { true } else { ins_merges(cur, pos, t) }
+      if merge {
+        buffer_loop(h, closed, cons(op, cur), grp)
       } else {
-        buffer_loop(h, close_txn(cur, closed), cons(op, nil))
+        buffer_loop(h, close_txn(cur, closed), cons(op, nil), grp)
       }
     }
         BLoad(t) -> {
@@ -107,18 +119,19 @@ fn buffer_loop(h, closed, cur) {
       } else {
         nil
       }
-      buffer_loop(h, nil, nil)
+      buffer_loop(h, nil, nil, 0)
     }
     BDelete(pos, len) -> {
       if len <= 0 {
-        buffer_loop(h, closed, cur)
+        buffer_loop(h, closed, cur, grp)
       } else {
         let removed = text.delete(h, pos, len)
         let op = UndoDel(pos, removed)
-        if del_merges(cur, pos, removed) {
-          buffer_loop(h, closed, cons(op, cur))
+        let merge = if grp == 1 { true } else { del_merges(cur, pos, removed) }
+        if merge {
+          buffer_loop(h, closed, cons(op, cur), grp)
         } else {
-          buffer_loop(h, close_txn(cur, closed), cons(op, nil))
+          buffer_loop(h, close_txn(cur, closed), cons(op, nil), grp)
         }
       }
     }
@@ -127,42 +140,44 @@ fn buffer_loop(h, closed, cur) {
       // inverted first, then the delete re-inserts the removed bytes.
       let removed = if len > 0 { text.delete(h, pos, len) } else { "" }
       let _n = if str.length(t) > 0 { text.insert(h, pos, t) } else { 0 }
-      buffer_loop(h, close_txn(cur, closed), cons(UndoIns(pos, t), cons(UndoDel(pos, removed), nil)))
+      buffer_loop(h, close_txn(cur, closed), cons(UndoIns(pos, t), cons(UndoDel(pos, removed), nil)), grp)
     }
     BView(from_line, count, epoch, reply) -> {
       let start = if from_line < 0 { 0 } else { from_line }
       send(reply, BViewOk(view_lines(h, start, start + count, nil), epoch))
-      buffer_loop(h, closed, cur)
+      buffer_loop(h, closed, cur, grp)
     }
     BSlice(pos, len, reply) -> {
       send(reply, text.slice(h, pos, len))
-      buffer_loop(h, closed, cur)
+      buffer_loop(h, closed, cur, grp)
     }
     BSave(path, reply) -> {
       text.set_clean(h)
       send(reply, BSaved(path))
-      buffer_loop(h, closed, cur)
+      buffer_loop(h, closed, cur, grp)
     }
     BDirty(reply) -> {
       send(reply, text.dirty(h))
-      buffer_loop(h, closed, cur)
+      buffer_loop(h, closed, cur, grp)
     }
-    BUndoSettle -> buffer_loop(h, close_txn(cur, closed), nil)
+    // BUndoSettle closes the open transaction AND any explicit group.
+    BUndoSettle -> buffer_loop(h, close_txn(cur, closed), nil, 0)
+    BUndoGroup -> buffer_loop(h, closed, cur, 1)
     BUndoLog(reply) -> {
       send(reply, log_view(closed, cur))
-      buffer_loop(h, closed, cur)
+      buffer_loop(h, closed, cur, grp)
     }
     BUndo(reply) -> {
       let closed2 = close_txn(cur, closed)
       match closed2 {
         nil -> {
           send(reply, BUndone(0, -1))
-          buffer_loop(h, nil, nil)
+          buffer_loop(h, nil, nil, 0)
         }
         cons(UndoTxn(ops), rest) -> {
           apply_undo(h, ops)
           send(reply, BUndone(count_ops(ops), anchor(ops)))
-          buffer_loop(h, rest, nil)
+          buffer_loop(h, rest, nil, 0)
         }
       }
     }
@@ -243,30 +258,32 @@ fn count_ops(ops) {
   }
 }
 
-fn op_len(op) {
-  match op {
-    UndoIns(_, s) -> str.length(s)
-    UndoDel(_, s) -> str.length(s)
-  }
-}
-
-fn sum_lens(ops) {
-  match ops {
-    nil -> 0
-    cons(op, t) -> op_len(op) + sum_lens(t)
-  }
-}
-
 // Suggested cursor position after the undo (appendix A "回置光标"):
-// insert run -> where the run started; delete run -> the position the
-// deleted text is restored at.
+// the SMALLEST position the transaction touched — where an insert run
+// started, or where the deleted bytes come back. That is the same number the
+// head-only rule produced for the chains that existed before (insert runs,
+// forward-delete chains, backspace chains), and it stays inside the buffer
+// for the transactions that both insert and delete (BReplace, and M1.1's
+// grouped `c`, where `head_pos - len(rest)` went negative).
 fn anchor(ops) {
+  anchor_min(ops, -1)
+}
+
+fn anchor_min(ops, acc) {
   match ops {
-    nil -> -1
-    cons(op, rest) -> match op {
-      UndoIns(p, _) -> p - sum_lens(rest)
-      UndoDel(p, _) -> p
+    nil -> acc
+    cons(op, rest) -> {
+      let p = op_pos(op)
+      let acc2 = if acc < 0 { p } else { if p < acc { p } else { acc } }
+      anchor_min(rest, acc2)
     }
+  }
+}
+
+fn op_pos(op) {
+  match op {
+    UndoIns(p, _) -> p
+    UndoDel(p, _) -> p
   }
 }
 

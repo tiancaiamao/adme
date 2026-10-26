@@ -23,7 +23,7 @@
 //   M1_EXEC  the script run by sh -c on every 0x0f (M1-T1b)
 //
 // A stdin batch WITHOUT 0x0e is forwarded as one Bytes batch, unchanged, so
-// the "one frame per settled input batch" rule of §4.6 still holds: a lone
+// the "one frame per settled input batch" rule of §4.4 still holds: a lone
 // 0x0e batch is one EdOutput = one frame.
 //
 // NAMING NOTE: the toplevel function is `boot`, not `run` — stdlib imports are

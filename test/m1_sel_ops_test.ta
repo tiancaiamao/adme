@@ -1,0 +1,869 @@
+// test/m1_sel_ops_test.ta — task M1.1 (design §4.7.4): SELECTION -> OPERATION
+// (`d`/`c`/`x`), `SPC w c` close, `:kill`.
+//
+// The unit layer of the M1.1 acceptance list. `test/tty_m1_sel_ops.sh` pins the
+// same three features on a real pty (the bytes a terminal receives); this file
+// pins the MODEL: the exact bytes left in the buffer, the number of undo
+// transactions, the register the deletion filled, and the frames each key
+// batch draws.
+//
+// What each group is about (each one goes red on the defect it names):
+//
+//   A  `d`/`x` on an EMPTY selection = the one-character selection under the
+//      cursor — and "no char under the cursor" (end of line, the implicit
+//      trailing empty line, an empty buffer) is a NO-OP that still draws one
+//      frame and pushes no undo entry.
+//   D  `d` on a CHARWISE selection: [sel_lo, sel_hi) gone, ONE transaction,
+//      no inverse run left, dot at the deletion start, register charwise (`p`
+//      puts the bytes back at the cursor).
+//   V  `d` on a LINEWISE selection — the retired `dd`, byte for byte: first
+//      line, middle block, last line WITHOUT a trailing "\n" (no invented
+//      "\n"), the implicit trailing empty line (no-op), `V d` + `p`
+//      round-trip, one `u`.
+//   DD `d` `d` = two characters (the retirement's second half).
+//   C  `c`: the same range as `d`, then INSERT with the deletion and the typed
+//      bytes in ONE transaction (BUndoGroup), the empty selection = vim's `s`
+//      (one char replaced; nothing there = insert only, still one entry), and
+//      the guard that `d` + `i` stays TWO undo steps.
+//   K  `:kill`: nothing running is a no-op with a notice (never an error, and
+//      never a silent drop when no exec actor is linked), a running `@` child
+//      reports `exec: killed` (code 143 kept — `exec: timeout` is the OTHER
+//      143) and its window and output survive, the script past the kill NEVER
+//      runs (the second chunk is ~1s away and the window is 4s), and a killed
+//      `|` never writes its truncated stdout back.
+//   W  `SPC w c`: one window = no-op + notice; with two the focus returns to
+//      the survivor at FULL body height; closing `+output` only hides it, so
+//      the next append re-shows the SAME window with the old text still there,
+//      and a running child is not killed by closing its window. The LAST FILE
+//      window is never parked (M1.1-FIX1, ruling §4.7.4 / eval F1): the close
+//      is refused with a notice, one frame, no geometry change, both windows
+//      stay reachable and `:q` keeps guarding the dirty buffer.
+//
+// Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
+// pass (run_all.sh is red either way).
+//
+// 86 checks. Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import editor
+import buffer
+import exec
+import screen
+import file
+import str
+import os
+
+const NCHECKS = 86
+
+// the d/c fixture: four lines, the last one WITHOUT a trailing "\n" (the
+// boundary every deletion has to get right)
+const FIX = "abcdef\nghijkl\nmnopqr\nlast"
+
+// `V` `@` fixture for `:kill`: "A" arrives at once, "B" only ~1s later. The
+// kill lands while the child still has work left, and the window K8 watches is
+// 4s — 4× the remaining work — so "B never showed up" is a real assertion that
+// the child was TERMed rather than awaited (it used to be 1.5s against a 5s
+// script: the check could not go red — eval S1).
+const OUTL = "printf A; sleep 1; printf B"
+
+// `|` fixture for `:kill`: writes its "I am running" marker first (so the
+// kill cannot race the spawn), then a partial stdout that must NEVER reach the
+// buffer, then the rest 1s later.
+const PIPE_KILL = "sh -c 'printf x > /tmp/adme-m11-kstart; printf QQ; sleep 1; printf RR'"
+
+// ---- sink actor: latest Screen dump, frame count, exit count ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('dump, from) -> {
+      send(from, last)
+      sink(last, ex, cnt)
+    }
+    cons('count, from) -> {
+      send(from, cnt)
+      sink(last, ex, cnt)
+    }
+    cons('exit, from) -> {
+      send(from, ex)
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sdump(snk) {
+  send(snk, cons('dump, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn sexit(snk) {
+  send(snk, cons('exit, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+// quiesce: frame count stable across an idle window (a batch may draw more than
+// one frame when the screen has to settle; the assertions below use the
+// stabilised number so "one frame per key batch" stays honest).
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 {
+    c1
+  } else {
+    let _t = recv_after(150)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 150) }
+  }
+}
+
+// wait_has: poll the dump until `sub` shows up (or the budget runs out) — the
+// only timing-dependent group is K/W (real children).
+fn wait_has(snk, sub, ms) {
+  if has(sdump(snk), sub) {
+    1
+  } else {
+    if ms <= 0 {
+      0
+    } else {
+      let _t = recv_after(100)
+      wait_has(snk, sub, ms - 100)
+    }
+  }
+}
+
+// wait_gone: the mirror image — used for "B must NEVER appear".
+fn wait_gone(snk, sub, ms) {
+  if has(sdump(snk), sub) {
+    0
+  } else {
+    if ms <= 0 {
+      1
+    } else {
+      let _t = recv_after(100)
+      wait_gone(snk, sub, ms - 100)
+    }
+  }
+}
+
+// wait_file: poll a file until it holds exactly `want` — the "my child is
+// running" signal that keeps `:kill` from racing the spawn (a flag written
+// before the request starts is removed by the request itself).
+fn wait_file(p, want, ms) {
+  let got = file.read(p)
+  if null?(got) {
+    if ms <= 0 {
+      0
+    } else {
+      let _t = recv_after(100)
+      wait_file(p, want, ms - 100)
+    }
+  } else {
+    if str.eq(got, want) {
+      1
+    } else {
+      if ms <= 0 {
+        0
+      } else {
+        let _t = recv_after(100)
+        wait_file(p, want, ms - 100)
+      }
+    }
+  }
+}
+
+// ---- dump access ----
+
+fn has(txt, sub) { has_at(txt, sub, 0) }
+
+fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
+
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+fn nth(l, k) {
+  match l {
+    nil -> "<none>"
+    cons(h, t) -> if k == 0 { h } else { nth(t, k - 1) }
+  }
+}
+
+// the header line of the dump: "header \"NORMAL f.txt\" -" -> NORMAL f.txt
+fn hdr(snk) { hdr_walk(str.split(sdump(snk), "\n")) }
+
+fn hdr_walk(ls) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) -> if starts_with(h, "header \"") { quote_text(h, 8) } else { hdr_walk(t) }
+  }
+}
+
+// the message line: "message \"exec: killed\" 1:..." -> exec: killed
+fn msg(snk) { msg_walk(str.split(sdump(snk), "\n")) }
+
+fn msg_walk(ls) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) -> if starts_with(h, "message \"") { quote_text(h, 9) } else { msg_walk(t) }
+  }
+}
+
+// text between the first quote and the LAST quote of the line (the style words
+// after it are not part of the text)
+fn quote_text(ln, from) { str.substr(ln, from, lastq(ln) - from) }
+
+fn lastq(s) { lastq_at(s, 0, 0 - 1) }
+
+fn lastq_at(s, i, at) {
+  if i >= str.length(s) {
+    at
+  } else {
+    if str.char_at(s, i) == 34 { lastq_at(s, i + 1, i) } else { lastq_at(s, i + 1, at) }
+  }
+}
+
+fn starts_with(h, key) {
+  if str.length(h) < str.length(key) { false } else {
+    str.eq(str.substr(h, 0, str.length(key)), key)
+  }
+}
+
+// count of body rows in the dump ("body N")
+fn nbody(snk) { body_walk(str.split(sdump(snk), "\n")) }
+
+fn body_walk(ls) {
+  match ls {
+    nil -> -1
+    cons(h, t) ->
+      if starts_with(h, "body ") {
+        str.to_int(str.substr(h, 5, str.length(h) - 5))
+      } else {
+        body_walk(t)
+      }
+  }
+}
+
+// ---- buffer / editor fixtures ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// txn_count: how many undo transactions the buffer would undo next
+fn txn_count(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> -1
+    txs -> cnt_txns(txs)
+  }
+}
+
+fn cnt_txns(txs) {
+  match txs {
+    nil -> 0
+    cons(_, t) -> 1 + cnt_txns(t)
+  }
+}
+
+const ROWS = 24
+const COLS = 80
+
+// mk: an editor WITHOUT an exec actor (kills must still be refused visibly)
+fn mk(txt) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "f.txt", 0, ROWS, COLS)
+  let _q = recv_after(300)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+// mkex: the same plus the REAL exec actor (a real /bin/sh child per request)
+fn mkex(txt) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "f.txt", 0, ROWS, COLS)
+  let ex = exec.start()
+  let _l = send(ed, EdExecLink(ex))
+  let _q = recv_after(300)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// esc + the 40ms Alt window (input.ta): the next byte must not be eaten
+fn esc(ed) {
+  keys(ed, "\x1b")
+  recv_after(250)
+}
+
+// at: a clean start — Esc drops any selection, `gg` puts dot on line 1 col 0,
+// then `s` as ONE batch (§4.4: one frame per batch), returning that frame
+fn at(ed, snk, s) {
+  esc(ed)
+  keys(ed, str.concat("gg", s))
+  recv_after(350)
+  sdump(snk)
+}
+
+// type: INSERT text, then Esc back to NORMAL
+fn type_esc(ed, s) {
+  keys(ed, s)
+  recv_after(250)
+  esc(ed)
+}
+
+// ---- checks ----
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(got, str.concat(", want ", want))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_int(label, got, want) {
+  let ok = got == want
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+// the "+output" fixture: the internal append interface of §2.6 (no key, no `:`)
+fn inj(ed, txt) { send(ed, EdOutput(txt)) }
+
+fn main() {
+  // ============ A: empty selection = the one-character selection ============
+  let pA = mk(FIX)
+  let bA = p_buf(pA)
+  let eA = p_ed(pA)
+  let sA = p_snk(pA)
+
+  let dA0 = at(eA, sA, "l")
+  keys(eA, "d")
+  let _a1 = recv_after(350)
+  let ok1 = check_str("A1 `d` on an empty selection deletes ONE char (the one under the cursor)",
+    whole(bA), "acdef\nghijkl\nmnopqr\nlast")
+  keys(eA, "u")
+  let _a2 = recv_after(350)
+  let ok2 = check_str("A2 ... and one `u` takes it back", whole(bA), FIX)
+
+  let _a3 = at(eA, sA, "l")
+  keys(eA, "x")
+  let _a4 = recv_after(350)
+  let ok3 = check_str("A3 `x` is the same action (`l` `x` deletes the same char)",
+    whole(bA), "acdef\nghijkl\nmnopqr\nlast")
+  keys(eA, "u")
+  let _a5 = recv_after(350)
+
+  // "no char under the cursor": end of line
+  let txA = txn_count(bA)
+  keys(eA, "$")
+  let _a6 = recv_after(250)
+  let cA0 = quiesce(sA, 500)
+  keys(eA, "d")
+  let _a7 = recv_after(350)
+  let cA1 = quiesce(sA, 500)
+  let ok4 = check_str("A4 `d` past the last char is a no-op (text)", whole(bA), FIX)
+  let ok5 = check_int("A5 ... it pushes no undo entry", txn_count(bA), txA)
+  let ok6 = check_int("A6 ... and still draws exactly one frame", cA1, cA0 + 1)
+
+  // "no char" on the implicit trailing empty line (a file that ENDS with "\n")
+  let pA2 = mk("abcd\nwxyz\n")
+  let bA2 = p_buf(pA2)
+  let eA2 = p_ed(pA2)
+  let sA2 = p_snk(pA2)
+  let _gA = at(eA2, sA2, "G")
+  keys(eA2, "ddx")
+  let _a8 = recv_after(400)
+  let ok7 = check_str("A7 `d`/`x` on the implicit trailing empty line delete nothing",
+    whole(bA2), "abcd\nwxyz\n")
+  let ok8 = check_int("A8 ... the editor is still alive", sexit(sA2), 0)
+
+  // ============ D: `d` on a charwise selection ============
+  let pD = mk(FIX)
+  let bD = p_buf(pD)
+  let eD = p_ed(pD)
+  let sD = p_snk(pD)
+
+  let dD1 = at(eD, sD, "vll")
+  let nD0 = quiesce(sD, 500)
+  let txD = txn_count(bD)
+  keys(eD, "d")
+  let _d1 = recv_after(350)
+  let dD2 = sdump(sD)
+  let ok9 = check_str("D1 `v l l` `d` removes exactly the 3 selected chars",
+    whole(bD), "def\nghijkl\nmnopqr\nlast")
+  let ok10 = check_int("D2 ... it is ONE undo transaction", txn_count(bD), txD + 1)
+  let ok11 = check_bool("D3 ... the inverse run is gone from the frame", lacks(dD2, "inv"))
+  let ok12 = check_bool("D4 ... the cursor lands on the deletion start (row 1, col 0)",
+    has(dD2, "cursor 1 0"))
+  keys(eD, "u")
+  let _d2 = recv_after(350)
+  let ok13 = check_str("D5 ... one `u` restores the range byte for byte", whole(bD), FIX)
+
+  // the register keeps the granularity: charwise `p` puts the bytes AT the cursor
+  keys(eD, "vll")
+  let _d3 = recv_after(250)
+  keys(eD, "d")
+  let _d4 = recv_after(350)
+  keys(eD, "p")
+  let _d5 = recv_after(350)
+  let ok14 = check_str("D6 the charwise register round-trips (`v l l` `d` `p`)", whole(bD), FIX)
+
+  // ============ V: `d` on a linewise selection (the retired `dd`) ============
+  let pV = mk(FIX)
+  let bV = p_buf(pV)
+  let eV = p_ed(pV)
+  let sV = p_snk(pV)
+
+  let _v0 = at(eV, sV, "")
+  let txV = txn_count(bV)
+  keys(eV, "Vd")
+  let _v1 = recv_after(350)
+  let ok15 = check_str("V1 `V` `d` on the FIRST line removes exactly that line",
+    whole(bV), "ghijkl\nmnopqr\nlast")
+  let ok16 = check_int("V2 ... one undo transaction", txn_count(bV), txV + 1)
+  keys(eV, "p")
+  let _v2 = recv_after(350)
+  let ok17 = check_str("V3 ... `p` pastes it BELOW the cursor line (linewise register)",
+    whole(bV), "ghijkl\nabcdef\nmnopqr\nlast")
+  keys(eV, "u")
+  let _v3 = recv_after(350)
+  keys(eV, "u")
+  let _v4 = recv_after(350)
+  let ok18 = check_str("V4 ... two `u` (the paste, then the line) are back at the start",
+    whole(bV), FIX)
+
+  // a middle BLOCK: two lines at once
+  keys(eV, "j")
+  let _v5 = recv_after(250)
+  keys(eV, "Vjd")
+  let _v6 = recv_after(400)
+  let ok19 = check_str("V5 `V` `j` `d` removes both selected lines",
+    whole(bV), "abcdef\nlast")
+  keys(eV, "u")
+  let _v7 = recv_after(350)
+  let ok20 = check_str("V6 ... one `u` puts the block back", whole(bV), FIX)
+
+  // the LAST line, with no trailing "\n": no invented newline, `p` round-trips
+  let pV2 = mk(FIX)
+  let bV2 = p_buf(pV2)
+  let eV2 = p_ed(pV2)
+  let sV2 = p_snk(pV2)
+  let _v8 = at(eV2, sV2, "G")
+  keys(eV2, "Vd")
+  let _v9 = recv_after(350)
+  let ok21 = check_str("V7 `V` `d` on a last line without \"\\n\" invents nothing",
+    whole(bV2), "abcdef\nghijkl\nmnopqr\n")
+  keys(eV2, "p")
+  let _v10 = recv_after(350)
+  let ok22 = check_str("V8 ... and `p` round-trips it byte for byte", whole(bV2), FIX)
+
+  // the implicit trailing empty line owns no bytes: no-op
+  let pV3 = mk("abcd\nwxyz\n")
+  let bV3 = p_buf(pV3)
+  let eV3 = p_ed(pV3)
+  let sV3 = p_snk(pV3)
+  let _v11 = at(eV3, sV3, "G")
+  let txV3 = txn_count(bV3)
+  let cV3 = quiesce(sV3, 500)
+  keys(eV3, "Vd")
+  let _v12 = recv_after(400)
+  let cV4 = quiesce(sV3, 500)
+  let ok23 = check_str("V9 `V` `d` on the implicit trailing empty line is a no-op",
+    whole(bV3), "abcd\nwxyz\n")
+  let ok24 = check_int("V10 ... and no undo entry", txn_count(bV3), txV3)
+  let ok66 = check_int("V10b ... it still draws exactly one frame", cV4 - cV3, 1)
+
+  // ============ DD: `d` `d` is two characters ============
+  let pDD = mk(FIX)
+  let bDD = p_buf(pDD)
+  let eDD = p_ed(pDD)
+  let sDD = p_snk(pDD)
+  let _dd0 = at(eDD, sDD, "")
+  keys(eDD, "dd")
+  let _dd1 = recv_after(400)
+  let ok25 = check_str("DD1 `d` `d` deletes two characters", whole(bDD), "cdef\nghijkl\nmnopqr\nlast")
+  let ok26 = check_int("DD2 ... the line count is unchanged (it is NOT a line delete)",
+    nlines(whole(bDD)), nlines(FIX))
+
+  // ============ C: `c` (change) ============
+  let pC = mk(FIX)
+  let bC = p_buf(pC)
+  let eC = p_ed(pC)
+  let sC = p_snk(pC)
+
+  let _c0 = at(eC, sC, "vll")
+  let txC = txn_count(bC)
+  keys(eC, "c")
+  let _c1 = recv_after(300)
+  type_esc(eC, "XY")
+  let ok27 = check_str("C1 `v l l` `c` + typed text replaces the selection",
+    whole(bC), "XYdef\nghijkl\nmnopqr\nlast")
+  let ok28 = check_int("C2 ... delete + typed bytes are ONE transaction", txn_count(bC), txC + 1)
+  keys(eC, "u")
+  let _c2 = recv_after(400)
+  let ok29 = check_str("C3 ... ONE `u` brings the whole selection back", whole(bC), FIX)
+
+  // linewise `c`: the whole line is replaced by what you type
+  let _c3 = at(eC, sC, "V")
+  keys(eC, "c")
+  let _c4 = recv_after(300)
+  type_esc(eC, "new")
+  let ok30 = check_str("C4 `V` `c` deletes the line with its \"\\n\" (as `V d` does), then inserts",
+    whole(bC), "newghijkl\nmnopqr\nlast")
+  keys(eC, "u")
+  let _c5 = recv_after(400)
+  let ok31 = check_str("C5 ... one `u` restores it", whole(bC), FIX)
+
+  // the group must NOT swallow the PREVIOUS action: `o` + text, then `V c` +
+  // text, then u (line back, o-line still there), then u (o-line gone)
+  let _c6 = at(eC, sC, "")
+  keys(eC, "o")
+  let _c7 = recv_after(300)
+  type_esc(eC, "Z")
+  let ok32 = check_str("C6 the setup: `o` + \"Z\" opened a line BELOW line 1",
+    whole(bC), "abcdef\nZ\nghijkl\nmnopqr\nlast")
+  let _c8 = at(eC, sC, "vll")
+  keys(eC, "c")
+  let _c8b = recv_after(300)
+  type_esc(eC, "Q")
+  let ok33 = check_str("C7 `v l l` `c` + \"Q\" changed line 1",
+    whole(bC), "Qdef\nZ\nghijkl\nmnopqr\nlast")
+  keys(eC, "u")
+  let _c9 = recv_after(400)
+  let ok34 = check_str("C8 ONE `u` = the line is back AND the `o` line is untouched",
+    whole(bC), "abcdef\nZ\nghijkl\nmnopqr\nlast")
+  keys(eC, "u")
+  let _c10 = recv_after(400)
+  let ok35 = check_str("C9 ... a second `u` = the PREVIOUS action (`o` + \"Z\") is undone",
+    whole(bC), FIX)
+
+  // the empty selection = vim's `s`: ONE char replaced
+  let _c11 = at(eC, sC, "")
+  keys(eC, "c")
+  let _c12 = recv_after(300)
+  type_esc(eC, "X")
+  let ok36 = check_str("C10 `c` on an empty selection replaces ONE char (vim `s`)",
+    whole(bC), "Xbcdef\nghijkl\nmnopqr\nlast")
+  keys(eC, "u")
+  let _c13 = recv_after(400)
+  let ok37 = check_str("C11 ... one `u` takes the replace back", whole(bC), FIX)
+
+  // "no char under the cursor": insert only, still ONE entry
+  let _c14 = at(eC, sC, "$")
+  keys(eC, "c")
+  let _c15 = recv_after(300)
+  type_esc(eC, "Z")
+  let ok38 = check_str("C12 `c` past the last char inserts, nothing is deleted",
+    whole(bC), "abcdefZ\nghijkl\nmnopqr\nlast")
+  keys(eC, "u")
+  let _c16 = recv_after(400)
+  let ok39 = check_str("C13 ... one `u` removes just the typed byte", whole(bC), FIX)
+
+  // a backspace INSIDE the group stays in it (the direction heuristic is off)
+  let _c17 = at(eC, sC, "vll")
+  keys(eC, "c")
+  let _c18 = recv_after(300)
+  keys(eC, "X")
+  let _c19 = recv_after(250)
+  keys(eC, "\x7f")
+  let _c20 = recv_after(250)
+  type_esc(eC, "Y")
+  let ok40 = check_str("C14 `c` + type + backspace + type", whole(bC), "Ydef\nghijkl\nmnopqr\nlast")
+  keys(eC, "u")
+  let _c21 = recv_after(400)
+  let ok41 = check_str("C15 ... the backspace stayed inside the ONE transaction",
+    whole(bC), FIX)
+
+  // the guard: `d` + `i` is still TWO transactions (the group is `c`'s only)
+  let _c22 = at(eC, sC, "")
+  keys(eC, "d")
+  let _c23 = recv_after(300)
+  keys(eC, "i")
+  let _c24 = recv_after(300)
+  type_esc(eC, "Z")
+  let ok42 = check_str("C16 `d` then `i` + \"Z\"", whole(bC), "Zbcdef\nghijkl\nmnopqr\nlast")
+  keys(eC, "u")
+  let _c25 = recv_after(400)
+  let ok43 = check_str("C17 ... first `u` removes only the typed byte (NOT merged into the delete)",
+    whole(bC), "bcdef\nghijkl\nmnopqr\nlast")
+  keys(eC, "u")
+  let _c26 = recv_after(400)
+  let ok44 = check_str("C18 ... second `u` undoes the `d`", whole(bC), FIX)
+
+  // ============ K: `:kill` ============
+  // (1) nothing running, and no exec actor: both are NO-OPS with a notice
+  let pK = mkex(FIX)
+  let bK = p_buf(pK)
+  let eK = p_ed(pK)
+  let sK = p_snk(pK)
+  let _k0 = at(eK, sK, "")
+  keys(eK, ":kill\r")
+  let _k1 = recv_after(400)
+  let ok45 = check_str("K1 `:kill` with nothing running is a no-op with a notice",
+    msg(sK), "exec: nothing running")
+  let ok46 = check_str("K2 ... the buffer is untouched", whole(bK), FIX)
+  let ok47 = check_int("K3 ... the editor is alive", sexit(sK), 0)
+
+  let pK0 = mk(FIX)
+  let eK0 = p_ed(pK0)
+  let sK0 = p_snk(pK0)
+  let _k2 = at(eK0, sK0, "")
+  keys(eK0, ":kill\r")
+  let _k3 = recv_after(400)
+  let ok48 = check_str("K4 an unlinked editor says so instead of dropping the request",
+    msg(sK0), "exec: no exec actor linked")
+
+  // (2) a real child: `@` it, kill it, its output and window survive
+  let pK1 = mkex(str.concat(OUTL, "\n"))
+  let bK1 = p_buf(pK1)
+  let eK1 = p_ed(pK1)
+  let sK1 = p_snk(pK1)
+  let _k4 = at(eK1, sK1, "V@")
+  let ok49 = check_int("K5 `@` started the child and its first chunk reached `+output`",
+    wait_has(sK1, "row \"A\"", 4000), 1)
+  keys(eK1, ":kill\r")
+  let _k5 = recv_after(400)
+  let ok50 = check_str("K6 `:kill` reports `exec: killed` at once", msg(sK1), "exec: killed")
+  let ok51 = check_int("K7 ... the child's exit keeps 143 (`exec: killed`, not `timeout`/`exit 0`)",
+    wait_has(sK1, "exec: killed", 4000), 1)
+  let ok52 = check_int("K8 ... the rest of the script NEVER ran (the tree was TERMed)",
+    wait_gone(sK1, "row \"AB\"", 4000), 1)
+  let ok53 = check_bool("K9 ... the `+output` window is still there",
+    has(hdr(sK1), "NORMAL +output"))
+  keys(eK1, ":kill\r")
+  let _k6 = recv_after(400)
+  let ok54 = check_str("K10 ... and a second `:kill` finds nothing running", msg(sK1), "exec: nothing running")
+
+  // ============ W: `SPC w c` ============
+  // (1) one window: no-op + notice, geometry untouched
+  let pW = mk(FIX)
+  let bW = p_buf(pW)
+  let eW = p_ed(pW)
+  let sW = p_snk(pW)
+  let _w0 = at(eW, sW, "")
+  let nb0 = nbody(sW)
+  let cW0 = quiesce(sW, 500)
+  keys(eW, " wc")
+  let _w1 = recv_after(400)
+  let cW1 = quiesce(sW, 500)
+  let ok55 = check_str("W1 `SPC w c` with one window refuses with a notice", msg(sW), "Only one window")
+
+  // (2) two windows: close the focus, the survivor takes the whole body again
+  // (the frame count assertion of W1 and the survival one ride along here so the
+  // total stays honest.)
+  let ok56 = check_int("W2 ... the body is untouched (still one pane)", nbody(sW), nb0)
+  let ok57 = check_int("W3 ... and it drew one frame", cW1, cW0 + 1)
+
+  inj(eW, "o1\no2")
+  let _w2 = recv_after(400)
+  let ok58 = check_bool("W4 the append created and focused `+output`",
+    str.eq(hdr(sW), "NORMAL +output [2/2]"))
+  keys(eW, " wc")
+  let _w3 = recv_after(400)
+  let ok59 = check_str("W5 `SPC w c` closes it: the file window has the focus again", hdr(sW), "NORMAL f.txt")
+  let ok60 = check_int("W6 ... and it is back to the FULL body height", nbody(sW), nb0)
+  let ok61 = check_bool("W7 ... the closed text is off screen", lacks(sdump(sW), "row \"o1\""))
+
+  inj(eW, "\nz9")
+  let _w4 = recv_after(400)
+  let ok62 = check_bool("W8 the next append re-shows the SAME `+output` window",
+    str.eq(hdr(sW), "NORMAL +output [2/2]"))
+  let ok63 = check_bool("W9 ... with the OLD content still there (closing only hid it)",
+    has(sdump(sW), "row \"o1\""))
+
+  // (3) closing while a child runs does not kill it: its later chunk still lands
+  let pW2 = mkex("printf A; sleep 1; printf B\n")
+  let eW2 = p_ed(pW2)
+  let sW2 = p_snk(pW2)
+  let _w5 = at(eW2, sW2, "V@")
+  let ok64 = check_int("W10 the child's first chunk created `+output`", wait_has(sW2, "row \"A\"", 4000), 1)
+  keys(eW2, " wc")
+  let _w6 = recv_after(300)
+  let ok65 = check_int("W11 closing the window does NOT kill the child (its 2nd chunk still arrives)",
+    wait_has(sW2, "row \"AB\"", 6000), 1)
+
+  // (4) M1.1-FIX1 (ruling §4.7.4 / eval F1): the LAST FILE window is never
+  //     parked. Dirty file window + `+output` is exactly the state the old code
+  //     could reach — and `:q` then dropped the edits with no way back.
+  let pW3 = mkex(FIX)
+  let bW3 = p_buf(pW3)
+  let eW3 = p_ed(pW3)
+  let sW3 = p_snk(pW3)
+  let _w7 = at(eW3, sW3, "")
+  let nb3 = nbody(sW3)
+  keys(eW3, "x")                 // the file window is DIRTY
+  let _w8 = recv_after(300)
+  inj(eW3, "o1")                 // ... and `+output` sits beside it, focused
+  let _w9 = recv_after(300)
+  keys(eW3, " ww")               // focus back on the file window
+  let _w10 = recv_after(300)
+  let nb3b = nbody(sW3)          // the two-pane layout, before the refusal
+  let cW3 = quiesce(sW3, 500)
+  keys(eW3, " wc")               // closing the last FILE window: refused
+  let _w11 = recv_after(500)
+  let cW4 = quiesce(sW3, 500)
+  let ok67 = check_str("W12 `SPC w c` on the LAST file window refuses with a notice",
+    msg(sW3), "Last file window (:q to quit)")
+  let ok68 = check_str("W13 ... the dirty file window is untouched and still the focus",
+    hdr(sW3), "NORMAL f.txt [1/2] *")
+  let ok69 = check_int("W14 ... the window count is unchanged (both panes are still laid out)",
+    nbody(sW3), nb3b)
+  let ok70 = check_int("W15 ... and the refusal drew exactly one frame", cW4, cW3 + 1)
+  keys(eW3, " ww")               // to `+output`
+  let _w12 = recv_after(300)
+  keys(eW3, " ww")               // and round again
+  let _w13 = recv_after(300)
+  let ok71 = check_str("W16 ... and BOTH windows are still reachable (`park` holds no file window)",
+    hdr(sW3), "NORMAL f.txt [1/2] *")
+  keys(eW3, ":q\r")
+  let _w14 = recv_after(500)
+  let ok72 = check_str("W17 ... so `:q` still refuses: the dirty buffer is still guarded",
+    msg(sW3), "No write since last change (:q!)")
+  let ok73 = check_int("W18 ... the editor is still alive", sexit(sW3), 0)
+  keys(eW3, ":w /tmp/adme-m11-a1w.txt\r")
+  let _w15 = recv_after(500)
+  let ok74 = check_str("W19 ... and `:w` still saves it (the dirty mark is gone)",
+    hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt [1/2]")
+  let ok75 = check_str("W20 ... with the edited bytes on disk",
+    file.read("/tmp/adme-m11-a1w.txt"), "bcdef\nghijkl\nmnopqr\nlast")
+  keys(eW3, " ww")               // focus `+output`
+  let _w16 = recv_after(300)
+  keys(eW3, " wc")               // `+output` is no file window: closing it works
+  let _w17 = recv_after(400)
+  let ok76 = check_str("W21 `SPC w c` on `+output` still closes it (focus back on the file)",
+    hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt")
+  let ok77 = check_int("W22 ... at the FULL body height again", nbody(sW3), nb3)
+
+  // ============ P: `|` + `:kill` (M1.1-FIX1, eval N7) ============
+  // A killed `|` must never write its truncated stdout back: the bytes
+  // collected before the TERM are a fragment of unknown completeness, and the
+  // replace is irreversible (no undo entry, no `+output` copy of it). The child
+  // writes a marker file FIRST so `:kill` cannot race the spawn, then "QQ"
+  // (which must never land) and "RR" one second later.
+  let _k7 = file.remove("/tmp/adme-m11-kstart")
+  let pK2 = mkex(FIX)
+  let bK2 = p_buf(pK2)
+  let eK2 = p_ed(pK2)
+  let sK2 = p_snk(pK2)
+  let _k8 = at(eK2, sK2, "")
+  keys(eK2, str.concat("V|", str.concat(PIPE_KILL, "\r")))
+  let ok78 = check_int("K11 a `|` job is running (the child reported in)",
+    wait_file("/tmp/adme-m11-kstart", "x", 4000), 1)
+  keys(eK2, ":kill\r")
+  let _k9 = recv_after(600)
+  let ok79 = check_str("K12 `:kill` reports `exec: killed` for the `|` job", msg(sK2), "exec: killed")
+  let ok80 = check_str("K13 ... the truncated stdout is NOT written back (the buffer is untouched)",
+    whole(bK2), FIX)
+  let ok81 = check_int("K14 ... and it is still absent after the child's remaining second",
+    wait_gone(sK2, "row \"QQ\"", 3000), 1)
+  let ok82 = check_bool("K15 no `@` kill frame ever claims `exec: exit 0` (a TERMed child is never faked green)",
+    lacks(sdump(sK1), "exec: exit 0"))
+  // K16 is the DURABLE half of K13: right after `:kill` the buffer is untouched
+  // either way (the child is still asleep), so only waiting past the child's
+  // own completion can tell "the signal was sent" from "the status line was
+  // painted". A `:kill` that merely writes `exec: killed` lets the child finish
+  // and `|` replaces the buffer with its output — this is the assertion that
+  // catches that (mutation `exec.kill_now(...)` -> `0`).
+  let _k10 = recv_after(2500)
+  let ok83 = check_str("K16 ... the buffer is STILL untouched 2.5s later (the killed job never wrote back)",
+    whole(bK2), FIX)
+
+  // A3 (eval F3, design §4.7.2): the OUTER wrapper shell's own job notice
+  // ("/bin/sh: line 1: <pid> Terminated: 15 ( <script> )") must never become
+  // `+output` CONTENT — it is shell bookkeeping, not the child's output, and it
+  // would be appended to / kept in that buffer forever. The wrapper's stderr is
+  // /dev/null; the child-side merge happens inside the CHILD's own shell.
+  let dK1 = sdump(sK1)
+  let ok84 = check_bool("K17 `+output` carries no shell job notice after the kill (no `Terminated`)",
+    lacks(dK1, "Terminated"))
+  let ok85 = check_bool("K18 ... and no `/bin/sh:` diagnostic either (`A` is the whole pane)",
+    lacks(dK1, "/bin/sh:"))
+
+  // A3 POSITIVE control (eval F3's other half): `exec 2>&1` was MOVED into the
+  // child's own shell, not removed. The child's own stderr still lands in
+  // `+output`, so the two negative checks above cannot be satisfied by
+  // silencing the child too.
+  let pK3 = mkex("ls /adme-no-such-dir\n")
+  let eK3 = p_ed(pK3)
+  let sK3 = p_snk(pK3)
+  let _k11 = at(eK3, sK3, "V@")
+  let ok86 = check_int("K19 the child's OWN stderr still reaches `+output` (A3 moved `2>&1` inside, it did not remove it)",
+    wait_has(sK3, "No such file", 6000), 1)
+
+  // ============ total ============
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
+    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
+    ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 +
+    ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
+    ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68 + ok69 + ok70 +
+    ok71 + ok72 + ok73 + ok74 + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 +
+    ok81 + ok82 + ok83 + ok84 + ok85 + ok86
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(NCHECKS - total),
+      str.concat(" of ", str.concat(str.from_int(NCHECKS), " checks failed")))))
+    os.exit(1)
+  }
+}
+
+// nlines: 1 + the number of "\n" in `s` (the buffer's line count)
+fn nlines(s) { nlines_at(s, 0, 1) }
+
+fn nlines_at(s, i, n) {
+  if i >= str.length(s) {
+    n
+  } else {
+    if str.char_at(s, i) == 10 { nlines_at(s, i + 1, n + 1) } else { nlines_at(s, i + 1, n) }
+  }
+}

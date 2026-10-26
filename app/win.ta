@@ -112,6 +112,22 @@ pub fn next(abv, cw, blw) {
   }
 }
 
+// close the focus window (M1.1 `SPC w c`, design §4.7.4): the window below it
+// takes the focus; with nothing below, the LAST window above does. The
+// remaining windows keep their order and the closed one is simply gone — it is
+// the caller that parks its record (closing hides, it does not destroy). nil =
+// "there is nothing to close": the focus is the only window, which §4.7.4 keeps
+// (windows may not all be closed; `:q` exits).
+pub fn close(abv, cw, blw) {
+  match blw {
+    cons(h, t) -> Focus(abv, h, t)
+    nil -> match abv {
+      nil -> nil
+      _ -> Focus(but_last(abv), last_of(abv), nil)
+    }
+  }
+}
+
 // last element of a non-empty list (lib/list.ta has no `last`); the nil arm is
 // unreachable — the ops above only call it on a non-empty list.
 pub fn last_of(xs) {

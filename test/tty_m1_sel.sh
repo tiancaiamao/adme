@@ -199,8 +199,8 @@ if run_tty; then
         fi
 
         # f1: nothing selected => the frame is the pre-T2 frame, with NO inverse
-        # run anywhere (that is also acceptance §8's "byte-identical baseline"
-        # seen from the terminal side)
+        # run anywhere (that is also §4.4's "选区基线帧" — the byte-identical
+        # baseline seen from the terminal side)
         frame_has 1 "NORMAL $d/s.txt" "f1 first draw (header names the file)"
         frame_has 1 "echo hi" "f1 first draw"
         frame_lacks 1 "$INV" "f1 no selection => not one ESC[7m in the frame"

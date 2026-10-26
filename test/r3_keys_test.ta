@@ -1,12 +1,12 @@
 // test/r3_keys_test.ta — headless acceptance tests for task R3 (design §5.1):
-// NORMAL `dd` / `p` / `o` + the `u-after-open` load boundary.
+// NORMAL `d`/`x`/`V` `d` / `p` / `o` + the `u-after-open` load boundary.
 //
 // Covers the R3 acceptance list (headless: `tinyactor run test/r3_keys_test.ta`):
-//   1. dd deletes the current line; the cursor lands per §5.1; ONE `u`
+//   1. V d deletes the current line; the cursor lands per §5.1; ONE `u`
 //      restores text and cursor (undo anchor = the deletion start).
-//   2. x then p -> the deleted char is back at the cursor; dd then p -> the
+//   2. x then p -> the deleted char is back at the cursor; V d then p -> the
 //      line is pasted BELOW the current line (linewise).
-//   3. dd then p round-trip: text equivalent to before dd (non-first lines).
+//   3. V d then p round-trip: text equivalent to before V d (non-first lines).
 //   4. p with no delete history: no text change, no undo entry, no crash.
 //   5. p repeats (a second p inserts another copy); each p is undoable.
 //   6. o opens a line below, enters INSERT, accepts input; Esc -> NORMAL;
@@ -14,11 +14,12 @@
 //   7. boundaries: first line / last line / single-line file / empty line /
 //      implicit trailing empty line (no-op) / empty file o / last-line o.
 //   8. INSERT never sees d/p/o as commands (they stay printable).
-//   9. `d` + non-`d`: the pending prefix is cancelled, nothing is deleted,
-//      the state stays defined (`dd` right after still works).
+//   9. `d` is an IMMEDIATE action (M1.1 §4.7.4 retired `dd`): one `d` = one
+//      char, `x` = the same action, `d` `d` = two chars, `V` `d` = the line.
+//      There is no pending prefix any more, so nothing can be "cancelled".
 //  10. u-after-open: the load is not an edit -> `u` leaves the text alone
 //      (:w writes the original bytes back); x then u restores; u u no crash.
-//  11. unsaved protection unchanged: :q after dd/o/p refuses and stays alive.
+//  11. unsaved protection unchanged: :q after V d/o/p refuses and stays alive.
 //
 // HANDLE EXCLUSIVITY: this test never imports `text`; all buffer access goes
 // through BufMsg (BLoad / BView snapshots, BUndoLog for undo-entry counts).
@@ -35,7 +36,7 @@ import file
 import str
 import os
 
-const NCHECKS = 98
+const NCHECKS = 99
 
 // ---- sink actor: records latest Screen dump, frame count, exit count ----
 //
@@ -206,7 +207,7 @@ fn check_true(label, pass) {
 }
 
 fn main() {
-  // =========== group 1: dd -> p round-trip + single-u undo (accept 1-3) ===========
+  // =========== group 1: V d -> p round-trip + single-u undo (accept 1-3) ===========
   let p1 = mkseed("a\nb\nc\n")
   let b1 = p_buf(p1)
   let e1 = p_ed(p1)
@@ -219,16 +220,16 @@ fn main() {
   let ok1 = check_int("1: j -> cursor row 2 (line 1)", car(c_j), 2)
   let ok2 = check_int("1: j -> col 0", car(cdr(c_j)), 0)
 
-  keys(e1, "dd")
+  keys(e1, "Vd")
   let q3 = quiesce(s1, 250)
-  let ok3 = check_str("1: dd removes the current line", whole(b1), "a\nc\n")
+  let ok3 = check_str("1: V d removes the current line", whole(b1), "a\nc\n")
   let c_dd = cur_of(sdump(s1))
-  let ok4 = check_int("1: dd -> cursor on the line above (row 1)", car(c_dd), 1)
-  let ok5 = check_int("1: dd -> col 0", car(cdr(c_dd)), 0)
+  let ok4 = check_int("1: V d -> cursor on the line above (row 1)", car(c_dd), 1)
+  let ok5 = check_int("1: V d -> col 0", car(cdr(c_dd)), 0)
 
   keys(e1, "p")
   let q4 = quiesce(s1, 250)
-  let ok6 = check_str("3: dd->p round-trip (text)", whole(b1), "a\nb\nc\n")
+  let ok6 = check_str("3: V d->p round-trip (text)", whole(b1), "a\nb\nc\n")
   let c_p = cur_of(sdump(s1))
   let ok7 = check_int("2: p pastes below -> row 2", car(c_p), 2)
 
@@ -238,7 +239,7 @@ fn main() {
 
   keys(e1, "u")
   let q6 = quiesce(s1, 250)
-  let ok9 = check_str("1: one u restores the dd'd line", whole(b1), "a\nb\nc\n")
+  let ok9 = check_str("1: one u restores the V d'd line", whole(b1), "a\nb\nc\n")
   let c_u = cur_of(sdump(s1))
   let ok10 = check_int("1: u restores the cursor (undo anchor)", car(c_u), 2)
 
@@ -287,13 +288,13 @@ fn main() {
   let ok19 = check_int("4: p with no history still renders one frame", t1, t0 + 1)
   let ok20 = check_int("4: p with no history does not crash", sexit(s3), 0)
 
-  keys(e3, "dd")
+  keys(e3, "Vd")
   let t2 = quiesce(s3, 250)
-  let ok21 = check_str("4: dd after the no-op p still works", whole(b3), "")
+  let ok21 = check_str("4: V d after the no-op p still works", whole(b3), "")
 
   keys(e3, "p")
   let t3 = quiesce(s3, 250)
-  let ok22 = check_str("4: register filled by dd -> p pastes it", whole(b3), "solo\n")
+  let ok22 = check_str("4: register filled by V d -> p pastes it", whole(b3), "solo\n")
   let c_r = cur_of(sdump(s3))
   let ok23 = check_int("4: linewise p -> cursor row 1", car(c_r), 1)
   let ok24 = check_int("4: linewise p -> col 0", car(cdr(c_r)), 0)
@@ -305,7 +306,7 @@ fn main() {
   let s4 = p_snk(p4)
   let u0 = quiesce(s4, 200)
 
-  keys(e4, "dd")
+  keys(e4, "Vd")
   let u1 = quiesce(s4, 250)
   keys(e4, "p")
   let u2 = quiesce(s4, 250)
@@ -329,9 +330,9 @@ fn main() {
 
   keys(e4, "u")
   let u6 = quiesce(s4, 250)
-  let ok31 = check_str("5: third u reverts the dd", whole(b4), "a\nb\n")
+  let ok31 = check_str("5: third u reverts the V d", whole(b4), "a\nb\n")
   let c_u4 = cur_of(sdump(s4))
-  let ok32 = check_int("5: dd undo -> cursor row 1", car(c_u4), 1)
+  let ok32 = check_int("5: V d undo -> cursor row 1", car(c_u4), 1)
 
   // =========== group 5: o opens a line + INSERT (acceptance 6) ===========
   let p5 = mkseed("a\nc\n")
@@ -415,7 +416,7 @@ fn main() {
   let g5 = quiesce(sg, 250)
   let ok49 = check_str("7: u reverts the last-line o", whole(bg), "a\nb")
 
-  // (c) the implicit trailing empty line owns no bytes: dd is a no-op
+  // (c) the implicit trailing empty line owns no bytes: V d is a no-op
   let ph = mkseed("a\nb\n")
   let bh = p_buf(ph)
   let eh = p_ed(ph)
@@ -428,17 +429,17 @@ fn main() {
   let ok50 = check_int("7: G -> implicit trailing empty line (row 3)", car(c_G), 3)
 
   let htx = txn_count(bh)
-  keys(eh, "dd")
+  keys(eh, "Vd")
   let h2 = quiesce(sh, 250)
-  let ok51 = check_str("7: dd on the implicit empty line is a no-op", whole(bh), "a\nb\n")
-  let ok52 = check_int("7: no-op dd leaves the cursor alone", car(cur_of(sdump(sh))), 3)
-  let ok53 = check_int("7: no-op dd pushes no undo entry", txn_count(bh), htx)
+  let ok51 = check_str("7: V d on the implicit empty line is a no-op", whole(bh), "a\nb\n")
+  let ok52 = check_int("7: no-op V d leaves the cursor alone", car(cur_of(sdump(sh))), 3)
+  let ok53 = check_int("7: no-op V d pushes no undo entry", txn_count(bh), htx)
 
   keys(eh, "p")
   let h3 = quiesce(sh, 250)
-  let ok54 = check_str("7: no-op dd did not fill the register (p no-op)", whole(bh), "a\nb\n")
+  let ok54 = check_str("7: no-op V d did not fill the register (p no-op)", whole(bh), "a\nb\n")
 
-  // (d) the real last line: dd + p round-trip
+  // (d) the real last line: V d + p round-trip
   let pi = mkseed("a\nb\n")
   let bi = p_buf(pi)
   let ei = p_ed(pi)
@@ -447,33 +448,33 @@ fn main() {
 
   keys(ei, "j")
   let i1 = quiesce(si, 200)
-  keys(ei, "dd")
+  keys(ei, "Vd")
   let i2 = quiesce(si, 250)
-  let ok55 = check_str("7: dd on the last content line", whole(bi), "a\n")
-  let ok56 = check_int("7: last-line dd -> cursor row 1", car(cur_of(sdump(si))), 1)
+  let ok55 = check_str("7: V d on the last content line", whole(bi), "a\n")
+  let ok56 = check_int("7: last-line V d -> cursor row 1", car(cur_of(sdump(si))), 1)
 
   keys(ei, "p")
   let i3 = quiesce(si, 250)
-  let ok57 = check_str("3: last-line dd->p round-trip", whole(bi), "a\nb\n")
+  let ok57 = check_str("3: last-line V d->p round-trip", whole(bi), "a\nb\n")
   let ok58 = check_int("7: last-line p -> cursor row 2", car(cur_of(sdump(si))), 2)
 
-  // (e) the FIRST line: dd, then p pastes BELOW the current line (vim-style)
+  // (e) the FIRST line: V d, then p pastes BELOW the current line (vim-style)
   let pj = mkseed("a\nb\n")
   let bj = p_buf(pj)
   let ej = p_ed(pj)
   let sj = p_snk(pj)
   let j0 = quiesce(sj, 200)
 
-  keys(ej, "dd")
+  keys(ej, "Vd")
   let j1 = quiesce(sj, 250)
-  let ok59 = check_str("7: dd on the first line", whole(bj), "b\n")
-  let ok60 = check_int("7: first-line dd -> cursor stays on row 1", car(cur_of(sdump(sj))), 1)
+  let ok59 = check_str("7: V d on the first line", whole(bj), "b\n")
+  let ok60 = check_int("7: first-line V d -> cursor stays on row 1", car(cur_of(sdump(sj))), 1)
 
   keys(ej, "p")
   let j2 = quiesce(sj, 250)
   let ok61 = check_str("7: p pastes linewise BELOW the current line", whole(bj), "b\na\n")
 
-  // (f) an empty line: dd + p round-trip
+  // (f) an empty line: V d + p round-trip
   let pk = mkseed("a\n\nb\n")
   let bk = p_buf(pk)
   let ek = p_ed(pk)
@@ -482,31 +483,31 @@ fn main() {
 
   keys(ek, "j")
   let k1 = quiesce(sk, 200)
-  keys(ek, "dd")
+  keys(ek, "Vd")
   let k2 = quiesce(sk, 250)
-  let ok62 = check_str("7: dd on an empty line removes exactly that line", whole(bk), "a\nb\n")
+  let ok62 = check_str("7: V d on an empty line removes exactly that line", whole(bk), "a\nb\n")
 
   keys(ek, "p")
   let k3 = quiesce(sk, 250)
-  let ok63 = check_str("3: empty-line dd->p round-trip", whole(bk), "a\n\nb\n")
+  let ok63 = check_str("3: empty-line V d->p round-trip", whole(bk), "a\n\nb\n")
 
-  // (g) a single-line file: dd + p round-trip
+  // (g) a single-line file: V d + p round-trip
   let pl = mkseed("z\n")
   let bl = p_buf(pl)
   let el = p_ed(pl)
   let sl = p_snk(pl)
   let l0 = quiesce(sl, 200)
 
-  keys(el, "dd")
+  keys(el, "Vd")
   let l1 = quiesce(sl, 250)
-  let ok64 = check_str("7: dd on a single-line file empties it", whole(bl), "")
-  let ok65 = check_int("7: single-line dd -> cursor row 1", car(cur_of(sdump(sl))), 1)
+  let ok64 = check_str("7: V d on a single-line file empties it", whole(bl), "")
+  let ok65 = check_int("7: single-line V d -> cursor row 1", car(cur_of(sdump(sl))), 1)
 
   keys(el, "p")
   let l2 = quiesce(sl, 250)
-  let ok66 = check_str("3: single-line dd->p round-trip", whole(bl), "z\n")
+  let ok66 = check_str("3: single-line V d->p round-trip", whole(bl), "z\n")
 
-  // (h) a file whose last line has no trailing newline: dd + p must not invent
+  // (h) a file whose last line has no trailing newline: V d + p must not invent
   // one (§4.8 byte fidelity); the paste adds "\n" only when it really splits.
   let ph = mkseed("a\nb")
   let bh = p_buf(ph)
@@ -516,14 +517,14 @@ fn main() {
 
   keys(eh, "j")
   let h1 = quiesce(sh, 200)
-  keys(eh, "dd")
+  keys(eh, "Vd")
   let h2 = quiesce(sh, 250)
   keys(eh, "p")
   let h3 = quiesce(sh, 250)
-  let ok95 = check_str("3: no-trailing-newline dd->p round-trip (no invented \\n)", whole(bh), "a\nb")
+  let ok95 = check_str("3: no-trailing-newline V d->p round-trip (no invented \\n)", whole(bh), "a\nb")
   let ok96 = check_int("7: no-trailing-newline p -> cursor row 2", car(cur_of(sdump(sh))), 2)
 
-  // (i) multibyte (CJK) lines mid-file: byte offsets must survive dd + p
+  // (i) multibyte (CJK) lines mid-file: byte offsets must survive V d + p
   let pw = mkseed("中文\n下次\n尾\n")
   let bw = p_buf(pw)
   let ew = p_ed(pw)
@@ -532,13 +533,13 @@ fn main() {
 
   keys(ew, "j")
   let w1 = quiesce(sw, 200)
-  keys(ew, "dd")
+  keys(ew, "Vd")
   let w2 = quiesce(sw, 250)
-  let ok97 = check_str("7: dd on a CJK line deletes exactly that line", whole(bw), "中文\n尾\n")
+  let ok97 = check_str("7: V d on a CJK line deletes exactly that line", whole(bw), "中文\n尾\n")
 
   keys(ew, "p")
   let w3 = quiesce(sw, 250)
-  let ok98 = check_str("3: CJK dd->p round-trip (byte-exact)", whole(bw), "中文\n下次\n尾\n")
+  let ok98 = check_str("3: CJK V d->p round-trip (byte-exact)", whole(bw), "中文\n下次\n尾\n")
 
   // =========== group 7: INSERT keeps d/p/o printable (acceptance 8) ===========
   let pm = mkseed("m\n")
@@ -556,9 +557,15 @@ fn main() {
   let m2 = quiesce(sm, 250)
   keys(em, "u")
   let m3 = quiesce(sm, 250)
-  let ok68 = check_str("8: u reverts the INSERT run (no dd/p/o happened)", whole(bm), "m\n")
+  let ok68 = check_str("8: u reverts the INSERT run (no V d/p/o happened)", whole(bm), "m\n")
 
-  // =========== group 8: d + non-d cancels (acceptance 9) ===========
+  // =========== group 8: `d` is an immediate action (acceptance 9) ===========
+  //
+  // M1.1 §4.7.4: `d` acts at once (the selection, else the char under the
+  // cursor), so the old "pending prefix is cancelled" item has no subject any
+  // more. What replaces it is the three shapes the key now has — one `d` = one
+  // char, `d` `d` = two chars, `V` `d` = the whole line — each byte still one
+  // frame (§4.4).
   let pn = mkseed("n1\nn2\n")
   let bn = p_buf(pn)
   let en = p_ed(pn)
@@ -567,23 +574,33 @@ fn main() {
 
   keys(en, "d")
   let n1 = quiesce(sn, 250)
-  let ok69 = check_str("9: lone d deletes nothing", whole(bn), "n1\nn2\n")
-  let ok70 = check_int("9: lone d renders one frame (pending prefix)", n1, n0 + 1)
+  let ok69 = check_str("9: a lone d deletes the char under the cursor", whole(bn), "1\nn2\n")
+  let ok70 = check_int("9: a lone d renders one frame", n1, n0 + 1)
 
   keys(en, "x")
   let n2 = quiesce(sn, 250)
-  let ok71 = check_str("9: d+x absorbs x, deletes nothing", whole(bn), "n1\nn2\n")
+  let ok71 = check_str("9: x is the same action — the next char goes too", whole(bn), "\nn2\n")
   let c_nx = cur_of(sdump(sn))
-  let ok72 = check_int("9: d+x leaves the cursor alone", car(c_nx), 1)
-  let ok73 = check_int("9: d+x renders one frame (cancel)", n2, n1 + 1)
+  let ok72 = check_int("9: d then x leave the cursor where it was (row 1)", car(c_nx), 1)
+  let ok73 = check_int("9: x renders one frame", n2, n1 + 1)
 
-    keys(en, "d")
+  // `d` and `x` are TWO commands, so they are TWO transactions: del_char1
+  // settles the open undo entry before its BDelete (design.md:207 and
+  // :823-825 — the M1.1-B ruling), and each `u` takes exactly one of them
+  // back. Before the ruling both deletions merged into one entry (appendix A's
+  // same-position rule) and one `u` took BOTH back — which this check used to
+  // assert; that expectation memorized the violation and is gone.
+  keys(en, "u")
   let n3 = quiesce(sn, 250)
-  keys(en, "d")
+  let ok74 = check_str("9: one u takes the x back (d and x are separate transactions)", whole(bn), "1\nn2\n")
+  keys(en, "u")
+  let n3b = quiesce(sn, 250)
+  let ok74b = check_str("9: ... and a second u takes the d back too (one command = one transaction)", whole(bn), "n1\nn2\n")
+
+  keys(en, "dd")
   let n4 = quiesce(sn, 250)
-  let ok74 = check_str("9: dd works right after (no stuck prefix)", whole(bn), "n2\n")
-  let ok75 = check_int("9: separate d d -> one frame each (prefix + delete)", n4, n2 + 2)
-  let ok76 = check_int("9: editor alive after the cancel path", sexit(sn), 0)
+  let ok75 = check_str("9: d d deletes two characters, not a line", whole(bn), "\nn2\n")
+  let ok76 = check_int("9: d d renders one frame (one key batch = one frame, §4.4)", n4, n3b + 1)
 
   // =========== group 9: u-after-open (acceptance 10) ===========
   let po = mkload("abc\ndef\n")
@@ -626,18 +643,18 @@ fn main() {
   let sp = p_snk(pp)
   let pp0 = quiesce(sp, 200)
 
-  keys(ep, "dd")
+  keys(ep, "Vd")
   let pp1 = quiesce(sp, 250)
-  let ok87 = check_str("11: dd on a one-line file empties it", whole(bp), "")
+  let ok87 = check_str("11: V d on a one-line file empties it", whole(bp), "")
 
   keys(ep, ":q\r")
   let pp2 = quiesce(sp, 300)
-  let ok88 = check_int("11: :q after dd refuses to exit", sexit(sp), 0)
-  let ok89 = check_true("11: :q after dd shows the unsaved message", contains(sdump(sp), "No write since last change"))
+  let ok88 = check_int("11: :q after V d refuses to exit", sexit(sp), 0)
+  let ok89 = check_true("11: :q after V d shows the unsaved message", contains(sdump(sp), "No write since last change"))
 
   keys(ep, ":q!\r")
   let pp3 = quiesce(sp, 300)
-  let ok90 = check_int("11: :q! after dd exits", sexit(sp), 1)
+  let ok90 = check_int("11: :q! after V d exits", sexit(sp), 1)
 
   let pq = mkseed("qq\n")
   let bq = p_buf(pq)
@@ -683,7 +700,7 @@ fn main() {
     ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 +
     ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
     ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68 + ok69 + ok70 +
-    ok71 + ok72 + ok73 + ok74 + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 +
+    ok71 + ok72 + ok73 + ok74 + ok74b + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 +
     ok81 + ok82 + ok83 + ok84 + ok85 + ok86 + ok87 + ok88 + ok89 + ok90 +
         ok91 + ok92 + ok93 + ok94 + ok95 + ok96 + ok97 + ok98
   if total == NCHECKS {

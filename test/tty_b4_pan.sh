@@ -13,7 +13,7 @@
 #
 # The pty driver sends keys only AFTER the readiness handshake (alt-screen +
 # raw mode + first frame drawn), so every --send below really is its own
-# settled input batch — and design §4.6/replay.ta's rule "exactly one frame per
+# settled input batch — and design §4.4/replay.ta's rule "exactly one frame per
 # settled input batch" then makes the frame count itself an assertion. (That
 # handshake is exactly why this case cannot be driven through the paced-pipe
 # `--virtual` sink: writes into a pipe accumulate while the process is still

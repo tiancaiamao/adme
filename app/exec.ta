@@ -100,15 +100,60 @@ pub type ExecNote {
   ExecErrMsg(txt)
 }
 
+// ExecLink: the ONE per-VM fact the editor needs about its exec actor — the
+// pid to send requests to, and THIS VM's `:kill` flag path. Both are drawn once
+// in start() and travel to the editor in one handshake message (EdExecLink), so
+// the path the child's watchdog POLLS and the path `:kill` WRITES are the same
+// string by construction — no /tmp pointer file, nothing read back at use time
+// (M1.1-FIX1: the machine-global /tmp/adme-kill.path made two VMs in the same
+// machine cross-kill each other's children and lie about it).
+pub type ExecLink {
+  Link(pid, flag)
+}
+
+// link_pid / link_flag: the two halves. Both fields are bound because TA
+// mis-compiles a 2-field pattern with a wildcard in the LAST field (`Link(p, _)`
+// left the value unusable) — measured while writing this, not guessed.
+pub fn link_pid(l) {
+  match l {
+    Link(p, f) -> p
+  }
+}
+
+pub fn link_flag(l) {
+  match l {
+    Link(p, f) -> f
+  }
+}
+
+// as_link: normalize whatever an assembler linked. start() returns an
+// ExecLink; a test driver that links a FAKE exec actor (`test/m1_exec_test.ta`
+// mkfx) passes a bare Pid, which gets /dev/null as its flag path — a real
+// child's watchdog is the only reader of a flag, and a double has no child, so
+// `:kill` against a double stays a well-defined no-op instead of writing to an
+// empty path.
+pub fn as_link(x) {
+  match x {
+    Link(p, f) -> Link(p, f)
+    _ -> Link(x, "/dev/null")
+  }
+}
+
 // start: spawn THE exec actor (one per process — design §4.7.1/§4.7.2).
 // main.ta wires it to the editor at startup; the test driver does the same.
-// Before serving, sweep STALE private stderr files (M1-T5a-FIX1: a VM killed
+// The return value is the ExecLink (pid + this VM's kill-flag path).
+//
+// Before serving, sweep STALE private files (M1-T5a-FIX1: a VM killed
 // mid-request leaves /tmp/adme-err-*.err behind forever — normal runs remove
-// theirs in spawn_pipe). The 60-minute mtime gate means a concurrently
-// running VM's live files (seconds old) are never touched.
+// theirs in spawn_pipe) AND stale kill flags (M1.1-FIX1). The 60-minute mtime
+// gate means a concurrently running VM's live files (seconds old) are never
+// touched. `find -H` because /tmp is a SYMLINK to /private/tmp on macOS: plain
+// `find /tmp ... -delete` does not descend into the start point and silently
+// deletes nothing (measured — the pre-FIX1 sweeper never fired on macOS).
 pub fn start() {
-  spawn(fn {
-    match process.run("/bin/sh", ["-c", "find /tmp -maxdepth 1 -name 'adme-err-*.err' -mmin +60 -delete 2>/dev/null; exit 0"]) {
+  let fp = new_flag_path()
+  Link(spawn(fn {
+    match process.run("/bin/sh", ["-c", "find -H /tmp -maxdepth 1 \\( -name 'adme-err-*.err' -o -name 'adme-kill-*.flag' \\) -mmin +60 -delete 2>/dev/null; exit 0"]) {
       Err(_) -> 0
       Ok(p) -> {
         let fd = process.stdout_r(p)
@@ -117,41 +162,43 @@ pub fn start() {
         0
       }
     }
-    exec_loop()
-  })
+    exec_loop(fp)
+  }), fp)
 }
 
 // exec_loop: one request at a time, to completion. A request that arrives while
-// a child is running waits in the mailbox (no concurrent spawn, ever).
-fn exec_loop() {
+// a child is running waits in the mailbox (no concurrent spawn, ever). `fp` is
+// this VM's kill-flag path: it rides along as an ARGUMENT, never as state read
+// back from a file.
+fn exec_loop(fp) {
   let m = recv()
   match m {
     ExecReq(script, dest, who) -> {
-      run_req(script, dest, who)
-      exec_loop()
+      run_req(fp, script, dest, who)
+      exec_loop(fp)
     }
     ExecReqIn(cmd, input, dest, who) -> {
-      run_req_in(cmd, input, dest, who)
-      exec_loop()
+      run_req_in(fp, cmd, input, dest, who)
+      exec_loop(fp)
     }
-    _ -> exec_loop()
+    _ -> exec_loop(fp)
   }
 }
 
 // run_req: check the destination before touching the process table. An
 // unsupported request answers ExecErr — answering nothing would be
 // indistinguishable from a child that produced no output.
-fn run_req(script, dest, who) {
+fn run_req(fp, script, dest, who) {
   match dest {
-    XAppend -> spawn_sh(script, who)
+    XAppend -> spawn_sh(fp, script, who)
     XReplace -> send(who, ExecErr("exec: XReplace carries its stdin (M1-T4: use ExecReqIn)"))
   }
 }
 
 // run_req_in: same dispatch, for the request that carries stdin bytes.
-fn run_req_in(cmd, input, dest, who) {
+fn run_req_in(fp, cmd, input, dest, who) {
   match dest {
-    XReplace -> spawn_pipe(cmd, input, who)
+    XReplace -> spawn_pipe(fp, cmd, input, who)
     XAppend -> send(who, ExecErr("exec: XAppend carries no stdin (M1-T4: use ExecReq)"))
   }
 }
@@ -164,11 +211,110 @@ fn start_feeder(w, s) {
   0
 }
 
+// ---- M1.1 `:kill`: the watchdog half (§4.7.4) -----------------------------
+//
+// The exec actor is BLOCKED inside drain() for as long as its child runs, so it
+// cannot receive a "kill that" message (and the editor may not spawn: only this
+// actor does). The request therefore travels as a FLAG FILE and the child's
+// watchdog sibling polls it every 100ms. `:kill` is then just "touch the flag":
+// the same TERM-the-tree snippet the 10s watchdog uses, triggered by the flag
+// instead of the deadline (one copy, two triggers, both destinations `@`/`|`).
+//
+// The path is drawn ONCE per VM in start() and handed to the editor in the
+// EdExecLink handshake (type ExecLink above) — a Pid is opaque in TA, so the
+// only way both sides can agree byte for byte is to decide the string once and
+// hand it over. It rides through this module as the `fp` argument (never read
+// back from a file at use time, which is what M1.1-FIX1 removed).
+//
+// Residual (documented): (a) a flag left behind when no child is running is
+// removed at the START of every request, so it can never fire against the next
+// child; (b) a `:kill` racing a request start can be dropped (the removal wins)
+// — the status line still says the child was killed; (c) polling means up to
+// 100ms of latency, and it needs `sleep 0.1`, which is why the poller ticks a
+// counter instead of using `sleep 10` alone.
+
+// new_flag_path: this VM's kill-flag name, drawn once per VM with the same
+// random source err_path uses (two VMs must not pick the same name).
+fn new_flag_path() {
+  match random.rand_int(1000000000) {
+    Ok(n) -> str.concat("/tmp/adme-kill-", str.concat(str.from_int(n), ".flag"))
+    Err(_) -> "/tmp/adme-kill-anon.flag"
+  }
+}
+
+// kill_now: the editor's ENTIRE `:kill` mechanism (§4.7.4). It cannot be a
+// message — this actor sits inside drain() for as long as a child runs — so the
+// request is a FLAG FILE that the child's own watchdog sibling polls every
+// 100ms. Whether a child is running at all is the EDITOR's knowledge (its exec
+// queue), so this only raises the flag; the TERM itself is the shared
+// tree_kill snippet below, triggered by the flag instead of the deadline.
+// `fp` is THE path the running child's watchdog is polling (the one start()
+// drew and the editor kept), so there is nothing to look up here.
+pub fn kill_now(fp) {
+  file.write(fp, "1")
+}
+
+// ticks: the deadline in 100ms units — 10s for `|` (its wedge is a defect),
+// effectively unbounded for `@` (no deadline by ruling, §4.7.1).
+fn ticks_timeout() { 100 }
+fn ticks_none() { 864000 }
+
+// spawn_wrap: ONE child under the watchdog. `inner` is the command with its own
+// stderr redirection already applied; this outer sh owns only the bookkeeping:
+// run it in the background (`<&0` — an async list would otherwise be handed
+// /dev/null on stdin, and `@` must keep the VM's stdin), start the killer
+// sibling, wait, stop the killer, and hand out the child's own status (`exit
+// $r`: a TERM'd child keeps its 143, never a faked 0 — §4.7.4).
+// `fp` is this VM's kill-flag path: spawn_wrap's watchdog polls THE SAME
+// string the editor's `:kill` writes (ExecLink.flag) — both come from the one
+// draw in start(), so they cannot drift.
+fn spawn_wrap(fp, inner, ticks) {
+  str.concat("( ", str.concat(inner,
+    str.concat(" ) <&0 & c=$!; ", str.concat(tree_kill(watchdog_trigger(fp, ticks)),
+      " >/dev/null & w=$!; wait $c; r=$?; kill $w 2>/dev/null; exit $r"))))
+}
+
+// watchdog_trigger: what the killer waits for before it collects the tree.
+// EITHER the deadline (`ticks` × 100ms) OR the editor's kill flag, whichever
+// comes first — one loop, so the two triggers cannot drift apart.
+fn watchdog_trigger(fp, ticks) {
+  str.concat("i=0; while [ $i -lt ", str.concat(str.from_int(ticks),
+    str.concat(" ] && [ ! -f ", str.concat(fp,
+      " ]; do sleep 0.1; i=$((i+1)); done"))))
+}
+
+// tree_kill: the ONE TERM-the-descendant-tree snippet (§4.7.1). `trigger` says
+// WHEN; this says WHAT: collect the descendants with a `pgrep -P` fixpoint walk
+// (a snapshot of the tree as it stands THEN — descendants forked in the
+// microseconds between snapshot and kill escape; that residual is documented),
+// TERM the snapshot children-first, and only then the inner subshell (the other
+// order would re-parent its children to init and hide them). Collected on macOS
+// /bin/sh (bash 3.2 sh-mode) and /bin/dash.
+fn tree_kill(trigger) {
+  str.concat("( ", str.concat(trigger,
+    "; pids=\"\"; f=\"$c\"; while [ -n \"$f\" ]; do n=\"\"; for p in $f; do ks=$(pgrep -P \"$p\" 2>/dev/null); for k in $ks; do case \" $pids \" in *\" $k \"*) ;; *) pids=\"$pids $k\"; n=\"$n $k\";; esac; done; done; f=\"$n\"; done; if [ -n \"$pids\" ]; then kill -TERM $pids 2>/dev/null; fi; kill -TERM $c 2>/dev/null )"))
+}
+
 // spawn_sh: ONE child. The first argument must be a PATH (there is no PATH
 // search; a bare name is an Err(spawn failed)), and the module appends argv[0]
 // itself, so the list carries only the flags: /bin/sh -c <script>.
-fn spawn_sh(script, who) {
-  match process.run("/bin/sh", ["-c", str.concat("exec 2>&1; ", script)]) {
+//
+// M1.1: the append child gets the SAME watchdog sibling as spawn_pipe, so
+// `:kill` reaches `@` too (design §4.7.4) — with no deadline (an `@` command is
+// unbounded by ruling), i.e. a `sleep 0.1` poll that only watches the kill flag.
+//
+// STDERR (M1.1-FIX1, §4.7.2): `exec 2>&1` belongs INSIDE the child's own shell,
+// not on the outer wrapper. The wrapper is the shell that TERMs its job when the
+// watchdog fires, and /bin/sh always prints a job notice for that
+// (`/bin/sh: line 1: 10213 Terminated: 15 ...`) — with `2>&1` on the wrapper
+// that notice landed in `+output` as if the child had printed it. Outer
+// `exec 2>/dev/null` (exactly what `|` does at spawn_pipe) drops the wrapper's
+// own noise, and the child's stderr still reaches `+output` through its own
+// `exec 2>&1` — the two gates are one line apart and do different jobs.
+fn spawn_sh(fp, script, who) {
+  let _rm = file.remove(fp)
+  let script2 = str.concat("exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none()))
+  match process.run("/bin/sh", ["-c", script2]) {
     Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
     Ok(p) -> {
       let fd = process.stdout_r(p)
@@ -210,7 +356,7 @@ fn drain(fd, who) {
 //            ExecErrMsg (the +output route), never merged into stdout.
 // The same drain->wait order as spawn_sh (spike §2.6/Q6): wait only after
 // stdout reached 'eof, or output is lost and the code is poisoned.
-fn spawn_pipe(cmd, input, who) {
+fn spawn_pipe(fp, cmd, input, who) {
   let errp = err_path()
   // The command runs under an internal POSIX-sh watchdog: `( cmd ) &` with a
   // sibling subshell that SIGTERMs it after 10s (see the bounded-wedge
@@ -240,10 +386,8 @@ fn spawn_pipe(cmd, input, who) {
   // own "no such process" goes to /dev/null. The command keeps its private
   // `exec 2>err` inside the inner subshell.
   let inner = str.concat("exec 2>", str.concat(errp, str.concat("; ", cmd)))
-  let killer = "( sleep 10; pids=\"\"; f=\"$c\"; while [ -n \"$f\" ]; do n=\"\"; for p in $f; do ks=$(pgrep -P \"$p\" 2>/dev/null); for k in $ks; do case \" $pids \" in *\" $k \"*) ;; *) pids=\"$pids $k\"; n=\"$n $k\";; esac; done; done; f=\"$n\"; done; if [ -n \"$pids\" ]; then kill -TERM $pids 2>/dev/null; fi; kill -TERM $c 2>/dev/null )"
-  let script = str.concat("exec 2>/dev/null; ( ", str.concat(inner,
-        str.concat(" ) <&0 & c=$!; ", str.concat(killer,
-        " >/dev/null & w=$!; wait $c; r=$?; kill $w 2>/dev/null; exit $r"))))
+  let _rm = file.remove(fp)
+  let script = str.concat("exec 2>/dev/null; ", spawn_wrap(fp, inner, ticks_timeout()))
   // NOTE ON BRANCH TYPES: send() returns its message, and the two arms here
   // must unify (run_req_in dispatches `match dest` over spawn_pipe and send
   // side by side), so both arms END with a bare send — the same shape as

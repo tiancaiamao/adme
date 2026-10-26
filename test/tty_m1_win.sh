@@ -21,7 +21,7 @@
 #
 # Keys are sent only AFTER the readiness handshake (alt-screen + raw mode +
 # first frame drawn), so every --send is its own settled input batch, and
-# §4.6's "exactly one frame per settled input batch" makes the frame count an
+# §4.4's "exactly one frame per settled input batch" makes the frame count an
 # assertion too.
 #
 # Expected sequence (24x80; body = rows-3 = 21; with two windows the edit window

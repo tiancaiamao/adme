@@ -8,7 +8,7 @@
 {"file": "/tmp/adme-fx-r3.txt", "eq": "a\nb\nc\n"}
 {"in": "j"}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n"}
-{"in": "dd"}
+{"in": "Vd"}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 3\nrow \"a\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n"}
 {"in": "p"}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-r3.txt *\" -\nbody 4\nrow \"a\" -\nrow \"b\" -\nrow \"c\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n"}

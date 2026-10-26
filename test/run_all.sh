@@ -204,7 +204,8 @@ if selected tty; then
     for s in tty_frame.sh tty_frame_full.sh tty_tab_frame.sh \
              frame_bytes_oracle.sh tty_u_after_open.sh term_restore.sh \
              tty_b4_pan.sh tty_m1_win.sh tty_m1_t1b.sh tty_m1_sel.sh \
-             tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh; do
+             tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh \
+             tty_m1_sel_ops.sh; do
         echo "== test/$s"
         case_sh_tmo "test/$s" "tty:test/$s"
     done
@@ -231,13 +232,15 @@ if selected m1; then
     echo "== group m1: the M1 vertical slice (ta + tty + replay subset)"
     n_m1=0
     for t in m1_t1b_test.ta m1_win_test.ta m1_sel_test.ta \
-             m1_exec_test.ta m1_pipe_test.ta m1_multi_test.ta; do
+             m1_exec_test.ta m1_pipe_test.ta m1_multi_test.ta \
+             m1_sel_ops_test.ta; do
         echo "== test/$t"
         case_ta "test/$t" "ta:test/$t"
         n_m1=$((n_m1 + 1))
     done
     for s in tty_m1_t1b.sh tty_m1_win.sh tty_m1_sel.sh \
-             tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh; do
+             tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh \
+             tty_m1_sel_ops.sh; do
         echo "== test/$s"
         case_sh_tmo "test/$s" "tty:test/$s"
         n_m1=$((n_m1 + 1))
@@ -247,7 +250,7 @@ if selected m1; then
         case_replay "test/replay/$f" "replay:test/replay/$f"
         n_m1=$((n_m1 + 1))
     done
-    M1_EXPECTED=14
+    M1_EXPECTED=16
     if [ "$n_m1" -ne "$M1_EXPECTED" ]; then
         echo "FAIL m1 group ran $n_m1 cases, expected $M1_EXPECTED — case registration drifted"
         RESULTS="${RESULTS}red m1:registration-drift

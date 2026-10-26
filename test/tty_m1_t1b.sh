@@ -26,7 +26,7 @@
 # command was invented for them (0x0e/0x0f never reach the editor's decoder).
 #
 # Keys are sent only AFTER the readiness handshake (alt-screen + raw mode + the
-# first frame), so a --send is its own settled input batch and §4.6's "one frame
+# first frame), so a --send is its own settled input batch and §4.4's "one frame
 # per settled batch" keeps the frame stream countable; --wait steps are used
 # instead of sleeps wherever a sync point exists.
 #

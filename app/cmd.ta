@@ -11,6 +11,8 @@
 //   :w path   -> Write(path)          (path keeps inner spaces)
 //   :q        -> Quit(0)   :q!        -> Quit(1)
 //   :wq       -> WriteQuit
+//   :kill     -> Kill                (M1.1: stop the running child, §4.7.4 —
+//                                      the editor owns what that means)
 //   /pattern  -> Search(pattern)      (M0 literal substring, §4.8; the
 //                                      pattern is taken verbatim after the
 //                                      leading '/' — slashes inside are NOT
@@ -32,6 +34,9 @@ pub type Cmd {
   Write(path: string) // path may be "" = current file (resolve_write)
   Quit(force: int)    // 0 = plain :q, 1 = :q!
   WriteQuit
+    // M1.1 (design §4.7.4): an EXTRA command, deliberately not a window key —
+  // it kills the child the exec actor is running right now, nothing else.
+  Kill
   Search(pattern: string)
   Unknown(msg: string)
 }
@@ -125,7 +130,11 @@ fn match_word(word, arg) {
         if str.eq(word, "q!") {
           if str.length(arg) == 0 { Quit(1) } else { Unknown("q!") }
         } else {
-          Unknown(word)
+          if str.eq(word, "kill") {
+            if str.length(arg) == 0 { Kill } else { Unknown("kill") }
+          } else {
+            Unknown(word)
+          }
         }
       }
     }

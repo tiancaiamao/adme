@@ -23,15 +23,40 @@
 **`@` 没有截止**：不设 10s 上限，长命令会一直占着后端直到自己结束
 （期间 `|`/`@` 排队等待）。只有 `|` 承诺 10s 截止与 `exec: timeout` 语义。
 
+## 选择→操作 `d` / `c` / `x`
+
+`v`（charwise）/`V`（linewise）选中后按 `d` 删除、`c` 修改。**空选区也当成
+「光标下一个字符」的选区**，所以这三个键都是立即动作，没有前缀命令：
+
+- `d`：删掉选区（charwise/linewise 随粒度，进对应粒度的删除寄存器）；
+  光标处无字符（行尾、空行、隐式行尾空行）⇒ no-op，不压 undo 事务。
+- **行删除 = `V` `d`**（`dd` 已退役：`d` 自己是立即动作，所以 `d` `d` 现在
+  就是删两个字符）。`V` 选区含行尾 `\n`，删完整行后下面各行上移。
+- `x`：`d` 的兼容别名（不主动宣传）。
+- `c`：删选区 + 进 INSERT，「删除 + 新输入」是**一个** undo 事务（Esc 后一次
+  `u` 全回来）；空选区时 = vim 的 `s`（替换一个字符），光标处无字符 ⇒ 只进
+  INSERT，同样一个事务。
+- 一次操作只画一帧，删完即退选（反显消失）。
+
+## 关窗 `SPC w c` 与 `:kill`
+
+- `SPC w c`：关闭**焦点窗**，焦点移到剩下的窗；只剩一个窗 ⇒ no-op + 状态提示
+  （窗口不可全关，退出仍用 `:q`）。关 `+output` **只影响可见性**：buffer 与
+  已收输出都保留，下次追加（`@`）复用同一个窗口继续写，旧内容还在。
+- `:kill`：终止当前正在跑的子进程**及其后代树**（与 `|` 的 10s watchdog 同一套
+  TERM 收树），窗口与已收输出保留，状态行报 `exec: killed`（退出码按被 TERM
+  处理，不伪装成 0）；没在跑 ⇒ no-op + 状态提示，不报错。`@` 与 `|` 都适用。
+- 关窗与杀进程是两件事，互不隐式触发。
+
 ## 多 buffer
 
 - 窗口模型 = 窗口列表 + 唯一焦点；`+output` 出现后布局 A 为上下两窗。
-- `SPC w w`/`SPC w k`/`SPC w j` 切换焦点；按键作用于焦点窗。
+- `SPC w w`/`SPC w k`/`SPC w j` 切换焦点；`SPC w c` 关焦点窗（见上）；按键作用于焦点窗。
 - `+output` 与文件 buffer 并存互不串扰；`u`（undo）只影响文本 buffer。
 
 ## 测试
 
 - `make test`：全套（单元 + golden + 真 pty + replay + bench）。
-- `make test_m1`：M1 竖切一条命令 = 6 个 `test/m1_*_test.ta` +
-  6 条真 pty 脚本（含 `tty_m1_e2e.sh` 端到端闭环）+ 2 条 M1 replay fixture。
+- `make test_m1`：M1 竖切一条命令 = 7 个 `test/m1_*_test.ta` +
+  7 条真 pty 脚本（含 `tty_m1_e2e.sh` 端到端闭环）+ 2 条 M1 replay fixture。
 - `make test_ta` / `test_golden` / `test_tty` / `test_replay` / `test_bench`：单组。
