@@ -5,3 +5,4 @@
 *.dylib
 *.so
 *.tabc
+vendor/github.com/tiancaiamao/tinyactor/

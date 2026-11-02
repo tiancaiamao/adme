@@ -76,12 +76,46 @@ SRCS_DUMP := TINYACTOR='$(TA_ROOT)' ./scripts/adme --print-image-srcs
 # prerequisite 而报 `No rule to make target 'app/r2'`（R2-小项 c）；image_srcs 侧
 # 按行输出，天然不怕空格。
 TA_SRCS := $(shell find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \) -print 2>/dev/null | sed 's/ /\\ /g')
+# import 单根契约的落点（tinyactor docs/modules.md）：`import
+# "<树名>:<树内路径>"` 只解析到 `<根>/vendor/<树名>/<路径>.ta`，根 = 入口文件
+# 向上第一个含 vendor/ 的祖先，候选恒 1 —— 没有裸名糖、没有按导入方目录搜索。
+# 于是 vendor/ 下必须有工具链那棵树：本仓根已有的 `vendor/…/adme -> ../../..`
+# 是自指（入库），工具链这棵**不入库**——它的内容随 $(TA_ROOT) 变，入库就会在
+# 换工具链后静默指错（design §4.6）。
+#
+# 生成规则两条：
+#   ① 工具链 `lib/*.ta` **全量**链过来（不逐个列举）：str 的传递依赖
+#      （dict / strconv / …）不必本仓维护，工具链新增模块自动可用；
+#   ② 本仓两个 C 模块声明文件覆盖同名链接（src/text.c、src/term.c 的
+#      `external fn text.* / term.*`）。它们**写出名走工具链树**是不得已：
+#      编译器 `unit_prefix` 只对 SELF_IDENTITY 的 lib/ 免 mangle，第三方树名
+#      （`adme:lib/text`）会让引用被改写成 `text~<hash>.new`，与声明里 verbatim
+#      的 `text.new` 永远对不上 ⇒ typecheck E0004（详见 design §4.6 与 issue
+#      #425 的跟进）。落点指回本仓，C 侧 `dlopen("lib/text.dylib")` 与 cwd 约定
+#      不变。
+VENDOR_LIB := vendor/github.com/tiancaiamao/tinyactor/lib
 # 镜像输入 2/2：工具链（tavm / CLI / 编译半程种子）+ 发行版 stdlib 声明
 # （$tree/lib **递归** *.ta，剪 *.dSYM 调试包体 —— 与 image_srcs 同集合）
 TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc $(shell find $(TA_ROOT)/lib \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -print 2>/dev/null | sed 's/ /\\ /g')
 
-.PHONY: all clean
+.PHONY: all clean vendor
 all: $(DYLIBS) $(IMAGE)
+
+# vendor/ 下的工具链树（见 TA_SRCS 旁注释）——每次 make 都跑，**已指对的不重链**：
+# 目标变了才 `ln -sfn` ⇒ 换工具链/加模块不必 `make clean`，稳态零写。
+# 不动 mtime 是硬要求：镜像过期判定把 `vendor/**` 的目录条目当输入（TA_SRCS 与
+# scripts/adme 的 image_srcs 是同一个 find），无条件重链会让目录 mtime 每次
+# make 都变 ⇒ 稳态每次启动都重编镜像（R2 的 pty 就绪握手正是抓这个的）。
+#
+# 顺序：$(IMAGE) 用它（import 解析读 vendor/），故挂成 order-only prerequisite
+# ——phony 目标当普通 prerequisite 会让镜像每次重编。`test-deps` 也依赖它：
+# 单跑 `make test` 的人没跑过 `make`，镜像由 scripts/adme 冷启动重建。
+vendor:
+	@mkdir -p $(VENDOR_LIB)
+	@set -e; for f in $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta; do \
+		dst="$(VENDOR_LIB)/$$(basename $$f)"; \
+		[ "$$(readlink "$$dst")" = "$$f" ] || ln -sfn "$$f" "$$dst"; \
+	done
 
 # 库输入：源文件 + 两个头；另加 src/ 与工具链树根两个**目录**——目录 mtime 反映
 # 「目录项增/删/改名」（`src/foo.c` 加进来、`src/text.c` 被改名/删掉），与
@@ -99,7 +133,7 @@ lib/%.$(EXT): src/%.c $(TA_ROOT)/ta.h $(TA_ROOT)/ta_inline.h src $(TA_ROOT)
 # 镜像 = 编译半程（tinyactor build = tavm 驱动种子跑 tokenize/parse/
 # typecheck/compile），同样先写临时文件再 mv；清单在镜像就位**之后**
 # 用同一个 image_srcs 重算并原子替换（顺序刻意：中途死掉只会多重建一次）。
-$(IMAGE): $(TA_SRCS) $(TOOLCHAIN)
+$(IMAGE): $(TA_SRCS) $(TOOLCHAIN) | vendor
 	@echo "  BUILD $@"
 	@tmp=app/main.tmp.$$$$.tabc; \
 	if $(TA_ROOT)/tinyactor build app/main.ta "$$tmp"; then \
@@ -158,7 +192,7 @@ toolchain-check:
 		exit 1; \
 	fi
 
-test-deps: toolchain-check $(DYLIBS)
+test-deps: toolchain-check $(DYLIBS) vendor
 
 # 全套：一个 runner 进程跑完所有分组。
 #
@@ -195,7 +229,8 @@ test_m1: test-deps
 
 help:
 	@echo "adme — make 目标（默认目标 = all：构建产物）"
-	@echo "  make              构建 $(DYLIBS) + $(IMAGE)"
+	@echo "  make              构建 $(DYLIBS) + $(IMAGE)（顺带幂等重链 vendor/ 下的工具链树）"
+	@echo "  make vendor       只重链 vendor/ 下的工具链树（import 单根契约的落点）"
 	@echo "  make test         全套测试 = $(TEST_GROUPS)（无需环境变量；TINYACTOR=... 可覆盖）"
 	@echo "  make test_ta      单元测试：test/*_test.ta"
 	@echo "  make test_m1      M1 竖切一条命令：7 个 m1 .ta + 7 条真 pty（含 e2e）+ 2 条 m1 replay"

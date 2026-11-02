@@ -37,12 +37,12 @@
 //
 // 21 checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import editor
-import buffer
-import exec
-import screen
-import str
-import os
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/os"
 
 const NCHECKS = 21
 const PAT = "0123456789012345678901234567890123456789"

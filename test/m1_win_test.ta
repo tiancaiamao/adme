@@ -44,15 +44,15 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import editor
-import buffer
-import screen
-import win
-import file
-import str
-import list
-import os
-import bool
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/win"
+import "github.com/tiancaiamao/tinyactor:lib/file"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/list"
+import "github.com/tiancaiamao/tinyactor:lib/os"
+import "github.com/tiancaiamao/tinyactor:lib/bool"
 
 const NCHECKS = 130
 

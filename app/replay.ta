@@ -80,14 +80,14 @@
 // the writer escapes everything a screen.dump can contain. Objects are
 // (key . JV) pair lists; parse errors are nil.
 
-import bool
+import "github.com/tiancaiamao/tinyactor:lib/bool"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
-import file
+import "github.com/tiancaiamao/tinyactor:lib/file"
 import "github.com/tiancaiamao/adme:app/fileio"
-import list
-import str
+import "github.com/tiancaiamao/tinyactor:lib/list"
+import "github.com/tiancaiamao/tinyactor:lib/str"
 import "github.com/tiancaiamao/tinyactor:lib/term"
 import "github.com/tiancaiamao/adme:app/vterm"
 

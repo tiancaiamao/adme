@@ -33,9 +33,9 @@
 //
 // N checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import exec
-import str
-import os
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/os"
 
 const PAT = "0123456789012345678901234567890123456789ABCDEFGHIJ"
 // 4000 lines of PAT: 204000 bytes, i.e. the ~200KB order of magnitude the

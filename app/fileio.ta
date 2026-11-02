@@ -18,8 +18,8 @@
 // FileData is a plain record ADT (dicts land in a later tinyactor batch —
 // same rationale as fs.stat's positional list). err == "" means success.
 
-import file
-import str
+import "github.com/tiancaiamao/tinyactor:lib/file"
+import "github.com/tiancaiamao/tinyactor:lib/str"
 
 pub type FileData {
   FileData(text: string, crlf: int, mtime: int, err: string)

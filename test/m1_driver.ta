@@ -29,15 +29,15 @@
 // NAMING NOTE: the toplevel function is `boot`, not `run` — stdlib imports are
 // flattened (lib/term.ta -> process.run), and a local `run` would be unified
 // with process.run's signature. app/main.ta dodges this with run_virt/run_term.
-import buffer
-import editor
-import exec
-import file
-import fileio
-import os
-import str
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/tinyactor:lib/file"
+import "github.com/tiancaiamao/adme:app/fileio"
+import "github.com/tiancaiamao/tinyactor:lib/os"
+import "github.com/tiancaiamao/tinyactor:lib/str"
 import "github.com/tiancaiamao/tinyactor:lib/term"
-import vterm
+import "github.com/tiancaiamao/adme:app/vterm"
 
 const INJ = 14 // 0x0e — this driver's +output injection byte
 const XINJ = 15 // 0x0f — this driver's "run this script" injection byte (M1-T1b)

@@ -30,11 +30,11 @@
 //
 // 38 checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import screen
-import renderer
-import view
-import str
-import os
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/renderer"
+import "github.com/tiancaiamao/adme:app/view"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/os"
 
 fn check_int(label, got, want) {
   let pass = got == want

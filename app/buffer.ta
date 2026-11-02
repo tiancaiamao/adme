@@ -29,8 +29,8 @@
 // slot that acks + clears dirty — see .pge/progress.md for the T6 hookup.
 
 import "github.com/tiancaiamao/tinyactor:lib/text"
-import str
-import list
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/list"
 
 // design §4.2, verbatim — first five messages. Added: BLoad (R3: the open
 // seed is a LOAD, not an edit — see §5.1 u-after-open) as well as

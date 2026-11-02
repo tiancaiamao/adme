@@ -22,8 +22,8 @@
 //     char boundaries anyway).
 
 import "github.com/tiancaiamao/tinyactor:lib/text"
-import str
-import list
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/list"
 
 // One decoded character: Unicode codepoint + bytes consumed (>=1 whenever
 // i < length; Cp(-1, 0) only past the end).

@@ -34,14 +34,14 @@
 // Expected: "ok - <label>" for every real check, "SKIP - <reason>" lines
 // covering the degraded checks, then PASS.
 // expect: PASS
-import term
-import str
-import os
-import net
-import process
-import result
-import option
-import time
+import "github.com/tiancaiamao/tinyactor:lib/term"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/os"
+import "github.com/tiancaiamao/tinyactor:lib/net"
+import "github.com/tiancaiamao/tinyactor:lib/process"
+import "github.com/tiancaiamao/tinyactor:lib/result"
+import "github.com/tiancaiamao/tinyactor:lib/option"
+import "github.com/tiancaiamao/tinyactor:lib/time"
 
 fn check_int(label, got, want) {
   let pass = got == want

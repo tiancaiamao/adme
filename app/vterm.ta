@@ -45,10 +45,10 @@
 //              nil if the sink did not answer within 2s.
 
 import "github.com/tiancaiamao/adme:app/editor"
-import os
+import "github.com/tiancaiamao/tinyactor:lib/os"
 import "github.com/tiancaiamao/adme:app/renderer"
 import "github.com/tiancaiamao/adme:app/screen"
-import str
+import "github.com/tiancaiamao/tinyactor:lib/str"
 import "github.com/tiancaiamao/tinyactor:lib/term"
 
 // message a test/T9 driver sends to read the collected state back

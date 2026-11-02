@@ -1,12 +1,13 @@
 // lib/term.ta — External declarations for the terminal C module (src/term.c).
-// Canonical location follows docs/c-module.md §7 (decl file next to the
-// dylib in lib/). Same reachability story as lib/text.ta (task A1): the
-// module name must stay `term` (externals below -> dlopen("lib/term.dylib")),
-// so callers use the distribution-lib spelling
+// Canonical location follows docs/c-module.md §7 (decl file next to the dylib
+// in lib/). Same reachability story as lib/text.ta: the module name must stay
+// `term` (externals below -> dlopen("lib/term.<ext>")), so callers use the
+// distribution-lib spelling
 //   `import "github.com/tiancaiamao/tinyactor:lib/term"`
-// resolved through vendor/…/lib/term.ta -> ../../../../../lib/term.ta; canon
-// collapses to `term`. test/term.ta (bare `import term`) is a symlink to this
-// same file — single source, see design.md §4.6.
+// resolved to <root>/vendor/github.com/tiancaiamao/tinyactor/lib/term.ta,
+// which `make vendor` links back to THIS file. The toolchain tree name is
+// forced by `unit_prefix` (verbatim externals vs a mangled prefix =>
+// [E0004]); see design.md §4.6 and issue #425 before changing it.
 //
 // 信号词汇（docs/c-module.md §4）：
 //   -1 = 硬错误；nil 永不返回给 TA（read/wait_resize 的挂起由宿主重执行

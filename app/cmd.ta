@@ -26,7 +26,7 @@
 // T7's `/` jump and `n` repeat: byte offset of the next occurrence of
 // `pattern` at or after `from`, or -1.
 
-import str
+import "github.com/tiancaiamao/tinyactor:lib/str"
 
 // design §5.1 command ADT; Unknown(msg) carries the offending word (or ""
 // for an empty cmdline) for the status line.

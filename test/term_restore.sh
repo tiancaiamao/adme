@@ -12,9 +12,10 @@
 #
 # Panic path: a probe .ta that term.init()+term.enter()s then divides by
 # zero — atexit must still emit the restore triple after the CRASH line.
-# The probe must sit next to a real lib/term.ta copy (import resolution is
-# importer-directory first; a relative symlink resolves to a nonexistent
-# path here).
+# The probe lives in its own throwaway project (/tmp/adme-term-panic): import
+# resolves ONLY as <root>/vendor/<tree>/<path>.ta, root = the first ancestor of
+# the entry file holding vendor/ — so the probe gets a `vendor` entry pointing
+# at THIS repo's vendor/ (build step `make vendor` materializes it).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
@@ -141,10 +142,11 @@ fi
 # ---- 2. panic path: atexit restore after CRASH ---------------------------
 pd=/tmp/adme-term-panic
 mkdir -p "$pd" || exit 1
-cp lib/term.ta "$pd/term.ta" || exit 1
+ln -sfn "$PWD/vendor" "$pd/vendor" || exit 1
+rm -f "$pd/term.ta"          # pre-contract probe: a bare-name term.ta copy
 cat > "$pd/panic_probe.ta" <<'EOF'
-import str
-import term
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/term"
 
 fn main() {
   let _i = term.init()

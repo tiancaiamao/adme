@@ -50,8 +50,8 @@ import "github.com/tiancaiamao/adme:app/leader"
 import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/view"
 import "github.com/tiancaiamao/adme:app/win"
-import str
-import list
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/list"
 
 // messages the editor receives
 pub type EdMsg {
@@ -1688,10 +1688,17 @@ fn x_send(st, job) {
 
 // x_emit: the one place that turns an XJob into a protocol message — XAppend
 // keeps the T1b shape, XReplace carries its stdin bytes (M1-T4).
+//
+// The second arm writes `_` where the first spells XReplace, NOT sloppiness:
+// exhaustiveness is proven on a TOP-LEVEL variant set only, and `XJob(…,
+// XAppend, …)` / `XJob(…, XReplace, …)` pin a sub-case of XJob's dest field —
+// a nested pair the checker cannot see as a cover (issue #396's documented
+// limit: it asks for `_ ->` instead). Here the wildcard is exact anyway: XDest
+// has exactly two variants, so anything that is not XReplace is XAppend.
 fn x_emit(xp, job) {
   match job {
-    XJob(s, inp, XAppend, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReq(s, XAppend, self()))
     XJob(s, inp, XReplace, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReqIn(s, inp, XReplace, self()))
+    XJob(s, inp, _, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReq(s, XAppend, self()))
   }
 }
 

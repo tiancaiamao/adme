@@ -59,11 +59,11 @@
 // child that produces more than the pipe buffer (64KB) without ever reading
 // stdin could deadlock; `tr`-shaped filters read stdin to EOF first.
 
-import net
-import process
-import random
-import str
-import file
+import "github.com/tiancaiamao/tinyactor:lib/net"
+import "github.com/tiancaiamao/tinyactor:lib/process"
+import "github.com/tiancaiamao/tinyactor:lib/random"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/file"
 
 // Where the child's output goes. §4.7.2 has two rows; M1-T1b implements the
 // append row (`+output`) and only SHAPES the replace row (stdout replaces the

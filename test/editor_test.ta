@@ -31,12 +31,12 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import editor
-import buffer
-import screen
-import file
-import str
-import os
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/tinyactor:lib/file"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/os"
 
 const PROXY_HOLD_MS = 120 // BViewOk hold in the delayed proxy (acceptance 2)
 

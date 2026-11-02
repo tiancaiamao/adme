@@ -42,8 +42,8 @@
 
 import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/view"
-import str
-import list
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/list"
 
 const ESC = "\x1b"
 

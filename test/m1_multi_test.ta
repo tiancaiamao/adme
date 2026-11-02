@@ -29,13 +29,13 @@
 //
 // Every check prints "ok - <label>" or "FAIL - <label>"; PASS only when all
 // pass. expect: PASS
-import editor
-import buffer
-import exec
-import screen
-import str
-import file
-import os
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/file"
+import "github.com/tiancaiamao/tinyactor:lib/os"
 
 const NCHECKS = 19
 

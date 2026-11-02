@@ -1,15 +1,21 @@
 // lib/text.ta — External declarations for the text C module (src/text.c).
 // Canonical location follows docs/c-module.md §7 (decl file next to the
-// dylib in lib/). Reachability (task A1 — identity + vendor): the C module
-// name must stay exactly `text` (the externals below decide
-// dlopen("lib/text.dylib")), so callers import it in distribution-lib form —
-// `import "github.com/tiancaiamao/tinyactor:lib/text"` — which the project
-// vendor floor resolves to
-//   vendor/github.com/tiancaiamao/tinyactor/lib/text.ta -> ../../../../../lib/text.ta
-// canon_of_path then collapses it to `text` (docs/modules.md 契约第 5 条),
-// i.e. the same unit name the bare-name sugar uses in test/. This file is the
-// single source: test/text.ta and vendor/…/lib/text.ta are symlinks to it
-// (see design.md §4.6).
+// dylib in lib/). The C module name must stay exactly `text`: the externals
+// below decide dlopen("lib/text.<ext>"), so callers import it in
+// distribution-lib form —
+//   `import "github.com/tiancaiamao/tinyactor:lib/text"`
+// which the single-root contract (tinyactor docs/modules.md) resolves to
+//   <root>/vendor/github.com/tiancaiamao/tinyactor/lib/text.ta
+// (`make vendor` links that path back to THIS file).
+//
+// Why the toolchain tree name for a file that lives here: `unit_prefix` only
+// keeps the prefix verbatim (un-mangled) for SELF_IDENTITY paths under lib/,
+// and the externals are spelled verbatim (`text.new`). Any other tree name
+// mangles the reference side to `text~<hash>.new` while the declaration stays
+// `text.new` => [E0004] has no export (measured; design.md §4.6 + §8 R5).
+// Do NOT "fix" this spelling to …adme:lib/text until tinyactor stops mangling
+// pure-external declaration units (issue #425).
+//
 external fn text.new() -> int
 external fn text.free(int) -> int
 external fn text.insert(int, int, string) -> int

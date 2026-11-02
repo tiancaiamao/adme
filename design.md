@@ -364,12 +364,10 @@ adme/
   scripts/adme                            # 启动器：产物齐 ⇒ exec tavm -q app/main.tabc "$@"（见下）
   vendor/github.com/tiancaiamao/adme -> ../../..
                                           # 自指符号链接：让 identity 形态解析到本仓
-  vendor/github.com/tiancaiamao/tinyactor/lib/text.ta -> ../../../../../lib/text.ta
-  vendor/github.com/tiancaiamao/tinyactor/lib/term.ta -> ../../../../../lib/term.ta
-                                          # 同一份声明的「发行版 lib/」形态（见下）
+  vendor/github.com/tiancaiamao/tinyactor/  # make 产物（不入库；`make vendor` 幂等重链）
+      lib/*.ta -> $(TINYACTOR)/lib/*.ta   # 工具链模块全量链过来（含 str 的传递依赖）
+      lib/{text,term}.ta -> ../../../lib/ # 覆盖成本仓两个 C 模块的声明（见 §4.6）
   test/              # golden/ replay/ *.ta
-  test/{buffer,cmd,editor,fileio,input,renderer,screen,view}.ta -> ../app/*.ta
-  test/{text,term}.ta -> ../lib/*.ta      # 测试程序的裸名糖靠导入方目录分支命中
 ```
 
 **构建产物 / 启动路径 / 过期判定（R2 / R2-FIX / R2-FIX2）。**
@@ -445,7 +443,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 
 | # | 静默路径 | 成因 | 规避 |
 |---|---|---|---|
-| ① | `.ta` 经**文件符号链接**、目标是**仓外**文件 | `find -newer` 取链接**自身** mtime（`lstat`），改仓外目标内容不动链接 mtime ⇒ 内容变不触发（**增 / 删 / 改名**仍由集合命中） | 别让可导入 `.ta` 的链接指向仓外；把源放成仓内普通文件 |
+| ① | `.ta` 经**文件符号链接**、目标是**仓外**文件 | `find -newer` 取链接**自身** mtime（`lstat`），改仓外目标内容不动链接 mtime ⇒ 内容变不触发（**增 / 删 / 改名**仍由集合命中） | **本仓现在正是这一形态**（`vendor/…/tinyactor/lib/*.ta` 46 条链到 `$(TINYACTOR)/lib/`）：内容变新由**工具链那条 `-newer`**（`find "$tree/lib" … -newer "$image"`，绝对路径、跟到真文件）兜住，换树由清单里的绝对路径兜住 ⇒ 已闭合。新加可导入 `.ta` 时仍别让它**只**指向仓外 |
 | ② | `.ta` **只经符号链接目录**才可达（链接指向仓外） | `find` 默认不跟随（`-P`）⇒ 不下降该目录（见下「符号链接目录」） | 同上：源放进普通目录 |
 | ③ | 源放进**仍被 `-prune` 的根的 `.git/` 或 `.pge/`** | 这两处在排除清单里 ⇒ 其下 `.ta` 不扫；而 identity 仍可导入（实测 `.git/g.ta`、`.pge/x.ta` 均 `make` rc=0，删掉即 `module not found`、rc=2） | 别把可导入源放进 `.git/` / `.pge/`；嵌套 `sub/.git`、`sub/.pge` 反而照扫 |
 | ④ | **内容**变了而 **mtime 没变**（`git checkout` 回拨时间戳等） | 内容失效只信 mtime（见下「已知限制 ②」） | `touch` 该文件，或 `make -B <目标>` |
@@ -468,7 +466,8 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 - **符号链接目录**（`find` 默认不跟随，等价 `-P`）：**只经**符号链接目录才能到达的 `.ta` **不在**集合里
   （如把 `app/sub` 换成指向仓外的链接）。这是**已披露限制**、不静默。当前布局无此情形：唯一的目录链接
   `vendor/…/adme -> ../../..` 指向**本仓自己**（其下内容已被正常扫描，无漏），
-  `vendor/…/tinyactor/lib/<mod>.ta` 是**文件**链接（`-name '*.ta'` 照样命中、按链接名入清单）。
+  `vendor/…/tinyactor/lib/<mod>.ta` 是 `make vendor` 生成的**文件**链接（`-name '*.ta'` 照样命中、按链接名入清单；
+  目标在仓外，但内容变新由工具链那条 `-newer` 命中，见上表 ①）。
   不跟随的另一面：自指链接**不会**把 `find` 拖进无限环（`find -L` 会）。
 - **`.dSYM` 剪枝**：递归 `$tree/lib` 时 `-prune` 掉 `*.dSYM`（与 `.git`）。`*.dSYM` 是工具链自测产出的
   DWARF 调试包体，**绝不可能是 `.ta`**；本 checkout `lib/` 下有 29 个，不剪则同一 find 从 ~1.0 ms 涨到 ~4.6 ms
@@ -480,6 +479,12 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   端到端稳态 median **18.4–18.5 ms**（≤25 ms 门槛，n=15×2 轮，min 18.1 / max 19.9；同机同负载口径，
   数字随机器负载浮动）。集合清单 57 行 → **101 行**（+33 仓内 `*.ta` 全量、**+14** 目录条目〔含根 `.`
   及 R2-FIX3 起新增的 `./.build`〕、+51 工具链 `*.ta` 递归、+3 工具链本体/种子）。
+  **单根契约改造后的同一口径复核（本轮，本机）**：清单 **156 行** = 仓内 `*.ta` 82 + `./vendor` 下 51
+  （46 条 `vendor/…/tinyactor/lib/*.ta` 文件链接 + 5 个目录条目：`vendor`、`github.com`、`tiancaiamao`、
+  `tinyactor`、`…/lib`）+ 工具链绝对路径 23；稳态 median **22.8 ms**（`--virtual`，n=21，min 22.4 /
+  max 24.2），同批裸跑 `tavm -q` median **7.5 ms** ⇒ 启动器开销 ≈15.3 ms（R2-FIX2 轮同批是 13.8 ms 差值）。
+  两轮的绝对值不可横比（机器负载/系统版本不同：本轮裸 `tavm` 本身就 7.5 ms，而那轮 4.6 ms），
+  可比的是**量级**与门槛：仍远低于 ≤25 ms。
 
 依赖集合的实际取值（**两端写的一致**：Makefile prerequisite ↔ `stale_targets()`）：
 
@@ -534,48 +539,52 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   ⑧ SIGINT 恰好落在 `mv` 前后时可能看到一行 `mv: rename … No such file or directory` + `make: *** Error 1`
   （仅噪声：产物完好、无 `*.tmp*` 残留、无半写产物，下次启动照样重建）。
 
-**模块引用规则（A1 起）。**
+**模块引用规则（单根契约）。**
 
-- **adme 自己的模块走 identity**：`import "github.com/tiancaiamao/adme:app/<mod>"`
-  ——契约里的机械解析，落点是 `<项目根>/vendor/github.com/tiancaiamao/adme/app/<mod>.ta`，
-  正是靠上面那条**自指符号链接**指向本仓；无搜索、无注册表。
-  自己的**纯 TA** 模块一律此形态（`app/*.ta` 不再对自家模块裸名化）。
-- **标准库继续裸名**：`str`/`list`/`os`/`file`/`arg`/`bool` 不变，落回安装树的发行版 lib/。
-- **`text` / `term`（两个 C 模块）写 `import "github.com/tiancaiamao/tinyactor:lib/text"`**，
-  经 `vendor/github.com/tiancaiamao/tinyactor/lib/text.ta` 这份符号链接命中 `lib/text.ta`。三个理由：
-  1. **C 模块的外部拼写必须等于单元规范名**。`lib/text.ta` 里的 `external_fn` 拼写是
-     `text.new` / `text.length` …；运行期 `find_cfunc_autoload`（tinyactor `src/main.c`）
-     取名字里第一个 `.` 之前那段去 `dlopen("lib/<mod>.<ext>")`（macOS `dylib` / Linux `so`），所以 `<mod>` **就是**这个拼写。
-     若把文件名放进 `github.com/tiancaiamao/adme` 名下（`…adme:lib/text`），`canon_of_path` 不会收敛
-     （契约第 5 条只对**发行版 lib/** 之下的路径收敛），单元前缀被 mangle 成 `text~<hash>`，
-     调用点改写为 `text~<hash>.new`，而 typecheck 环境里绑定的仍是 verbatim 的 `text.new`
-     → `[E0004] module 'text~<hash>' has no export 'new'`（已实测；风险行见 §8 R5）。
-  2. 放在「发行版 lib/」形态下，`canon_of_path` 收敛回 `text` —— 于是 `test/text.ta`（裸名糖命中）
-     与 identity 命中是**同一个单元名**，不会漏出第二套规范名（契约第 5 条注释的明确要求）。
-  3. 与官方消费项目的**解析机制**同构：项目把**只有自己需要的** lib 模块放/链到
-     `<项目 vendor>/<发行版 identity>/lib/`，裸键（裸名糖）与 identity 全名**双向命中同一份**
-     （先行案例 = tinyactor `test/consumer/` 里 `consumerlib.ta` 能被裸名命中）。
-     注意同构的是**机制**、不是**形态**：那个 fixture 里它是普通文件，且该 fixture 没有项目自带
-     `lib/`；adme 是「真源在自己 `lib/`、vendor 处放**符号链接**」。
-- **`app/text.ta` / `app/term.ta` 已删除**：它们曾是 `lib/*.ta` 的同一份符号链接，identity 化之后
-  不再有「导入方在 `app/`」的裸名命中路径，留着就是死引用。真源仍只有 `lib/*.ta` 一份
-  （`test/*.ta`、`vendor/…/lib/*.ta` 都是指向它的链接，无字节副本可漂移）。
-  运行期库查找名**不受引用形态影响**：仍 `dlopen("lib/text.<ext>")`、`dlopen("lib/term.<ext>")`
-  （`<ext>` 由宿主决定：macOS `dylib` / Linux `so`；cwd 相对，宿主旁兜底），
-  所以 `scripts/adme` 的「从项目根跑」前提不变。
+契约文本在 tinyactor `docs/modules.md`：`import` 只有一种写法 `<树名>:<树内路径>`，
+落点恒 `<根>/vendor/<树名>/<路径>.ta`，**根 = 入口文件向上第一个含 `vendor/` 的祖先**，
+候选只有这一条；没有裸名、没有相对路径、没有搜索顺序、没有第二根。**写出的名字就是
+单元身份**（同一个文件不会有第二个名字）。本仓的三种引用形态：
 
-**已知性质（A1 起 —— 这部分不是纯重构）。**
-
-- `test/*.ta` 是符号链接 ⇒ **裸名**导入的单元规范名收敛为 `buffer` 等（靠导入方目录分支命中）；
-  而 `app/*.ta` 之间走 identity ⇒ 同一物理文件另有一个 `buffer~<hash>` 单元。**同一构建里两份都在**：
-  实测 `tinyactor build --emit-kl test/editor_test.ta` 后 `buffer$buffer_init` 与
-  `buffer~1988935373$buffer_init` **各命中 2 处**（基线 `b224e13` 同一构建：0 个 mangle 单元名）。
-- **当前无行为影响**：`app/*.ta` 没有顶层可变状态（`grep -nE '^let ' app/*.ta` 为空；状态都在
-  actor/消息里），两个单元各自 spawn 自己的 actor，行为面逐字节同一
-  （A1 独立验证：真 pty 转储同、`run_all` 折掉 PID/计时后全同 —— `.pge/eval-a1-identity.md`）。
-- **隐患**：将来某个 `app/*.ta` 若引入模块级状态（句柄/计数器/缓存），两个单元会**各持一份且不报错**。
-- 可选出路（**只记录，未实施**——属用户的布局决策）：让 `test/*.ta` 也走 identity，使 canon 收敛。
-- 风险行见 §8 R9。
+- **自家纯 TA 模块走 identity**：`import "github.com/tiancaiamao/adme:app/<mod>"` →
+  `<根>/vendor/github.com/tiancaiamao/adme/app/<mod>.ta`，靠**入库的**自指链接
+  `vendor/github.com/tiancaiamao/adme -> ../../..` 指回本仓；`lib/*.ta`、`test/*.ta`
+  同形（`…adme:lib/…`、`…adme:test/…`）。解析是字符串拼接 + 一次 `file.read`：
+  不读 `$PWD`、不看环境变量。
+- **工具链标准库写全名**：`import "github.com/tiancaiamao/tinyactor:lib/str"`（契约把
+  工具链也当一棵普通树；`str` / `list` / `os` 这种裸名写法已从契约里删掉，卫生检查
+  直接 `error: invalid module name`）。这棵树的落点是 **make 产物、不入库**：
+  `make vendor` 把 `$(TINYACTOR)/lib/*.ta` **全量**链到
+  `vendor/github.com/tiancaiamao/tinyactor/lib/`。不逐个列举是刻意的——`str` 的传递
+  依赖（`dict` / `strconv` / …）不必本仓维护，工具链新增模块自动可用。不入库的理由：
+  链接目标随 `$(TINYACTOR)` 变，入库就会在换工具链后静默指错（过期判定：清单里已有
+  工具链**绝对**路径，"换了树"必表现为清单不同 ⇒ 重建并重链，`make vendor` 只在目标
+  真的变了才 `ln -sfn`，稳态零写）。
+- **两个 C 模块（`text` / `term`）写成 `github.com/tiancaiamao/tinyactor:lib/{text,term}`**，
+  由 `make vendor` 把这两个落点**覆盖**指回本仓 `lib/{text,term}.ta`。这不是偏好，
+  是工具链当前唯一的可用拼写：
+  1. `lib/text.ta` 里 `external fn` 的拼写（`text.new` …）必须和运行期 C 注册表**逐字
+     相同**——`find_cfunc_autoload` 取名字里第一个 `.` 之前那段去
+     `dlopen("lib/<mod>.<ext>")`（macOS `dylib` / Linux `so`，cwd 相对），所以 C 模块名
+     **就是** `text`。
+  2. 引用头在 lowered 产物里被 mangle 成 `qual_prefix(名字)`（含 `: / .` 就压成
+     `末段~<hash>`），**唯一例外是 `SELF_IDENTITY` 树的 `lib/` 之下**——只有那里前缀
+     保持 verbatim，才与 `external fn` 的拼写对齐。第三方树名下不成立：写成
+     `…adme:lib/text`，引用被改写成 `text~<hash>.new`，而声明仍是 verbatim 的
+     `text.new` ⇒ `[E0004] module 'text~<hash>' has no export 'new'`（实测 rc=1；
+     `as text` 别名救不了——别名只给文件本地短名，不改内部前缀；风险行见 §8 R5）。
+  3. 于是「写出名」与「文件归属」在本仓不一致：这两个模块的文件在本仓 `lib/`，写出名
+     却挂在工具链树下。**每个声明文件头部都点名了这件事**，别当笔误改。
+  ⇒ **跟进项**：tinyactor 让「只含 `external fn` 的声明单元」免 mangle（前缀 = 声明的
+  模块名），本仓就能把三处 `…tinyactor:lib/{text,term}` 改回 `…adme:lib/{text,term}`、
+  删掉 `make vendor` 的覆盖分支。最小复现在 issue #425（`external fn demo.double` +
+  从 `example.org/mgl:lib/demo` 导入 → E0004）。
+- **C 函数的运行期查找名不受引用形态影响**：仍 `dlopen("lib/text.<ext>")` /
+  `dlopen("lib/term.<ext>")`，`scripts/adme` 的「从项目根跑」前提不变。
+- **`test/*.ta` 符号链接已全部删除**（A1 时代为旧「按导入方目录搜索」准备，契约下
+  没有对应路径）：`test/*.ta` 直接写全名导入 `app/*.ta`，一个文件一个单元名，
+  `--emit-kl` 里不再出现同一模块的两份（`buffer$…` 与 `buffer~<hash>$…`）——
+  §8 R9 记录的那个隐患随链接一起消失。
 
 
 ### 4.7 里程碑（每级都有可用屏幕）
@@ -1006,11 +1015,11 @@ regexp/unicode：✅ 来自 tinyactor-pkgs；termios/raw-mode：✅ 新 C 模块
 | R2: 渲染性能不达标 | 中 | 已按审查 M4 改造：Screen 为行串+style-run 非 cell 网格；行构造走 C 字符串拼接（handle 单 actor 独占，见 §6）；wcwidth 进 text.c；瓶颈认知修正：**actor 往返次数 > 字符串拼接**；以 --record t0/t1 数据说话 |
 | R3: lispvm 迁移期运行时变动 | 低 | 只依赖共享 C 层；不碰 VM 内部 |
 | R4: 范围蔓延回 acme 克隆 | 中 | 里程碑验收线锁定；新键位/新表面一律进 M4 之后的 backlog |
-| R5: 自家模块的引用形态不收敛 → `E0004`（构建直接失败） | 高 | identity 落点必须收敛到单元规范名，即落在「发行版 lib/」形态（`github.com/tiancaiamao/tinyactor:lib/text`，见 §4.6 理由 1）；写成 `…adme:lib/text` 时 `canon_of_path` 不收敛，单元前缀被 mangle 成 `text~<hash>`，而 typecheck 环境里绑定的仍是 verbatim 的 `text.new` → `[E0004] module '…' has no export '…'`。本轮实测：`app/view.ta` 改成 `…adme:lib/text` 后 `[E0004] … module 'text~3838245990' has no export 'char_width'` rc=1；加 `as text` 别名**救不了**（别名只给文件本地短名，不改单元规范名），报错逐字相同。对策：改引用形态先 `--emit-kl`，确认没有 `~<hash>` 单元名 |
-| R6: 整套布局的隐式前提 —— git 必须把 120000 blob 还原为**真符号链接** | 高 | `core.symlinks=false`（Windows 默认）/ 不支持符号链接的文件系统 / 不还原符号链接的解包器，会把链接还原成「内容就是目标路径」的普通文本文件，import 读到 `"../lib/text.ta"` 这种文本直接崩：本轮实测 `git -c core.symlinks=false clone` 后 `test/text.ta` 是内容为 `../lib/text.ta` 的普通文件，构建 `test/text_test.ta` → `parse error: unexpected character at line 1, col 1 (token '.') near "../lib/tex"` rc=1；`app/main.ta` → `module: error: module not found: github.com/tiancaiamao/adme:app/buffer`（自指链接成了普通文件，其下路径 ENOTDIR）。对策：检出后自检 `ls -l vendor/github.com/tiancaiamao/adme` 是链接而非文件 |
-| R7: 自指链接使 `vendor/…/adme/…` 无限可递归 | 低 | `vendor/github.com/tiancaiamao/adme -> ../../..` 使嵌套路径无限（实测深度 5 仍解析到与 `app/buffer.ta` 同一 inode）。不受影响的两类：git 不跟随符号链接（`git ls-files vendor` 只 3 条）；编译器只做字符串拼接 + `file.read`、不遍历目录（tinyactor `driver.ta` 的 `vendor_roots`/`vendor_lookup`/`lookup_in_root`）。**会遍历目录或跟随符号链接**的工具（打包、备份、索引、文件搜索）才会看到重复/无限路径；带环检测的（如 BSD `find -L`）能自行止损。对策：此类工具排除 vendor 或不跟随链接 |
-| R8: 项目树**静默**压过安装树，且无版本/lock 机制 | 中 | 根表 = [`<项目根>/vendor/`, `vendor/`(安装树)]，根为外层循环、命中即停 ⇒ 项目树整个压过安装树（`vendor_roots`/`vendor_lookup`）。好处=稳：上游同名模块改了也不动 adme。代价=**静默**：本轮实测在项目 vendor 放一份不导出 `greet` 的 `example.org/hello/lib/greet.ta` → `[E0004] module 'greet~97977727' has no export 'greet'`（项目副本胜出，零告警）；删掉该副本后同一构建 rc=0（悄悄落回安装树那份）。即增删一条 vendor 条目不会被告警，行为可能无声漂移。`text`/`term` 今天算例外：安装树没有 `lib/{text,term}.ta`，删掉 adme 那条链接是**响亮**失败（`module not found: github.com/tiancaiamao/tinyactor:lib/text`）；若上游将来真的发行同名 `lib/text.ta`，这条就从响亮变静默。对策：无 lock 机制，靠本表 + `--emit-kl` 复核 |
-| R9: 自家模块在 test 构建下被编成两个单元 | 中（潜在；当前无行为影响） | 成因/现状/隐患/可选出路见 §4.6「已知性质」。`app/*.ta` 目前无顶层可变状态，故行为面逐字节同一；一旦引入模块级状态（句柄/计数器/缓存），两份单元会各持一份且不报错 |
+| R5: 第三方树名下的 C 声明文件不可用 → `E0004`（构建直接失败） | 高 | `lib/text.ta` 的 `external fn text.*` 必须与 C 注册表逐字相同，而引用头被 `qual_prefix` mangle 成 `text~<hash>` —— `unit_prefix` 只对 `SELF_IDENTITY`（发行版自己）树的 `lib/` 之下免 mangle。本轮实测：`app/view.ta` 把引用改成 `…adme:lib/text` 后 `[E0004] module 'text~3838245990' has no export 'char_width'` rc=1；加 `as text` 别名**救不了**（别名只给文件本地短名，不改内部前缀），报错逐字相同。对策：C 模块声明一律写出工具链树名（§4.6），改引用形态前先 `--emit-kl` 确认没有 `~<hash>` 单元名；根治在上游（跟进项见 §4.6 / tinyactor issue #425） |
+| R6: 唯一入库的符号链接（自指 `vendor/…/adme`）必须被还原成**真链接** | 高 | `core.symlinks=false`（Windows 默认）/ 不支持符号链接的文件系统 / 不还原链接的解包器，会把它还原成「内容就是 `../../..`」的普通文本文件，于是 `<根>/vendor/github.com/tiancaiamao/adme/` 不是目录：本轮实测 `git -c core.symlinks=false clone` 后 `tinyactor build app/main.ta` → `module: error: module not found: github.com/tiancaiamao/adme:app/buffer`（ENOTDIR）rc=1。对策：检出后自检 `ls -ld vendor/github.com/tiancaiamao/adme` 是链接；`make vendor` 生成的那棵树同样是链接（不入库，故不受 clone 影响，但要求文件系统支持 `ln -s`） |
+| R7: 自指链接使 `vendor/…/adme/…` 无限可递归 | 低 | `vendor/github.com/tiancaiamao/adme -> ../../..` 使嵌套路径无限（实测深度 5 仍解析到与 `app/buffer.ta` 同一 inode）。不受影响的两类：git 不跟随符号链接（`git ls-files -s | awk '$1==120000'` 只有这 1 条）；编译器只做字符串拼接 + `file.read`、不遍历目录（tinyactor `driver.ta` 的导入解析）。`make` / `scripts/adme` 的 `find` 不带 `-L`，不进链接，故 `vendor` 下只有目录条目进镜像输入清单。**会遍历目录或跟随符号链接**的工具（打包、备份、索引、文件搜索）才会看到重复/无限路径；带环检测的（如 BSD `find -L`）能自行止损。对策：此类工具排除 vendor 或不跟随链接 |
+| R8: 换工具链（`TINYACTOR=`）后产物/链接可能是旧树编的，且**静默** | 中 | 单根契约只有一次解析、没有遮蔽，选错树不会报错——`vendor/…/tinyactor/lib/*.ta` 指哪棵树，import 就落哪棵。对策（已有机制，本轮核实）：`.build/main.tabc.src` 清单里是工具链**绝对**路径，换树必表现为清单不同 ⇒ `scripts/adme` 判过期 ⇒ `make -B app/main.tabc` 重建镜像**并**重链 vendor（order-only prerequisite）⇒ `tavm` 与声明来自同一棵树。残留静默面：只换 `tavm`/声明内容而不换路径时靠 `-newer` 判定，若新树文件 mtime 更旧则不触发（工具链 checkout 的 mtime 通常随 checkout 更新，风险低）；要彻底消除需在清单里加树路径的指纹（未实施） |
+| R9: ~~自家模块在 test 构建下被编成两个单元~~（已消除） | — | 成因是 `test/*.ta` 符号链接 + 旧「按导入方目录搜索」：同一文件既有裸名单元又有 identity 单元，两份各自 spawn actor（当前无行为影响，但模块级状态会各持一份）。契约只有一种写法 ⇒ 链接删除（§4.6），`--emit-kl` 里同一模块只剩一个单元名。行保留仅为记录这段历史 |
 
 ---
 

@@ -18,18 +18,18 @@
 #   2. same fixture, 6 x `l`               -> caret one char PAST the tab:
 #      "alpha"(5) + tab -> stop 8, so the expanded prefix is 8 columns and
 #      the caret CUP is `ESC[2;9H` (row 2 = body row 1);
-#   3. the repo's real Makefile             -> 90 x `j` + 3 x `l` puts the
-#      caret on line 91 ("\t@echo \"  CC    $@\"", the first recipe line),
-#      byte 3 = past the leading tab + "@e": 8 + 2 = 10 expanded columns, so
-#      the caret CUP is `ESC[22;11H` (body row 21 -> screen row 22 after the
-#      minimal scroll top=70 for a 24x80 window with a 21-row body).
+#   3. the repo's real Makefile             -> `<n-1> x j` + 3 x `l` puts the
+#      caret on the `\t@echo "  CC    $@"` recipe line (found by content, not by
+#      number), byte 3 = past the leading tab + "@e": 8 + 2 = 10 expanded
+#      columns, so the caret CUP is `ESC[22;11H` (body row 21 -> screen row 22
+#      after the minimal scroll for a 24x80 window with a 21-row body).
 # Each case also asserts collect == tty (frame bytes) and that the row the
 # terminal was handed is the expanded text, not the raw-tab text.
 #
 # Exit 77 = an UNVERIFIED part of this script did not run, in two cases:
 #   * no real tty can be allocated (no python3 / no pty driver) — nothing ran;
-#   * case 3's premise is gone (Makefile line 91 is no longer tab-indented) —
-#     cases 1-2 ran, case 3 could NOT be verified.
+#   * case 3's premise is gone (no tab-indented `CC` recipe line in Makefile)
+#     — cases 1-2 ran, case 3 could NOT be verified.
 # run_all.sh reports 77 as FAIL on purpose: an unverified part must never look
 # green (same convention as tty_frame.sh / tty_u_after_open.sh). In particular
 # the case-3 skip must NOT fall through to the whole-script PASS line below.
@@ -192,30 +192,35 @@ if common "tabs.txt+6l" "$d/tabs.txt" "llllll"; then
     caret "tabs.txt+6l" "${ESC}[2;9H"
 fi
 
-# ---- case 3: the repo's own Makefile, first recipe line ------------------
-# 90 x `j` -> line 91 (1-based) = "\t@echo \"  CC    \$@\"" (the first
-# tab-indented rule body); 3 x `l` -> byte 3 = past the tab, "@" and "e".
-# Expanded: tab (8) + '@' (1) + 'e' (1) = 10 columns -> caret CUP col 11.
-# Scroll: body height 21, top = 90 - 21 + 1 = 70, caret body row 21 -> the
-# screen row 22.
-say "-- case 3: Makefile, 90 x j + 3 x l (first recipe line, caret after the tab)"
-J90=$(printf '%090d' 0 | tr '0' 'j')
-if ! sed -n 91p "$PWD/Makefile" | grep -q "^${TAB}"; then
+# ---- case 3: the repo's own Makefile, a tab-indented recipe line -----------
+# The line is LOCATED, not pinned to a number: comment lines get added above
+# the rules regularly, and a hard-coded 91 silently turned this case into a SKIP
+# (unverified) on every such edit instead of testing anything.
+# `<n-1> x j` puts the caret on that line; 3 x `l` -> byte 3 = past the tab,
+# "@" and "e". Expanded: tab (8) + '@' (1) + 'e' (1) = 10 columns -> CUP col 11.
+# Scroll: 21-row body; a line below it lands on the last body row => screen row
+# 22, a line inside it (n <= 21) keeps its own row n + 1.
+RECIPE_LINE=$(printf '%s@echo "  CC    $@"' "$TAB")
+n=$(grep -nF "$RECIPE_LINE" "$PWD/Makefile" | head -1 | cut -d: -f1)
+say "-- case 3: Makefile line ${n:-?}, $((n - 1)) x j + 3 x l (tab-indented recipe line)"
+if [ -z "$n" ]; then
     # The case pins how THIS repo's own Makefile recipe line reaches the
-    # terminal; if line 91 is no longer tab-indented the premise is gone and
-    # case 3 CANNOT be verified here. Say why and mark it UNVERIFIED (77), so
-    # it never looks green: `elif` guarantees none of case 3's assertions — and
-    # none of their PASS lines — run in this branch, and the `[ "$fail" -eq 0 ]`
-    # gate below keeps the whole-script PASS line from printing. 77 ⇒ run_all.sh
-    # records FAIL (unverified), the same convention as the pty_available check
-    # at the top of this file.
-    say "SKIP case 3: Makefile line 91 is not tab-indented any more — case 3 NOT verified"
+    # terminal; if that line is gone the premise is gone and case 3 CANNOT be
+    # verified here. Say why and mark it UNVERIFIED (77), so it never looks
+    # green: `elif` guarantees none of case 3's assertions — and none of their
+    # PASS lines — run in this branch, and the `[ "$fail" -eq 0 ]` gate below
+    # keeps the whole-script PASS line from printing. 77 ⇒ run_all.sh records
+    # FAIL (unverified), the same convention as the pty_available check above.
+    say "SKIP case 3: no tab-indented 'CC' recipe line left in Makefile — case 3 NOT verified"
     fail=77
-elif common "Makefile+91" "$PWD/Makefile" "${J90}lll"; then
-
-    has_row "Makefile+91" '        @echo "  CC    $@"'
-    no_row "Makefile+91" "${TAB}@echo \"  CC    \$@\""
-    caret "Makefile+91" "${ESC}[22;11H"
+else
+    jkeys=$(printf '%0*d' "$((n - 1))" 0 | tr '0' 'j')
+    if common "Makefile+$n" "$PWD/Makefile" "${jkeys}lll"; then
+        has_row "Makefile+$n" '        @echo "  CC    $@"'
+        no_row "Makefile+$n" "${TAB}@echo \"  CC    \$@\""
+        if [ "$n" -gt 21 ]; then cup_row=22; else cup_row=$((n + 1)); fi
+        caret "Makefile+$n" "${ESC}[$cup_row;11H"
+    fi
 fi
 
 if [ "$fail" -eq 0 ]; then

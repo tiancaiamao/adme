@@ -27,7 +27,7 @@
 // contract as a lone `d` in §5.1 ("d 单按"). There is NO timeout: pending waits
 // for the next key indefinitely (no which-key prompt before M4).
 
-import str
+import "github.com/tiancaiamao/tinyactor:lib/str"
 
 pub type LBind {
   LGroup(path: string, key: string)

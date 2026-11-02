@@ -46,16 +46,16 @@
 //      scheduler exits cleanly. Any fail() path leaves the terminal
 //      before exiting; term.c's atexit covers panics (design §5 s2).
 
-import arg
-import bool
+import "github.com/tiancaiamao/tinyactor:lib/arg"
+import "github.com/tiancaiamao/tinyactor:lib/bool"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
-import file
+import "github.com/tiancaiamao/tinyactor:lib/file"
 import "github.com/tiancaiamao/adme:app/fileio"
-import os
+import "github.com/tiancaiamao/tinyactor:lib/os"
 import "github.com/tiancaiamao/adme:app/replay"
-import str
+import "github.com/tiancaiamao/tinyactor:lib/str"
 import "github.com/tiancaiamao/tinyactor:lib/term"
 import "github.com/tiancaiamao/tinyactor:lib/text"
 import "github.com/tiancaiamao/adme:app/vterm"

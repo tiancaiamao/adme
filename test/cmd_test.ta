@@ -21,9 +21,9 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import cmd
-import str
-import os
+import "github.com/tiancaiamao/adme:app/cmd"
+import "github.com/tiancaiamao/tinyactor:lib/str"
+import "github.com/tiancaiamao/tinyactor:lib/os"
 
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
