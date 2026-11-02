@@ -362,9 +362,9 @@ adme/
       app/main.tabc                           # make 产物：预编译字节码镜像（启动直接跑它；.gitignore 排除）
   .build/main.tabc.src                    # make 产物：镜像的「源码集合清单」（R2-FIX；.gitignore 排除）
   scripts/adme                            # 启动器：产物齐 ⇒ exec tavm -q app/main.tabc "$@"（见下）
-  vendor/github.com/tiancaiamao/adme -> ../../..
-                                          # 自指符号链接：让 identity 形态解析到本仓
-  vendor/github.com/tiancaiamao/tinyactor/  # make 产物（不入库；`make vendor` 幂等重链）
+  tinyactor.deps                          # 依赖描述（入库）：树名 + 来源，一行一棵
+  vendor/                                 # make 产物，整棵不入库（见 §4.6「vendor/ 是生成物」）
+  .build/tinyactor-view/lib/              # make 产物：工具链派生树（下面详述）
       lib/*.ta -> $(TINYACTOR)/lib/*.ta   # 工具链模块全量链过来（含 str 的传递依赖）
       lib/{text,term}.ta -> ../../../lib/ # 覆盖成本仓两个 C 模块的声明（见 §4.6）
   test/              # golden/ replay/ *.ta
@@ -551,16 +551,20 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   `vendor/github.com/tiancaiamao/adme -> ../../..` 指回本仓；`lib/*.ta`、`test/*.ta`
   同形（`…adme:lib/…`、`…adme:test/…`）。解析是字符串拼接 + 一次 `file.read`：
   不读 `$PWD`、不看环境变量。
-- **工具链标准库写全名**：`import "github.com/tiancaiamao/tinyactor:lib/str"`（契约把
+- **工具链标准库写全名**：`import "tinyactor:lib/str"`（契约把
   工具链也当一棵普通树；`str` / `list` / `os` 这种裸名写法已从契约里删掉，卫生检查
-  直接 `error: invalid module name`）。这棵树的落点是 **make 产物、不入库**：
-  `make vendor` 把 `$(TINYACTOR)/lib/*.ta` **全量**链到
-  `vendor/github.com/tiancaiamao/tinyactor/lib/`。不逐个列举是刻意的——`str` 的传递
-  依赖（`dict` / `strconv` / …）不必本仓维护，工具链新增模块自动可用。不入库的理由：
-  链接目标随 `$(TINYACTOR)` 变，入库就会在换工具链后静默指错（过期判定：清单里已有
-  工具链**绝对**路径，"换了树"必表现为清单不同 ⇒ 重建并重链，`make vendor` 只在目标
-  真的变了才 `ln -sfn`，稳态零写）。
-- **两个 C 模块（`text` / `term`）写成 `github.com/tiancaiamao/tinyactor:lib/{text,term}`**，
+  直接 `error: invalid module name`）。这棵树是 **make 产物、不入库**：`make vendor`
+  按 `tinyactor.deps` 建 `vendor/tinyactor -> ../.build/tinyactor-view`，而派生树把
+  `$(TINYACTOR)/lib/*.ta` **全量**链到 `.build/tinyactor-view/lib/`。不逐个列举是
+  刻意的——`str` 的传递依赖（`dict` / `strconv` / …）不必本仓维护，工具链新增模块自动
+  可用。不入库的理由：链接目标随 `$(TINYACTOR)` 变，入库就会在换工具链后静默指错
+  （过期判定：清单里已有工具链**绝对**路径，"换了树"必表现为清单不同 ⇒ 重建并重链，
+  `make vendor` 只在目标真的变了才 `ln -sfn`，稳态零写）。
+- **树名只有一个拼法**：`tinyactor:lib/str` 与 `github.com/tiancaiamao/tinyactor:lib/str`
+  指向同一份源码时是**两个身份**（前缀不同），混用会一次炸出上百个 E0004（实测 589）。
+  工具链源码自己的 `import "tinyactor:lib/option"` 已经把树名钉死成 `tinyactor`，
+  所以全仓一律写它。
+- **两个 C 模块（`text` / `term`）写成 `tinyactor:lib/{text,term}`**，
   由 `make vendor` 把这两个落点**覆盖**指回本仓 `lib/{text,term}.ta`。这不是偏好，
   是工具链当前唯一的可用拼写：
   1. `lib/text.ta` 里 `external fn` 的拼写（`text.new` …）必须和运行期 C 注册表**逐字
@@ -574,11 +578,11 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
      `text.new` ⇒ `[E0004] module 'text~<hash>' has no export 'new'`（实测 rc=1；
      `as text` 别名救不了——别名只给文件本地短名，不改内部前缀；风险行见 §8 R5）。
   3. 于是「写出名」与「文件归属」在本仓不一致：这两个模块的文件在本仓 `lib/`，写出名
-     却挂在工具链树下。**每个声明文件头部都点名了这件事**，别当笔误改。
-  ⇒ **跟进项**：tinyactor 让「只含 `external fn` 的声明单元」免 mangle（前缀 = 声明的
-  模块名），本仓就能把三处 `…tinyactor:lib/{text,term}` 改回 `…adme:lib/{text,term}`、
-  删掉 `make vendor` 的覆盖分支。最小复现在 issue #425（`external fn demo.double` +
-  从 `example.org/mgl:lib/demo` 导入 → E0004）。
+     却挂在工具链树下。**每个声明文件头部都点名了这件事**，别当笔误改。也正因为这条
+     覆盖，工具链那棵树不能直接指 `$(TINYACTOR)`，得先摊成 `.build/tinyactor-view`。
+  ⇒ **跟进项**（tinyactor issue #433）：让「只含 `external fn` 的声明单元」免 mangle
+  （前缀 = 声明的模块名）后，本仓就能把两处 `tinyactor:lib/{text,term}` 改回
+  `github.com/tiancaiamao/adme:lib/{text,term}`，删掉派生树那一层。
 - **C 函数的运行期查找名不受引用形态影响**：仍 `dlopen("lib/text.<ext>")` /
   `dlopen("lib/term.<ext>")`，`scripts/adme` 的「从项目根跑」前提不变。
 - **`test/*.ta` 符号链接已全部删除**（A1 时代为旧「按导入方目录搜索」准备，契约下

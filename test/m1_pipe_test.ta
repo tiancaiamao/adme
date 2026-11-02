@@ -73,9 +73,9 @@ import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/tinyactor:lib/str"
-import "github.com/tiancaiamao/tinyactor:lib/os"
-import "github.com/tiancaiamao/tinyactor:lib/time"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+import "tinyactor:lib/time"
 
 const NCHECKS = 46
 

@@ -27,8 +27,8 @@
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
 import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/tinyactor:lib/str"
-import "github.com/tiancaiamao/tinyactor:lib/os"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
 
 const WRITER_N = 50   // lines the concurrent writer inserts into b4
 const STRESS_N = 1000 // alternating BInsert/BView rounds (acceptance 5)

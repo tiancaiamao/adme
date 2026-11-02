@@ -14,9 +14,9 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/tinyactor:lib/text"
-import "github.com/tiancaiamao/tinyactor:lib/str"
-import "github.com/tiancaiamao/tinyactor:lib/os"
+import "tinyactor:lib/text"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
 
 fn check_int(label, got, want) {
   let pass = got == want

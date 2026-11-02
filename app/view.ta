@@ -21,9 +21,9 @@
 //     char's start column (col_of_byte semantics — cursors always sit on
 //     char boundaries anyway).
 
-import "github.com/tiancaiamao/tinyactor:lib/text"
-import "github.com/tiancaiamao/tinyactor:lib/str"
-import "github.com/tiancaiamao/tinyactor:lib/list"
+import "tinyactor:lib/text"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
 
 // One decoded character: Unicode codepoint + bytes consumed (>=1 whenever
 // i < length; Cp(-1, 0) only past the end).

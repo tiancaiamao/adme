@@ -3,11 +3,12 @@
 // in lib/). Same reachability story as lib/text.ta: the module name must stay
 // `term` (externals below -> dlopen("lib/term.<ext>")), so callers use the
 // distribution-lib spelling
-//   `import "github.com/tiancaiamao/tinyactor:lib/term"`
-// resolved to <root>/vendor/github.com/tiancaiamao/tinyactor/lib/term.ta,
-// which `make vendor` links back to THIS file. The toolchain tree name is
-// forced by `unit_prefix` (verbatim externals vs a mangled prefix =>
-// [E0004]); see design.md §4.6 and issue #425 before changing it.
+//   `import "tinyactor:lib/term"`
+// resolved to <root>/vendor/tinyactor/lib/term.ta — a link into the toolchain
+// view that `make vendor` builds under .build/ (Makefile, "vendor/ = 派生树"),
+// pointing back to THIS file. The toolchain tree name is forced by `unit_prefix`
+// (verbatim externals vs a mangled prefix => [E0004]); see design.md §4.6 and
+// tinyactor issue #433 before changing it.
 //
 // 信号词汇（docs/c-module.md §4）：
 //   -1 = 硬错误；nil 永不返回给 TA（read/wait_resize 的挂起由宿主重执行

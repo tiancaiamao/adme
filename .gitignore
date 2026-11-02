@@ -5,4 +5,5 @@
 *.dylib
 *.so
 *.tabc
-vendor/github.com/tiancaiamao/tinyactor/
+# vendor/ 整棵是生成物（tinyactor.deps 是真相，见 Makefile「vendor/ = 派生树」）
+vendor/

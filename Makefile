@@ -79,21 +79,23 @@ TA_SRCS := $(shell find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name 
 # import 单根契约的落点（tinyactor docs/modules.md）：`import
 # "<树名>:<树内路径>"` 只解析到 `<根>/vendor/<树名>/<路径>.ta`，根 = 入口文件
 # 向上第一个含 vendor/ 的祖先，候选恒 1 —— 没有裸名糖、没有按导入方目录搜索。
-# 于是 vendor/ 下必须有工具链那棵树：本仓根已有的 `vendor/…/adme -> ../../..`
-# 是自指（入库），工具链这棵**不入库**——它的内容随 $(TA_ROOT) 变，入库就会在
-# 换工具链后静默指错（design §4.6）。
+# 于是 `vendor/` 整棵是**生成物**（不入库），内容由 `tinyactor.deps` 决定：
+#   github.com/tiancaiamao/adme   .                        # 自指
+#   tinyactor                     .build/tinyactor-view     # 工具链（派生树）
 #
-# 生成规则两条：
-#   ① 工具链 `lib/*.ta` **全量**链过来（不逐个列举）：str 的传递依赖
-#      （dict / strconv / …）不必本仓维护，工具链新增模块自动可用；
-#   ② 本仓两个 C 模块声明文件覆盖同名链接（src/text.c、src/term.c 的
-#      `external fn text.* / term.*`）。它们**写出名走工具链树**是不得已：
-#      编译器 `unit_prefix` 只对 SELF_IDENTITY 的 lib/ 免 mangle，第三方树名
-#      （`adme:lib/text`）会让引用被改写成 `text~<hash>.new`，与声明里 verbatim
-#      的 `text.new` 永远对不上 ⇒ typecheck E0004（详见 design §4.6 与 issue
-#      #425 的跟进）。落点指回本仓，C 侧 `dlopen("lib/text.dylib")` 与 cwd 约定
-#      不变。
-VENDOR_LIB := vendor/github.com/tiancaiamao/tinyactor/lib
+# 工具链那棵为什么走 `.build/` 下的**派生树**、而不是直接指 $(TA_ROOT)：本仓两个
+# C 模块声明（`external fn text.* / term.*`）必须落在**工具链树名之下**才可用——
+# 编译器 `unit_prefix` 只对 SELF_IDENTITY 的 lib/ 免 mangle，别的树名会让引用被
+# 改写成 `text~<hash>.new`，与声明里 verbatim 的 `text.new` 永远对不上 ⇒ typecheck
+# E0004（实测；根因见 tinyactor issue #433）。派生树 = 工具链 `lib/*.ta` **全量**
+# 链过来（str 的传递依赖 dict / strconv / … 不必本仓维护，工具链新增模块自动可
+# 用）+ 本仓 lib/{text,term}.ta 覆盖同名。它随 $(TA_ROOT) 变，所以落在 .build/。
+#
+# 树名只能有一个：`tinyactor:lib/str` 与 `github.com/tiancaiamao/tinyactor:lib/str`
+# 指向同一份源码时是两个身份（前缀不同），混用会立刻炸出一堆 E0004 —— 所以全仓
+# 一律写 `tinyactor:…`。
+TOOLCHAIN_VIEW := .build/tinyactor-view
+TOOLCHAIN_VIEW_LIBS := $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta
 # 镜像输入 2/2：工具链（tavm / CLI / 编译半程种子）+ 发行版 stdlib 声明
 # （$tree/lib **递归** *.ta，剪 *.dSYM 调试包体 —— 与 image_srcs 同集合）
 TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc $(shell find $(TA_ROOT)/lib \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -print 2>/dev/null | sed 's/ /\\ /g')
@@ -101,21 +103,28 @@ TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc 
 .PHONY: all clean vendor
 all: $(DYLIBS) $(IMAGE)
 
-# vendor/ 下的工具链树（见 TA_SRCS 旁注释）——每次 make 都跑，**已指对的不重链**：
-# 目标变了才 `ln -sfn` ⇒ 换工具链/加模块不必 `make clean`，稳态零写。
-# 不动 mtime 是硬要求：镜像过期判定把 `vendor/**` 的目录条目当输入（TA_SRCS 与
-# scripts/adme 的 image_srcs 是同一个 find），无条件重链会让目录 mtime 每次
-# make 都变 ⇒ 稳态每次启动都重编镜像（R2 的 pty 就绪握手正是抓这个的）。
+# vendor/ = 派生树 + `tinyactor vendor`（后者按 tinyactor.deps 建链接，已指对的
+# 不重链：稳态零写）。不动 mtime 是硬要求——镜像过期判定把 `vendor/**` 的目录
+# 条目当输入（TA_SRCS 与 scripts/adme 的 image_srcs 是同一个 find），无条件重链会
+# 让目录 mtime 每次 make 都变 ⇒ 稳态每次启动都重编镜像（R2 的 pty 就绪握手正是抓
+# 这个的）。
 #
 # 顺序：$(IMAGE) 用它（import 解析读 vendor/），故挂成 order-only prerequisite
 # ——phony 目标当普通 prerequisite 会让镜像每次重编。`test-deps` 也依赖它：
 # 单跑 `make test` 的人没跑过 `make`，镜像由 scripts/adme 冷启动重建。
+#
+# 派生树也是「每次跑、只改真变了的」：**不给它挂 prerequisite**。挂上就坏——声明
+# 文件比目录新 ⇒ 规则每次都「重做」，目录 mtime 一跳，镜像跟着每次重编（R2 抓的
+# 正是这个）。这里和下面 `tinyactor vendor` 一样：先摊派生树（来源目录得存在），
+# 再让工具自己建链接。工具链删掉的模块由末尾那趟顺手清掉。
 vendor:
-	@mkdir -p $(VENDOR_LIB)
-	@set -e; for f in $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta; do \
-		dst="$(VENDOR_LIB)/$$(basename $$f)"; \
+	@mkdir -p $(TOOLCHAIN_VIEW)/lib
+	@set -e; for f in $(TOOLCHAIN_VIEW_LIBS); do \
+		dst="$(TOOLCHAIN_VIEW)/lib/$$(basename $$f)"; \
 		[ "$$(readlink "$$dst")" = "$$f" ] || ln -sfn "$$f" "$$dst"; \
 	done
+	@for l in $(TOOLCHAIN_VIEW)/lib/*.ta; do [ -e "$$l" ] || rm -f "$$l"; done
+	@$(TA_ROOT)/tinyactor vendor
 
 # 库输入：源文件 + 两个头；另加 src/ 与工具链树根两个**目录**——目录 mtime 反映
 # 「目录项增/删/改名」（`src/foo.c` 加进来、`src/text.c` 被改名/删掉），与

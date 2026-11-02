@@ -29,7 +29,7 @@
 // therefore cannot disturb another (spec §2.3.2); that isolation is a
 // property of the data, not of the key handlers.
 
-import "github.com/tiancaiamao/tinyactor:lib/list"
+import "tinyactor:lib/list"
 
 // M1-T2 (design §4.7.3): the SELECTION a window carries. The dot itself stays an
 // int byte offset (the moving end: every motion, the viewport and the Screen

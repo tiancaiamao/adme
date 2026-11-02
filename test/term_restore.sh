@@ -145,8 +145,8 @@ mkdir -p "$pd" || exit 1
 ln -sfn "$PWD/vendor" "$pd/vendor" || exit 1
 rm -f "$pd/term.ta"          # pre-contract probe: a bare-name term.ta copy
 cat > "$pd/panic_probe.ta" <<'EOF'
-import "github.com/tiancaiamao/tinyactor:lib/str"
-import "github.com/tiancaiamao/tinyactor:lib/term"
+import "tinyactor:lib/str"
+import "tinyactor:lib/term"
 
 fn main() {
   let _i = term.init()

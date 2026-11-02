@@ -1,0 +1,6 @@
+# adme 的依赖：一行一棵树，`tinyactor vendor`（= make vendor）据此生成 vendor/。
+# vendor/ 是生成物，不入 git；这里才是唯一的真相。
+#
+#   树名                          来源
+github.com/tiancaiamao/adme      .
+tinyactor                        .build/tinyactor-view

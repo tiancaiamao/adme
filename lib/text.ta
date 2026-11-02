@@ -3,10 +3,11 @@
 // dylib in lib/). The C module name must stay exactly `text`: the externals
 // below decide dlopen("lib/text.<ext>"), so callers import it in
 // distribution-lib form —
-//   `import "github.com/tiancaiamao/tinyactor:lib/text"`
+//   `import "tinyactor:lib/text"`
 // which the single-root contract (tinyactor docs/modules.md) resolves to
-//   <root>/vendor/github.com/tiancaiamao/tinyactor/lib/text.ta
-// (`make vendor` links that path back to THIS file).
+//   <root>/vendor/tinyactor/lib/text.ta
+// — a link into the toolchain view that `make vendor` builds under .build/
+// (see the Makefile, "vendor/ = 派生树"), pointing back to THIS file.
 //
 // Why the toolchain tree name for a file that lives here: `unit_prefix` only
 // keeps the prefix verbatim (un-mangled) for SELF_IDENTITY paths under lib/,
@@ -14,7 +15,7 @@
 // mangles the reference side to `text~<hash>.new` while the declaration stays
 // `text.new` => [E0004] has no export (measured; design.md §4.6 + §8 R5).
 // Do NOT "fix" this spelling to …adme:lib/text until tinyactor stops mangling
-// pure-external declaration units (issue #425).
+// pure-external declaration units (tinyactor issue #433).
 //
 external fn text.new() -> int
 external fn text.free(int) -> int

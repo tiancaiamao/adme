@@ -18,8 +18,8 @@
 // message-line error.
 
 import "github.com/tiancaiamao/adme:app/view"
-import "github.com/tiancaiamao/tinyactor:lib/str"
-import "github.com/tiancaiamao/tinyactor:lib/list"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
 
 // design §4.2: "Style: fg/bg/attrs 的 ADT 编码" — M0 minimal set.
 pub type Style {
