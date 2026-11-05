@@ -1,0 +1,398 @@
+// test/addr_test.ta — 接受测试：app/addr.ta（M2-T1）。
+//
+// 覆盖任务卡 T1 的 A（文法）+ B（求值）：
+//   1. 文法合法形态（. $ n 0 , a,b ,a a, +n -n $+1 /re/ a+/re/ a-/re/ 连缀、
+//      `/re/` 里含 '/' 的 [x/y] 写法、前导冒号）：AST 形状逐个点名；
+//   2. 文法非法形态：一律 ABadAddr，且**没有一条**退化成"默默当成 dot"；
+//   3. 求值：行地址 = 整行含行尾；0 = 文件开头零宽；$ = 最后一行；`.` = 零宽；
+//      a+n 走 base 的尾、a-n 走 base 的头；越界 = ARangeOut；a,b 的 lo/hi；
+//   4. 空匹配（引擎限制①的落点）：find 的 "" 二义性 ⇒ **哨兵替换**回算起点
+//      （replace 把每个匹配换成原文里没有的控制字节，第一个哨兵的位置 = 最左
+//      匹配起点），`/$/` 必须给出 3 而不是 0；带 from 的空匹配不得被 subject 偏移带歪；
+//   5. 偏移回算（限制②）：find 不给偏移 ⇒ 我们自己回算，第二个匹配不会退回第一个；
+//   6. 引擎边界（实测上游行为，落成条文）：BadPattern 原因原样透出、`\.` 不是
+//      转义（反斜杠是字面字节）、`.` 吃 '\n'、`((a*)*)b` 不炸；
+//   7. 回卷（与既有 `n` 同形）：向后找不到回卷 0；`-/re/` 不回卷；
+//   8. 冒号行分流：`:w :q :wq :kill` 仍然 APass（一个字都不变），动词 d/a/i/p/s…
+//      是 AAddrCmd(a, verb) 交给上层报「不支持」，未知词头 = APass。
+//
+// addr.ta 是纯逻辑：这些断言全部只喂字符串，不起 actor、不碰文件。
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/addr"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '", str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+// ---- fixture 构造器（T1-fix 轮：R1/R3/R4 的规模与退化输入）----
+
+// dup: t 翻倍 n 次（2^n 倍）。别用 append 循环拼大文本——那是 O(n²)。
+fn dup(t, n) { if n <= 0 { t } else { dup(str.concat(t, t), n - 1) } }
+
+// 11 B/行 × 2^17 = 1,441,792 B（验收 R1 的崩溃点在 1,260,000 B）。
+fn bigtext(n) { dup("0123456789\n", n) }
+
+// 同样 1.44 MB，但每 11 字节就有一个 "ab"：反向搜索的最坏形态（R3）。
+fn densetext(n) { dup("ababababab\n", n) }
+
+// 0x01..0x1f + 0x7f 全占的控制字节串（R4 的退化输入），后接 "ab"（真值 32:34）。
+fn degenerate() { str.concat(ctrl_all(1), "ab") }
+
+fn ctrl_all(c) {
+  if c > 31 { str.pad_start("", 1, 127) } else { str.concat(str.pad_start("", 1, c), ctrl_all(c + 1)) }
+}
+
+// 1..255 全出现（哨兵 1 字节全被占满 ⇒ 必须升到 3 字节标记还能精确）。
+fn bytes255() { all_from(1) }
+
+fn all_from(c) { if c > 255 { "" } else { str.concat(str.pad_start("", 1, c), all_from(c + 1)) } }
+
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+// ---- AST / 结果 -> 字符串（ADT 的 == 是指针同一，只能逐层摊平比较）----
+
+fn arepr(a) {
+  match a {
+    ADot -> "."
+    ALast -> "$"
+    ALine(n) -> str.concat("line", str.from_int(n))
+    ARe(p) -> str.concat("re(", str.concat(p, ")"))
+    ARel(b, n) -> str.concat("rel(", str.concat(arepr(b), str.concat(",", str.concat(str.from_int(n), ")"))))
+    ARelRe(b, p, d) -> str.concat("relre(", str.concat(arepr(b), str.concat(",", str.concat(p, str.concat(",", str.concat(str.from_int(d), ")"))))))
+    ABoth(x, y) -> str.concat("both(", str.concat(arepr(x), str.concat(",", str.concat(arepr(y), ")"))))
+  }
+}
+
+// rrepr: 求值结果 -> "lo:hi:e" / "fail:<原因>"
+fn rrepr(r) {
+  match r {
+    AAt(lo, hi, e) -> str.concat(str.from_int(lo), str.concat(":", str.concat(str.from_int(hi), str.concat(":", str.from_int(e)))))
+    AFailed(f) -> str.concat("fail:", frepr(f))
+  }
+}
+
+fn frepr(f) {
+  match f {
+    ANoMatch -> "nomatch"
+    ARangeOut -> "range"
+    ABadRe(why) -> str.concat("badre(", str.concat(why, ")"))
+    AUnsupFail(w) -> str.concat("unsup(", str.concat(w, ")"))
+  }
+}
+
+fn prs(s) {
+  match addr.parse(s) {
+    AParsed(a) -> str.concat("ok ", arepr(a))
+    ABadAddr(m) -> "bad"
+  }
+}
+
+fn bad(s) {
+  match addr.parse(s) {
+    AParsed(a) -> 0
+    ABadAddr(m) -> 1
+  }
+}
+
+// ev: 地址源码 + 全文 + dot -> 求值结果字符串
+fn ev(src, t, d) {
+  match addr.parse(src) {
+    AParsed(a) -> rrepr(addr.eval(a, t, d))
+    ABadAddr(m) -> str.concat("parse-bad(", str.concat(m, ")"))
+  }
+}
+
+// eva: 直接求值一个 AST（不经文法解析 + 不走 dot），给 fixture 断言用。
+fn eva(a, t) { rrepr(addr.eval(a, t, 0)) }
+
+fn lrepr(l) {
+  match l {
+    AAddrCmd(a, v) -> str.concat("cmd(", str.concat(arepr(a), str.concat(",", str.concat(v, ")"))))
+    AUnsupLine(w) -> str.concat("unsup(", str.concat(w, ")"))
+    ABadLine(m) -> "bad"
+    APass -> "pass"
+  }
+}
+
+fn main() {
+  // ---- 文本样例（全 ASCII，字节偏移一眼可数）----
+  //   t3 = "abc\ndef\nghi"    a0 b1 c2 \n3 d4 e5 f6 \n7 g8 h9 i10   (11 字节)
+  let t3 = "abc\ndef\nghi"
+
+  // ============ 1. 文法合法 ============
+  let ok1 = check_str(". is dot", prs("."), "ok .")
+  let ok2 = check_str("$ is last", prs("$"), "ok $")
+  let ok3 = check_str("n is a 1-based line", prs("5"), "ok line5")
+  let ok4 = check_str("0 is the file head", prs("0"), "ok line0")
+  let ok5 = check_str("bare comma is .,$", prs(","), "ok both(.,$)")
+  let ok6 = check_str(",b defaults the left side to .", prs(",5"), "ok both(.,line5)")
+  let ok7 = check_str("a, defaults the right side to $", prs("5,"), "ok both(line5,$)")
+  let ok8 = check_str("a,b is a range", prs("1,3"), "ok both(line1,line3)")
+  let ok9 = check_str(".+n is a relative address", prs(".+2"), "ok rel(.,2)")
+  let ok10 = check_str("+n alone is dot+n", prs("+3"), "ok rel(.,3)")
+  let ok11 = check_str("bare - is dot-1", prs("-"), "ok rel(.,-1)")
+  let ok12 = check_str("$-1 walks back a line", prs("$-1"), "ok rel($,-1)")
+  let ok13 = check_str("/re/ is a regex address", prs("/ab/"), "ok re(ab)")
+  let ok14 = check_str("regex body keeps metacharacters", prs("/a+c/"), "ok re(a+c)")
+  let ok15 = check_str("empty regex body parses (evaluates to NoMatch)", prs("//"), "ok re()")
+  let ok16 = check_str("a+/re/ is a forward regex suffix", prs(".+/ab/"), "ok relre(.,ab,1)")
+  let ok17 = check_str("a-/re/ is a backward regex suffix", prs(".-/ab/"), "ok relre(.,ab,-1)")
+  let ok18 = check_str("suffixes chain left to right", prs("2+1-1"), "ok rel(rel(line2,1),-1)")
+  let ok19 = check_str("/[/]/ — a slash inside the body needs a class", prs("/[/]/"), "ok re([/])")
+  let ok20 = check_str("leading colon is stripped", prs(":3"), "ok line3")
+  let ok21 = check_str("surrounding blanks are trimmed", prs("  : 1,2  "), "ok both(line1,line2)")
+  let ok22 = check_str("an empty address is dot", prs(""), "ok .")
+
+  // ============ 2. 文法非法 ============
+  // 语法挂账的字符一个都不认（`;` `%` `'` `|` `` ` `` `~` `(` …），而且**没有一条**
+  // 退化成「默默当成 dot」：全都 ABadAddr。
+  let ok23 = check_int("unterminated /re/ is not an address", bad("/abc"), 1)
+  let ok24 = check_int("a lone / is not an address", bad("/"), 1)
+  let ok25 = check_int("1 2 (missing comma) is rejected", bad("1 2"), 1)
+  let ok26 = check_int(".5 is not dot-then-five", bad(".5"), 1)
+  let ok27 = check_int("two dots are rejected", bad(".."), 1)
+  let ok28 = check_int("$x is rejected", bad("$x"), 1)
+  let ok29 = check_int("+x is rejected", bad("+x"), 1)
+  let ok30 = check_int("//x is rejected", bad("//x"), 1)
+  let ok31 = check_int("5,, is rejected", bad("5,,"), 1)
+  let ok32 = check_int("1,2,3 is rejected (two commas)", bad("1,2,3"), 1)
+  let ok33 = check_int("; is not an address (sam's semicolon is hung)", bad(";"), 1)
+  let ok34 = check_int("% is not an address (whole-file mark is hung)", bad("%"), 1)
+  let ok35 = check_int("' is not an address (marks are hung)", bad("'"), 1)
+  let ok36 = check_int("| is not an address (hung)", bad("|"), 1)
+  let ok37 = check_int("x is not an address (T2 verb)", bad("x"), 1)
+  let ok38 = check_int("~ is not an address", bad("~"), 1)
+  let ok39 = check_int("( is not an address", bad("("), 1)
+  let ok40 = check_int("2/ is rejected (suffix needs +/-)", bad("2/"), 1)
+  let ok41 = check_str("the trailing-text message names the tail", prs("1 2"), "bad")
+
+  // ============ 3. 求值：行 / $ / . / 相对 / 复合 ============
+  let ok42 = check_str("line 1 is the whole line incl its \\n", ev("1", t3, 0), "0:4:0")
+  let ok43 = check_str("line 2 is [4,8)", ev("2", t3, 0), "4:8:0")
+  let ok44 = check_str("last line without a trailing \\n stops at EOF", ev("3", t3, 0), "8:11:0")
+  let ok45 = check_str("line 0 is a zero-width head", ev("0", t3, 0), "0:0:1")
+  let ok46 = check_str("line past the end is out of range", ev("4", t3, 0), "fail:range")
+  let ok47 = check_str("$ is the last line", ev("$", t3, 0), "8:11:0")
+  let ok48 = check_str(". is a zero-width dot", ev(".", t3, 5), "5:5:1")
+  let ok49 = check_str("+n counts from the base's end line", ev("1+1", t3, 0), "4:8:0")
+  let ok50 = check_str("-n counts from the base's start line", ev("2-1", t3, 0), "0:4:0")
+  let ok51 = check_str("-n at line 1 is out of range", ev("1-1", t3, 0), "fail:range")
+  let ok52 = check_str("+0 is the line holding the base's end", ev(".+0", t3, 5), "4:8:0")
+  let ok53 = check_str("$+1 is out of range", ev("$+1", t3, 0), "fail:range")
+  let ok54 = check_str("a,b is [a.lo, b.hi)", ev("1,2", t3, 0), "0:8:0")
+  let ok55 = check_str(".,$ runs to EOF", ev(",$", t3, 5), "5:11:0")
+  let ok56 = check_str("a,b with b before a is out of range", ev("2,1", t3, 0), "fail:range")
+  let ok57 = check_str("a regex address finds the next match", ev("/def/", t3, 0), "4:7:0")
+  let ok58 = check_str("a regex address wraps to 0", ev("/def/", t3, 5), "4:7:0")
+  let ok59 = check_str("a regex address with no hit is NoMatch", ev("/zzz/", t3, 0), "fail:nomatch")
+  let ok60 = check_str("a+/re/ searches after the base's end", ev("1+/e/", t3, 0), "5:6:0")
+  let ok61 = check_str("a-/re/ takes the last hit before the base's head", ev("3-/b/", t3, 0), "1:2:0")
+  let ok62 = check_str("a-/re/ with nothing before is NoMatch", ev("1-/z/", t3, 0), "fail:nomatch")
+
+  // ============ 4. 空匹配：引擎的 "" 二义性 + 偏移回算 ============
+  // 上游 `find` 用 "" 同时表示「无匹配」和「成功匹配空串」。naive 的
+  // `1 + index_of(suffix, m)` 在 m == "" 时恒等于 1，`/$/` 会被算成 0 —— 下面
+  // 三条就是这条限制的钉子。
+  let ok63 = check_str("/$/ on \"abc\" is the EOF, not 0", rrepr(addr.find_from("abc", "$", 0)), "3:3:1")
+  let ok64 = check_str("... and stays at EOF when the search starts at 1", rrepr(addr.find_from("abc", "$", 1)), "3:3:1")
+  let ok65 = check_str("x* matches empty at 0", rrepr(addr.find_from("abc", "x*", 0)), "0:0:1")
+  let ok66 = check_str("b* on \"abc\" is empty at 0 (leftmost)", rrepr(addr.find_from("abc", "b*", 0)), "0:0:1")
+  let ok67 = check_str("b+ is a real 1-byte match at 1", rrepr(addr.find_from("abc", "b+", 0)), "1:2:0")
+  let ok68 = check_str("an empty text has no match for a literal", rrepr(addr.find_from("", "a", 0)), "fail:nomatch")
+  let ok69 = check_str("/$/ address evaluates to a zero-width EOF", ev("/$/", t3, 0), "11:11:1")
+  // `^` 是「搜索起点」的锚（引擎语义，见 design §4.8）：这里 from = d+1 = 4，
+  // 所以 `/^/` 落在 4 处的零宽；from=0 时才是 0:0。
+  let ok70 = check_str("/^/ anchors at the search start", ev("/^/", t3, 3), "4:4:1")
+  let ok70b = check_str("/^/ at from 0 is really 0:0", rrepr(addr.find_from(t3, "^", 0)), "0:0:1")
+
+  // 偏移回算（限制②：find 不认起始偏移，我们自己切 suffix 再回加）
+  let ok71 = check_str("the 1st X from 0", rrepr(addr.find_from("aaXbbX", "X", 0)), "2:3:0")
+  let ok72 = check_str("the 2nd X when we start after the 1st", rrepr(addr.find_from("aaXbbX", "X", 3)), "5:6:0")
+  let ok73 = check_str("a suffix hit is reported in whole-text bytes", rrepr(addr.find_from("aaXbbX", "X", 4)), "5:6:0")
+  let ok74 = check_str("starting past the end is NoMatch", rrepr(addr.find_from("abc", "a", 9)), "fail:nomatch")
+  let ok75 = check_str("a negative start clamps to 0", rrepr(addr.find_from("abc", "b", -4)), "1:2:0")
+
+  // ============ 5. 回卷 / 空 pattern ============
+  let ok76 = check_str("search_fwd finds the 2nd occurrence", rrepr(addr.search_fwd("abcabc", "abc", 1)), "3:6:0")
+  let ok77 = check_str("search_fwd wraps back to the 1st", rrepr(addr.search_fwd("abcabc", "abc", 4)), "0:3:0")
+  let ok78 = check_str("search_fwd with no hit is NoMatch", rrepr(addr.search_fwd("abcabc", "zzz", 0)), "fail:nomatch")
+  let ok79 = check_str("an empty pattern is NoMatch (the caller says `No search pattern`)", rrepr(addr.search_fwd("abc", "", 0)), "fail:nomatch")
+  let ok80 = check_str("search_fwd wraps for empty matches too", rrepr(addr.search_fwd("abc", "$", 2)), "3:3:1")
+  let ok81 = check_str("search_back is the last hit before the bound", rrepr(addr.search_back(t3, "f", 8)), "6:7:0")
+  let ok82 = check_str("search_back with nothing before is NoMatch", rrepr(addr.search_back(t3, "z", 8)), "fail:nomatch")
+  // byte-faithful：搜索不是解码器。0xff 这种非法 UTF-8 字节要能自己搜到，
+  // 而且它后面的字节偏移按**字节**算（接手原 cmd_test 的 `find matches \xff` 一条）。
+  let ok82b = check_str("0xff is searchable (search is not a decoder)", rrepr(addr.find_from(str.concat(str.pad_start("", 1, 255), "ab"), str.pad_start("", 1, 255), 0)), "0:1:0")
+  let ok82c = check_str("... and offsets stay byte-based past that 0xff", rrepr(addr.find_from(str.concat(str.pad_start("", 1, 255), "ab"), "ab", 0)), "1:3:0")
+
+  // ============ 6. 引擎边界（实测上游，落成条文）============
+  let ok83 = check_str("BadPattern's reason is carried through", rrepr(addr.find_from("abc", "a[", 0)), "fail:badre(unclosed character class)")
+  let ok84 = check_str("`.` eats a newline (the engine has no multiline mode)", rrepr(addr.find_from("a\nb", "a.b", 0)), "0:3:0")
+  // 引擎不支持转义：`\.` 是「反斜杠 + 任意字符」，不是字面点。要匹配字面点写 `[.]`。
+  let ok85 = check_str("`\\.` is backslash-then-any, NOT a literal dot", rrepr(addr.find_from("a.b", "\\.", 0)), "fail:nomatch")
+  let ok86 = check_str("[.] is the way to say a literal dot", rrepr(addr.find_from("a.b", "[.]", 0)), "1:2:0")
+  let ok87 = check_str("[x/y] is the way to say a literal slash", rrepr(addr.find_from("/x/y", "[/]", 1)), "2:3:0")
+  let ok88 = check_str("((a*)*)b stays bounded (no backtracking blowup)", rrepr(addr.find_from("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "((a*)*)b", 0)), "fail:nomatch")
+  let ok89 = check_str("anchors are line/input relative to the search start", rrepr(addr.find_from("ab\ncb", "^b", 0)), "fail:nomatch")
+
+  // ============ 7. 文本几何 ============
+  let ok90 = check_int("nlines of 3 lines", addr.nlines(t3), 3)
+  let ok91 = check_int("nlines of the empty text", addr.nlines(""), 1)
+  let ok92 = check_int("a trailing newline opens one more (empty) line", addr.nlines("a\n"), 2)
+  let ok93 = check_int("line_of a mid-line byte", addr.line_of(t3, 5), 1)
+  let ok94 = check_int("line_of past the last byte", addr.line_of(t3, 11), 2)
+  let ok95 = check_int("line_start of line 1", addr.line_start(t3, 1), 4)
+  let ok96 = check_int("line_end includes the newline", addr.line_end(t3, 0), 4)
+  let ok97 = check_int("line_end of the last line stops at EOF", addr.line_end(t3, 2), 11)
+
+  // ============ 8. 冒号行分流 ============
+  let ok98 = check_str(":w still parses as a command (APass)", lrepr(addr.line(":w")), "pass")
+  let ok99 = check_str(":q still parses as a command", lrepr(addr.line(":q")), "pass")
+  let ok100 = check_str(":wq still parses as a command", lrepr(addr.line(":wq")), "pass")
+  let ok101 = check_str(":kill still parses as a command", lrepr(addr.line(":kill")), "pass")
+  let ok102 = check_str("an empty cmdline is APass (-> `Not an editor command`)", lrepr(addr.line("")), "pass")
+  let ok103 = check_str(":3 is a bare address", lrepr(addr.line(":3")), "cmd(line3,)")
+  let ok104 = check_str(":2,4 is a range address", lrepr(addr.line(":2,4")), "cmd(both(line2,line4),)")
+  let ok105 = check_str(":/def/ is a regex address", lrepr(addr.line(":/def/")), "cmd(re(def),)")
+  let ok106 = check_str(":1d is an address + the (unsupported) verb d", lrepr(addr.line(":1d")), "cmd(line1,d)")
+  let ok107 = check_str(":1,2p is an address + p", lrepr(addr.line(":1,2p")), "cmd(both(line1,line2),p)")
+  let ok108 = check_str(":s is a hung verb head", lrepr(addr.line(":s/a/b/")), "unsup(s)")
+  let ok109 = check_str(":a is a hung verb head", lrepr(addr.line(":a")), "unsup(a)")
+  let ok110 = check_str(":1 zzz is not a verb -> not silently a move", lrepr(addr.line(":1 zzz")), "bad")
+  let ok111 = check_str(":foo falls through to cmd.parse (M0 wording)", lrepr(addr.line(":foo")), "pass")
+  let ok112 = check_str(":1 with a trailing blank is still a bare address", lrepr(addr.line(":1   ")), "cmd(line1,)")
+
+    // ============ 9. T1-fix 轮（B1 裸 ± / R1 大文件行号 / R3 反向 / R4 哨兵 / CJK）============
+
+  // ---- B1（裁决：以 sam 为准，design §D5 修订段）：裸 `+`/`-` = ±1 行，可链式 ----
+  // 验收前只有 ok11（裸 `-`）一条，等于没守护；这里把五种形态 + eval 全部钉住。
+  let ok113 = check_str("bare + is dot+1 (sam: the next line)", prs("+"), "ok rel(.,1)")
+  let ok114 = check_str("1+ is line 1 + 1", prs("1+"), "ok rel(line1,1)")
+  let ok115 = check_str("1- is line 1 - 1", prs("1-"), "ok rel(line1,-1)")
+  let ok116 = check_str("++ chains: two lines down", prs("++"), "ok rel(rel(.,1),1)")
+  let ok117 = check_str("bare + evaluates one line down from dot", ev("+", t3, 0), "4:8:0")
+  let ok118 = check_str("bare ++ evaluates two lines down", ev("++", t3, 0), "8:11:0")
+  let ok119 = check_str("1+ is line 2 (base = the line holding line 1's tail)", ev("1+", t3, 0), "4:8:0")
+  // 越界按 design 条文报 Address out of range（不是「停在末行」）：
+  let ok120 = check_str("- on the first line is out of range", ev("-", t3, 0), "fail:range")
+  let ok121 = check_str("+ on the last line is out of range", ev("+", t3, 8), "fail:range")
+    let ok122 = check_str("0+1 is line 2 (sam: 0 is the file head, its line is 1)", ev("0+1", t3, 0), "4:8:0")
+
+  // ---- R1（必修）：1.4 MB 文本上的行号求值不得崩（旧 count_nl 非尾递归 ⇒ 1.26 MB SIGABRT）----
+  // 旧实现在这里 abort（不是断言红，是整个进程没了）；现在必须算出数。
+  let big = bigtext(17)
+  let ok123 = check_int("the 1.44 MB fixture is the size we think it is", str.length(big), 1441792)
+  let ok124 = check_int("nlines on 1.44 MB (SIGABRT zone before the fix)", addr.nlines(big), 131073)
+  let ok125 = check_str("line 100000 of a 1.44 MB text resolves", eva(ALine(100000), big), "1099989:1100000:0")
+  let ok126 = check_str("$ on a 1.44 MB text is the zero-width last line", eva(ALast, big), "1441792:1441792:0")
+
+  // ---- R3（必修）：反向搜索 = 「lo 之前最后一个匹配头」，O(log n) 次扫描 ----
+  // 1.44 MB × 密集命中：旧 walk_back 每个匹配重跑整段（48 KB 就要 256 秒），
+  // 这条断言在旧实现上等于一个跑不完的测试 ⇒ 回不去。
+  let dense = densetext(17)
+  let ok127 = check_str("reverse search on 1.44 MB of dense hits is the last one", rrepr(addr.search_back(dense, "ab", str.length(dense))), "1441789:1441791:0")
+  let ok128 = check_str("-/re/ is the last match HEAD (overlaps included: /aa/ on aaa)", rrepr(addr.search_back("aaa", "aa", 3)), "1:3:0")
+  let ok129 = check_str("-/re/ with an empty match stays exact", rrepr(addr.search_back("abc", "$", 4)), "3:3:1")
+    let ok130 = check_str("-/re/ for a `^` pattern is anchored at each start (hit at byte 4)", rrepr(addr.search_back("ab\ncb", "^b", 8)), "4:5:0")
+  let ok131 = check_str("reverse search does not wrap (nothing before byte 0)", rrepr(addr.search_back("abcabc", "abc", 0)), "fail:nomatch")
+  // 边界是**开**的：起点正好 == lo 的匹配不算（lo = 第 2 个 abc 的头）。
+  let ok140 = check_str("the bound is exclusive: a hit starting at lo is not the answer", rrepr(addr.search_back("abcabc", "abc", 3)), "0:3:0")
+  // 空匹配的推进规则与旧 walk_back 逐字一致（`.build/probe/pwalk.ta` 对跑：都是 2:2:1）。
+  let ok141 = check_str("empty matches advance one byte, last one before lo wins", rrepr(addr.search_back("abc", "x*", 3)), "2:2:1")
+  // `^` 的 pattern 走不了二分（`^` 锚在**搜索起点** ⇒ find_from(s) 只回答「从 s 起是否匹配」，
+  // 「存在起点 ∈ [s,lo)」的单调性不成立：`a\n\na` 上 s=2 为假、s=3 为真）。也不能从 0 往前推
+  // （第一个空隙就断 ⇒ `a\na\na` 会答 0:1）。实现是**从 lo-1 往下逐位置问**，第一个命中即答案。
+  // 这三条钉住「跳过空隙、取 lo 之前最后一个匹配头」的条文口径（旧的两种走法都红）。
+  let ok142 = check_str("-/re/ with ^ finds the hit AFTER a gap (last head before lo)", rrepr(addr.search_back("a\n\na", "^a", 4)), "3:4:0")
+  let ok143 = check_str("-/re/ with a bare ^ (empty matches) lands on the last byte before lo", rrepr(addr.search_back("abc", "^", 3)), "2:2:1")
+  let ok144 = check_str("-/re/ with ^ keeps scanning past gaps down to the last head", rrepr(addr.search_back("a\na\na", "^a", 5)), "4:5:0")
+
+  // ---- 锚定的**非空**匹配：落点必须是「最左匹配」而不是「字面的最左出现」（修复轮 2 / B2）----
+  // 复核（.pge/eval-t1.md §J.13）在这里找到一个静默错答：快路把 `index_of(s, 字面)` 当成
+  // 匹配位置，而 `index_of` 是「字面最左**出现**」。`/a$/` 在下面这份 30 B 文本上，字面 "a"
+  // 的最左出现在 2（`xxalpha` 的 a），真匹配在 29（`omega` 末尾）—— 旧快路答 2:3，正反两向还打架。
+  // 现在的分界判据：pattern 里有顶层 `^`/`$`（位置相关锚点）就走哨兵取位置，无锚点才走 index_of。
+  let mt = "xxalpha\nbravo\nzulu delta\nomega"   // 30 B；'a' 在 2、5、18、29（末行的 a 在 29..30）
+  let ok145 = check_str("/a$/ on a multi-line text lands on the LAST 'a' (29), not the first (2)", rrepr(addr.find_from(mt, "a$", 0)), "29:30:0")
+  let ok146 = check_str("/a$/ forward search agrees with find_from (one evaluator, one answer)", rrepr(addr.search_fwd(mt, "a$", 0)), "29:30:0")
+  let ok147 = check_str("-/a$/ reverse search gives the SAME answer (directions must not disagree)", rrepr(addr.search_back(mt, "a$", 30)), "29:30:0")
+  let ok148 = check_str("aa: /a$/ is 1:2 (the shortest case where the literal occurs earlier)", rrepr(addr.find_from("aa", "a$", 0)), "1:2:0")
+  let ok149 = check_str("abab: /ab$/ is 2:4 (not 0:2)", rrepr(addr.find_from("abab", "ab$", 0)), "2:4:0")
+  let ok150 = check_str("a_b_a: /a$/ is 4:5 (three earlier 'a's are not matches)", rrepr(addr.find_from("a_b_a", "a$", 0)), "4:5:0")
+  // `n` 在 `/a$/` 之后：dot=29 ⇒ n = search_fwd(t,pat,30) = 30 之外没有匹配 ⇒ **回卷 0** 再找，
+  // 绕回同一条（`$` 锚定的匹配在一个文本里只有一个头），不是 Pattern not found。
+  let ok151 = check_str("n after /a$/ wraps to 0 and finds the same match (not 'not found')", rrepr(addr.search_fwd(mt, "a$", 30)), "29:30:0")
+  let ok152 = check_str("find_from itself never wraps (from=30 is past the match)", rrepr(addr.find_from(mt, "a$", 30)), "fail:nomatch")
+  let ok153 = check_str("n on an anchored pattern with no match reports not found", rrepr(addr.search_fwd(mt, "zz$", 30)), "fail:nomatch")
+  let ok154 = check_str("an EMPTY match on an anchored pattern is still exact (/$/ = 30:30)", rrepr(addr.find_from(mt, "$", 0)), "30:30:1")
+  // 复合后缀两个方向：`a+/re$/`（从 base 的尾往后）与 `a-/re$/`（从 base 的头往前）。
+  // 反向量在 `$` 锚定的 pattern 上能命中，靠的是「base 的 lo 落在匹配头之后」：`xa\n` 的末行是空的，
+  // `$` 的 lo = 3，而 `a\n$` 匹配在 1..3 ⇒ 1 < 3 ⇒ 命中。（同一文本上 `$-/a$/` 只能是 not found，
+  // 因为 `$` 锚定的匹配永远结束在文本末，头不可能严格小于任何 base 的 lo —— 这两条一起把方向语义钉死。）
+  let ok155 = check_str("1+/a$/ (a+/re$/): from the base's tail forward to the $ match", ev("1+/a$/", mt, 0), "29:30:0")
+  let ok156 = check_str("$-/a\\n$/ (a-/re$/): backward finds a match that starts BEFORE the base's head", ev("$-/a\n$/", "xa\n", 0), "1:3:0")
+  let ok157 = check_str("$-/a$/ on the same text is not found (strictly-before bound, no wrap)", ev("$-/a$/", mt, 0), "fail:nomatch")
+  // 字符类里的 `^`/`$` 不是锚点（`[^b]` 是取反、`[$]` 是字面 `$`）：判据跳过 `[...]`，这类仍走快路。
+  // 注意：这组只能钉「答案对」，钉不住「走了快路」（快慢两路此处的答案是同一个）—— 快路的证据是 §12 的性能数字。
+  let ok158 = check_str("[^b] is a class, not an anchor: the answer is still exact", rrepr(addr.find_from("aXa", "[^b]", 0)), "0:1:0")
+  let ok159 = check_str("[$] matches a literal dollar, not the end of the text", rrepr(addr.find_from("a$ba$b", "[$]", 0)), "1:2:0")
+  let ok160 = check_str("^ anchored at the SEARCH START: /^a/ from 3 matches at 3, not at 0", rrepr(addr.find_from("abcabcdefabcdef\n", "^a", 3)), "3:4:0")
+
+  // ---- R4（必修）：哨兵退化不许假阳性 ----
+  // 文本占满 0x01..0x1f + 0x7f 时，旧 free_code 退回 0x01 硬算 ⇒ `/ab/` 报 0:2（真值 32:34）、
+  // `/zzz/` 报 0:0 空匹配（应该是 Pattern not found）。现在：非空匹配走 index_of，
+  // 空匹配的标记升到「文本里不出现」的字节串，实在找不到就报「不支持」而不是猜。
+  let degen = degenerate()
+  let ok132 = check_str("all-C0 text: /ab/ is where it really is", rrepr(addr.find_from(degen, "ab", 0)), "32:34:0")
+  let ok133 = check_str("all-C0 text: no match is NOT dressed up as an empty match", rrepr(addr.find_from(degen, "zzz", 0)), "fail:nomatch")
+  let ok134 = check_str("all-C0 text: a real empty match is still exact", rrepr(addr.find_from(degen, "x*", 0)), "0:0:1")
+  let every = bytes255()
+  let ok135 = check_str("1..255 all present: the marker grows to 3 bytes, still exact", rrepr(addr.find_from(every, "$", 0)), "255:255:1")
+  let ok136 = check_str("1..255 all present: still no false positive", rrepr(addr.find_from(every, "zzz", 0)), "fail:nomatch")
+
+  // ---- CJK：搜索是**字节**的（不解码），`/中文/` 与 `n` 的偏移都得对 ----
+  let cjk = "中文abc中文"
+  let ok137 = check_str("/中文/ hits the first run at bytes 0..6", rrepr(addr.find_from(cjk, "中文", 0)), "0:6:0")
+  let ok138 = check_str("/中文/ from 4 skips to the 2nd run (byte start 9)", rrepr(addr.find_from(cjk, "中文", 4)), "9:15:0")
+    let ok139 = check_str("/./ from 3 matches ONE BYTE, not one rune", rrepr(addr.find_from(cjk, ".", 3)), "3:4:0")
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
+    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
+    ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 +
+    ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
+    ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68 + ok69 + ok70 + ok70b +
+    ok71 + ok72 + ok73 + ok74 + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 +
+    ok81 + ok82 + ok82b + ok82c + ok83 + ok84 + ok85 + ok86 + ok87 + ok88 + ok89 + ok90 +
+    ok91 + ok92 + ok93 + ok94 + ok95 + ok96 + ok97 + ok98 + ok99 + ok100 +
+    ok101 + ok102 + ok103 + ok104 + ok105 + ok106 + ok107 + ok108 + ok109 + ok110 +
+    ok111 + ok112 + ok113 + ok114 + ok115 + ok116 + ok117 + ok118 + ok119 + ok120 +
+    ok121 + ok122 + ok123 + ok124 + ok125 + ok126 + ok127 + ok128 + ok129 + ok130 +
+    ok131 + ok132 + ok133 + ok134 + ok135 + ok136 + ok137 + ok138 + ok139 + ok140 + ok141 + ok142 + ok143 + ok144 +
+    ok145 + ok146 + ok147 + ok148 + ok149 + ok150 + ok151 + ok152 + ok153 + ok154 + ok155 + ok156 + ok157 + ok158 + ok159 + ok160
+  if total == 163 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/163 checks passed")))
+    os.exit(1)
+  }
+}

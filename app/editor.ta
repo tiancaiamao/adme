@@ -62,6 +62,7 @@
 // DOT: absolute byte offset into the buffer content (position model — no
 // vim-style Esc back-shift; $ is the line end; x at eol is a no-op).
 
+import "github.com/tiancaiamao/adme:app/addr"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/cmd"
 import "github.com/tiancaiamao/adme:app/exec"
@@ -614,17 +615,17 @@ fn normal_ch(st, ch) {
           request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 0, q, xp, xq)))
         }
         14 -> {
-          // n: next search match (wraps)
+          // n: next search match (wraps past EOF, M0 shape) — now the regex
+          // search of app/addr.ta, so `/` and `n` share one evaluator.
           if str.eq(p, "") {
             Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
           } else {
-            let i1 = cmd.find_next(b, p, d + 1)
-            let i2 = if i1 < 0 { cmd.find_next(b, p, 0) } else { i1 }
-            if i2 < 0 {
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("Pattern not found", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
-            } else {
-              send(bufs, BUndoSettle)
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, i2, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+            match addr.search_fwd(b, p, d + 1) {
+              AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+              AAt(lo, hi, e) -> {
+                send(bufs, BUndoSettle)
+                Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+              }
             }
           }
         }
@@ -1200,6 +1201,57 @@ fn cmdline_ev(st, ev) {
 // ---- command execution ----------------------------------------------------
 
 fn exec_cmd(st, line) {
+  // `/` 提示符（cmd.parse 的 Search）是「行内」输入：提示符后面的字节就是
+  // 模式原文（不需要 /re/ 的斜杠定界，那是地址文法的事）。其余一律先进地址
+  // 文法：APass = 「不认识 / 是 M0 的 : 命令」，才落到 exec_cmd_m0。
+  match cmd.parse(line) {
+    Search(p2) -> do_search(st, p2)
+    _ -> exec_cmd_addr(st, line)
+  }
+}
+
+fn exec_cmd_addr(st, line) {
+  match addr.line(line) {
+    APass -> exec_cmd_m0(st, line)
+    AUnsupLine(w) -> ed_msg(st, str.concat("Not supported yet: ", w))
+    ABadLine(m) -> ed_msg(st, m)
+    AAddrCmd(a, verb) -> do_addr_cmd(st, a, verb)
+  }
+}
+
+// ed_msg: 只换消息行（merr=1，要一帧），状态其余部分原样。
+fn ed_msg(st, m) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      Ed(cmd_st, doc_st, wins_st, Msg(m, 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+    }
+  }
+}
+
+// do_addr_cmd: `:address`（裸地址 = goto）+ `:address verb`（动词 T1 不实现）。
+// 求值是 app/addr.ta 的事（纯函数）；这里只负责「拿到 (lo,hi) 之后做什么」：
+// 移动前先 BUndoSettle（和 G / n / 方向键同一条规矩），动词一个字节都没生效
+// 就报「不支持」，绝不半执行。
+fn do_addr_cmd(st, a, verb) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      match addr.eval(a, b, d) {
+        AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+        AAt(lo, hi, e) -> {
+          if str.length(verb) > 0 {
+            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(str.concat("Not supported yet: ", verb), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          } else {
+            // 裸地址 = goto：dot 落到范围头（行地址 = 行首；匹配 = 匹配头）
+            send(bufs, BUndoSettle)
+            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          }
+        }
+      }
+    }
+  }
+}
+
+fn exec_cmd_m0(st, line) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
             match cmd.parse(line) {
@@ -1322,12 +1374,18 @@ fn do_kill(st) {
 fn do_search(st, p2) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
-      let i1 = cmd.find_next(b, p2, 0)
-      if i1 < 0 {
-        Ed(Cmd(m, ci, pd, wld, p2, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("Pattern not found", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      if str.length(p2) == 0 {
+        // 空模式：和 `n` 同一个词（口径从 M0 的 "Pattern not found" 统一过来）
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
       } else {
-        send(bufs, BUndoSettle)
-        Ed(Cmd(m, ci, pd, wld, p2, qs), Doc(b, i1, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+        match addr.search_fwd(b, p2, 0) {
+          AFailed(f) ->
+            Ed(Cmd(m, ci, pd, wld, p2, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          AAt(lo, hi, e) -> {
+            send(bufs, BUndoSettle)
+            Ed(Cmd(m, ci, pd, wld, p2, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          }
+        }
       }
     }
   }
@@ -2356,15 +2414,14 @@ fn nth_str(ls, i) {
   }
 }
 
-fn nlines(s) { count_nl(s, 0) + 1 }
+fn nlines(s) { count_nl(s, 0, 0) + 1 }
 
-fn count_nl(s, i) {
-  if i >= str.length(s) {
-    0
-  } else {
-    let k = if str.char_at(s, i) == 10 { 1 } else { 0 }
-    k + count_nl(s, i + 1)
-  }
+// 尾递归（累加器）：`k + count_nl(...)` 这种形状会先在栈上留一帧，1.2MB
+// 文本就爆栈（SIGABRT）；R1 修的就是这个。C 级扫描同 addr.count_nl：
+// `str.index_of_ctrl` 跳到下一个 < 0x20 的字节，只在碰上时比对 '\n'。
+fn count_nl(s, i, k) {
+  let n = str.index_of_ctrl(s, i)
+  if n < 0 { k } else { count_nl(s, n + 1, k + (if str.char_at(s, n) == 10 { 1 } else { 0 })) }
 }
 
 fn ins_at(s, pos, txt) {

@@ -1,0 +1,52 @@
+// vendored — adme M2-T1 Step 0 (T0 结果 C2). 上游: github.com/tiancaiamao/tinyactor-pkgs @ 2301a671d70216c2c6412a09d36f0cda51524ffa, regexp/test-regexp.ta
+// 本副本的改动**只有**：本 4 行出处注释 + 原第 1-4 行的 import 改写成单根 import 契约（现第 5-8 行）。
+// 其余每一行与上游逐字相同；上游改了请用这条命令 diff 出同步债：
+//   git -C ~/project/tinyactor-pkgs show HEAD:regexp/test-regexp.ta | diff - third_party/tinyactor-pkgs/regexp/test-regexp.ta
+import "tinyactor-pkgs:regexp/regexp"
+import "tinyactor:lib/os"
+import "tinyactor:lib/list"
+import "tinyactor:lib/str"
+
+fn fail(message : string) -> int { print(message); os.exit(1) }
+fn check(pattern : string, text : string, want : bool) {
+  match regexp.compile(pattern) {
+    Compiled(re) -> if regexp.matches(re, text) != want { print(pattern); print(text); fail("FAIL regexp matches") }
+    BadPattern(_) -> fail("FAIL regexp compile")
+  }
+}
+fn main() -> int {
+  check("literal", "xxliteralxx", true)
+  check("abc", "ab", false)
+  check("a.c", "abc", true)
+  check("[a-c]+", "xxabcxx", true)
+  check("[^a-c]+", "xyz", true)
+  check("^abc$", "abc", true)
+  check("^abc$", "xabc", false)
+  check("^abc$", "abcx", false)
+  check("a(b|c)d", "acd", true)
+  check("a(b|c)d", "abd", true)
+  check("a|bc", "xxbcxx", true)
+  check("ab?c", "ac", true)
+  check("ab*c", "abbbc", true)
+  check("ab+c", "ac", false)
+  check("", "", true)
+  check("((a*)*)b", repeat_a(30), false)
+
+  match regexp.compile("[") { BadPattern(_) -> print("PASS invalid pattern"); _ -> fail("FAIL invalid pattern") }
+  match regexp.compile("a**") { BadPattern(_) -> print("PASS invalid quantifier"); _ -> fail("FAIL invalid quantifier") }
+  match regexp.compile("(a") { BadPattern(_) -> print("PASS unclosed group"); _ -> fail("FAIL unclosed group") }
+  match regexp.compile("a+") { Compiled(r) -> if regexp.matches(r, "aa") == false { fail("FAIL matches") }; _ -> fail("FAIL compile") }
+
+  if regexp.find("a+", "xxaa") != "aa" { fail("FAIL find") }
+  let all = regexp.find_all("a+", "xaa yaaa")
+  if list.length(all) != 2 || list.nth(all, 0) != "aa" || list.nth(all, 1) != "aaa" { fail("FAIL find_all") }
+  let empty_all = regexp.find_all("", "ab")
+  if list.length(empty_all) != 3 { fail("FAIL find_all empty") }
+  if list.length(regexp.find_all("$", "ab")) != 1 { fail("FAIL find_all end anchor") }
+  if regexp.replace("a+", "xxaa", "Z") != "xxZ" { fail("FAIL replace") }
+  if regexp.replace("", "ab", "-") != "-a-b-" { fail("FAIL replace empty") }
+
+  print("PASS regexp tests")
+  0
+}
+fn repeat_a(n : int) -> string { if n == 0 { "" } else { str.concat("a", repeat_a(n - 1)) } }

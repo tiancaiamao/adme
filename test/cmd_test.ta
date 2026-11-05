@@ -8,9 +8,6 @@
 //   5. `:w` with no path: resolves to the current filename, or "No file
 //      name" error ADT when there is none (resolve_write — pure, the
 //      editor layer feeds the buffer's current path in);
-//   6. literal find_next (byte offset of next match, for T7's `/` + `n`):
-//      in-line hit, cross-line hit (pattern spans \n), no match, empty
-//      pattern, resume-from-offset.
 //
 // cmd.ta is pure parsing — no file I/O, no actors. Cmd values are compared
 // through cmd_repr (ADT `==` is pointer identity, see .pge/progress.md T5).
@@ -101,41 +98,22 @@ fn main() {
   let ok27 = check_str("resolve :w no file name", cmd_repr(cmd.resolve_write(cmd.parse(":w"), "")), "Unknown(No file name)")
     let ok28 = check_str("resolve passes Quit through", cmd_repr(cmd.resolve_write(cmd.parse(":q"), "")), "Quit(0)")
 
-  // ============ literal find_next (byte offsets) ============
-  // text = "abc\ndef\nabc" — a b c \n d e f \n a b c (11 bytes)
-  let t = "abc\ndef\nabc"
-  let ok29 = check_int("find first in-line hit", cmd.find_next(t, "b", 0), 1)
-  let ok30 = check_int("find hit at line start", cmd.find_next(t, "def", 0), 4)
-  let ok31 = check_int("find cross-line hit", cmd.find_next(t, "c\nd", 0), 2)
-  let ok32 = check_int("find resumes past first hit", cmd.find_next(t, "abc", 1), 8)
-  let ok33 = check_int("find wraps to second occurrence", cmd.find_next(t, "abc", 2), 8)
-  let ok34 = check_int("find no match", cmd.find_next(t, "zzz", 0), -1)
-  let ok35 = check_int("find empty pattern", cmd.find_next(t, "", 0), -1)
-  let ok36 = check_int("find from past-end offset", cmd.find_next(t, "a", 11), -1)
-  let ok37 = check_int("find negative from clamps to 0", cmd.find_next(t, "a", -5), 0)
-  let ok38 = check_int("find empty text", cmd.find_next("", "a", 0), -1)
-  let ok39 = check_int("find pattern longer than text", cmd.find_next("ab", "abcd", 0), -1)
-  // \xff byte fidelity: literal search over raw bytes, no UTF-8 decoding.
-  let fb = str.concat("a", str.concat("\xff", "b"))
-  let ok40 = check_int("find matches \\xff byte", cmd.find_next(fb, "\xff", 0), 1)
-
   // ============ M1.1: :kill (design §4.7.4) ============
   // The command carries NO argument: everything about "which child" is decided
   // by the editor's own queue, so `:kill stuff` must not parse as Kill.
-  let ok41 = check_str("kill", pline("kill"), "Kill")
-  let ok42 = check_str(":kill", pline(":kill"), "Kill")
-  let ok43 = check_str(":  kill  (lexing rules same as the rest)", pline(":  kill  "), "Kill")
-  let ok44 = check_str("kill with an argument is not Kill", pline(":kill now"), "Unknown(kill)")
+  let ok29 = check_str("kill", pline("kill"), "Kill")
+  let ok30 = check_str(":kill", pline(":kill"), "Kill")
+  let ok31 = check_str(":  kill  (lexing rules same as the rest)", pline(":  kill  "), "Kill")
+  let ok32 = check_str("kill with an argument is not Kill", pline(":kill now"), "Unknown(kill)")
 
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
     ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
     ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
-    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
-    ok41 + ok42 + ok43 + ok44
-  if total == 44 {
+    ok31 + ok32
+  if total == 32 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(44 - total), " of 44 checks failed")))
+    print(str.concat("FAIL - ", str.concat(str.from_int(32 - total), " of 32 checks failed")))
     os.exit(1)
   }
 }

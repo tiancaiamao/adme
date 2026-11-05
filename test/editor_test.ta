@@ -709,6 +709,55 @@ fn main() {
   let ok89 = check_int("9: :q passes once the save point is current", sexit(s9), 1)
   let rm9 = file.remove("/tmp/adme-u1-w9.txt")
 
+  // ================= 10. M2-T1: `:` addresses + regex `/` =================
+  // text = "alpha\nbeta\ngamma\n" (17 bytes, 4 lines — the trailing \n opens
+  // an empty 4th line). Row/col are 1-based on the screen dump.
+  let p10 = mkpair("alpha\nbeta\ngamma\n", "/tmp/adme-t1-addr.txt")
+  let e10 = p_ed(p10)
+  let s10 = p_snk(p10)
+  let t10 = quiesce(s10, 200)
+
+  keys(e10, ":3\r")
+  let u10 = quiesce(s10, 250)
+  let c10 = cur_of(sdump(s10))
+  let ok90 = check_int("10: :3 goes to line 3 (row 3)", car(c10), 3)
+  let ok91 = check_int("10: ... column 0 (line start)", car(cdr(c10)), 0)
+
+  keys(e10, ":$\r")
+  let u11 = quiesce(s10, 250)
+  let c11 = cur_of(sdump(s10))
+  let ok92 = check_int("10: :$ goes to the last line (row 4)", car(c11), 4)
+
+  keys(e10, ":1+1\r")
+  let u12 = quiesce(s10, 250)
+  let c12 = cur_of(sdump(s10))
+  let ok93 = check_int("10: :1+1 is the relative address (row 2)", car(c12), 2)
+
+  // `a.b`: `.` eats '\n', so the first hit starts at byte 4 ('a' of alpha)
+  // and spans the newline — a literal search would find nothing at all.
+  keys(e10, "/a.b\r")
+  let u13 = quiesce(s10, 250)
+  let c13 = cur_of(sdump(s10))
+  let ok94 = check_int("10: /a.b is a regex hit (row 1 = where 'a' is)", car(c13), 1)
+  let ok95 = check_int("10: ... at the match head (col 4)", car(cdr(c13)), 4)
+
+  keys(e10, ":2d\r")
+  let u14 = quiesce(s10, 250)
+  let ok96 = check_true("10: :2d says the verb is not supported", contains(sdump(s10), "Not supported yet: d"))
+  let ok97 = check_str("10: ... and changed nothing in the buffer", whole(p_buf(p10)), "alpha\nbeta\ngamma\n")
+
+  keys(e10, ":9\r")
+  let u15 = quiesce(s10, 250)
+  let ok98 = check_true("10: :9 is out of range", contains(sdump(s10), "Address out of range"))
+
+  keys(e10, ":s/a/b/\r")
+  let u16 = quiesce(s10, 250)
+  let ok99 = check_true("10: :s/a/b/ is a hung verb head", contains(sdump(s10), "Not supported yet: s"))
+
+    keys(e10, ":w\r")
+  let u17 = quiesce(s10, 250)
+  let ok100 = check_str("10: :w still saves (APass -> cmd path)", file.read("/tmp/adme-t1-addr.txt"), "alpha\nbeta\ngamma\n")
+  let rm10 = file.remove("/tmp/adme-t1-addr.txt")
 
   // ================= verdict =================
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 +
@@ -722,11 +771,12 @@ fn main() {
     ok61 + ok62 + ok63 + ok64 + ok65 + ok66 +
     ok67 + ok68 + ok69 + ok70 + ok71 + ok72 + ok73 +
     ok74 + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 + ok81 + ok82 + ok83 +
-    ok84 + ok85 + ok86 + ok87 + ok88 + ok89
-  if total == 99 {
+    ok84 + ok85 + ok86 + ok87 + ok88 + ok89 +
+    ok90 + ok91 + ok92 + ok93 + ok94 + ok95 + ok96 + ok97 + ok98 + ok99 + ok100
+  if total == 110 {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/99 checks passed")))
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/110 checks passed")))
     os.exit(1)
   }
 }

@@ -22,9 +22,8 @@
 // remainder is its argument. Bare words ("w", "q!") parse the same as
 // ":w"/":q!" — the cmdline buffer may or may not carry the prefix.
 //
-// find_next() is the literal (byte-level, no UTF-8 decoding) search for
-// T7's `/` jump and `n` repeat: byte offset of the next occurrence of
-// `pattern` at or after `from`, or -1.
+// The cmdline grammar is the ONLY thing that parses `:w`-style input; `:`
+// addresses and `/` patterns are app/addr.ta's business (M2-T1).
 
 import "tinyactor:lib/str"
 
@@ -68,26 +67,6 @@ pub fn resolve_write(c, curpath) {
       }
     }
     _ -> c
-  }
-}
-
-// find_next: byte offset of the first occurrence of literal `pattern` in
-// `text` at or after byte offset `from` (clamped to 0), else -1. Empty
-// pattern never matches. Byte-faithful: memcmp over raw bytes, so illegal
-// UTF-8 works (search is not a decoder).
-pub fn find_next(text, pat, from) {
-  let plen = str.length(pat)
-  if plen == 0 {
-    -1
-  } else {
-    let start = if from < 0 { 0 } else { from }
-    let tlen = str.length(text)
-    if start >= tlen {
-      -1
-    } else {
-      let i = str.index_of(str.substr(text, start, tlen - start), pat)
-      if i == -1 { -1 } else { start + i }
-    }
   }
 }
 

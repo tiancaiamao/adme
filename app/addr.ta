@@ -1,0 +1,727 @@
+// app/addr.ta — sam 地址文法（design §D5）与求值（M2-T1）。
+//
+// 纯逻辑，三层，互相之间只有值：
+//   1. 文法  run(s)  : 字符串 -> 地址 AST + 吃掉的字节数（错误 = mpc 的
+//                      "line L, col C: expecting …"，不抛异常）
+//            line(s) : 冒号命令行 -> 地址 + 动词 / 或者是「不认识，交给
+//                      cmd.parse」（APass，`:w :q :wq :kill` 走原路）
+//   2. 求值  eval(a, t, d) : (AST, 全文, dot) -> 字节范围 AAt(lo, hi, empty)
+//                      或错误 ADT AFailed。**没有 I/O、没有 actor、没有编辑器
+//                      状态**：editor 侧只负责「拿到 (lo,hi) 之后做什么」。
+//   3. 搜索  search_fwd / search_back : 正则找匹配并**回算字节偏移**。
+//
+// 为什么文法用 mpc：design §D5「sam 地址文法（`.` `$` `n` `/re/` `+`/`-` 后缀、
+// `,` 复合）用 mpc 全量实现——它是 `/`、`:s`、execute 共用的底层查询语言」。
+// 语法挂账（T1 不认，报「不支持」而不是猜）：`;`、`%`、`'`（标记）、`x`/`g`/`v`
+// 模板、`|`、`/re/` 里的 `\` 转义（上游引擎不支持转义，要匹配 `/` 写 `[/]`）。
+//
+// 引擎的两条硬限制（T0 结论，见 .pge/gen-m2t0-report.md §7）决定了下面每个
+// 搜索函数的形状：
+//   ① `regexp.find` 用 "" 同时表示「无匹配」和「成功匹配空串」⇒ 匹配**起点**要么
+//      用 `index_of(suffix, 匹配文本)` 直接定位（非空匹配，C 级、不拷贝），要么用
+//      哨兵回算（空匹配：replace 把每个匹配换成「suffix 里不出现的」标记串，输出里
+//      第一个标记的位置就是最左匹配起点，空匹配也精确；输出 == 原文则真的没有匹配）；
+//   ② 引擎没有起始偏移、`replace` 恒全局 ⇒ 自己切 suffix，返回值再按 suffix
+//      起点回算成全文偏移；
+//   ③ `find_range(re, text, start)` 是私有的（跨树调用 E0004）⇒ 不能借它，
+//      只能用 find / replace / compile 这几个公开件拼。
+//
+// 字节保真：所有偏移都是**字节**偏移（和 buffer/editor 的 dot 同一个坐标系），
+// 不做 UTF-8 解码；`. ` 之外的正则字符类按引擎原样（. 也吃 '\n'——引擎没有
+// 多行模式，这条写在 design §4.8 的 `/` 行里）。
+
+import "tinyactor:lib/mpc"
+import "tinyactor:lib/str"
+import "tinyactor-pkgs:regexp/regexp"
+
+// ---- 文法结果 ----
+
+// 地址 AST。后缀一律折进节点里（`2+1` = ARel(ALine(2), 1)），求值时从里往外。
+pub type AAddr {
+  ADot                   // .        （= dot，零宽）
+  ALast                  // $        （= 最后一行，含行尾）
+  ALine(n)               // n        （1 基；0 = 文件开头零宽）
+  ARe(pat)               // /re/     （从 dot 之后往前找，找不到回卷 0 一次）
+  ARel(base, n)          // base+n / base-n（n<0 = 往前）
+  ARelRe(base, pat, dir) // base+/re/（dir=1）/ base-/re/（dir=-1）
+  ABoth(a, b)            // a,b      （`a,` = a,$ ；`,b` = .,b ；`,` = .,$）
+}
+
+// 求值错误（错误即值：editor 侧只做 fail_msg 的字符串映射）。
+pub type AFail {
+  ANoMatch               // /re/ 没有匹配
+  ARangeOut              // 行号 / 相对行越界
+  ABadRe(reason)         // 正则编译失败（引擎的 BadPattern 原因原样带出）
+  AUnsupFail(what)       // 求值期不支持（T1 目前没有这种错误，留给 T2）
+}
+
+// 求值结果：AAt = 字节范围 [lo, hi)，empty=1 表示零宽（空匹配 / `.` / 行 0）。
+pub type ARes {
+  AAt(lo, hi, empty)
+  AFailed(f)
+}
+
+// 一行冒号命令的解析结果。
+pub type ALine {
+  AAddrCmd(a, verb)      // 地址 [+ 动词]；verb="" 表示裸地址（T1 = goto）
+  AUnsupLine(what)       // `:s` 这类词头就是挂账动词
+  ABadLine(msg)          // 语法错误 / 尾巴不认识
+  APass                  // 不是地址行：交回 cmd.parse（`:w :q :wq :kill`）
+}
+
+// 整串地址（测试与 T2 用的严格形态）。
+pub type AParse {
+  AParsed(a)
+  ABadAddr(msg)
+}
+
+// run 的结果：地址 + 吃掉的字节数。
+pub type APre {
+  PreOk(a, i)
+  PreBad(msg)
+}
+
+// 后缀中间值（一个 `+`/`-` 及其参数）。
+// 裸 `+` / `-`（不带数字、不带 `/re/`）= ±1 行，在 suffix 里直接就是
+// ASline(±1, 1) —— 没有「标记后消掉」这一步（那会留一条不可达分支）。
+pub type ASuf {
+  ASline(sg, n)
+  ASre(sg, pat)
+}
+
+// 逗号右手边：nil（没有逗号）vs CSome(nil)（有逗号、右手边空 ⇒ `$`）。
+pub type AComma {
+  CSome(r)
+}
+
+// ---- 冒号命令行入口 ----
+
+// line: 冒号命令行（冒号可有可无，前后空白已由 cmd 侧统一处理）-> ALine。
+// 判定顺序很重要：只有「地址起头符」（. $ / + - , 数字）或「挂账动词词头」才
+// 进地址文法，其余一律 APass —— 这就是 `:w :q :wq :kill` 一个字都不变的保证。
+pub fn line(l) {
+  let s = strip_colon(str.trim(l))
+  if str.length(s) == 0 {
+    APass
+  } else {
+    if addr_start(s) == 1 {
+      match run(s) {
+        PreBad(m) -> ABadLine(m)
+        PreOk(a, i) -> tail(a, str.trim(str.substr(s, i, str.length(s) - i)))
+      }
+    } else {
+      let h = hang_head(s)
+      if str.eq(h, "") { APass } else { AUnsupLine(h) }
+    }
+  }
+}
+
+// tail: 地址之后的部分。空 = 裸地址（T1: goto）；认识的挂账动词 = 交给上层报
+// 「不支持」；其余 = 不认识的命令（**绝不**当成移动执行）。
+fn tail(a, rest) {
+  if str.length(rest) == 0 {
+    AAddrCmd(a, "")
+  } else {
+    let w = first_word(rest)
+    if hang_word(w) == 1 {
+      AAddrCmd(a, w)
+    } else {
+      let h = hang_head(rest)
+      if str.eq(h, "") { ABadLine(str.concat("Unknown command: ", w)) } else { AAddrCmd(a, h) }
+    }
+  }
+}
+
+// parse: 整串必须正好是一个地址（测试 / T2 的 `:s` 复用）。
+pub fn parse(s) {
+  let t = strip_colon(str.trim(s))
+  match run(t) {
+    PreBad(m) -> ABadAddr(m)
+    PreOk(a, i) -> {
+      if i == str.length(t) {
+        AParsed(a)
+      } else {
+        ABadAddr(str.concat("trailing text: ", str.substr(t, i, str.length(t) - i)))
+      }
+    }
+  }
+}
+
+// run: 文法前缀 -> APre。mpc 的错误自带 line/col 与"期待什么"，原样带出。
+pub fn run(s) {
+  let r = address()(s, 0)
+  if mpc.ok?(r) {
+    PreOk(car(cdr(r)), cdr(cdr(r)))
+  } else {
+    PreBad(mpc.fmt_err(s, r))
+  }
+}
+
+fn strip_colon(s) {
+  if and(str.length(s) > 0, str.char_at(s, 0) == 58) { str.trim(str.substr(s, 1, str.length(s) - 1)) } else { s }
+}
+
+// addr_start: 这个字节能让地址文法起头吗？(sam: . $ / n + - ,)
+fn addr_start(s) {
+  let c = str.char_at(s, 0)
+  if c == 46 { 1 } else {
+    if c == 36 { 1 } else {
+      if c == 47 { 1 } else {
+        if c == 43 { 1 } else {
+          if c == 45 { 1 } else {
+            if c == 44 { 1 } else { if is_digit_ch(c) { 1 } else { 0 } }
+          }
+        }
+      }
+    }
+  }
+}
+
+// hang_word: 句法上认识、但 T1 不实现的动词 / 词头（动词是 T2/T3 的事）。
+fn hang_word(w) {
+  if str.eq(w, "a") { 1 } else {
+    if str.eq(w, "i") { 1 } else {
+      if str.eq(w, "d") { 1 } else {
+        if str.eq(w, "p") { 1 } else {
+          if str.eq(w, "s") { 1 } else {
+            if str.eq(w, "x") { 1 } else {
+              if str.eq(w, "g") { 1 } else { if str.eq(w, "v") { 1 } else { 0 } }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn first_word(s) {
+  str.substr(s, 0, word_break(s, 0))
+}
+
+// hang_head: 动词词头（单字母动词后面直接接参数：`s/a/b/` 的 head 是 's'，
+// 后面紧跟 '/' 不是字母数字）。`:debug` 这类 'd' 后面是字母 ⇒ 不算 —— 仍然
+// APass 交给 cmd.parse，保持 `:w/:q/:wq/:kill` 与不认识命令的既有行为。
+// 返回词头字符串；"" = 不是挂账动词。
+fn hang_head(s) {
+  if str.length(s) == 0 {
+    ""
+  } else {
+    let one = str.substr(s, 0, 1)
+    if hang_word(one) == 1 {
+      if str.length(s) == 1 { one } else { if is_alnum_ch(str.char_at(s, 1)) { "" } else { one } }
+    } else {
+      ""
+    }
+  }
+}
+
+fn is_alnum_ch(c) {
+  if is_digit_ch(c) { true } else { if and(c >= 65, c <= 90) { true } else { and(c >= 97, c <= 122) } }
+}
+
+fn word_break(s, i) {
+  let n = str.length(s)
+  if i >= n {
+    n
+  } else {
+    let c = str.char_at(s, i)
+    if c == 32 { i } else { if c == 9 { i } else { word_break(s, i + 1) } }
+  }
+}
+
+// ---- 文法（mpc 组合子）----
+//
+//   addr   := side? (',' side?)?
+//   side   := prim suf* | suf+            （suf 打头时 base 隐式 = .）
+//   prim   := '.' | '$' | digit+ | '/' re '/'
+//   suf    := ('+'|'-') (digit+ | '/' re '/')?
+//
+// `,' 两侧都可省略（sam: `,` = `.,$`）。`/re/` 的 body 取到下一个 '/' 为止，
+// 不做转义处理（引擎不支持转义，理由见文件头）。
+
+fn address() {
+  use l <- mpc.then(mpc.opt(side()))
+  use c <- mpc.then(mpc.opt(comma_side()))
+  mpc.ret(with_comma(l, c))
+}
+
+fn comma_side() {
+  use _ <- mpc.then(mpc.lit(","))
+  use r <- mpc.then(mpc.opt(side()))
+  mpc.ret(CSome(r))
+}
+
+fn with_comma(l, c) {
+  if null?(c) {
+    if null?(l) { ADot } else { l }
+  } else {
+    match c {
+      CSome(r) -> ABoth(if null?(l) { ADot } else { l }, if null?(r) { ALast } else { r })
+    }
+  }
+}
+
+fn side() { mpc.choice(side_lead(), side_prim()) }
+
+// suf 打头：`+3`、`-`、`+/re/` 的 base 隐式是 dot。
+fn side_lead() {
+  use sufs <- mpc.then(mpc.plus(suffix()))
+  mpc.ret(fold_sufs(ADot, sufs))
+}
+
+fn side_prim() {
+  use p <- mpc.then(prim())
+  use sufs <- mpc.then(mpc.star(suffix()))
+  mpc.ret(fold_sufs(p, sufs))
+}
+
+fn prim() {
+  mpc.choice(
+    mpc.pmap(fn(x) { ADot }, mpc.lit(".")),
+    mpc.choice(
+      mpc.pmap(fn(x) { ALast }, mpc.lit("$")),
+      mpc.choice(
+        mpc.pmap(fn(n) { ALine(n) }, digit1()),
+        mpc.pmap(fn(p) { ARe(p) }, slash_re())
+      )
+    )
+  )
+}
+
+fn suffix() {
+  use op <- mpc.then(op_ch())
+  // 参数是**可选**的：不带数字也不带 `/re/` 就是 ±1 行。用 mpc.opt 而不是
+  // 「永不失败的 ret 兜底」——兜底分支会让 `+3` 的数字留成尾巴。
+  use r <- mpc.then(mpc.opt(mpc.choice(
+    mpc.pmap(fn(p) { ASre(0, p) }, slash_re()),
+    mpc.pmap(fn(n) { ASline(0, n) }, digit1())
+  )))
+  match r {
+    nil -> mpc.ret(ASline(sign_of(op), 1))
+    _ -> mpc.ret(with_sign(op, r))
+  }
+}
+
+fn op_ch() { mpc.choice(mpc.lit("-"), mpc.lit("+")) }
+
+fn sign_of(op) { if str.eq(op, "-") { -1 } else { 1 } }
+
+fn with_sign(op, r) {
+  let sg = sign_of(op)
+  match r {
+    ASline(_, n) -> ASline(sg, n)
+    ASre(_, p) -> ASre(sg, p)
+  }
+}
+
+fn fold_sufs(base, sufs) {
+  match sufs {
+    nil -> base
+    cons(ASline(sg, n), t) -> fold_sufs(ARel(base, sg * n), t)
+    cons(ASre(sg, p), t) -> fold_sufs(ARelRe(base, p, sg), t)
+  }
+}
+
+fn digit1() {
+  mpc.pmap(fn(s) { str.to_int(s) }, mpc.take_while1(fn(c) { is_digit_ch(c) }))
+}
+
+// slash_re: '/' 到收尾 '/' 之间的字节，原样（空 pattern 也认，求值期再报）。
+// 手写 parser：`[...]` 字符类里可以出现 '/'（`[/]` 是匹配 '/' 的唯一写法），
+// 所以收尾的 '/' 必须「不在类里」——这个状态 mpc 的 take_while 看不到。
+fn slash_re() {
+  fn(s, i) {
+    if i < str.length(s) {
+      if str.char_at(s, i) == 47 {
+        let j = re_body_end(s, i + 1, 0)
+        if j < 0 {
+          mpc.err_at("expecting /", i)
+        } else {
+          cons('ok, cons(str.substr(s, i + 1, j - i - 1), j + 1))
+        }
+      } else {
+        mpc.err_at("expecting /", i)
+      }
+    } else {
+      mpc.err_at("expecting /", i)
+    }
+  }
+}
+
+// re_body_end: 从 i 起找「不在字符类里」的 '/' 的下标；-1 = 到末尾都没找到。
+// incls = 1 表示当前在 [...] 内（']' 出类，类内的 '/' 不算收尾）。
+fn re_body_end(s, i, incls) {
+  if i >= str.length(s) {
+    -1
+  } else {
+    let c = str.char_at(s, i)
+    if incls == 1 {
+      if c == 93 { re_body_end(s, i + 1, 0) } else { re_body_end(s, i + 1, 1) }
+    } else {
+      if c == 91 { re_body_end(s, i + 1, 1) } else { if c == 47 { i } else { re_body_end(s, i + 1, 0) } }
+    }
+  }
+}
+
+// is_digit_ch 返回**布尔**（TA 的 `if` 只把 false/nil 当假：整数 0 是真的！）
+fn is_digit_ch(c) { and(c >= 48, c <= 57) }
+
+// ---- 求值：地址 AST -> 字节范围 ----
+//
+// 语义条文（design §4.8 的落地形态，逐条可测）：
+//   * `n`（行号）= 整行 [行首, 行尾含 '\n')；最后一行没有 '\n' 就到全文末。
+//   * `0` = 文件开头零宽（sam 的 `0`，`0a` 之类的前置位）。
+//   * `$` = 最后一行（同样含行尾）。
+//   * `.` = dot 零宽（empty=1）。
+//   * `a+n` = 「a 的**尾**所在行」往后 n 行；`a-n` = 「a 的**头**所在行」往前 n 行
+//     （n=0 即 base 尾/头所在行）。越界 = ARangeOut。
+//   * `/re/`（含 `a+/re/`）= 从 base 的**尾之后**（hi+1）往前找，找不到**回卷 0**
+//     再找一次（与既有 `n` 的形状一致）；再无匹配 = ANoMatch。
+//     `a-/re/` = base 头之前**最后一次**匹配（从 0 顺着走一遍取最后一个），不回卷。
+//   * `a,b` = [a.lo, b.hi)。b 的尾落在 a 的头之前，或 a 非零宽而 b 的头早于
+//     a 的头（`2,1`），都 = ARangeOut；`.,$` 这种 a 零宽的照常合法。
+pub fn eval(a, t, d) {
+  match a {
+    ADot -> AAt(d, d, 1)
+    ALast -> line_range(t, nlines(t) - 1)
+    ALine(n) -> line_addr(t, n)
+    ARe(p) -> search_fwd(t, p, d + 1)
+    ARel(base, n) -> rel(eval(base, t, d), t, n)
+    ARelRe(base, p, dir) -> rel_re(eval(base, t, d), t, p, dir)
+    ABoth(x, y) -> both(eval(x, t, d), eval(y, t, d))
+  }
+}
+
+fn rel(r, t, n) {
+  match r {
+    AFailed(f) -> AFailed(f)
+    AAt(lo, hi, e) -> line_range(t, (if n < 0 { line_of(t, lo) } else { end_line(t, lo, hi) }) + n)
+  }
+}
+
+// end_line: 范围的「尾所在行」。行地址的 hi 是**下一行行首**（整行含 '\n'），
+// 所以要看 hi-1；零宽范围没有尾字节，直接看 hi。
+fn end_line(t, lo, hi) {
+  if hi > lo { line_of(t, hi - 1) } else { line_of(t, hi) }
+}
+
+fn rel_re(r, t, p, dir) {
+  match r {
+    AFailed(f) -> AFailed(f)
+    AAt(lo, hi, e) -> if dir < 0 { search_back(t, p, lo) } else { search_fwd(t, p, hi + 1) }
+  }
+}
+
+fn both(x, y) {
+  match x {
+    AFailed(f) -> AFailed(f)
+    AAt(xl, xh, xe) -> {
+      match y {
+        AFailed(f) -> AFailed(f)
+        AAt(yl, yh, ye) -> {
+          if yh < xl {
+            AFailed(ARangeOut)
+          } else {
+            // a 非零宽时 b 的头也不能早于 a 的头（`2,1`）；a 零宽时（`.,$`）不算。
+            if and(xe == 0, yl < xl) { AFailed(ARangeOut) } else { AAt(xl, yh, if xl == yh { 1 } else { 0 }) }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn line_addr(t, n) {
+  if n == 0 { AAt(0, 0, 1) } else { line_range(t, n - 1) }
+}
+
+fn line_range(t, i) {
+  if i < 0 {
+    AFailed(ARangeOut)
+  } else {
+    if i >= nlines(t) { AFailed(ARangeOut) } else { AAt(line_start(t, i), line_end(t, i), 0) }
+  }
+}
+
+// ---- 搜索：正则 -> 字节偏移（含空匹配与 suffix 回算）----
+
+// search_fwd: 从字节偏移 from 起找，找不到**回卷 0** 再找一次（`/`、`n`、`/re/`
+// 共用这一条）。空 pattern 由调用方先报 "No search pattern"（这里给 ANoMatch）。
+pub fn search_fwd(t, pat, from) {
+  if str.length(pat) == 0 {
+    AFailed(ANoMatch)
+  } else {
+    match find_from(t, pat, from) {
+      AFailed(_) -> if from <= 0 { AFailed(ANoMatch) } else { find_from(t, pat, 0) }
+      r -> r
+    }
+  }
+}
+
+// find_from: 单向搜索（不回卷）。T0 限制 ①/② 的落地点。
+//
+// 两条路，都**精确**，没有「退化成一个猜测」的支路。**分界判据是 pattern 里有没有
+// 位置相关的锚点**（`has_anchor`：顶层 `^` / `$`，跳过 `[...]` 类）：
+//   a. 无锚点 + `find` 给出非空文本 ⇒ 最左匹配就在该字面的**第一次出现**处（index_of）
+//      —— 1 次 C 级扫描 + 1 次 C 级查找，不碰 replace（快路）。
+//      证明：无锚点时「某个位置 p 上有匹配」只取决于 p 之后的后缀，而 `find` 的返回值 m
+//      本身就是 L(pattern) 里的一个字（最左最长）。于是 s[q..q+|m|) == m 处的 q 一定有匹配
+//      ⇒ q ≥ 最左匹配起点；又 index_of 取**最小**的 q ⇒ q 就是最左匹配起点。∎
+//   b. 有锚点（`^` = 搜索起点、`$` = 文本末：都是**位置相关**的，上面的证明不成立）
+//      或者 `find` 给 ""（二义：无匹配 / 最左匹配是空串）⇒ 走哨兵回算取**位置**：
+//      replace 把每个匹配换成标记，首条匹配之前是逐字节原样拷贝 ⇒ 输出里第一个
+//      标记的下标 = 最左匹配起点。锚点这条不是保守起见：`/a$/` 在
+//      "xxalpha\nbravo\nzulu delta\nomega" 上，字面 "a" 的最左出现是 2，真匹配在 29。
+//
+// 标记必须取一个 suffix 里**不出现**的字节串（free_mark）：只有这样「输出里第一个
+// 标记」才一定是被插入的那个，而不是原文里的一个巧合字节。
+// 长度仍用 find 的文本（最左最长）。
+pub fn find_from(t, pat, from) {
+  let tlen = str.length(t)
+  let f = if from < 0 { 0 } else { from }
+  if str.length(pat) == 0 {
+    AFailed(ANoMatch)
+  } else {
+    if f > tlen {
+      AFailed(ANoMatch)
+    } else {
+      let s = str.substr(t, f, tlen - f)
+      match regexp.compile(pat) {
+        BadPattern(why) -> AFailed(ABadRe(why))
+        Compiled(_re) -> {
+          let m = regexp.find(pat, s)
+          let ml = str.length(m)
+          if ml == 0 {
+            // 二义：无匹配 / 最左匹配是空串 ⇒ 哨兵同时回答「有没有」和「在哪」
+            wrap_at(f, sentinel_at(s, pat, 0, 1))
+          } else {
+            if has_anchor(pat) {
+              // 位置相关锚点 ⇒ 「字面的最左出现」不再是「最左匹配」，走哨兵取位置
+              wrap_at(f, sentinel_at(s, pat, ml, 0))
+            } else {
+              let at = str.index_of(s, m)
+              if at < 0 { AFailed(ANoMatch) } else { AAt(f + at, f + at + ml, 0) }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// has_anchor: pattern 里有没有**位置相关**的锚点（顶层 `^` / `$`）。
+// 只统计 `[...]` 字符类**外面**的：`[^a]` 的 `^` 是取反、`[$]` 的 `$` 是字面字符，都不影响位置。
+// 引擎没有 `\` 转义（`\.` 是两个字节：反斜杠 + 点，见 test/addr_test.ta 的引擎边界那组），
+// 所以不需要「跳过下一个字节」。字符类没闭合（`[a`）时按「有锚点」处理——宁可走慢路，
+// 也不拿一个没把握的判据去走快路。
+fn has_anchor(pat) { anchor_scan(pat, 0, 0) == 1 }
+
+fn anchor_scan(pat, i, incls) {
+  if i >= str.length(pat) {
+    incls
+  } else {
+        let c = str.char_at(pat, i)
+    if incls == 1 {
+      if c == 93 { anchor_scan(pat, i + 1, 0) } else { anchor_scan(pat, i + 1, 1) }
+    } else {
+      if c == 91 {
+        anchor_scan(pat, i + 1, 1)
+      } else {
+        if c == 94 { 1 } else { if c == 36 { 1 } else { anchor_scan(pat, i + 1, 0) } }
+      }
+    }
+  }
+}
+
+// wrap_at: 把哨兵在 suffix 里的偏移回算成全文偏移。
+fn wrap_at(f, r) {
+  match r {
+    AFailed(err) -> AFailed(err)
+    AAt(lo, hi, e) -> AAt(f + lo, f + hi, e)
+  }
+}
+
+// sentinel_at: 拿到**位置**的唯一可靠手段（`find` 只给字面，`index_of` 给的是字面最左
+// **出现**而不是最左**匹配**）。找法：replace 把每个匹配换成一段「s 里不存在的」标记 ⇒
+//   - 输出 == 原文 ⇒ 一次替换什么都没换掉 ⇒ **真的没有匹配** ⇒ ANoMatch（不许说成空匹配）；
+//   - 否则输出里第一个标记的下标就是最左匹配起点（空不空都精确）。
+// 长度与 e 由调用方给（长度用 find 的文本 = 最左最长；空匹配 e=1）。
+// 这里不再单独调 `regexp.matches` 判存在性：一次 replace 同时回答了「有没有」和「在哪」，
+// 少一次全文扫描（1.44MB 上一次 replace 的「无匹配」分支就是一次拷贝，比再扫一遍 find
+// 便宜得多 —— 见 §11.5 的引擎下限数字）。正确性靠 free_mark 的**不在场**保证。
+fn sentinel_at(s, pat, ml, e) {
+  match free_mark(s, 0) {
+    "" -> AFailed(AUnsupFail("match marker in a text with every byte value"))
+    mark -> {
+      let out = regexp.replace(pat, s, mark)
+      if str.eq(out, s) {
+        AFailed(ANoMatch)
+      } else {
+        let at = str.index_of(out, mark)
+        if at < 0 { AFailed(AUnsupFail("match marker")) } else { AAt(at, at + ml, e) }
+      }
+    }
+  }
+}
+
+// free_mark: 找一个在 s 里**不出现**的字节串当哨兵（替换标记）。
+// 先试 1 字节（1..255，正常文本第一个 0x01 就中）；二进制垃圾文件把 1 字节全占满时，
+// 换 3 字节候选（确定性伪随机；一个 1.5MB 的文件最多只有 ~1.5M 个不同三字节组合，
+// 而空间是 16.7M ⇒ 试 64 个全撞上的概率可以忽略）。真撞满就返回 ""，调用方报
+// 「不支持」——宁可报错，也不许拿一个可能撞上原文的字节算出**假阳性**匹配（R4）。
+// 0x00 不当候选：字符串是 NUL 结尾的，带内嵌 NUL 的标记不能可靠地参与 index_of。
+fn free_mark(s, i) {
+  if i >= 320 {
+    ""
+  } else {
+    let c = mark_cand(i)
+    if str.index_of(s, c) < 0 { c } else { free_mark(s, i + 1) }
+  }
+}
+
+fn mark_cand(i) {
+  if i < 255 {
+    str.pad_start("", 1, i + 1)
+  } else {
+    let k = i - 254
+    mark_byte(k, 97, 41, 2)
+  }
+}
+
+fn mark_byte(k, mul, add, n) {
+  let d = (k * mul + add) % 255 + 1
+  let b = str.pad_start("", 1, d)
+  if n <= 1 { b } else { str.concat(b, mark_byte(k, mul * 7 + 11, add + 29, n - 1)) }
+}
+
+// search_back: `-/re/` = base 头之前**最后一次**匹配（不回卷）。
+//
+// 引擎只能往前找，且没有「起始偏移」参数 ⇒ 对全部 pattern 用同一条路：
+//   「存在起点 ∈ [s, lo) 的匹配」这个谓词随 s **单调**（真·真·…真·假·假），
+//   二分它在 s 上的分界点，最后一次 find_from 就是答案（O(log n) 次扫描）。
+//
+// 旧实现是「从 0 逐个推进」，密集文本上 O(n²)：48KB 实测 256s（R3）。现在全部走二分：
+// 前导 `^` 先剥掉（见 search_back 里的注释），剥不掉的情形（`^` 在中间、`[^a]` 取反类）本来就
+// 与起点无关，直接二分。
+
+pub fn search_back(t, pat, lo) {
+  if str.length(pat) == 0 {
+    AFailed(ANoMatch)
+  } else {
+    if str.char_at(pat, 0) == 94 {
+      // 前导 `^`：引擎的 `^` 就是「匹配在搜索起点」，所以「`^pat` 在 s 处匹配」⇔「`pat` 在 s 处匹配」
+      // ⇒ 剥掉 `^` 再二分，答案（s 与匹配长度都一样，引擎是「最左最长」）不变，而单调性回来了。
+      // 剥完是空串（`/^/`）时：空匹配在每个位置都成立 ⇒ lo 之前最后一个 = lo-1（零宽）。
+      let rest = str.substr(pat, 1, str.length(pat) - 1)
+      if str.length(rest) == 0 {
+        let p = if lo - 1 > str.length(t) { str.length(t) } else { lo - 1 }
+        if p < 0 { AFailed(ANoMatch) } else { AAt(p, p, 1) }
+      } else {
+        search_back(t, rest, lo)
+      }
+    } else {
+      back_bisect(t, pat, lo)
+    }
+  }
+}
+
+fn back_bisect(t, pat, lo) {
+  match find_from(t, pat, 0) {
+    AFailed(_) -> AFailed(ANoMatch)
+    AAt(l0, h0, e0) -> {
+      if l0 >= lo {
+        AFailed(ANoMatch)
+      } else {
+        match find_from(t, pat, bisect_last(t, pat, lo, l0, lo - 1)) {
+          AFailed(_) -> AAt(l0, h0, e0)
+          AAt(l, h, e) -> if l >= lo { AAt(l0, h0, e0) } else { AAt(l, h, e) }
+        }
+      }
+    }
+  }
+}
+
+// 不变式：Q(lo) 假（区间空）、Q(l0) 真（l0 上就有匹配）。返回最大的 s 使 Q(s) 真。
+fn bisect_last(t, pat, lo, s, hi) {
+  if hi <= s {
+    s
+  } else {
+    let mid = s + (hi - s + 1) / 2
+    if has_before(t, pat, lo, mid) { bisect_last(t, pat, lo, mid, hi) } else { bisect_last(t, pat, lo, s, mid - 1) }
+  }
+}
+
+fn has_before(t, pat, lo, s) {
+  match find_from(t, pat, s) {
+    AFailed(_) -> false
+    AAt(l, h, e) -> l < lo
+  }
+}
+
+// ---- 纯字符串映射：错误 -> 状态行文本（editor 只做这一处调用）----
+
+pub fn fail_msg(f) {
+  match f {
+    ANoMatch -> "Pattern not found"
+    ARangeOut -> "Address out of range"
+    ABadRe(why) -> str.concat("Bad regex: ", why)
+    AUnsupFail(what) -> str.concat("Not supported yet: ", what)
+  }
+}
+
+// ---- 文本几何（全是字节偏移；与 editor 的 lb_of/abs_of 同一个坐标系）----
+
+pub fn nlines(t) { count_nl(t, 0, 0) + 1 }
+
+// 尾递归（累加器）+ **C 级扫描**：`k + count_nl(...)` 这种形状会在栈上留一帧，
+// 1.2MB 文本直接 SIGABRT（R1 = 必修）；而逐字节 `char_at` 在 1.4MB 上要十几秒，
+// 所以用 `str.index_of_ctrl`（C 里 memchr，不拷贝）跳到下一个 < 0x20 的字节，
+// 只在碰上时比对是不是 '\n'。语义仍逐字节等价：数的是 '<' 0x20 里的 '\n'。
+// （加累加器不是为了深度，是为了坏文本：满屏控制字节时仍然只有尾递归那么深。）
+fn count_nl(t, i, k) {
+  let n = str.index_of_ctrl(t, i)
+  if n < 0 { k } else { count_nl(t, n + 1, k + (if str.char_at(t, n) == 10 { 1 } else { 0 })) }
+}
+
+// line_of: 字节偏移落在第几行（0 基；偏移 == 全文长且最后一字节是 '\n' 时，
+// 落在那个"最后空行"上，与 editor 的 lb_of 一致）。
+// 数的是「位置 < off 的 '\n'」——用 index_nl 跳着数，和逐字节数完全等价，
+// 但 1.4MB 上从十几秒变成几十毫秒（R1 落点的另一半：`:5`/`:$` 不只数行号，
+// 也要把行号换算成字节偏移）。
+pub fn line_of(t, off) { line_of_walk(t, off, 0, 0) }
+
+fn line_of_walk(t, off, i, l) {
+  if i >= off {
+    l
+  } else {
+    let j = index_nl(t, i)
+    if j < 0 { l } else { if j < off { line_of_walk(t, off, j + 1, l + 1) } else { l } }
+  }
+}
+
+// line_start: 第 i 行（0 基）的第一个字节。
+pub fn line_start(t, i) { line_start_walk(t, i, 0, 0) }
+
+fn line_start_walk(t, i, k, pos) {
+  if k >= i {
+    pos
+  } else {
+    let j = index_nl(t, pos)
+    if j < 0 { pos } else { line_start_walk(t, i, k + 1, j + 1) }
+  }
+}
+
+// line_end: 第 i 行的行尾（**含** '\n'；最后一行没有 '\n' 就到全文末）。
+pub fn line_end(t, i) {
+  let ls = line_start(t, i)
+  let j = index_nl(t, ls)
+  if j < 0 { str.length(t) } else { j + 1 }
+}
+
+// index_nl: from 起（含）第一个 '\n' 的字节下标，没有就 -1。
+// C 级扫描（index_of_ctrl）+ 只在碰上时比对：不再 `substr` 整段尾巴再 index_of
+// ——那么写每行一次 O(剩余全文) 拷贝，行号求值就是 O(n²)。
+fn index_nl(t, from) {
+  let n = str.index_of_ctrl(t, from)
+  if n < 0 { -1 } else { if str.char_at(t, n) == 10 { n } else { index_nl(t, n + 1) } }
+}

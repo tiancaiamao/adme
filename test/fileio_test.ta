@@ -8,9 +8,9 @@
 //      carries the raw byte; save writes it back);
 //   4. unwritable save path (missing directory): save_file returns err,
 //      no crash, the existing original file is untouched;
-//   5. literal find_next across line boundaries (in cmd.ta, exercised here
-//      against file content read through open_file) — in-line hit,
-//      cross-line hit, no match.
+//   5. search (app/addr.ta's regex evaluator) over content read through
+//      open_file — in-line hit, hit past an offset, cross-line hit (the
+//      pattern carries a real '\n'), no match.
 // Plus: open of a missing file -> err, empty file round trip, LF file
 // opens with crlf=0 and saves byte-identical without conversion, mtime is
 // a positive epoch seconds value.
@@ -26,11 +26,19 @@
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
 import "github.com/tiancaiamao/adme:app/fileio"
+import "github.com/tiancaiamao/adme:app/addr"
 import "github.com/tiancaiamao/adme:app/cmd"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 import "tinyactor:lib/vm"
+
+fn sfind(t, p, from) {
+  match addr.search_fwd(t, p, from) {
+    AAt(lo, hi, e) -> lo
+    AFailed(f) -> -1
+  }
+}
 
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
@@ -151,15 +159,15 @@ fn main() {
   let ok30 = check_str("lf save err empty", fileio.save_file(lf2, fileio.fd_text(lr), fileio.fd_crlf(lr)), "")
   let ok31 = files_eq("lf round trip byte-identical", lf_path, lf2)
 
-  // ============ 7. literal find_next over file content ============
+  // ============ 7. search over file content (app/addr.ta) ============
   let search_path = join(root, "search.txt")
   let ok32 = check_int("write search fixture", file.write(search_path, "alpha\nbeta gamma\nbeta"), 1)
   let sr = fileio.open_file(search_path)
   let st = fileio.fd_text(sr)
-      let ok33 = check_int("find in-line hit", cmd.find_next(st, "gamma", 0), 11)
-  let ok34 = check_int("find second occurrence via offset", cmd.find_next(st, "beta", 7), 17)
-  let ok35 = check_int("find cross-line hit", cmd.find_next(st, "a\nb", 0), 4)
-  let ok36 = check_int("find no match", cmd.find_next(st, "delta", 0), -1)
+  let ok33 = check_int("search in-line hit", sfind(st, "gamma", 0), 11)
+  let ok34 = check_int("search from an offset", sfind(st, "beta", 7), 17)
+  let ok35 = check_int("search cross-line hit (pattern has a real \\n)", sfind(st, "a\nb", 0), 4)
+  let ok36 = check_int("search no match", sfind(st, "delta", 0), -1)
 
     cleanup([crlf_path, crlf2, notrail_path, notrail2, ff_path, ff2,
     orig_path, empty_path, lf_path, lf2, search_path])

@@ -4,6 +4,7 @@
 #   树名                          来源
 github.com/tiancaiamao/adme      .
 tinyactor                        .build/tinyactor-view
+tinyactor-pkgs                   third_party/tinyactor-pkgs
 # `tinyactor` 这行的来源是**派生树** `.build/tinyactor-view`：`make vendor` 把
 # 工具链的 lib/*.ta 全量软链过来，再用本仓 lib/{text,term}.ta 覆盖同名。它指向哪棵
 # 工具链由 make 的 TA_ROOT 决定 —— **默认就是钉住的 pin worktree**（toolchain.pin /
