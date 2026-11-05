@@ -43,7 +43,7 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 
-const NCHECKS = 72
+const NCHECKS = 73
 
 const FIX = "echo hi\nfoo bar baz\n  indented line\n\"quoted txt\" here\nsq 'in single' end\ncall(a + b) now\nsrc/exec.ta:12 x\nhttp://x.y/z\n中文mixed\nsrc/中文\nlast no newline"
 
@@ -385,15 +385,20 @@ fn main() {
   send(ed2, EdOutput("out one"))
   let _fo = recv_after(500)
   let dF1 = sdump(snk2)
-  let f2 = check_str("F2 after the +output window appears, the FILE pane draws no run (not focused)",
-    row_i(dF1, 0), "row \"echo hi\" -")
-  let f2b = check_bool("F2 ... while the focus moved to +output", has(dF1, "+output"))
+  // M1.5 U2 B: creating `+output` does NOT move the focus, so the FILE pane is
+  // still the focused window and keeps drawing its run — the inverse run
+  // follows the FOCUS, and the focus did not change.
+  let f2 = check_str("F2 the +output window appears with the focus still on the FILE pane (its run is drawn)",
+    row_i(dF1, 0), "row \"echo hi\" 0:7:inv")
+  let f2b = check_bool("F2 ... and the header still names the file window", has(dF1, "header \"NORMAL sel.txt [1/2]\""))
   let dF3 = again(ed2, snk2, " ww")
-  let f3 = check_str("F3 `SPC w w` back to the file: its selection is still there (0:7:inv)",
-    runs_i(dF3, 0), "0:7:inv")
+  let f3 = check_str("F3 `SPC w w` to the output: the file pane draws no run any more (not focused)",
+    row_i(dF3, 0), "row \"echo hi\" -")
+  let f4 = check_bool("F4 ... and the header names +output", has(dF3, "NORMAL +output"))
   let dF4 = again(ed2, snk2, " ww")
-  let f4 = check_bool("F4 ... and the +output pane is focused again", has(dF4, "NORMAL +output"))
-  let dF5 = again(ed2, snk2, "V")
+  let f4b = check_str("F4 ... `SPC w w` back to the file: its selection is still there (0:7:inv)",
+    runs_i(dF4, 0), "0:7:inv")
+  let dF5 = again(ed2, snk2, " wwV")
   let f5 = check_str("F5 a `V` in +output selects ITS line (all 7 columns of out one)",
     runs_i(dF5, NROWS + 1), "0:7:inv")
   let dF6 = again(ed2, snk2, " ww")
@@ -486,7 +491,7 @@ fn main() {
   let total = g1 + g2 + k1a + k1b + k2 + k3 + k4 + k5 + k6 + k7a + k7b + k8a + k8b +
     k9a + k9b + k10 + k11a + k11b + k12a + k12b + k13 + l1 + l2a + l2b + l3 + l4 +
     l5 + l6 + l7 + x1 + x1b + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x8b + b1 +
-    m1 + m1b + m2 + m3 + m4 + m4b + f1 + f2 + f2b + f3 + f4 + f5 + f6 + f6b +
+    m1 + m1b + m2 + m3 + m4 + m4b + f1 + f2 + f2b + f3 + f4 + f4b + f5 + f6 + f6b +
     f7 + f7b + f8 + c1 + c2 + c3 + c4 + s0 + s1 + s2a + s2b +
     t1 + t1b + t2 + t2b + t2c + t3 + t3b
 

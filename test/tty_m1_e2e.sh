@@ -2,11 +2,12 @@
 # test/tty_m1_e2e.sh — task M1-T5b acceptance (REAL pty): the spec-m1 L2
 # closed loop, pressed END TO END on one session with §5.1 keys only:
 #
-#   open file -> INSERT the script -> Esc -> V -> @ -> +output appears with
-#   the FIRST chunk only (streamed) -> a key mid-run is served -> exit frame
-#   -> `SPC w w` to the text window -> `V|tr a-z A-Z` replaces the line IN
-#   PLACE (same length) -> `SPC w w` back to +output -> `V@` re-runs a line
-#   of the OUTPUT (the G1 loop closes: the child's error lands in +output).
+#   open file -> INSERT the script -> Esc -> V -> @ -> +output appears BELOW
+#   with the FIRST chunk only (streamed) and WITHOUT taking the focus (M1.5
+#   U2 B) -> `SPC w j` mid-run is served (the focus the run no longer moves) ->
+#   `SPC w k` back -> exit frame -> `V|tr a-z A-Z` replaces the line IN PLACE
+#   (same length) -> `SPC w w` to +output -> `V@` re-runs a line of the OUTPUT
+#   (the G1 loop closes: the child's error lands in +output).
 #
 # Fixture: the file starts EMPTY (the user types the command):
 #   typed text:  sleep 1; echo hi; sleep 1; echo ok
@@ -17,7 +18,7 @@
 # which lands in +output (design §4.7.2) — the loop is closed by the child's
 # own error appearing as new output.
 #
-# Keys (all in design §5.1): i <text> Esc V @ SPC w k j SPC w w V | \r SPC w w V @ :q!
+# Keys (all in design §5.1): i <text> Esc V @ SPC w j SPC w k V | \r SPC w w V @ :q!
 #
 # Exit 77 = an UNVERIFIED part of this script could not run (no pty/python3).
 # run_all.sh reports 77 as FAIL on purpose: an unverified part must never
@@ -74,6 +75,7 @@ run_tty() {
         --send '\e' --sleep 0.4 \
         --send 'V' --sleep 0.4 \
         --send '@' --wait '+output' --sleep 0.2 \
+        --send ' wj' --sleep 0.4 \
         --send ' wk' --sleep 0.6 \
         --wait 'exec: exit 0' --sleep 0.4 \
         --send '|tr a-z A-Z' --sleep 0.4 \
@@ -214,7 +216,7 @@ if run_tty; then
         m=$(first_frame_with '+output')
         if [ -n "$m" ]; then
             ok "e2e-6 the child's first chunk created +output (f$m)"
-            frame_has "$m" "+output [2/2]" "e2e-7 ... focused, below the file window"
+            frame_has "$m" "NORMAL $d/e.txt [1/2]" "e2e-7 ... below the file window, and the FILE keeps the focus (U2 B)"
             check_count "$m" 'hi' 2 "e2e-8 STREAMED: mid frame has 'hi' twice (text + output row)"
             check_count "$m" 'ok' 1 "e2e-9 ... and 'ok' once: the 2nd chunk has NOT arrived"
         else
@@ -222,8 +224,8 @@ if run_tty; then
         fi
 
         # --- step 6: a key typed mid-run is served --------------------------
-        if k=$(first_frame_with "$d/e.txt [1/2]" $(( ${m:-1} + 1 ))); then
-            ok "e2e-10 a key typed DURING the run was served ('SPC w k' -> file window, f$k)"
+        if k=$(first_frame_with "+output [2/2]" $(( ${m:-1} + 1 ))); then
+            ok "e2e-10 a key typed DURING the run was served ('SPC w j' -> output window, f$k)"
             frame_lacks "$k" "exec: exit 0" "e2e-11 ... and the child was still alive (no exit code yet)"
         else
             bad "no mid-run focus frame: the editor blocked on the child"

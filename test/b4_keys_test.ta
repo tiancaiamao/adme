@@ -39,6 +39,12 @@
 //       (screen.body_h(rows)), it is not a constant — the same keys on
 //       rows=12 (h=9, group C/F) and rows=10 (h=7, group G) must produce the
 //       two different windows asserted below.
+//   A.8 (M1.5 U2 A, group H): INSERT `^C` is the Esc exit — same mode change,
+//       same undo settle (a following insert run must NOT merge into it), the
+//       typed bytes kept; NORMAL/cmdline `^C` stay unlisted (zero frames, no
+//       quit). `^C` is a decoded control byte (`input.Ctrl(3)`), never a
+//       `KeyCh`, so it cannot collide with a printable key.
+
 //
 // HANDLE EXCLUSIVITY: this test never imports `text`; all buffer access goes
 // through BufMsg (BLoad / BView snapshots, BUndoLog for undo-entry counts).
@@ -56,7 +62,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 
-const NCHECKS = 192
+const NCHECKS = 203
 
 // ---- sink actor: latest Screen dump, frame count, exit count ----
 
@@ -1095,7 +1101,83 @@ fn main() {
   let ok192 = check_str("G: ctrl+y = 1 line back (l00..l06)", vjoin(sG), win(0, 6))
   let ok193 = check_int("G: ... and the caret is clamped to the window bottom (row 7)",
     cur_row(sdump(sG)), 7)
-  let ok194 = check_int("G: rows=10 editor alive", sexit(sG), 0)
+    let ok194 = check_int("G: rows=10 editor alive", sexit(sG), 0)
+
+  // =========== group H: M1.5 U2 A — INSERT `^C` is the Esc exit ===========
+  //
+  // User ruling O1: `^C` is a second way OUT of INSERT, equivalent to Esc down
+  // to the undo settle (A.6/T4). "Leave the mode" is not an edit, but it must
+  // CLOSE the open insert transaction — otherwise the next insert run merges
+  // into this one and a single `u` takes back both (ok198 is the assertion
+  // that fails for exactly that). NORMAL keeps the closed list: `^C` there is
+  // an unlisted control byte => ignored, zero frames, no quit.
+
+  let pHa = mkseed("hello\n")
+  let bHa = p_buf(pHa)
+  let eHa = p_ed(pHa)
+  let sHa = p_snk(pHa)
+  let ha0 = quiesce(sHa, 200)
+
+  keys(eHa, "i")
+  let ha1 = quiesce(sHa, 200)
+  keys(eHa, "abc")
+  let ha2 = quiesce(sHa, 250)
+  // the dump right BEFORE the `^C`: ok195 must compare against this one, or a
+  // `^C` that draws nothing would still look like "the frame changed" (the
+  // typed bytes alone changed it). Baseline (`Ctrl(3)` swallowed) must be red.
+  let dPre = sdump(sHa)
+  keys(eHa, ctrl(3))
+  let ha3 = quiesce(sHa, 250)
+  let ok195 = check_int("H: `^C` in INSERT changes the frame (the mode changed)",
+    ne_str(sdump(sHa), dPre), 1)
+  let ok196 = check_int("H: ... and INSERT is gone from the frame",
+    if contains(sdump(sHa), "INSERT") { 1 } else { 0 }, 0)
+  let ok197 = check_str("H: ... the typed bytes stay (leaving a mode is not an undo)",
+    whole(bHa), "abchello\n")
+  let t_c = whole(bHa)
+
+  // the settle: a SECOND insert run must not merge into the `^C` one
+  keys(eHa, "i")
+  let ha4 = quiesce(sHa, 200)
+  keys(eHa, "XY")
+  let ha5 = quiesce(sHa, 250)
+  keys(eHa, "\x1b")
+  let ha6 = wait_esc()
+  let ha7 = quiesce(sHa, 250)
+  keys(eHa, "u")
+  let ha8 = quiesce(sHa, 250)
+  let ok198 = check_str("H: one u takes back only the run after the ^C (its txn was closed)",
+    whole(bHa), t_c)
+  keys(eHa, "u")
+  let ha9 = quiesce(sHa, 250)
+  let ok199 = check_str("H: ... and the second u takes the ^C run back too",
+    whole(bHa), "hello\n")
+
+  // NORMAL `^C`: unchanged, still an unlisted control byte
+  let pHb = mkseed("hello\n")
+  let eHb = p_ed(pHb)
+  let sHb = p_snk(pHb)
+  let hb0 = quiesce(sHb, 200)
+  let dNB = sdump(sHb)
+  let cNB = scount(sHb)
+  keys(eHb, ctrl(3))
+  let hb1 = quiesce(sHb, 250)
+  let ok200 = check_int("H: NORMAL `^C` is ignored (state unchanged)", ne_str(sdump(sHb), dNB), 0)
+  let ok201 = check_int("H: NORMAL `^C` renders no frame", scount(sHb), cNB)
+  let ok202 = check_int("H: NORMAL `^C` is not a quit", sexit(sHb), 0)
+
+  // the minibuffer has its own handler: `^C` is not a new exit there either
+  keys(eHb, ":")
+  let hb2 = quiesce(sHb, 250)
+  let cCB = scount(sHb)
+  keys(eHb, ctrl(3))
+  let hb3 = quiesce(sHb, 250)
+  let ok203 = check_int("H: `^C` in the command line renders no frame", scount(sHb), cCB)
+  let ok204 = check_int("H: ... and leaves the minibuffer up",
+    if contains(sdump(sHb), "cmdline \":\"") { 0 } else { 1 }, 0)
+  keys(eHb, "\x1b")
+  let hb4 = quiesce(sHb, 250)
+  let ok205 = check_int("H: editor alive after the ^C walk", sexit(sHb), 0)
 
   // ================= verdict =================
 
@@ -1119,7 +1201,9 @@ fn main() {
     ok159 + ok160 + ok161 + ok162 + ok163 + ok164 + ok165 + ok166 + ok167 +
     ok168 + ok169 + ok170 + ok171 + ok172 + ok173 + ok174 + ok175 + ok176 +
     ok177 + ok178 + ok179 + ok180 + ok181 + ok182 + ok183 + ok184 + ok185 +
-    ok186 + ok187 + ok188 + ok189 + ok190 + ok191 + ok192 + ok193 + ok194
+    ok186 + ok187 + ok188 + ok189 + ok190 + ok191 + ok192 + ok193 + ok194 +
+    ok195 + ok196 + ok197 + ok198 + ok199 + ok200 + ok201 + ok202 + ok203 +
+    ok204 + ok205
 
   if total == NCHECKS {
     print("PASS")

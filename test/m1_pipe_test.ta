@@ -46,7 +46,8 @@
 //                             bytes travel verbatim through a real child
 //   R8  `V | cat ⏎` on "echo $HOME" -> stdin is DATA: no shell interpolation,
 //                             the line survives byte for byte
-//   R9  stderr first (`| ls /nope` focuses `+output`), back with `SPC w w`,
+//   R9  stderr first (`| ls /nope` creates `+output` BELOW, focus unchanged),
+//                             the focus leaves the body mid-run with `SPC w w`
 //                             then `V | sleep 1; tr a-z A-Z` and ANOTHER
 //                             `SPC w w` WHILE the child runs (the focus leaves
 //                             the body) -> the replacement still lands in the
@@ -517,24 +518,23 @@ fn main() {
   // ---- R9: the focus leaves the body mid-run — the replace stays PINNED ---
   // The M5 ruling: the replacement goes to the buffer the SELECTION lived in
   // (pinned at request time), never to whatever is focused when the child
-  // exits. Scenario: stderr first (so `+output` exists and is the focus),
-  // back to the body, start a slow pipe, and switch to `+output` again while
-  // the child runs. The body must still be replaced; `+output` must not be.
+  // exits. Scenario: stderr first (so `+output` exists, one pane below — since
+  // M1.5 U2 B the focus does NOT move with it), a slow pipe from the body, then
+  // the focus leaves the body while the child runs. The body must still be
+  // replaced; `+output` must not be.
   let pj = mkex(24, 80, "echo hi\nzzz")
   let edj = p_ed(pj)
   let snk_j = p_snk(pj)
   let _qj = quiesce(snk_j, 2000)
   // 1) a failing command: empty stdout deletes the selected line, stderr
-  //    creates AND focuses `+output`
+  //    creates `+output` (and, U2 B, leaves the focus on the body)
   keys(edj, "V|ls /nonexistent-adme-zz\r")
   let _wj1 = wait_whole(p_buf(pj), "zzz", 6000)
-  // 2) back to the body buffer (the toggle: focus +output -> body)
-  keys(edj, " ww")
-  let _wj2 = recv_after(300)
-  // 3) a SLOW pipe over the whole (single) remaining line
+  // 2) a SLOW pipe over the whole (single) remaining line, still from the body
   keys(edj, "V|sleep 1; tr a-z A-Z\r")
   let _wj3 = recv_after(300)
-  // 4) the focus leaves the body WHILE the child runs
+  // 3) the focus leaves the body WHILE the child runs (one toggle: body ->
+  //    `+output`, the only window below)
   keys(edj, " ww")
   // 5) the replacement still lands in the pinned body buffer ...
   let r12 = check_str("R9 the focus left the body mid-run: the replace still lands in the PINNED body buffer (zzz -> ZZZ)",

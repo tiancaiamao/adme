@@ -1,15 +1,17 @@
 {"create": "/tmp/adme-fx-m1exec.txt", "content": "echo hi\nzzz\n"}
 {"open": "/tmp/adme-fx-m1exec.txt"}
 {"in": "V@"}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1exec.txt\" -\nbody 3\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 2592925066}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1exec.txt\" -\nbody 3\nrow \"echo hi\" 0:7:inv\nrow \"zzz\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 2592925066}
-{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 6\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"\" -\n", "t1": 2592925071}
-{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 6\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 0\" -\n", "t1": 2592925072}
-{"in": "V@", "dt": 1990}
-{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 6\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" 0:2:inv\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 0\" -\n", "t1": 2592927059}
-{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 7\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" 0:2:inv\nrow \"/bin/sh: hi: command not found\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 0\" -\n", "t1": 2592927071}
-{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 7\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" 0:2:inv\nrow \"/bin/sh: hi: command not found\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 127\" 0:14:err\n", "t1": 2592927072}
-{"in": ":q!\n", "dt": 2006}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1exec.txt\" -\nbody 3\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 3910367617}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1exec.txt\" -\nbody 3\nrow \"echo hi\" 0:7:inv\nrow \"zzz\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 3910367617}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1exec.txt [1/2]\" -\nbody 6\nrow \"echo hi\" 0:7:inv\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" -\nrow \"hi\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 3910367631}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-m1exec.txt [1/2]\" -\nbody 6\nrow \"echo hi\" 0:7:inv\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" -\nrow \"hi\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"exec: exit 0\" -\n", "t1": 3910367631}
+{"in": " wj", "dt": 949}
+{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 6\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 0\" -\n", "t1": 3910368566}
+{"in": "V@", "dt": 1004}
+{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 6\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" 0:2:inv\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 0\" -\n", "t1": 3910369570}
+{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 7\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" 0:2:inv\nrow \"/bin/sh: hi: command not found\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 0\" -\n", "t1": 3910369582}
+{"frame": "screen 24 80\nheader \"NORMAL +output [2/2]\" -\nbody 7\nrow \"echo hi\" -\nrow \"zzz\" -\nrow \"\" -\nrow \"--- [win 2/2] +output-----------------------------------------------------------\" 0:80:inv\nrow \"hi\" 0:2:inv\nrow \"/bin/sh: hi: command not found\" -\nrow \"\" -\ncmdline \"\"\ncursor 15 0\nmessage \"exec: exit 127\" 0:14:err\n", "t1": 3910369583}
+{"in": ":q!\n", "dt": 300}
 {"frame_closed": true}
 {"file": "/tmp/adme-fx-m1exec.txt", "eq": "echo hi\nzzz\n"}
 {"exit": 0}

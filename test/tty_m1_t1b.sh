@@ -244,9 +244,12 @@ if run_session B "$SC_B" \
 fi
 
 # ---- C: ~200KB, bulk + exit code + the tail after `G` (acceptance 4) ----
+# U2 B: the run's `+output` is created BELOW but does NOT take the focus, so the
+# `G` that scrolls to the output's last line needs `SPC w j` first (the file
+# fixture is 30 lines, so a `G` in the FILE window can never show ZZLAST).
 if run_session C "$SC_C" \
     --send "$XINJ" --wait 'exec: exit 0' \
-    --send 'G' --wait ZZLAST \
+    --send ' wj' --sleep 0.5 --send 'G' --wait ZZLAST \
     --sleep 1 --send "$ESC" --sleep 1 --send ':q!\r'; then
     fc_bulk=$(frame_of C "$PAT")
     fc_tail=$(frame_of C ZZLAST)

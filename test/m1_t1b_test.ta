@@ -296,15 +296,19 @@ fn main() {
   let d9 = wait_dump(snk, PAT, 10000)
   let c9b = check_bool("C9 a ~200KB child's bulk is in +output, with its exit code",
     has(d9, PAT) && has(d9, "exec: exit 0"))
+  // M1.5 U2 B: the run left the focus on the FILE window, so the scroll needs
+  // the explicit move into `+output` first (`SPC w j`: it is the pane below).
+  keys(ed, " wj")
+  let _w9 = recv_after(300)
   keys(ed, "G")
   let d9b = wait_dump(snk, "ZZLAST", 3000)
   let c9a = check_bool("C9 ... and its LAST line comes back on screen (nothing was truncated)",
     has(d9b, "ZZLAST"))
 
   // ---- C6: no freeze while a child runs (acceptance 3) ----
-  // The first append focused `+output` (T1a spec §2.5(2)), so the frame the key
-  // draws is the focus switch back to the file window: `SPC w k` is the real
-  // key, and it is the one that proves the loop is not blocked on the child.
+  // C9's `SPC w j` left the focus in `+output`, so the frame the key below draws
+  // is the focus switch back to the file window: `SPC w k` is the real key, and
+  // it is the one that proves the loop is not blocked on the child.
   inj(ed, "printf GX1; sleep 1.5; printf GX2")
   let d6a = wait_dump(snk, "GX1", 3000)
   keys(ed, " wk")

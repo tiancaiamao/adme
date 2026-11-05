@@ -38,6 +38,22 @@
 // run settles the `+output` transaction at its end (x_exit / settle_outs) so
 // each run is ONE separately-undoable output segment.
 //
+// M1.5 U2 (three rules, all about `+output` and INSERT; user ruling O1/O2):
+//   A. `^C` (decoded code 3) in INSERT leaves INSERT — the same single exit
+//      Esc uses (insert_exit: settle the txn, mode "normal"). NORMAL keeps the
+//      old rule (an unlisted control byte is ignored, zero frames).
+//   B. `@`/`|` NEVER MOVE THE FOCUS. The `+output` window is created (or
+//      un-parked) below the focus and stays there; `Doc` — body, dot, mode —
+//      is untouched, so a run started from a file window cannot close that
+//      file's open INSERT transaction (apply_focus would have). Getting to the
+//      output is the user's `SPC w j` / `SPC w w`.
+//   C. `+output` is READ-ONLY: `i a o c x d p |` and the INSERT keys that
+//      would write bytes are refused with a message row (ro_refuse), zero
+//      buffer change. `u` / `ctrl+r` stay allowed — they walk the per-run
+//      segments U1's settle_outs builds, which is how a run's output is
+//      reviewed (report §C has the argument).
+
+//
 // REGISTER (R3, §5.1): `reg` holds the last delete for `p` — RegNone = none,
 // RegLine(txt) = linewise (dd), RegChar(txt) = charwise (x). `dd`/`x` fill it,
 // `p` only reads it (repeatable); a buffer LOAD (BLoad) is not a delete,
@@ -485,7 +501,15 @@ fn dispatch_norm(st, ev) {
     // changed: the list stays closed. INSERT/cmdline do not come through here
     // (they have their own handlers), so there `space` stays an ordinary
     // character (spec §2.1(4)).
-    KeyCh(ch) -> if str.eq(ch, " ") { leader_begin(st) } else { normal_ch(st, ch) }
+            // M1.5 U2 C: with the focus on `+output` a TEXT-MUTATING key is refused
+    // before `normal_ch` ever sees it (the leader, motions, `u`/`ctrl+r`, `@`,
+    // `:`/`/` stay live — looking at the output is what the window is for).
+    KeyCh(ch) ->
+      if str.eq(ch, " ") {
+        leader_begin(st)
+      } else {
+        if isout_of(st) == 1 && ro_char(ch) == 1 { ro_refuse(st) } else { normal_ch(st, ch) }
+      }
     // M1-T2: Esc leaves a SELECTION (§4.7.3 "v/Esc 退出"). With no selection it
     // is the old absorbed Esc (st unchanged => no frame), so no pre-T2 frame
     // count moves.
@@ -1023,18 +1047,62 @@ fn do_o(st) {
 // ---- INSERT mode (chars / Enter / Backspace / Esc / Tab) -------------------
 
 fn insert_ev(st, ev) {
+  // M1.5 U2 C: `+output` is READ-ONLY. Every key that would put bytes into the
+  // buffer is refused here, once, in FRONT of the insert paths — no BInsert, no
+  // mirror change, no dirty bit, no undo op (the same shape as the `:w` refusal
+  // at isout_of: a message row, nothing else). Esc / `^C` still leave INSERT:
+  // leaving a mode is not an edit. INSERT is normally unreachable in that
+  // window (`i`/`a`/`o`/`c` refuse first), so this is the belt for a focus that
+  // arrives some other way.
+  if isout_of(st) == 1 && ins_mutates(ev) == 1 {
+    ro_refuse(st)
+  } else {
+    insert_apply(st, ev)
+  }
+}
+
+// 1 iff this INSERT-mode event would insert bytes into the buffer: a printable
+// char, Enter ("\n"), Backspace (a delete) or Tab ("\t"). Esc / `^C` are mode
+// changes and are NOT mutations.
+fn ins_mutates(ev) {
+  match ev {
+    KeyCh(_) -> 1
+    Key(nm) -> if str.eq(nm, "esc") { 0 } else { 1 }
+    _ -> 0
+  }
+}
+
+// M1.5 U2 A: leave INSERT. ONE function for both exits — Esc and `^C` — so the
+// undo settle (T4) and the mode string can never drift apart.
+fn insert_exit(st) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      send(bufs, BUndoSettle)
+      Ed(Cmd("normal", ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+    }
+  }
+}
+
+fn insert_apply(st, ev) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       match ev {
+        // M1.5 U2 A: `^C` in INSERT leaves INSERT, byte-for-byte the Esc path
+        // (no abbrevs, no InsertLeave: there is nothing else it could mean).
+        // It settles the open insert transaction exactly like Esc — otherwise
+        // `^C` would be a second way out with different undo grouping. NORMAL
+        // keeps its old rule (an unlisted control byte is ignored => no frame);
+        // cmdline has its own handler and is untouched.
+        Ctrl(code) -> if code == 3 { insert_exit(st) } else { st }
         KeyCh(ch) -> {
           send(bufs, BInsert(d, ch))
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, ch), d + str.length(ch), t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
         }
-        Key(nm) -> {
+                Key(nm) -> {
           if str.eq(nm, "esc") {
-            // insert-exit settle (T4): close the open insert txn
-            send(bufs, BUndoSettle)
-            Ed(Cmd("normal", ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+            // insert-exit settle (T4): close the open insert txn — the same
+            // single exit `^C` uses (insert_exit)
+            insert_exit(st)
           } else {
             if str.eq(nm, "enter") {
               send(bufs, BInsert(d, "\n"))
@@ -1510,6 +1578,62 @@ fn park_add(st, cw) {
 // not a path (spec §2.5(7), design §4.7.1 — `{dir}/+output` per directory; M1
 // opens one): appending never sets the dirty flag (§2.5(6), derived content) and
 // `:w` on it is refused before anything touches the disk (§2.5(4)).
+// ---- M1.5 U2 C: `+output` is READ-ONLY ------------------------------------
+//
+// Every key that would CHANGE TEXT while the focus is `+output` is refused
+// here instead of being applied: no BufMsg, no mirror update, no dirty bit, no
+// undo op — the message row and nothing else (the `:w`-refusal shape, §2.5(4)).
+// The point is not tidiness: a `+output` window that accepts bytes collects
+// edits that no save path can ever write (`any_file_dirty` ignores it), so
+// "editable but never saved" is a silent data loss — the one class of bug this
+// project refuses to keep around.
+//
+// FRAMES: the first refusal draws ONE frame (the message row must become
+// visible — a refusal nobody can see is the same silent loss in another
+// costume). Repeating it while the same message is already on the row draws
+// NOTHING (cg unchanged), which is the "清单外零帧" discipline: an action that
+// changes nothing visible does not repaint. `:w`'s refusal behaves the same way.
+//
+// `u` / `ctrl+r` stay ALLOWED (user ruling, report §C): they do not touch text
+// as an edit — they walk the `+output` segment stack U1 built (one segment per
+// `@`/`|` run, settle_outs), which is the only way to review what a run wrote.
+fn ro_msg() { "+output 是只读暂存窗" }
+
+fn ro_refuse(st) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      if str.eq(ms, ro_msg()) && mr == 1 {
+        Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq))
+      } else {
+        Ed(cmd_st, doc_st, wins_st, Msg(ro_msg(), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      }
+    }
+  }
+}
+
+// 1 iff the NORMAL-mode key `ch` is a TEXT MUTATION (§5.1 ids: d/x/i/a/p/o/|/c).
+// Everything else — motions, selection, `u`/`ctrl+r`, `@`, `:`, `/`, the leader
+// — stays live in the read-only window (moving around and looking at the output
+// is exactly what the window is for).
+fn ro_char(ch) {
+  let id = key_id(ch)
+  if id == 10 { 1 } else {
+    if id == 11 { 1 } else {
+      if id == 12 { 1 } else {
+        if id == 18 { 1 } else {
+          if id == 19 { 1 } else {
+            if id == 20 { 1 } else {
+              if id == 26 { 1 } else {
+                if id == 27 { 1 } else { 0 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 fn output_ev(st, txt) {
   if str.eq(txt, "") {
     st
@@ -1571,18 +1695,24 @@ fn out_push(w, txt) {
   }
 }
 
-// First content: spawn the buffer actor, insert the bytes, put the new window
-// BELOW the focus and focus it, so the next frame shows both the window and its
-// text (spec §2.5(2)). Going through apply_focus keeps this the only place the
-// focus changes; the frame it requests is answered by the new buffer's snapshot
-// (which already contains the insert), so no separate refresh is needed.
+// First content (M1.5 U2 B): spawn the buffer actor, insert the bytes, and show
+// the new window BELOW the focus (layout A) — WITHOUT moving the focus.
+//
+// acme is the model: `@`/`|` runs where you typed it, and looking at the output
+// is your move (`SPC w j`, or `SPC w w`). Stealing the focus also cost the U1
+// invariants more than it was worth: a focus switch sends BUndoSettle to the
+// buffer being left (apply_focus), so the file you were typing in would have its
+// INSERT transaction closed by a child's first byte of stdout.
+//
+// The window still has to be VISIBLE — the frame the append requests shows the
+// new pane with its text, and every later chunk lands through output_here
+// (out_count == 1) on the same mirror path as before.
 fn output_new(st, txt) {
   match st {
-    Ed(_, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), _, _, _) -> {
-      let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
+    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       let ob = buffer.start()
       send(ob, BInsert(0, txt))
-      apply_focus(st, Focus(cons(cw, nil), Win(ob, str.split(txt, "\n"), 0, 0, 1, "+output", 0, 0, SelNone), nil))
+      Ed(cmd_st, doc_st, Wins(wab, cons(Win(ob, str.split(txt, "\n"), 0, 0, 1, "+output", 0, 0, SelNone), wbl), rw, cc, pk), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
     }
   }
 }
@@ -1597,15 +1727,12 @@ fn out_parked(st) {
 // re-show the parked `+output` instead of making a new one: its buffer actor
 // still holds everything collected before the close, so the new bytes are
 // APPENDED (out_push: BInsert at the mirror's end) and the window comes back
-// below the focus with its old content in the same frame (design §4.7.4).
+// below the focus with its old content — WITHOUT taking the focus (M1.5 U2 B:
+// same rule as output_new).
 fn output_unpark(st, txt) {
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
-      let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
-      apply_focus(
-        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, out_drop(pk)), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)),
-        Focus(cons(cw, nil), out_push(out_find(pk), txt), nil))
-    }
+    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
+      Ed(cmd_st, doc_st, Wins(wab, cons(out_push(out_find(pk), txt), wbl), rw, cc, out_drop(pk)), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
   }
 }
 

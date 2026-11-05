@@ -33,12 +33,13 @@
 #                      "a" once and "b" once (both only in the file line)
 #   f2  'V'            line 1 inside one inverse run — the selection is visible
 #                      '@' then draws no frame of its own; the child's first
-#                      chunk creates "+output" BELOW and focuses it ("[2/2]"),
-#                      and THAT frame already has "a" twice, "b" still once
-#   fk  'SPC w k' (t≈1s) typed while the child sleeps: focus back on the file
-#                      ("<path> [1/2]"), "+output" still there, still no 2nd "b"
-#   fk2 'j'     (t≈1.3s) the caret moved down a row on screen — two frames that
-#                      differ, while the child is still alive
+#                      chunk creates "+output" BELOW but does NOT take the focus
+#                      (M1.5 U2 B): the header stays "<path> [1/2]", and THAT
+#                      frame already has "a" twice, "b" still once
+#   fk  'SPC w j' (t≈1s) typed while the child sleeps: focus moves INTO the
+#                      output window ("[2/2]"), still no 2nd "b"
+#   fk2 'j'     (t≈1.3s) the caret moved down a row IN THE OUTPUT PANE — two
+#                      frames that differ, while the child is still alive
 #   fz  after exit     a frame with "b" twice (the 2nd chunk), then a frame with
 #                      "exec: exit 0" on the status line
 #
@@ -100,7 +101,7 @@ run_tty() {
     M1_FILE="$d/e.txt" M1_INJ="" M1_EXEC="" \
     pty_drive --log "$d/t.log" --rows "$ROWS" --cols "$COLS" \
         --send 'V@' --wait '+output' \
-        --send ' wk' --sleep 0.3 \
+        --send ' wj' --sleep 0.3 \
         --send 'j' --sleep 2.5 \
         --send ':q\r' \
         --shell "stty rows $ROWS cols $COLS
@@ -243,26 +244,26 @@ if run_tty; then
         # fm: the first frame that shows the child's FIRST chunk (a second 'a')
         if m=$(first_frame_with "+output"); then
             ok "f$m the child's first chunk created +output (no frame of @'s own came first)"
-            frame_has "$m" "NORMAL +output [2/2]" "fm ... below the file window, and focused"
+            frame_has "$m" "NORMAL $d/e.txt [1/2]" "fm ... below the file window, and the FILE keeps the focus (U2 B)"
             check_count "$m" 'a' 2 "fm the MID frame has 'a' twice (file line + output row)"
             check_count "$m" 'b' 1 "fm ... and 'b' only once: the 2nd chunk has NOT arrived (STREAMED)"
 
             # fk: a keystroke typed while the child was still sleeping
-            if k=$(first_frame_with "$d/e.txt [1/2]" $((m + 1))); then
-                ok "f$k a key typed DURING the run was served (focus moved to the file window)"
+            if k=$(first_frame_with "NORMAL +output [2/2]" $((m + 1))); then
+                ok "f$k a key typed DURING the run was served ('SPC w j' -> output window)"
                 frame_has "$k" "+output" "fk ... the running child's window is still on screen"
                 check_count "$k" 'b' 1 "fk ... and the child was still alive when that key was drawn"
 
                 # fk2: one more key, one more visible change, still mid-run
-                if k2=$(first_frame_with "${ESC}[3;1H" $((k + 1))); then
-                    frame_caret "$k2" "${ESC}[3;1H" "fk2 'j' moved the caret down a row"
+                if k2=$(first_frame_with "${ESC}[17;1H" $((k + 1))); then
+                    frame_caret "$k2" "${ESC}[17;1H" "fk2 'j' moved the caret down a row in the output pane"
                     frame_differs "$k2" "$k" "fk2 ... the two frames differ (the key reached the screen)"
                     check_count "$k2" 'b' 1 "fk2 ... still before the 2nd chunk: the editor never blocked"
                 else
-                    bad "no frame after f$k shows the caret on row 3: 'j' mid-run was not drawn"
+                    bad "no frame after f$k shows the caret on row 17: 'j' mid-run was not drawn"
                 fi
             else
-                bad "'SPC w k' during the run drew no frame (the editor blocked on the child)"
+                bad "'SPC w j' during the run drew no frame (the editor blocked on the child)"
             fi
 
             # fz: after the child exited — the 2nd chunk, then the exit code
@@ -288,6 +289,6 @@ if run_tty; then
 fi
 
 if [ "$fail" -eq 0 ]; then
-    say "PASS tty_m1_exec (@ runs the selected line for real, +output is created lazily by the first chunk, the middle frame has the 1st chunk and not the 2nd, keys typed mid-run move the caret on screen, the exit code is shown, and the file is untouched)"
+    say "PASS tty_m1_exec (@ runs the selected line for real, +output is created lazily by the first chunk WITHOUT taking the focus, the middle frame has the 1st chunk and not the 2nd, keys typed mid-run reach the screen, the exit code is shown, and the file is untouched)"
 fi
 exit "$fail"

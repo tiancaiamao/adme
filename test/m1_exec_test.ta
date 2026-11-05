@@ -57,7 +57,7 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 
-const NCHECKS = 41
+const NCHECKS = 43
 
 // the fake-actor fixture: short lines, one WIDE-char line, a last line without
 // a trailing "\n" (so `V` there must not invent one)
@@ -478,8 +478,18 @@ fn main() {
   let e13b = check_bool("E13 ... its command text is the output line, and nothing printed \"HI\" yet",
     has(d13, "printf H; printf I") && lacks(d13, "HI"))
   let e13c = check_str("E13 ... and the file buffer was not touched by the execution", whole(p_buf(pe)), FIXS)
-  // the focus is `+output` (first content focuses it) with dot at 0,0: the line
-  // under it IS the command `printf H; printf I`, so one `V@` runs it again.
+  // M1.5 U2 B: the run does NOT take the focus. The file window still owns it,
+  // the new pane sits below, and getting there is an explicit `SPC w j`. (That
+  // is also what keeps `@` from closing an open INSERT txn in the file it was
+  // run from: apply_focus settles the buffer the focus LEAVES.)
+  let e13d = check_bool("E13 ... and the run left the focus where it was (the FILE window)",
+    has(d13, "header \"NORMAL t3.txt [1/2]\""))
+  keys(ede, " wj")
+  let d14a = wait_dump(snk_e, "header \"NORMAL +output [2/2]\"", 3000)
+  let e14a = check_bool("E14 `SPC w j` moves the focus into `+output` (nothing does it for you)",
+    has(d14a, "header \"NORMAL +output [2/2]\""))
+  // dot there starts at 0,0: the line under it IS the command
+  // `printf H; printf I`, so one `V@` inside the output runs it again.
   keys(ede, "V@")
   let d14 = wait_dump(snk_e, "HI", 6000)
   let e14 = check_bool("E14 `V` `@` on the line INSIDE `+output` ran it again (the G1 loop closes)",
@@ -534,6 +544,10 @@ fn main() {
   let d17a = wait_dump(snk_h, "exec: exit 0", 8000)
   let e17a = check_int("E17 first `@` run: `+output` holds the output line `echo B2`",
     count_sub(d17a, "row \"echo B2\""), 1)
+  // U2 B: the focus is still on the FILE after run 1, so run 2 needs the
+  // explicit move — then the line under it is `+output`'s `echo B2` line.
+  keys(edh, " wj")
+  let _q17a = recv_after(300)
   keys(edh, "V@")
   let _q17b = quiesce(snk_h, 3000)
   let d17b = sdump(snk_h)
@@ -577,10 +591,15 @@ fn main() {
   let snk_i = p_snk(pi)
   let edi = p_ed(pi)
   let _qi = quiesce(snk_i, 500)
-  keys(edi, "V@")                      // `+output` is created and focused
+  keys(edi, "V@")                      // `+output` is created BELOW (no focus steal, U2 B)
   let d19a = wait_dump(snk_i, "xy", 8000)
   let e19a = check_bool("E19 `+output` shows the streamed chunk while the child still runs",
     has(d19a, "xy"))
+  // into the live output window: `SPC w j` settles the FILE buffer the focus
+  // leaves, NOT the `+output` actor — its stream txn stays OPEN, which is the
+  // state E19 is about.
+  keys(edi, " wj")
+  let _q19a = recv_after(250)
   keys(edi, "\x12")                    // ctrl+r: nothing to redo, txn open
   let _q19 = quiesce(snk_i, 800)
   let e19b = check_bool("E19 ... `ctrl+r` there keeps the streamed bytes on screen",
@@ -595,7 +614,7 @@ fn main() {
 
   let total = e1 + e2 + e3 + e4 + e5 + e5b + e6a + e6b + e6c + e6d +
     e7a + e7b + e8a + e8b + e8c + e9 + e10a + e10b + e11 + e12a + e12b + e12c +
-    e13a + e13b + e13c + e14 + e15a + e15b + e15c + e16a + e16b +
+    e13a + e13b + e13c + e13d + e14a + e14 + e15a + e15b + e15c + e16a + e16b +
     e17a + e17b + e17c + e17c2 + e17d + e18 +
     e19a + e19b + e20a + e20b
 

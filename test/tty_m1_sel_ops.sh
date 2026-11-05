@@ -25,10 +25,12 @@
 #     and its collected output SURVIVE the kill, no frame ever says
 #     `exec: exit 0` (a killed child keeps 143), and the rest of the script
 #     never prints (the whole tree was TERMed);
-#   * `SPC w c` closes the focus window: the separator and the pane's text leave
-#     the screen, the survivor takes the FULL body back, the next append re-shows
-#     the SAME window with the text that was there before (closing only hides),
-#     and the file on disk is never touched.
+#   * `SPC w j` then `SPC w c` closes the focus window: the separator and the
+#     pane's text leave the screen, the survivor takes the FULL body back, the
+#     next append re-shows the SAME window with the text that was there before
+#     (closing only hides) WITHOUT taking the focus (M1.5 U2 B: an append never
+#     moves the focus, so the `SPC w j` is what a user would press), and the file
+#     on disk is never touched.
 #
 # The pty runs test/m1_driver.ta (the same test-only program the other tty_m1_*
 # scripts use: app/main.ta's assembly plus the 0x0e/0x0f injections) with
@@ -144,6 +146,7 @@ run_tty() {
         --send "$CTRL_O" --wait '+output' \
         --send ':kill\r' --sleep 0.6 \
         --sleep 5.5 \
+        --send ' wj' --sleep 0.6 \
         --send 'j' --sleep 0.6 \
         --send ' wc' --sleep 0.8 \
         --send "$CTRL_N" --sleep 0.8 \
@@ -355,7 +358,7 @@ if run_tty; then
         # the first frame after the kill with no "+output" on screen at all.
         if m=$(first_frame_with "+output"); then
             ok "f$m 0x0f ran the script: +output exists"
-            frame_has "$m" "NORMAL +output [2/2]" "f$m ... below the file window, focused"
+            frame_has "$m" "NORMAL $d/s.txt [1/2]" "f$m ... below the file window, and the FILE keeps the focus (U2 B)"
             check_count "$m" 'AA' 2 "f$m the child's first chunk is in the pane (AA twice: the line + the row)"
             if k=$(first_frame_with "exec: killed"); then
                 ok "f$k ':kill' reached the status line"
@@ -364,7 +367,7 @@ if run_tty; then
                 fi
                 if re=$(last_frame_with "o1"); then
                     ok "f$re the next append RE-SHOWED the window closed by 'SPC w c'"
-                    frame_has "$re" "NORMAL +output [2/2]" "f$re ... as the second window again"
+                    frame_has "$re" "NORMAL $d/s.txt [1/2]" "f$re ... as the second window again, without stealing the focus (U2 B)"
                     frame_has "$re" 'AA' "f$re ... with the text the child put there BEFORE the close"
                     frame_has "$re" 'o1' "f$re ... and the new append"
                     if s=$(first_frame_lacking '+output' $((k + 1))); then

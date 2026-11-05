@@ -35,14 +35,15 @@
 #   f4  ' '   pending again      byte-identical to f2 (same pending state, same frame)
 #   f5  'l'   key not in the     byte-identical to f1: the `l` was ABSORBED (§2.1(3)),
 #            table              so the caret did not move and nothing was drawn
-#   f6  0x0e  first append       the `+output` window appears BELOW: header
-#                                "NORMAL +output [2/2]", the separator row fully
-#                                inverse, "o1" drawn, caret [16;1H (row 15+1)
-#   f7  ' ww' focus -> edit      header "<path> [1/2]", the separator row no
+#   f6  0x0e  first append       the `+output` window appears BELOW but does NOT
+#                                take the focus (M1.5 U2 B): header stays
+#                                "NORMAL <path> [1/2]", the separator row is drawn
+#                                but NOT inverse, "o1" drawn, caret stays [2;1H
+#   f7  ' wj' focus -> output    header "+output [2/2]", inverse separator, caret [16;1H
+#   f8  ' wj' at the bottom      no-op BUT still one frame: byte-identical to f7
+#   f9  ' wk' focus -> edit      header "<path> [1/2]", the separator row no
 #                                longer inverse (its TEXT is still there), caret [2;1H
-#   f8  ' wk' at the top         no-op BUT still one frame: byte-identical to f7
-#   f9  0x0e  append unfocused   "o3o1" (appended at the END), focus still [1/2]
-#   f10 ' wj' focus -> output    header "+output [2/2]", inverse separator again
+#   f10 0x0e  append unfocused   "o3o1" (appended at the END), focus still [1/2]
 #
 # Exit 77 = an UNVERIFIED part of this script could not run (no pty/python3, or
 # the fixture premise is gone). run_all.sh reports 77 as FAIL on purpose: an
@@ -110,10 +111,10 @@ run_tty() {
         --send ' ' --sleep 1 \
         --send 'l' --sleep 1 \
         --send "$CTRL_N" --sleep 1 \
-        --send ' ww' --sleep 1 \
+        --send ' wj' --sleep 1 \
+        --send ' wj' --sleep 1 \
         --send ' wk' --sleep 1 \
         --send "$CTRL_N" --sleep 1 \
-        --send ' wj' --sleep 1 \
         --send ':q\r' \
         --shell "stty rows $ROWS cols $COLS
             '$TINYACTOR' run '$PWD/test/m1_driver.ta' 2>'$d/t.err'
@@ -256,41 +257,44 @@ if run_tty; then
             cmp "$d/f1" "$d/f5" 2>&1 | head -2
         fi
 
-        # f6: the first append creates +output BELOW and focuses it
-        frame_has 6 "NORMAL +output [2/2]" "f6 +output window appears, focused"
-        frame_has 6 "$SEP_INV" "f6 separator row fully inverse (focus marker)"
+        # f6 (U2 B): the first append creates +output BELOW but does NOT steal
+        # the focus: the file header keeps [1/2], the separator is drawn but not
+        # inverse, and the caret stays in the edit pane.
+        frame_has 6 "NORMAL $d/f.txt [1/2]" "f6 +output appears below, focus stays in the edit pane"
+        frame_has 6 "$SEP_TAG" "f6 the separator row is drawn"
+        frame_lacks 6 "${ESC}[7m$SEP_TAG" "f6 ... but NOT inverse (it is not the focus)"
         frame_has 6 "o1" "f6 appended text drawn in the output pane"
         frame_has 6 "f12" "f6 the edit window shrank to edit_h = 13 rows"
         frame_lacks 6 "f13" "f6 ... so f13 is off the edit pane"
-        frame_caret 6 "${ESC}[16;1H" "f6 caret moved into the output pane"
+        frame_caret 6 "${ESC}[2;1H" "f6 the caret did not move into the output pane"
 
-        # f7: `SPC w w` from the BOTTOM window — the list order wraps
-        frame_has 7 "$d/f.txt [1/2]" "f7 SPC w w from the bottom focuses the top window"
-        frame_has 7 "$SEP_TAG" "f7 the separator row is still drawn"
-        frame_lacks 7 "${ESC}[7m$SEP_TAG" "f7 ... but no longer inverse (not the focus)"
-        frame_caret 7 "${ESC}[2;1H" "f7 caret back in the edit pane"
+        # f7: `SPC w j` moves the focus DOWN into the output window
+        frame_has 7 "NORMAL +output [2/2]" "f7 SPC w j focuses the output window"
+        frame_has 7 "$SEP_INV" "f7 separator row fully inverse (focus marker)"
+        frame_caret 7 "${ESC}[16;1H" "f7 caret moved into the output pane"
 
-        # f8: `SPC w k` at the top = no-op, but one frame was still drawn
+        # f8: `SPC w j` at the BOTTOM = no-op, but one frame was still drawn
         if cmp -s "$d/f7" "$d/f8"; then
-            ok "f8 SPC w k at the top: one frame, byte-identical (no-op)"
+            ok "f8 SPC w j at the bottom: one frame, byte-identical (no-op)"
         else
-            bad "f8 SPC w k at the top changed the screen"
+            bad "f8 SPC w j at the bottom changed the screen"
             cmp "$d/f7" "$d/f8" 2>&1 | head -2
         fi
 
-        # f9: append while the focus is on the EDIT window
-        frame_has 9 "o3o1" "f9 append went to the END of +output (o3o1)"
-        frame_has 9 "$d/f.txt [1/2]" "f9 ... and did not steal the focus"
-        frame_caret 9 "${ESC}[2;1H" "f9 caret stayed in the edit pane"
+        # f9: `SPC w k` back to the top window
+        frame_has 9 "$d/f.txt [1/2]" "f9 SPC w k from the bottom focuses the top window"
+        frame_has 9 "$SEP_TAG" "f9 the separator row is still drawn"
+        frame_lacks 9 "${ESC}[7m$SEP_TAG" "f9 ... but no longer inverse (not the focus)"
+        frame_caret 9 "${ESC}[2;1H" "f9 caret back in the edit pane"
 
-        # f10: `SPC w j` — focus back to the output window
-        frame_has 10 "NORMAL +output [2/2]" "f10 focus moved back to +output"
-        frame_has 10 "$SEP_INV" "f10 separator inverse again"
-        frame_caret 10 "${ESC}[16;1H" "f10 caret back in the output pane"
+        # f10: append while the focus is on the EDIT window
+        frame_has 10 "o3o1" "f10 append went to the END of +output (o3o1)"
+        frame_has 10 "$d/f.txt [1/2]" "f10 ... and did not steal the focus"
+        frame_caret 10 "${ESC}[2;1H" "f10 caret stayed in the edit pane"
     fi
 fi
 
 if [ "$fail" -eq 0 ]; then
-    say "PASS tty_m1_win (leader pending on screen, an unknown key absorbed, focus visible in header+separator, +output created/appended while focused and unfocused, no-op focus move still draws one frame)"
+    say "PASS tty_m1_win (leader pending on screen, an unknown key absorbed, focus visible in header+separator, +output created below WITHOUT stealing the focus, SPC w j/k both ways, a no-op focus move still draws one frame)"
 fi
 exit "$fail"

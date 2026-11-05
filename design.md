@@ -672,6 +672,19 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 
 ⇒ **M1 不需要两个 buffer**：`+output` 兼作 acme 的 `cons`/`+Errors`。将来若要严格对齐 acme（stderr 单列 `+Errors`），只换规则里的目的地，**协议不变**。
 
+**`@` 无超时，`|` 的 10s 不变（用户裁决，2026-11-05）**：`@` 不设截止，长命令一直占着 exec actor
+（期间 `|`/`@` 排队）——这是**设计语义**（对齐 ad 的 `run_command_blocking`：后端被占是后端的
+职责，不是编辑器的缺陷），不是漏掉的超时；只有 `|` 承诺 10s 截止与 `exec: timeout`（§4.7.1）。
+
+**`+output` 是只读暂存窗（M1.5 U2 落地，用户裁决 2026-11-05）**：`+output` 的内容**只来自执行**
+（`@` 追加、`|` 的 stderr），用户不能往里打字——`i` `a` `o` `c` `d` `x` `p` `|` 与任何会在 INSERT 里
+写字节的键**一律拒绝**，状态行提示「`+output` 是只读暂存窗」，正文一个字节不动。拒绝画**一帧**
+（看不见的拒绝等于另一种静默丢字）；同一条提示已在消息行上时，重复拒绝画 **0 帧**。
+**例外：`u` / `ctrl+r` 允许**——它们重放 buffer 已有的 op，不产生新字节，而且是 U1「每次执行 = 一个
+undo 片段」（`settle_outs`）在 UI 上**唯一**可达的路径（一次长跑之后能退回上一段输出）。
+只读化同时拔掉了「可编辑但不计 `dirty`」这条丢字路径（`+output` 从不进 `any_file_dirty`，
+`:w` 早已拒绝），因此 `dirty` / 退出路径的判据一个字都不用改。
+
 **tinyactor 现状约束（M1-T0 spike 实测，2026-10-18；证据 `.pge/m1-t0-spike.md`，独立复核 `.pge/eval-m1-t0.md`；工具链 `~/project/tinyactor@8ac759e`）**：
 
 - **流式成立**：`process.run(cmd, argv)` ⇒ child 的 **stdin/stdout 是管道**，父端 **O_NONBLOCK**，fd 裸交给 `net.read`/`net.write` + VM poller（词汇：`string`=数据 / `'eof`=子进程关闭 / `nil`=未就绪需重试 / `-1`=错误）。3 段输出实测**分时到达**（+2ms / +1014ms / +2024ms）⇒ **「live in the editor」不靠「退出后一次性读」**；纯读循环期间调度器不阻塞（ticker 每 ~102ms 连续跳）。
@@ -853,7 +866,8 @@ M1.5 U1 先把线性栈补全：`ctrl+r` redo（`und` 栈 + ack 回带 dirty，�
   **`v`**（charwise 选择）/ **`V`**（linewise 选择，即**选行**）/ **`*`**（ExpandDot）（**M1 新增**，§4.7.3）；
     **`d`** / **`c`** / **`x`** 在**非空选区**下 = 删除 / 删除并进 INSERT / 删除（`x` 是 `d` 的别名）（**M1.1 新增**，§4.7.4；空选区下 `d` 删一个字符、`c` 改一个字符（= vim 的 `s`，**不单设** `s` 键））；**`SPC w c`** 关闭焦点窗（**M1.1 新增**，见下）
 - **INSERT**：可打印字符（含 `d` `p` `o`——模式决定语义，INSERT 里它们永远是普通字符）、
-  Enter、Backspace、Esc、**Tab**（插入一个 `\t` 字节；B4 新增，语义见下）
+  Enter、Backspace、Esc、**`^C`**（退出 INSERT：与 Esc **同一条退出路径**，连 undo settle 一起等价，
+  M1.5 U2 新增）、**Tab**（插入一个 `\t` 字节；B4 新增，语义见下）
 - **命令行**：`:` 后接 `w` `q` `q!` `wq` `kill`；`/` 后接模式 Enter 跳转、Esc 取消
   （`kill` = 杀掉当前正在跑的子进程，**M1.1 新增**，语义见 §4.7.4）
 - 清单外一律 backlog（B4 后仍未做：`yy`、`A`、多 buffer、`? N`、OSC 52 剪贴板、

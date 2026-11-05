@@ -52,7 +52,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 
-const NCHECKS = 88
+const NCHECKS = 93
 
 // the d/c fixture: four lines, the last one WITHOUT a trailing "\n" (the
 // boundary every deletion has to get right)
@@ -698,7 +698,7 @@ fn main() {
   let ok52 = check_int("K8 ... the rest of the script NEVER ran (the tree was TERMed)",
     wait_gone(sK1, "row \"AB\"", 4000), 1)
   let ok53 = check_bool("K9 ... the `+output` window is still there",
-    has(hdr(sK1), "NORMAL +output"))
+    has(sdump(sK1), "--- [win 2/2] +output"))
   keys(eK1, ":kill\r")
   let _k6 = recv_after(400)
   let ok54 = check_str("K10 ... and a second `:kill` finds nothing running", msg(sK1), "exec: nothing running")
@@ -725,7 +725,13 @@ fn main() {
 
   inj(eW, "o1\no2")
   let _w2 = recv_after(400)
-  let ok58 = check_bool("W4 the append created and focused `+output`",
+  // M1.5 U2 B: the append creates `+output` below WITHOUT taking the focus, so
+  // the close below needs the explicit move into it first.
+  let ok58 = check_bool("W4 the append created `+output` below the focus (which did not move)",
+    str.eq(hdr(sW), "NORMAL f.txt [1/2]"))
+  keys(eW, " wj")
+  let _w2b = recv_after(300)
+  let ok58b = check_bool("W4 ... and `SPC w j` puts the focus there",
     str.eq(hdr(sW), "NORMAL +output [2/2]"))
   keys(eW, " wc")
   let _w3 = recv_after(400)
@@ -735,8 +741,8 @@ fn main() {
 
   inj(eW, "\nz9")
   let _w4 = recv_after(400)
-  let ok62 = check_bool("W8 the next append re-shows the SAME `+output` window",
-    str.eq(hdr(sW), "NORMAL +output [2/2]"))
+  let ok62 = check_bool("W8 the next append re-shows the SAME `+output` window (focus still on the file)",
+    str.eq(hdr(sW), "NORMAL f.txt [1/2]"))
   let ok63 = check_bool("W9 ... with the OLD content still there (closing only hid it)",
     has(sdump(sW), "row \"o1\""))
 
@@ -746,10 +752,40 @@ fn main() {
   let sW2 = p_snk(pW2)
   let _w5 = at(eW2, sW2, "V@")
   let ok64 = check_int("W10 the child's first chunk created `+output`", wait_has(sW2, "row \"A\"", 4000), 1)
+  keys(eW2, " wj")
+  let _w5b = recv_after(300)
   keys(eW2, " wc")
   let _w6 = recv_after(300)
   let ok65 = check_int("W11 closing the window does NOT kill the child (its 2nd chunk still arrives)",
     wait_has(sW2, "row \"AB\"", 6000), 1)
+
+  // (3b) M1.5 U2 B: the focus no longer follows the output, so the `settle_outs`
+  //      branch that reaches a PARKED `+output` window (`pk`) is now on a real
+  //      path: the last chunk landed, the user closed the pane, and the child
+  //      exited afterwards. If that branch were missing the run's transaction
+  //      would stay open and the NEXT run would merge into it — one `u` would
+  //      take back both runs' output instead of one.
+  let pW4 = mkex("printf A; sleep 1")
+  let eW4 = p_ed(pW4)
+  let sW4 = p_snk(pW4)
+  let _w18 = at(eW4, sW4, "V@")
+  let ok65b = check_int("W23 the child's chunk created `+output`",
+    wait_has(sW4, "row \"A\"", 4000), 1)
+  keys(eW4, " wj")
+  let _w19 = recv_after(300)
+  keys(eW4, " wc")               // park it while the child is still running
+  let _w20 = recv_after(300)
+  let ok65c = check_int("W24 ... parked at the exit (the run ends while the pane is closed)",
+    wait_has(sW4, "exec: exit 0", 6000), 1)
+  let _w21 = at(eW4, sW4, "V@")  // the SAME line runs again: the append un-parks the pane
+  let ok65d = check_int("W25 the second run's chunk un-parks the pane (both runs' output is there)",
+    wait_has(sW4, "row \"AA\"", 6000), 1)
+  keys(eW4, " wj")
+  let _w22 = recv_after(300)
+  keys(eW4, "u")
+  let _w23 = recv_after(700)
+  let ok65e = check_int("W26 one `u` takes back ONLY the second run (the first was settled while parked)",
+    wait_has(sW4, "row \"A\"", 3000), 1)
 
   // (4) M1.1-FIX1 (ruling §4.7.4 / eval F1): the LAST FILE window is never
   //     parked. Dirty file window + `+output` is exactly the state the old code
@@ -762,10 +798,8 @@ fn main() {
   let nb3 = nbody(sW3)
   keys(eW3, "x")                 // the file window is DIRTY
   let _w8 = recv_after(300)
-  inj(eW3, "o1")                 // ... and `+output` sits beside it, focused
+  inj(eW3, "o1")                 // ... and `+output` sits beside it (focus stays on the file)
   let _w9 = recv_after(300)
-  keys(eW3, " ww")               // focus back on the file window
-  let _w10 = recv_after(300)
   let nb3b = nbody(sW3)          // the two-pane layout, before the refusal
   let cW3 = quiesce(sW3, 500)
   keys(eW3, " wc")               // closing the last FILE window: refused
@@ -865,8 +899,9 @@ fn main() {
     ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok29b + ok29c + ok30 +
     ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
     ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 +
-    ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
-    ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68 + ok69 + ok70 +
+    ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok58b + ok59 + ok60 +
+    ok61 + ok62 + ok63 + ok64 + ok65 + ok65b + ok65c + ok65d + ok65e +
+    ok66 + ok67 + ok68 + ok69 + ok70 +
     ok71 + ok72 + ok73 + ok74 + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 +
     ok81 + ok82 + ok83 + ok84 + ok85 + ok86
   if total == NCHECKS {

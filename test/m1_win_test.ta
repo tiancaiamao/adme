@@ -18,7 +18,9 @@
 //      (header position `[k/n]` + inverse separator row), the moves are defined
 //      on the window LIST (with two windows `SPC w w` is the toggle, `SPC w k`
 //      at the top and `SPC w j` at the bottom are no-ops that still draw
-//      exactly one frame).
+//      exactly one frame). M1.5 U2 B: an append CREATES the output pane below
+//      the focus and does not move it, so this section starts with the
+//      explicit `SPC w j` — the first assertions pin exactly that.
 //   C. geometry (§2.3(4)/(5)): one source of truth — for every `rows` the pane
 //      heights + separator rows reconstruct the body region exactly; the 24-row
 //      split is 13+1+7 = 21; a cramped 9-row terminal gives 3+1+2 = 6 (the
@@ -26,8 +28,11 @@
 //      the separator (1+1); 3 rows still lays out without a panic; and the two
 //      windows do not disturb each other's viewport (scroll in A, leave, come
 //      back, A's top is still what it was).
-//   D. key scope (§2.4): with the focus on the output window the SAME keys act
-//      on the output BUFFER (the file's buffer untouched) and vice versa.
+//   D. key scope (§2.4) and `+output` read-only (M1.5 U2 C): with the focus on
+//      the output window a text-mutating key is REFUSED — same text, the reason
+//      on the message row, ONE frame the first time and none while the row
+//      already says it — and with the focus on a file window the same key acts
+//      on THAT buffer and leaves the output alone. `u`/`ctrl+r` stay allowed.
 //   E. `+output` (§2.5): name "+output", lazy (before the first append the frame
 //      is the plain single-window frame), append (also while the output is NOT
 //      focused), `:w`/`:wq` refused with an assertable message and NOTHING on
@@ -54,7 +59,7 @@ import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/bool"
 
-const NCHECKS = 130
+const NCHECKS = 143
 
 // ---- sink actor: latest Screen dump, frame count, exit count ----
 
@@ -486,11 +491,18 @@ fn main() {
   let zB0 = quiesce(sB, 200)
   inj(eB, "o1\no2\no3")
   let zB1 = quiesce(sB, 250)
-  let t35 = check_str("B1 the header names +output and its position",
+  // M1.5 U2 B: the first append creates the pane BELOW the focus and does not
+  // move it — the focus-follows-output model is gone.
+  let t35 = check_str("B1 an append does NOT take the focus: the header still names the file window",
+    hdr(sB), "NORMAL f.txt [1/2]")
+  let t35b = check_int("B1 ... and the caret stays in the edit pane (row 1)", cur_row(sB), 1)
+  keys(eB, " wj")
+  let zB1b = quiesce(sB, 250)
+  let t36 = check_str("B2 `SPC w j` moves the focus into the pane below (+output, [2/2])",
     hdr(sB), "NORMAL +output [2/2]")
-  let t36 = check_int("B2 its separator row marks the focus (inverse runs)",
+  let t37 = check_int("B3 its separator row marks the focus (inverse runs)",
     has(sep_runs(sB), "inv"), 1)
-  let t37 = check_int("B3 the caret sits inside the output pane (row 15 = 1+13+1)",
+  let t37b = check_int("B3 ... and the caret sits inside the output pane (row 15 = 1+13+1)",
     cur_row(sB), 15)
 
   keys(eB, " ww")
@@ -528,16 +540,67 @@ fn main() {
 
   keys(eB, " w")
   let zB8 = quiesce(sB, 250)
-  keys(eB, "x")
+  keys(eB, "z")
   let zB9 = quiesce(sB, 250)
   let t49 = check_str("B15 `SPC w` then an unknown key: the focus is unchanged",
     hdr(sB), "NORMAL +output [2/2]")
-  let t50 = check_int("B16 ... and the `x` was absorbed (its text intact)",
+  let t50 = check_int("B16 ... and the `z` was absorbed (nothing typed, its text intact)",
     has(vrow(sB, 14), "o1"), 1)
   keys(eB, " ")
   let zB10 = quiesce(sB, 250)
   let t51 = check_str("B17 with two windows both markers coexist",
     hdr(sB), "NORMAL +output [2/2] [SPC]")
+
+  // ========== C. M1.5 U2 C: `+output` is READ-ONLY ==========
+  // The focus is on `+output` here. Every text-mutating key of §5.1 is refused:
+  // the text does not change, the reason lands on the message row, and the frame
+  // accounting is "one frame for the message, nothing while the row already says
+  // it". `u`/`ctrl+r` are NOT refusals — they walk the per-run segments U1's
+  // settle_outs builds, which is the only way to review what a run wrote.
+  keys(eB, "\x1b")
+  let zU0 = quiesce(sB, 300)
+  keys(eB, "x")
+  let zU1 = quiesce(sB, 300)
+  let t51a = check_str("C1 `x` in +output is refused: the pane's text is byte-identical",
+    vbar(sB, 14, 16), "o1|o2|o3")
+  let t51b = check_str("C1 ... and the message row says why", msgtext(sB), "+output 是只读暂存窗")
+  let t51c = check_int("C1 ... drawn by exactly ONE frame", zU1 - zU0, 1)
+  keys(eB, "x")
+  let zU2 = quiesce(sB, 300)
+  let t51d = check_int("C2 the SAME refusal again draws ZERO frames (the row already says it)",
+    zU2 - zU1, 0)
+  keys(eB, "d")
+  let zU3 = quiesce(sB, 300)
+  keys(eB, "p")
+  let zU4 = quiesce(sB, 300)
+  keys(eB, "o")
+  let zU5 = quiesce(sB, 300)
+  keys(eB, "c")
+  let zU6 = quiesce(sB, 300)
+  let t51e = check_str("C3 `d` `p` `o` `c` are all refused, and each costs ZERO frames",
+    str.concat(vbar(sB, 14, 16), str.concat("|", str.from_int(zU6 - zU2))), "o1|o2|o3|0")
+  keys(eB, "i")
+  let zU7 = quiesce(sB, 300)
+  keys(eB, "Q")
+  let zU8 = quiesce(sB, 300)
+  keys(eB, "\x1b")
+  wait_esc()
+  let zU9 = quiesce(sB, 400)
+  let t51f = check_str("C4 `i` is refused: INSERT never opens, so the `Q` was never typed into the output",
+    str.concat(vbar(sB, 14, 16), str.concat("|", hdr(sB))), "o1|o2|o3|NORMAL +output [2/2]")
+  keys(eB, "|")
+  let zU10 = quiesce(sB, 300)
+  let t51g = check_int("C5 `|` is refused too: nothing to draw, no pipe prompt opened",
+    zU10 - zU9, 0)
+  keys(eB, "u")
+  let zU11 = quiesce(sB, 600)
+  let t51h = check_int("C6 `u` is NOT refused: it undoes the last append (o1 leaves the pane)",
+    has(sdump(sB), "row \"o1\""), 0)
+  keys(eB, "\x12")
+  let zU12 = quiesce(sB, 600)
+  let t51i = check_str("C7 `ctrl+r` is not refused either: the append comes back",
+    vbar(sB, 14, 16), "o1|o2|o3")
+
 
   // ================= C. geometry (§2.3(4)/(5)) =================
 
@@ -591,8 +654,8 @@ fn main() {
   inj(eC4, "o1")
   let zC7 = quiesce(sC4, 250)
   let t69 = check_int("C18 3 rows: no body region at all, no panic", nbody(sC4), 0)
-  let t70 = check_str("C19 ... the frame still names the focus window",
-    hdr(sC4), "NORMAL +output [2/2]")
+  let t70 = check_str("C19 ... the frame still names the focus window (the FILE one: the append moved nothing)",
+    hdr(sC4), "NORMAL f.txt [1/2]")
   let t71 = check_int("C20 ... and the editor is alive", sexit(sC4), 0)
 
   // isolation: each window keeps its own viewport
@@ -619,7 +682,7 @@ fn main() {
         vrow(sD, 0), "f13")
   let t75 = check_str("C24 ... the pane is still f13..f25", vrange(sD, 0, 12), fwin(13, 25))
 
-  // ================= D. key scope (§2.4) =================
+  // ================= D. key scope (§2.4) + read-only (U2 C) =================
 
   keys(eD, " wj")
   let zD6 = quiesce(sD, 250)
@@ -628,8 +691,10 @@ fn main() {
   keys(eD, "\x1b")
   wait_esc()
   let zD8 = quiesce(sD, 250)
-  let t76 = check_str("D1 the same keys act on the OUTPUT buffer when it is focused",
-    vrow(sD, 14), "ZZo1")
+  let t76 = check_str("D1 INSERT into the OUTPUT window is refused (read-only): its text is untouched",
+    vrow(sD, 14), "o1")
+  let t76b = check_str("D1 ... and the header still says NORMAL (INSERT never opened)",
+    hdr(sD), "NORMAL +output [2/2]")
   let t77 = check_str("D2 ... and the FILE buffer is untouched", whole(bD), fx(30))
 
   keys(eD, " wk")
@@ -641,18 +706,18 @@ fn main() {
   let zD11 = quiesce(sD, 250)
   let t78 = check_str("D3 ... while the focus is on the file window they act on the FILE buffer",
     whole(bD), str.concat(fx(13), str.concat("\n", str.concat("YY", fwin(13, 29)))))
-  let t79 = check_str("D4 ... and the OUTPUT buffer is untouched", vrow(sD, 14), "ZZo1")
+  let t79 = check_str("D4 ... and the OUTPUT buffer is untouched", vrow(sD, 14), "o1")
 
   keys(eD, " wj")
   let zD12 = quiesce(sD, 250)
   keys(eD, "0x")
   let zD13 = quiesce(sD, 250)
-  let t80 = check_str("D5 `0x` in the output window deletes in the output buffer",
-    vrow(sD, 14), "Zo1")
+  let t80 = check_str("D5 `0x` in the output window is refused too: still `o1`",
+    vrow(sD, 14), "o1")
   let t81 = check_str("D6 ... and the file buffer is still what it was",
     whole(bD), str.concat(fx(13), str.concat("\n", str.concat("YY", fwin(13, 29)))))
   let t82 = check_str("D7 both windows are drawn from their own content",
-    str.concat(vrow(sD, 0), str.concat("|", vrow(sD, 14))), "YYf13|Zo1")
+    str.concat(vrow(sD, 0), str.concat("|", vrow(sD, 14))), "YYf13|o1")
   // ================= E. `+output` (§2.5) =================
 
   let pE = mk(30, 24, 80)
@@ -669,15 +734,18 @@ fn main() {
 
   inj(eE, "o1\no2\no3")
   let zE1 = quiesce(sE, 250)
-  let t86 = check_str("E4 the first append creates the window below the focus and focuses it",
-    hdr(sE), "NORMAL +output [2/2]")
+  let t86 = check_str("E4 the first append creates the window below the focus WITHOUT taking it",
+    hdr(sE), "NORMAL f.txt [1/2]")
+  let t86b = check_str("E4 ... `+output` is the new pane at position 2 (it is on screen, just not focused)",
+    str.concat(vbar(sE, 14, 16), str.concat("|", str.from_int(has(sdump(sE), "--- [win 2/2] +output")))),
+    "o1|o2|o3|1")
   let t87 = check_str("E5 ... with the edit window still drawn above", vrow(sE, 0), "f00")
   let t88 = check_str("E6 ... and the appended text visible in the output pane",
     vbar(sE, 14, 16), "o1|o2|o3")
 
   inj(eE, "o4\n")
   let zE2 = quiesce(sE, 250)
-  let t89 = check_str("E7 an append while focused goes to the END (o3o4)",
+  let t89 = check_str("E7 a second append goes to the END (o3o4) even though the output is not focused",
     vbar(sE, 14, 17), "o1|o2|o3o4|")
 
   keys(eE, " wk")
@@ -712,15 +780,15 @@ fn main() {
     msgtext(sE), "Unknown command: w!")
   let t101 = check_int("E19 ... and nothing on disk either", file.exists("+output"), 0)
 
-  keys(eE, "iZZ")
+  keys(eE, " wj")
   let zE9 = quiesce(sE, 250)
-  keys(eE, "\x1b")
-  wait_esc()
-  let zE10 = quiesce(sE, 250)
-  let t102 = check_str("E20 a modified output window shows no dirty star",
+  // U2 C: `+output` accepts no key-driven edit any more, so "a modified output
+  // window" is an APPEND (the only writer left). The question this check asks is
+  // unchanged: its transactions are real, and still no star.
+  let t102 = check_str("E20 the output window carries no dirty star",
     hdr(sE), "NORMAL +output [2/2]")
   let t103 = check_int("E21 ... and its separator carries no star", has(sep_runs(sE), "*"), 0)
-  let t104 = check_str("E22 ... although the edit really happened", vrow(sE, 14), "ZZo1")
+  let t104 = check_str("E22 ... although the appends really landed (o1 is its first row)", vrow(sE, 14), "o1")
 
   let pF = mk(30, 24, 80)
   let eF = p_ed(pF)
@@ -756,18 +824,13 @@ fn main() {
   let eG = p_ed(pG)
   let sG = p_snk(pG)
   let zG0 = quiesce(sG, 200)
-  inj(eG, "o1")
+  inj(eG, "o1")                        // a real (unsettled) `+output` transaction
   let zG1 = quiesce(sG, 250)
-  keys(eG, "iZZ")
+  keys(eG, " wj")                     // focus ON the modified output window
   let zG2 = quiesce(sG, 250)
-  keys(eG, "\x1b")
-  wait_esc()
-  let zG3 = quiesce(sG, 250)
-  keys(eG, " wk")
-  let zG4 = quiesce(sG, 250)
   keys(eG, ":q\r")
-  let zG5 = quiesce(sG, 250)
-  let t109 = check_int("E27 `:q` QUITS while the only modified window is +output",
+  let zG3 = quiesce(sG, 250)
+  let t109 = check_int("E27 `:q` QUITS with the focus on a modified +output (isout is never unsaved)",
     sexit(sG), 1)
 
   // ================= F. regression, single window =================
@@ -832,12 +895,13 @@ fn main() {
   let total = t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9 + t10 +
     t11 + t12 + t13 + t14 + t15 + t16 + t17 + t18 + t19 + t20 + t21 + t22 +
     t23 + t24 + t25 + t26 + t27 + t28 + t29 + t30 + t31 + t32 + t33 + t34 +
-    t35 + t36 + t37 + t38 + t39 + t40 + t41 + t42 + t43 + t44 + t45 + t46 +
-    t47 + t48 + t49 + t50 + t51 +
+    t35 + t35b + t36 + t37 + t37b + t38 + t39 + t40 + t41 + t42 + t43 + t44 +
+    t45 + t46 + t47 + t48 + t49 + t50 + t51 +
+    t51a + t51b + t51c + t51d + t51e + t51f + t51g + t51h + t51i +
     t52 + t53 + t54 + t55 + t56 + t57 + t58 + t59 + t60 + t61 + t62 + t63 +
     t64 + t65 + t66 + t67 + t68 + t69 + t70 + t71 + t72 + t73 + t74 + t75 +
-    t76 + t77 + t78 + t79 + t80 + t81 + t82 +
-    t83 + t84 + t85 + t86 + t87 + t88 + t89 + t90 + t91 + t92 + t93 + t94 +
+    t76 + t76b + t77 + t78 + t79 + t80 + t81 + t82 +
+    t83 + t84 + t85 + t86 + t86b + t87 + t88 + t89 + t90 + t91 + t92 + t93 + t94 +
     t95 + t96 + t97 + t98 + t99 + t100 + t101 + t102 + t103 + t104 + t105 +
     t106 + t107 + t108 + t109 +
     t110 + t111 + t112 + t113 + t114 + t115 + t116 +

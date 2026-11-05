@@ -8,7 +8,9 @@
 // +output-CHECK -> toggle -> ..., so every action runs on the window it
 // names. The toggle is " ww" (space, w, w = exactly one win_next). `+output`
 // is created by a FAILING `@` (line 2 "beta" is not a command): its stderr
-// spawns+focuses `+output` and the FILE buffer is never touched by the setup.
+// spawns `+output` BELOW the focus and the FILE buffer is never touched by the
+// setup. Since M1.5 U2 B the run does not take the focus either, so the
+// alternation starts from the FILE window with no toggle back.
 //
 //   G1  setup left the FILE buffer byte-identical
 //   G2  the file window shows the dirty marker (*) after an `x` edit
@@ -173,20 +175,19 @@ fn main() {
   let snkm = p_snk(pm)
   let _q = quiesce(snkm, 3000)
 
-  // ---- setup: a failing `@` on line 2 ("beta" is not a command) spawns and
-  // focuses `+output`; the FILE buffer is untouched. Then ONE toggle back. ----
+  // ---- setup: a failing `@` on line 2 ("beta" is not a command) spawns
+  // `+output` below the focus; the FILE buffer is untouched and the focus
+  // stays on it (M1.5 U2 B) — the toggle rhythm below starts here. ----
   keys(edm, "jV@")
   let _w0 = wait_has(snkm, "nonexistent", 8000)
   let _wb = wait_has(snkm, "beta", 3000)
-  keys(edm, " ww")
   let _w1 = recv_after(400)
 
   // G1: the setup left the file buffer byte-identical
-  // One-time quirk: the `+output`-creating `@` saves its selection-clear to the
-  // NEW window's Doc, so the file window's record still carries the active `V`
-  // selection; on focus-in that stale selection is restored and the FIRST `V`
-  // only toggles it off. Clear it once here; later `@`/`|` clear their own
-  // selection in the settled Doc, so single `V` works everywhere else.
+  // One-time quirk: the `@` exit (XAppend) leaves the selection ACTIVE, and
+  // the focus never left this window, so the file window still carries it —
+  // the FIRST `V` only toggles it off. Clear it once here; later `@`/`|` clear
+  // their own selection in the settled Doc, so single `V` works everywhere else.
   keys(edm, "V")
   let _v0 = recv_after(300)
   let g1 = check_str("G1 the failing-@ setup left the FILE buffer byte-identical",
@@ -205,7 +206,9 @@ fn main() {
   // ---- @ phase: three appends from the FILE window, focus never moves ----
   // `V` is a pure toggle and the `@` exit (XAppend) leaves the selection
   // ACTIVE — only the `|` exit clears it (SelNone, editor.ta x_exit). So every
-  // @ after the first is "V (clear) kV (fresh range) @".
+  // @ after the first is "V (clear) kV (fresh range) @". (Before M1.5 U2 B the
+  // first chunk stole the focus into `+output`; now the phase's own comment is
+  // finally the literal truth — no toggle inside it.)
   keys(edm, "kV@")
   let _w3 = recv_after(900)
   keys(edm, "VkV@")
@@ -227,8 +230,8 @@ fn main() {
   // two windows coexist — the stderr must land in `+output` and the stdout
   // replacement must land in the file buffer, each on its own side. (The
   // strict focus-steal branch — +output CREATED mid-run, replace still pinned
-  // — is exercised by the pipe suite's R6/R9/R15b; an existing `+output`
-  // does not steal focus on append, so this phase keeps the toggle rhythm.)
+  // — is exercised by the pipe suite's R6/R9/R15b; since U2 B CREATION does not
+  // steal the focus either, so this phase keeps the toggle rhythm unchanged.)
   keys(edm, "VkV|sh -c 'echo boom >&2; tr a-z A-Z'\r")
   let _w8 = wait_whole(p_buf(pm), "ECHO HI\neta\n", 8000)
   let g6 = check_str("G6 `|` with stderr+stdout: the replace lands in the file buffer, the stderr in `+output`",
