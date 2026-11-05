@@ -52,7 +52,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 
-const NCHECKS = 86
+const NCHECKS = 88
 
 // the d/c fixture: four lines, the last one WITHOUT a trailing "\n" (the
 // boundary every deletion has to get right)
@@ -268,6 +268,16 @@ fn whole(pid) {
   send(pid, BView(0, 1000000, 999, self()))
   match recv_after(5000) {
     BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// redo_rp (M1.5 U1): "ops/pos" like buffer_test's helper; "0/-1" = nothing
+// to redo.
+fn redo_rp(pid) {
+  send(pid, BRedo(self()))
+  match recv_after(5000) {
+    BRedoned(o, p, _dr) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
     _ -> "<timeout>"
   }
 }
@@ -550,6 +560,17 @@ fn main() {
   keys(eC, "u")
   let _c2 = recv_after(400)
   let ok29 = check_str("C3 ... ONE `u` brings the whole selection back", whole(bC), FIX)
+
+  // M1.5 U1 G1 nail: the group holds on the REDO side too. Undo walked back
+  // over exactly one txn, so ONE BRedo replays the delete AND the typed
+  // bytes, and the redo stack is then empty (no half-step hiding behind the
+  // group — the pre-M1.1 bug would leave the insert replayable separately).
+  let _c2r = redo_rp(bC)
+  let ok29b = check_str("C3b ONE BRedo replays the whole grouped `c` (G1 nail)",
+    whole(bC), "XYdef\nghijkl\nmnopqr\nlast")
+    let ok29c = check_str("C3c ... and the redo stack is empty afterwards", redo_rp(bC), "0/-1")
+  keys(eC, "u")
+  let _c2s = recv_after(400)
 
   // linewise `c`: the whole line is replaced by what you type
   let _c3 = at(eC, sC, "V")
@@ -841,7 +862,7 @@ fn main() {
   // ============ total ============
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
     ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
-    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
+    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok29b + ok29c + ok30 +
     ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
     ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 +
     ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +

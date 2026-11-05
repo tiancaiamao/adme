@@ -14,14 +14,16 @@
 #   * the replacement is IN PLACE: the exit frame has "HELLO WORLD" and the
 #     lowercase line is GONE (not appended, not duplicated);
 #   * the exit code is on the status line and the selection is cleared;
-#   * ONE `u` brings the original line back;
-#   * `:q` is refused (the replace dirtied the buffer), `:q!` leaves;
+#   * ONE `u` brings the original line back; after it the buffer is back at
+#     the saved state, so per M1.5 U1 G3/G7 (dirty = len(closed) != saved)
+#     `:q` is NOT refused any more — no refusal frame may appear;
 #   * the file on disk is byte-identical (nothing was saved).
 #
 # Fixture (2 lines):
 #     echo hello world
 #     zzz
-# Keys: `V` `|sleep 1; tr a-z A-Z` ⏎  `j` (mid-run)  `u`  `:q` ⏎  `:q!` ⏎
+# Keys: `V` `|sleep 1; tr a-z A-Z` ⏎  `j` (mid-run)  `u`  `:q` ⏎ (the
+# editor leaves at `:q`: after the `u` the buffer is at the saved state)
 #
 # Exit 77 = an UNVERIFIED part of this script could not run (no pty/python3).
 # run_all.sh reports 77 as FAIL on purpose: an unverified part must never look
@@ -84,7 +86,6 @@ run_tty() {
         --send 'j' --sleep 1.8 \
         --send 'u' --sleep 0.4 \
         --send ':q\r' --sleep 0.4 \
-        --send ':q!\r' \
         --shell "stty rows $ROWS cols $COLS
             '$TINYACTOR' run '$PWD/test/m1_driver.ta' 2>'$d/t.err'
             echo M1-RC=\$? > '$d/rc'" 2> "$d/drive.err" || drive_rc=$?
@@ -232,13 +233,16 @@ if run_tty; then
             bad "no frame after the replace shows the original line: u did not revert"
         fi
 
-        # :q is refused (the replace dirtied the buffer), :q! leaves
-        if q=$(first_frame_with "No write since last change" "$((u + 1))"); then
-            ok "f$q ':q' is refused after the replace (the buffer is dirty)"
+        # :q is NOT refused any more: the `u` walked the undo log back to the
+        # saved state, and M1.5 U1 G3/G7 compute dirty from the log depth —
+        # undo-to-saved is clean, so the refusal frame must NOT appear
+        # (before U1 the dirty bit was a stale flag that ignored undo).
+        if first_frame_with "No write since last change" "$((u + 1))" >/dev/null; then
+            bad "a frame still shows the :q refusal after the undo (the dirty bit ignored undo-to-saved)"
         else
-            bad "no frame shows the :q refusal: the replace did not dirty the buffer"
+            ok "no :q refusal after the undo (M1.5 U1 G3: undo back to the saved state is clean)"
         fi
-        frame_differs "$nf" 1 "the last frame (:q! leaving) differs from the first draw"
+        frame_differs "$nf" 1 "the last frame (the :q leave) differs from the first draw"
 
         # nothing was saved
         if cmp -s "$d/p.txt" "$d/p.want"; then
@@ -251,6 +255,6 @@ if run_tty; then
 fi
 
 if [ "$fail" -eq 0 ]; then
-    say "PASS tty_m1_pipe (| feeds the dot to a shell command and replaces it in place, the cmdline echoes |command verbatim, mid-run keys are drawn, one u reverts, :q is refused, and the file is untouched)"
+    say "PASS tty_m1_pipe (| feeds the dot to a shell command and replaces it in place, the cmdline echoes |command verbatim, mid-run keys are drawn, one u reverts, and undo-to-saved leaves :q unrefused)"
 fi
 exit "$fail"

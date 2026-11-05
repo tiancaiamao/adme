@@ -36,7 +36,8 @@
 //                             stderr was empty (the lazy window never opens)
 //   R3  `u`                -> ONE undo reverts the whole replacement
 //                             (two transactions would leave a mangled line)
-//   R4  `:q` after that    -> refused: the replace dirtied the buffer
+//   R4  `:q` after that    -> NOT refused: the undo walked back to the save
+//                             point (clean)
 //   R5  `V | true ⏎`       -> empty stdout DELETES the range (acme semantics)
 //   R6  `V | ls /nope ⏎`   -> stderr: `+output` appears with the error text,
 //                             the text gets the (empty) stdout — the error
@@ -76,6 +77,7 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 import "tinyactor:lib/time"
+import "tinyactor:lib/file"
 
 const NCHECKS = 46
 
@@ -446,7 +448,11 @@ fn main() {
   let pe = mkex(24, 80, FIXR)
   let ede = p_ed(pe)
   let snk_e = p_snk(pe)
-  let _qe = quiesce(snk_e, 2000)
+    let _qe = quiesce(snk_e, 2000)
+  // establish the saved point: the seeding BInsert is itself a transaction,
+  // so without `:w` the buffer could never return to "clean" by undoing
+  keys(ede, ":w /tmp/adme-u1-pipe.txt\r")
+  let _qew = quiesce(snk_e, 500)
   keys(ede, "V|tr a-z A-Z\r")
   let _we1 = wait_whole(p_buf(pe), "ECHO HI\nfoo bar baz\nzzz", 6000)
   let r1 = check_str("R1 `V` `|tr a-z A-Z` ⏎ (real sh) replaces the line: stdout is now the text",
@@ -464,9 +470,14 @@ fn main() {
   let r6 = check_str("R3 ONE `u` reverts the whole replacement (two undo transactions would leave a mangled line)",
     wait_whole(p_buf(pe), FIXR, 3000), FIXR)
   keys(ede, ":q\r")
-  let d4r = wait_dump(snk_e, "No write since last change", 3000)
-  let r7 = check_bool("R4 `:q` is refused afterwards: the replace dirtied the buffer",
-    has(d4r, "No write since last change"))
+  let _qr = recv_after(500)
+  // M1.5 U1 G3/G7 (+ U1-FIX1): dirty = newest closed txn id != the id saved
+  // at the last `:w`/`:e`. The `u` above walked the log back to the saved
+  // txn, so the buffer is CLEAN and `:q` exits (before U1 the dirty bit was a
+  // stale flag that ignored undo).
+  let r7 = check_bool("R4 `:q` after the undo is NOT refused (undo-to-saved is clean)",
+    sexit(snk_e) == 1)
+  let _rmr = file.remove("/tmp/adme-u1-pipe.txt")
 
   // ---- R5: empty stdout deletes the range ---------------------------------
   let pf = mkex(24, 80, FIXR)

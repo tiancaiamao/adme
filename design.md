@@ -11,7 +11,7 @@
 - G2（工程）: **验证 tinyactor** 在真实长驻交互程序中的实用性；发现的 bug 单开 PR 修复（tinyactor 仓库政策）
 - G3（构件）: acme 的三个灵魂 = G1 的落地构件 —— ①Execute dot（文本即命令）②一切皆文本可编程（文件接口/9p）③可组合的外部性（管道/plumb 式消息）
 
-> **定位说明（用户 2026-10-18 定调，纠正 v2 稿的重心）**：G1 是主目标，G3 是它的构件，G2 是工程副产。v2 稿把 G1 写成「键盘/vim 模态编辑器」是**把载体当成了目标**：vim 键位只是肌肉记忆载体（§5.1/D7），键位清单封闭，清单外的 vim 项（redo/`? N`/`yy A`/OSC 52…）一律 backlog，优先级让给 G1/G3。M0 的「极简 vim」形态是载体，不是终点。
+> **定位说明（用户 2026-10-18 定调，纠正 v2 稿的重心）**：G1 是主目标，G3 是它的构件，G2 是工程副产。v2 稿把 G1 写成「键盘/vim 模态编辑器」是**把载体当成了目标**：vim 键位只是肌肉记忆载体（§5.1/D7），键位清单封闭，清单外的 vim 项（`? N`/`yy A`/OSC 52…；redo 已在 M1.5 U1 落地，见 §4.3）一律 backlog，优先级让给 G1/G3。M0 的「极简 vim」形态是载体，不是终点。
 
 **Non-Goals**
 - 不是 acme 的 1:1 复刻：三键 chording 不是核心（用户键盘优先）；无 GUI（不做 devdraw 类图形层）
@@ -206,6 +206,9 @@ text.c 契约：**无模块级可变全局、全部状态在 handle 内**（demo
 undo 不进 C：TA 侧扁平 transaction log，`{kind, pos, text}`；删除时 text.c 返回被删文本存入 undo 记录。
 **合并规则**：相邻同方向 insert 且光标位置连续 → 合并为一个事务；INSERT 退出（Esc）或光标跳转（移动键）→ 切新事务；`V` `d`（行删除）/`d`（删字符）/`c`/`p`/`o` 每条命令先 settle（§5.1 R3），所以一条命令 = 一个事务。
 **加载边界（R3）**：`BLoad`（打开文件）**清空整个事务日志**——加载不是编辑，所以打开后立刻 `u` 不会把缓冲清空（§5.1 u-after-open）。
+**redo（M1.5 U1，G2）**：`ctrl+r`（解码码 18，与 `u` 同一分发通道，**不走 `key_id()`**）→ `BRedo`；redo 栈 = `und`（被 `u` 掉的事务，新到旧），**任何新编辑清空它**（`app/buffer.ta` 的 `edited()` 是唯一实现点）；redo 把事务原样搬回 closed 栈并**保留原事务 id**，所以 `u`/`ctrl+r` 往返幂等（`u` 回保存点 ⇒ 干净，`ctrl+r` 回保存点 ⇒ 也干净）。空栈 ⇒ 状态行 `Already at newest change`（与 `u` 的 `Already at oldest change` 对称）。
+**dirty 判据（M1.5 U1，G3/G7 + U1-FIX1；取代 M1 的「栈深比较」）**：`dirty = 有未结算事务 || 最新已闭事务 id != 保存点 id`（`app/buffer.ta` 的 `dirty_int(closed, cur, saved)`）。保存点是 `BLoad` 后的 `0` 或 `BSave` 结算后 `top_id(closed)`；事务 id 由 `next` 单调递增发放，`BLoad` 重置 `saved=0 / next=1`。`BUndone`/`BRedoned` ack **回带**这个位，编辑器侧 `Doc.dy` 仍是**单一真相**（标题栏 `*` 与 `:q` 门只读它）。**为什么不是栈深**：栈深相同但内容不同（保存于深 5 → `u` 到 3 → 两笔新编辑回深 5）会被栈深比较判净 ⇒ `:q` 静默丢字；id 比较判脏。判据是**保守**的：内容回到保存点但走了新事务仍可能判脏（代价：多一次 `:q` 拒绝，`:q!` 可退），这是有意的取舍。
+**`text.dirty` 的定位（不删 §4.3 的 C API 条文）**：`src/text.c` 仍导出 `dirty`/`set_clean`，`app/buffer.ta` 仍调 `text.set_clean`（写盘时清 C 侧标记，保持 C 侧一致性）；但**TA 侧的 dirty 判据不再读 `text.dirty`**——C 侧标记只是「自 `set_clean` 以来被改过」，它没有保存点概念，无法表达 undo 回保存点。
 
 ### 4.4 渲染管线（含异步取行协议——审查 H1：原稿的同步流程在 actor 模型下不成立）
 
@@ -595,9 +598,9 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 
 | 里程碑 | 内容 | 验收线 |
 |---|---|---|
-| **M0 竖切** | 单窗；open/edit/save；NORMAL/INSERT **封闭键位清单（§5.1，清单外一律 backlog）**；基础 `u`（undo；redo 归 M1）；`:` `/` 命令行 + 单行消息/错误显示；文件 I/O 语义（§4.8）；VirtualTerm+golden+replay 骨架；dylib 启动自检；poller 外部 fd 核实（D3） | 已确认：单手键盘完成 打开→编辑→保存，`:w/:q/:/搜索` 全可用，KB 级文件无卡顿。行数预估 **~1600-2400 TA + ~350 C**（±2×，原估偏乐观，审查 L4）。内部三步：①开屏+按键上屏 → ②编辑+保存+undo → ③`:`/`/`+debug 设施收口 |
+| **M0 竖切** | 单窗；open/edit/save；NORMAL/INSERT **封闭键位清单（§5.1，清单外一律 backlog）**；基础 `u`（undo；redo 见 M1.5 U1）；`:` `/` 命令行 + 单行消息/错误显示；文件 I/O 语义（§4.8）；VirtualTerm+golden+replay 骨架；dylib 启动自检；poller 外部 fd 核实（D3） | 已确认：单手键盘完成 打开→编辑→保存，`:w/:q/:/搜索` 全可用，KB 级文件无卡顿。行数预估 **~1600-2400 TA + ~350 C**（±2×，原估偏乐观，审查 L4）。内部三步：①开屏+按键上屏 → ②编辑+保存+undo → ③`:`/`/`+debug 设施收口 |
 | **M1 Execute 竖切（= G1 最小闭环）** | ①**exec actor**（**唯一** actor + **spawn 串行** —— 并发 spawn 有真实数据竞争（实测会串/丢数据）；`sh -c`；stdout 经 `net.read` + VM poller **非阻塞流式**读入，绝不阻塞 editor；**必须先 drain 到 `'eof` 再 `wait`**（反序丢输出 + 污染退出码）；语义与实测见 §4.7.1/§4.7.2）②**`+output` buffer**（per-dir、**追加**、`dirty=false`、`:w` 拒绝并提示）③**dot 选区**（`Cur|Range` + charwise/linewise **粒度标记**；选择键 `v`/`V`/`*` 与动作键**正交**，渲染层反显）④**`@` ExecuteDot**（**执行 dot 选中的内容**；裸光标 = no-op + 状态提示，**不隐式扩行/扩词**；整段当**一个** `sh -c` 脚本，不逐行；§4.7.1/§4.7.3）⑤**`\|`**（dot 喂给命令 stdin，**stdout 替换 dot**）⑥**布局 A：上下两窗**（编辑窗/输出窗）+ **leader 键基建**（`space` 前缀，§5.1）+ `SPC w w`/`SPC w k`/`SPC w j` 焦点切换 ⑦多 buffer 切换（`+output` 与文件 buffer 并存所必需）；stderr 归处见 §4.7.2 | 真 pty 闭环：输入 `echo hi` → `V`（选整行）→ `@` → `+output` 出现 `hi`（**流式**，非退出后一次性）；`\|tr a-z A-Z` 原地替换选区；对 `+output` 里的行再 `@`；**`SPC w w` 在两窗间切焦点，按键作用于焦点窗**；`adme --virtual --replay test/replay/m1-exec.jsonl` 全帧一致；`make test_exec_*` 全绿 |
-| **M1.5 vim 长尾（插入式，非里程碑）** | redo；`? N` `yy A`；命令行扩充；yank→系统剪贴板（OSC 52 / pbcopy 兜底，审查 M8） | 用户日常**先用到谁就先做谁**（2026-10-18 定调：按键绑定不是关键） |
+| **M1.5 vim 长尾（插入式，非里程碑）** | ~~redo~~（**U1 已落**：`ctrl+r` + 脏标记 txn-id 判据，§4.3）；`? N` `yy A`；命令行扩充；yank→系统剪贴板（OSC 52 / pbcopy 兜底，审查 M8） | 用户日常**先用到谁就先做谁**（2026-10-18 定调：按键绑定不是关键） |
 | **M2 可组合与结构化编辑** | `s///`；**sam 地址文法 + `a/i/d/p`**（地址 + 动词，dot 选区是其特例；「结构化编辑的基础」，用户 2026-10-18 同意后挪）；`\|`/`<`/`>` 三向补齐（acme §4.7.1）；tag 行；多窗/列完善（任意分列、resize） | 结构化编辑成立：地址 + 动词驱动文本；tag 行可点/可执行 |
 | **M3 可编程（9p）** | fs actor（unix socket 9p：ctl/body/addr/data/event/rdsel/wrsel 子集）；`adme -9p` CLI；**把 M1 的 exec 协议按 `ExecuteBody`/`ExecuteScratch` 形状暴露到 9p**（§4.7.1「执行协议与 9p 同形」）；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器（含：**外部客户端替编辑器执行 dot**）+ 9p golden 测试全绿 |
 | **M4 润色** | 语法高亮（tokenizer 风格）；`K` look/plumb；SGR 鼠标（选择/滚动）；session dump；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题） | 对标 ad 日常全功能 |
@@ -781,6 +784,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 **undo 现状与后续**：M1/M1.1 是**线性事务栈**（一条命令 = 一个事务，§4.2）。用户 2026-10-21 指出这块
 「比较复杂」，要对标 vim（undo tree / undo 块 / 持久 undo）与 emacs（undo list、redo = undo 的 undo、
 amalgamate）—— 业界公认 acme 弱、ad 也弱。**M1.1 只保证新动作各自是「一个事务」，不引入 undo tree**；
+M1.5 U1 先把线性栈补全：`ctrl+r` redo（`und` 栈 + ack 回带 dirty，见 §4.3），**仍不引入 undo tree**；
 模型选型的独立设计笔记另出（`.pge/design-undo-keymap.md`），定稿后再改本节。
 
 ### 4.8 文件 I/O 语义（审查 M7，原稿完全缺失）
@@ -819,7 +823,7 @@ amalgamate）—— 业界公认 acme 弱、ad 也弱。**M1.1 只保证新动�
 
 - **NORMAL**：`h j k l` 移动；`w b` 词移动；`0 $` 行首尾；**`^`** 行内首个非空白；`gg G` 文件首尾；**`d`** 删光标处一个字符（`x` 是它的别名）；
   **`space`** 前缀键（leader；**M1 新增**，语义见下）；
-  `i a` 进 INSERT；`u` undo；`n` 下一匹配；`:` `/` 进命令行/搜索；**行删除走 `V` `d`**（先选行再删；`dd` 已退役，理由见 §4.7.4）；
+  `i a` 进 INSERT；`u` undo；**`ctrl+r`** redo（**M1.5 U1 新增**，G2：重放被 `u` 掉的事务，见 §4.3）；`n` 下一匹配；`:` `/` 进命令行/搜索；**行删除走 `V` `d`**（先选行再删；`dd` 已退役，理由见 §4.7.4）；
   **`p`** 粘贴最近一次删除；**`o`** 在光标行下方开新行并进 INSERT；**`ctrl+e` `ctrl+y`** 视口下/上滚一行、
   **`ctrl+d` `ctrl+u`** 视口下/上翻半屏、**`ctrl+f` `ctrl+b`** 视口下/上翻一屏（B4 新增，语义见下）；
     **`@`** 执行 dot（**M1 新增**，语义见下与 §4.7.1）；**`|`** dot 喂 stdin + stdout 替换 dot（**M1 新增**，§4.7.2）；
@@ -829,7 +833,7 @@ amalgamate）—— 业界公认 acme 弱、ad 也弱。**M1.1 只保证新动�
   Enter、Backspace、Esc、**Tab**（插入一个 `\t` 字节；B4 新增，语义见下）
 - **命令行**：`:` 后接 `w` `q` `q!` `wq` `kill`；`/` 后接模式 Enter 跳转、Esc 取消
   （`kill` = 杀掉当前正在跑的子进程，**M1.1 新增**，语义见 §4.7.4）
-- 清单外一律 backlog（B4 后仍未做：`yy`、`A`、redo、多 buffer、`? N`、OSC 52 剪贴板、
+- 清单外一律 backlog（B4 后仍未做：`yy`、`A`、多 buffer、`? N`、OSC 52 剪贴板、
   `ctrl+o`/`ctrl+i` 跳转表与 `zz` 系列、`}`/`{` 段移动；**M1 后仍未做**：窗口菜单其余项
   `SPC w s`（分割）/`SPC w h l`（左右窗）、which-key 提示、`SPC b` 多 buffer 菜单；
   **用户自定义键位（emacs 式 `define-key` 那一档）列为 M2 设计项** —— 本清单仍是唯一权威，
@@ -943,7 +947,7 @@ amalgamate）—— 业界公认 acme 弱、ad 也弱。**M1.1 只保证新动�
 8. 压测清单：10MB 文件 open/save 各 10 次记录耗时（审查 L5）；input 突发（按住键连发）无消息丢失
 9. `--virtual` + replay：给定事件 jsonl，最终 Screen 与 golden 逐帧一致
 
-### P0 Feature: buffer actor + undo（M0 基础 undo；redo 归 M1——审查 H2，原稿此处与里程碑表矛盾；`dd` 原稿归 M1，R3 已提前进 §5.1 清单）
+### P0 Feature: buffer actor + undo（M0 基础 undo；redo 已在 M1.5 U1 落地——审查 H2，原稿此处与里程碑表矛盾；`dd` 原稿归 M1，R3 已提前进 §5.1 清单）
 **Acceptance Scenarios:**
 1. INSERT 内连续输入 n 字符 → 单次 `u` 整段撤销
 2. `x` 删字符后 `u` → 文本恢复且光标回原位（`dd` 同理；R3 起 `dd`/`p`/`o` 在 M0 清单内，语义见 §5.1）

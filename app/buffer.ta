@@ -23,6 +23,25 @@
 // exactly reverse application order (each op is inverted against the state
 // it was applied to).
 //
+// M1.5 U1 (spec-m15 / task-u1):
+//   - BRedo + the `undone` stack: BUndo moves the popped transaction onto
+//     `undone` (newest first); BRedo replays it forward and pushes it back
+//     onto `closed`. ANY new edit empties `undone` — the single
+//     implementation point is edited(), through which every editing message
+//     re-enters the loop (the ad `push()` analogue).
+//   - saved_seq: BLoad sets it to 0, BSave records the id of the newest
+//     closed transaction (settling the open transaction first); after
+//     BUndo/BRedo/BDirty the reply carries dirty = (top_txn_id != saved_seq),
+//     so the header `*` and the `:q` gate are faithful to "content equals
+//     last saved bytes" regardless of how that depth was reached.
+//     (An open transaction still counts as dirty.)
+//   - One `@`/`|` run = ONE undo segment in the `+output` buffer: the editor
+//     sends BUndoSettle at run end (x_exit); consecutive runs therefore stay
+//     separately undoable instead of merging into one never-settled txn.
+//
+// 明确不做 (spec U1, 防复活): no undo tree / branch reachability, no
+// `:undolist`/`g-`/`g+`, no `:earlier`, no persistent undo, no memory cap.
+//
 // Protocol additions beyond design §4.2 (BUndo / BUndoSettle / BDirty /
 // BUndoLog + the BufReply reply variants) are listed in .pge/progress.md.
 // BSave in T4 performs NO disk IO (that is T6); it is the collaboration
@@ -49,6 +68,9 @@ pub type BufMsg {
   BSlice(pos: int, len: int, reply: Pid)
   BSave(path: string, reply: Pid)
   BUndo(reply: Pid)
+  // M1.5 U1 (G2): the redo counterpart of BUndo — pop `undone`, replay the
+  // transaction FORWARD, push it back onto `closed`. Reply BRedoned.
+  BRedo(reply: Pid)
   BUndoSettle
   // M1.1 (design §4.7.4 `c`): explicit undo grouping — see the header. One
   // `c` = delete + typed bytes = ONE `u`; the group ends at BUndoSettle
@@ -62,7 +84,10 @@ pub type BufMsg {
 // BSlice -> string, BDirty -> 0/1, BUndoLog -> list of UndoTxn).
 pub type BufReply {
   BViewOk(lines: list, epoch: int)  // one-shot render snapshot, epoch echoed verbatim
-  BUndone(ops: int, pos: int)       // ops reverted; suggested cursor position (appendix A)
+  // dirty rides on the undo/redo acks (G3/G7): the editor drives the header
+  // `*` and the `:q` gate from it. ops == 0 = nothing left on that stack.
+  BUndone(ops: int, pos: int, dirty: int)
+  BRedoned(ops: int, pos: int, dirty: int)
   BSaved(path: string)              // BSave ack (T4 does no IO, see header)
 }
 
@@ -74,7 +99,7 @@ pub type UndoOp {
 
 // One undo transaction; ops newest-first = undo application order.
 pub type UndoTxn {
-  UndoTxn(ops: list)
+  UndoTxn(id: int, ops: list)
 }
 
 // Spawn a fresh buffer actor owning a fresh text handle; returns its Pid.
@@ -85,14 +110,18 @@ pub fn start() {
 }
 
 fn buffer_init() {
-  buffer_loop(text.new(), nil, nil, 0)
+  buffer_loop(text.new(), nil, nil, 0, nil, 0, 1)
 }
 
 // Main loop. State: h = text handle (actor-private), closed = finished
 // transactions (newest first), cur = open transaction's ops (newest first,
 // nil = no open transaction), grp = 1 while an explicit group is open
-// (BUndoGroup .. BUndoSettle) so merge heuristics are bypassed.
-fn buffer_loop(h, closed, cur, grp) {
+// (BUndoGroup .. BUndoSettle) so merge heuristics are bypassed,
+// und = undone transactions (the redo stack, newest first — emptied by ANY
+// new edit, see edited()), saved = id of the newest closed txn at the last
+// BLoad (0) / BSave, next = next transaction id to assign.
+// dirty = (top_txn_id != saved) after undo/redo (open txn = dirty).
+fn buffer_loop(h, closed, cur, grp, und, saved, next) {
   match recv() {
         BInsert(pos, t) -> {
       let newlen = text.insert(h, pos, t)
@@ -100,9 +129,10 @@ fn buffer_loop(h, closed, cur, grp) {
       // grp: inside an explicit group every op joins the open transaction
       let merge = if grp == 1 { true } else { ins_merges(cur, pos, t) }
       if merge {
-        buffer_loop(h, closed, cons(op, cur), grp)
+        edited(h, closed, cons(op, cur), grp, saved, next)
       } else {
-        buffer_loop(h, close_txn(cur, closed), cons(op, nil), grp)
+        let r = close_txn(cur, closed, next)
+        edited(h, car(r), cons(op, nil), grp, saved, car(cdr(r)))
       }
     }
         BLoad(t) -> {
@@ -119,19 +149,22 @@ fn buffer_loop(h, closed, cur, grp) {
       } else {
         nil
       }
-      buffer_loop(h, nil, nil, 0)
+      // a LOAD is not an edit, but it drops the whole log AND the redo stack
+      // and resets the save point (saved_seq = 0, next = 1).
+      buffer_loop(h, nil, nil, 0, nil, 0, 1)
     }
     BDelete(pos, len) -> {
       if len <= 0 {
-        buffer_loop(h, closed, cur, grp)
+        buffer_loop(h, closed, cur, grp, und, saved, next)
       } else {
         let removed = text.delete(h, pos, len)
         let op = UndoDel(pos, removed)
         let merge = if grp == 1 { true } else { del_merges(cur, pos, removed) }
         if merge {
-          buffer_loop(h, closed, cons(op, cur), grp)
+          edited(h, closed, cons(op, cur), grp, saved, next)
         } else {
-          buffer_loop(h, close_txn(cur, closed), cons(op, nil), grp)
+          let r = close_txn(cur, closed, next)
+          edited(h, car(r), cons(op, nil), grp, saved, car(cdr(r)))
         }
       }
     }
@@ -140,44 +173,91 @@ fn buffer_loop(h, closed, cur, grp) {
       // inverted first, then the delete re-inserts the removed bytes.
       let removed = if len > 0 { text.delete(h, pos, len) } else { "" }
       let _n = if str.length(t) > 0 { text.insert(h, pos, t) } else { 0 }
-      buffer_loop(h, close_txn(cur, closed), cons(UndoIns(pos, t), cons(UndoDel(pos, removed), nil)), grp)
+      let r = close_txn(cur, closed, next)
+      edited(h, car(r), cons(UndoIns(pos, t), cons(UndoDel(pos, removed), nil)), grp, saved, car(cdr(r)))
     }
     BView(from_line, count, epoch, reply) -> {
       let start = if from_line < 0 { 0 } else { from_line }
       send(reply, BViewOk(view_lines(h, start, start + count, nil), epoch))
-      buffer_loop(h, closed, cur, grp)
+      buffer_loop(h, closed, cur, grp, und, saved, next)
     }
     BSlice(pos, len, reply) -> {
       send(reply, text.slice(h, pos, len))
-      buffer_loop(h, closed, cur, grp)
+      buffer_loop(h, closed, cur, grp, und, saved, next)
     }
     BSave(path, reply) -> {
       text.set_clean(h)
+      // the save point is taken AFTER the bytes on disk: settle the open
+      // transaction, then record the top txn id (G3/G7 / U1-FIX1). A later
+      // `u` therefore reads dirty again exactly when the buffer leaves the
+      // saved bytes.
+      let r = close_txn(cur, closed, next)
+      let closed2 = car(r)
+      let next2 = car(cdr(r))
       send(reply, BSaved(path))
-      buffer_loop(h, closed, cur, grp)
+      buffer_loop(h, closed2, nil, grp, und, top_id(closed2), next2)
     }
     BDirty(reply) -> {
-      send(reply, text.dirty(h))
-      buffer_loop(h, closed, cur, grp)
+      send(reply, dirty_int(closed, cur, saved))
+      buffer_loop(h, closed, cur, grp, und, saved, next)
     }
     // BUndoSettle closes the open transaction AND any explicit group.
-    BUndoSettle -> buffer_loop(h, close_txn(cur, closed), nil, 0)
-    BUndoGroup -> buffer_loop(h, closed, cur, 1)
+    BUndoSettle -> {
+      let r = close_txn(cur, closed, next)
+      buffer_loop(h, car(r), nil, 0, und, saved, car(cdr(r)))
+    }
+    BUndoGroup -> buffer_loop(h, closed, cur, 1, und, saved, next)
     BUndoLog(reply) -> {
       send(reply, log_view(closed, cur))
-      buffer_loop(h, closed, cur, grp)
+      buffer_loop(h, closed, cur, grp, und, saved, next)
     }
     BUndo(reply) -> {
-      let closed2 = close_txn(cur, closed)
+      let r = close_txn(cur, closed, next)
+      let closed2 = car(r)
+      let next2 = car(cdr(r))
       match closed2 {
         nil -> {
-          send(reply, BUndone(0, -1))
-          buffer_loop(h, nil, nil, 0)
+          send(reply, BUndone(0, -1, dirty_int(nil, nil, saved)))
+          buffer_loop(h, nil, nil, 0, und, saved, next2)
         }
-        cons(UndoTxn(ops), rest) -> {
+        cons(UndoTxn(id, ops), rest) -> {
           apply_undo(h, ops)
-          send(reply, BUndone(count_ops(ops), anchor(ops)))
-          buffer_loop(h, rest, nil, 0)
+          send(reply, BUndone(count_ops(ops), anchor(ops), dirty_int(rest, nil, saved)))
+          // the popped transaction becomes the redo stack's newest entry
+          buffer_loop(h, rest, nil, 0, cons(UndoTxn(id, ops), und), saved, next2)
+        }
+      }
+    }
+    // G2: replay the newest undone transaction FORWARD (ops oldest-first) and
+    // push it back onto `closed`. und is non-nil only while no edit happened
+    // since the `u` (any edit empties it), so cur is normally nil here — but
+    // NOT always: `+output` collects one BInsert per streamed chunk and is
+    // settled only when the child exits, so `ctrl+r` during a live run meets
+    // an open txn. Both branches therefore settle `cur` first, exactly like
+    // BUndo does.
+    BRedo(reply) -> {
+      match und {
+        nil -> {
+          // U1-FIX (MUST-FIX-1): nothing to redo, but an unsettled edit may
+          // still be open. Closing it into a value and then dropping that
+          // value moves the bytes while the log forgets them: the ack says
+          // dirty, a later BDirty says clean, and `u` can never take the edit
+          // back. Settle it into `closed` instead (car/cdr of close_txn) and
+          // thread the fresh `next`; `grp` is passed through unchanged — a
+          // no-op redo is no reason to end an explicit `c` group.
+          let r = close_txn(cur, closed, next)
+          let closed2 = car(r)
+          let next2 = car(cdr(r))
+          send(reply, BRedoned(0, -1, dirty_int(closed2, nil, saved)))
+          buffer_loop(h, closed2, nil, grp, nil, saved, next2)
+        }
+        cons(UndoTxn(id, ops), rest) -> {
+          apply_redo(h, ops)
+          let r = close_txn(cur, closed, next)
+          let closed2 = cons(UndoTxn(id, ops), car(r))
+          let next2 = car(cdr(r))
+          send(reply, BRedoned(count_ops(ops), anchor(ops), dirty_int(closed2, nil, saved)))
+          buffer_loop(h, closed2, nil, 0, rest, saved, next2)
         }
       }
     }
@@ -186,11 +266,41 @@ fn buffer_loop(h, closed, cur, grp) {
 
 // ---- undo log helpers (data only) ----
 
-// Close the open transaction (cons it onto the closed list); nil stays nil.
-fn close_txn(cur, closed) {
+// THE single implementation point of "any new edit empties `undone`" (G2,
+// the ad `push()` analogue — spec U1). Every editing message (BInsert /
+// BDelete / BReplace) re-enters the loop through here, so a stale redo entry
+// can never survive an edit. BLoad resets the whole log itself (a LOAD is not
+// an edit) and BRedo pops — neither goes through edited().
+fn edited(h, closed, cur, grp, saved, next) {
+  buffer_loop(h, closed, cur, grp, nil, saved, next)
+}
+
+// The computed dirty bit (G3/G7 / U1-FIX1): an open transaction is unsaved
+// work; on the closed stack the top transaction id decides — the buffer is
+// clean exactly when the newest closed txn is the one that was newest at the
+// last BLoad/BSave.
+fn dirty_int(closed, cur, saved) {
+  if cur != nil {
+    1
+  } else {
+    if top_id(closed) != saved { 1 } else { 0 }
+  }
+}
+
+fn top_id(txs) {
+  match txs {
+    nil -> 0
+    cons(UndoTxn(id, _), _) -> id
+  }
+}
+
+// Close the open transaction (cons it onto the closed list with a fresh id);
+// nil stays nil. Returns cons(closed, cons(next, nil)) so callers can thread
+// the next id without tuples.
+fn close_txn(cur, closed, next) {
   match cur {
-    nil -> closed
-    _ -> cons(UndoTxn(cur), closed)
+    nil -> cons(closed, cons(next, nil))
+    _ -> cons(cons(UndoTxn(next, cur), closed), cons(next + 1, nil))
   }
 }
 
@@ -251,6 +361,29 @@ fn apply_undo(h, ops) {
   }
 }
 
+// Redo replays the transaction FORWARD: ops are stored newest-first, so the
+// replay order is the reversed list, each op re-applied as recorded.
+fn apply_redo(h, ops) {
+  apply_fwd(h, list.reverse(ops))
+}
+
+fn apply_fwd(h, ops) {
+  match ops {
+    nil -> 1
+    cons(op, rest) -> {
+      redo_op(h, op)
+      apply_fwd(h, rest)
+    }
+  }
+}
+
+fn redo_op(h, op) {
+  match op {
+    UndoIns(p, s) -> text.insert(h, p, s)
+    UndoDel(p, s) -> text.delete(h, p, str.length(s))
+  }
+}
+
 fn count_ops(ops) {
   match ops {
     nil -> 0
@@ -292,7 +425,7 @@ fn op_pos(op) {
 fn log_view(closed, cur) {
   match cur {
     nil -> closed
-    _ -> cons(UndoTxn(cur), closed)
+    _ -> cons(UndoTxn(0, cur), closed)
   }
 }
 

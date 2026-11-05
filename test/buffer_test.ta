@@ -98,9 +98,39 @@ fn undo_rp(pid) {
   if null?(r) {
     "<timeout>"
   } else {
-    match r {
-      BUndone(o, p) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
+        match r {
+            BUndone(o, p, _dr) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
       _ -> "<unexpected-reply>"
+    }
+  }
+}
+
+// BRedo round trip (M1.5 U1 G2): "ops/pos" like undo_rp, "0/-1" = nothing
+// to redo.
+fn redo_rp(pid) {
+  send(pid, BRedo(self()))
+  let r = recv_after(5000)
+  if null?(r) {
+    "<timeout>"
+  } else {
+    match r {
+      BRedoned(o, p, _dr) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
+      _ -> "<unexpected-reply>"
+    }
+  }
+}
+
+// The dirty field of the BRedo ack (U1-FIX): the ack and a following BDirty
+// must never disagree — that disagreement IS the "lost open txn" bug.
+fn redo_dirty(pid) {
+  send(pid, BRedo(self()))
+  let r = recv_after(5000)
+  if null?(r) {
+    -99
+  } else {
+    match r {
+      BRedoned(_o, _p, dr) -> dr
+      _ -> -98
     }
   }
 }
@@ -124,7 +154,7 @@ fn ops_str(ops) {
 
 fn txn_str(t) {
   match t {
-    UndoTxn(ops) -> str.concat("txn[", str.concat(ops_str(ops), "]"))
+    UndoTxn(_, ops) -> str.concat("txn[", str.concat(ops_str(ops), "]"))
   }
 }
 
@@ -136,6 +166,30 @@ fn logs_str(ts) {
       _ -> str.concat(txn_str(h), str.concat(" ", logs_str(t)))
     }
   }
+}
+
+// BUndoLog reply rendered as the txn IDS ("2 1" = newest first): the ids are
+// the save-point identity, so U1-W2 needs to read them (BLoad resets `next`).
+fn txn_id_str(t) {
+  match t {
+    UndoTxn(id, _) -> str.from_int(id)
+  }
+}
+
+fn ids_str(ts) {
+  match ts {
+    nil -> ""
+    cons(h, t) -> match t {
+      nil -> txn_id_str(h)
+      _ -> str.concat(txn_id_str(h), str.concat(" ", ids_str(t)))
+    }
+  }
+}
+
+fn undo_ids(pid) {
+  send(pid, BUndoLog(self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { ids_str(r) }
 }
 
 // BUndoLog reply rendered for structural (data-only) assertions.
@@ -391,17 +445,270 @@ fn main() {
   let ok46 = check_int("1000 alternating insert/view replies", sok, STRESS_N)
   let ok47 = check_int("stressed buffer byte length", str.length(whole(b5)), 1000)
   let ok48 = check_str("BSlice head after stress", slice(b5, 0, 10), "xxxxxxxxxx")
-  let ok49 = check_str("BSlice tail after stress", slice(b5, 990, 10), "xxxxxxxxxx")
+    let ok49 = check_str("BSlice tail after stress", slice(b5, 990, 10), "xxxxxxxxxx")
 
-  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+  // ============ M1.5 U1 G2: redo round trip ============
+  // three transactions; undo all three, redo all three, bytes identical.
+  let b6 = buffer.start()
+  send(b6, BInsert(0, "hello world"))
+  send(b6, BUndoSettle)
+  send(b6, BInsert(0, "XY"))
+  send(b6, BUndoSettle)
+  send(b6, BDelete(2, 6))
+  send(b6, BUndoSettle)
+  let ok50 = check_str("BRedo with nothing undone", redo_rp(b6), "0/-1")
+  let _u1 = undo_rp(b6)
+  let _u2 = undo_rp(b6)
+  let _u3 = undo_rp(b6)
+  let ok51 = check_str("u×3 returns to the empty buffer", whole(b6), "")
+  let ok52 = check_str("u on the empty stack", undo_rp(b6), "0/-1")
+  let _rr1 = redo_rp(b6)
+  let _rr2 = redo_rp(b6)
+  let _rr3 = redo_rp(b6)
+  let ok53 = check_str("BRedo×3 restores the bytes exactly", whole(b6), "XYworld")
+  let ok54 = check_str("BRedo on the empty redo stack", redo_rp(b6), "0/-1")
+
+  // any new edit empties `undone` — even when the depth happens to come back
+  let b8 = buffer.start()
+  send(b8, BInsert(0, "a"))
+  send(b8, BUndoSettle)
+  send(b8, BInsert(1, "b"))
+  send(b8, BUndoSettle)
+  let _u4 = undo_rp(b8)
+  send(b8, BInsert(1, "c"))
+  send(b8, BUndoSettle)
+  let ok55 = check_str("a new edit empties `undone` (no redo after edit)", redo_rp(b8), "0/-1")
+  let ok56 = check_str("... and the buffer keeps the edited state", whole(b8), "ac")
+
+    // ============ M1.5 U1 G3/G7: dirty bit (newest closed txn id) ============
+  let b7 = buffer.start()
+  send(b7, BLoad("AB"))
+  let ok57 = check_int("dirty is 0 right after BLoad", dirty(b7), 0)
+  send(b7, BInsert(2, "C"))
+  send(b7, BUndoSettle)
+  send(b7, BInsert(3, "D"))
+  send(b7, BUndoSettle)
+  let ok58 = check_int("dirty after two edits", dirty(b7), 1)
+  send(b7, BSave("/tmp/adme-u1-saved.txt", self()))
+  let _sv = recv_after(5000)
+  let ok59 = check_int("dirty is 0 at the save point", dirty(b7), 0)
+  send(b7, BInsert(4, "E"))
+  send(b7, BUndoSettle)
+  let ok60 = check_int("dirty after an edit past the save point", dirty(b7), 1)
+  let _u5 = undo_rp(b7)
+  let ok61 = check_int("dirty back to 0 at the saved state (C1)", dirty(b7), 0)
+  let ok62 = check_str("... and the content is the saved content", whole(b7), "ABCD")
+  let _u6 = undo_rp(b7)
+  let ok63 = check_int("undoing PAST the save point is dirty again (C2)", dirty(b7), 1)
+  let ok64 = check_str("... one byte less", whole(b7), "ABC")
+  let _rr4 = redo_rp(b7)
+  let ok65 = check_int("redo back to the saved state is clean", dirty(b7), 0)
+  let _rr5 = redo_rp(b7)
+  let ok66 = check_int("redo past the save point is dirty", dirty(b7), 1)
+  let ok67 = check_str("... the redone bytes are back", whole(b7), "ABCDE")
+  send(b7, BLoad("zz"))
+  let ok68 = check_str("BLoad drops the redo stack too", redo_rp(b7), "0/-1")
+
+    // ============ U1-FIX1 F4: BRedo carries the anchor position ============
+  // Two undos then two redos: the redo stack is LIFO on the undo order, so
+  // the FIRST redo replays the most recently undone txn (the `abc` insert at
+  // 0) and the SECOND replays `XY` at 3 — the content round trip
+  // "" -> "abc" -> "abcXY" in the checks below pins that order.
+  let b9 = buffer.start()
+  send(b9, BInsert(0, "abc"))
+  send(b9, BUndoSettle)
+  send(b9, BInsert(3, "XY"))
+  send(b9, BUndoSettle)
+  let _u9a = undo_rp(b9)
+  let _u9b = undo_rp(b9)
+  let ok69 = check_str("F4: redo replays the last-undone txn anchored at its start", redo_rp(b9), "1/0")
+  let ok70 = check_str("F4: redo replays the next undone txn anchored at its start", redo_rp(b9), "1/3")
+  let ok70b = check_str("F4: ... the redo order reproduces the original bytes", whole(b9), "abcXY")
+
+
+  // ============ U1-FIX1 F1: dirty follows txn identity, not depth ============
+  // saved = "ABCD"; undo the last saved txn, replace it with a different
+  // byte at the same depth, and verify the depth coincidences do NOT look
+  // clean. This is the exact bug the old `len(closed) != saved_depth` missed.
+  let b10 = buffer.start()
+  send(b10, BLoad("AB"))
+  send(b10, BInsert(2, "C"))
+  send(b10, BUndoSettle)
+  send(b10, BInsert(3, "D"))
+  send(b10, BUndoSettle)
+  send(b10, BSave("/tmp/adme-u1-fix1.txt", self()))
+  let _sv10 = recv_after(5000)
+  let _u10a = undo_rp(b10)            // undo D -> dirty
+  send(b10, BInsert(3, "X"))          // same position, different byte
+  send(b10, BUndoSettle)
+  let ok71 = check_int("F1: same-depth different content is dirty", dirty(b10), 1)
+  let ok72 = check_str("F1: diverging content is present", whole(b10), "ABCX")
+  let _u10b = undo_rp(b10)            // undo X
+  let ok73 = check_int("F1: undo diverging txn stays dirty (below save)", dirty(b10), 1)
+  let ok74 = check_str("F1: content back to pre-save state", whole(b10), "ABC")
+  let _r10a = redo_rp(b10)            // redo X
+    let ok75 = check_int("F1: redo back to the diverging branch is still dirty", dirty(b10), 1)
+  let ok76 = check_str("F1: diverging content redone", whole(b10), "ABCX")
+
+  // ============ U1-W2: save-point round trips (F1 formula, closed) ========
+  // save at depth 2, undo twice BELOW the save point, then two fresh edits:
+  // the stack is back at the SAVED depth with different bytes — the formula
+  // must read dirty, and undoing those edits must NOT look clean either
+  // (they are different transactions, not the saved one).
+  let b11 = buffer.start()
+  send(b11, BLoad("AB"))
+  send(b11, BInsert(2, "C"))
+  send(b11, BUndoSettle)
+  send(b11, BInsert(3, "D"))
+  send(b11, BUndoSettle)
+  send(b11, BSave("/tmp/adme-u1-w2.txt", self()))
+  let _sv11 = recv_after(5000)
+  let ok77 = check_int("W2: clean at the deep save point", dirty(b11), 0)
+  let ok78 = check_str("W2: the save point is txn 2", undo_ids(b11), "2 1")
+  let _u11a = undo_rp(b11)            // undo D -> depth 1
+  let _u11b = undo_rp(b11)            // undo C -> depth 0
+  let ok79 = check_int("W2: below the save point is dirty", dirty(b11), 1)
+  send(b11, BInsert(0, "X"))
+  send(b11, BUndoSettle)              // txn 3
+  send(b11, BInsert(1, "Y"))
+  send(b11, BUndoSettle)              // txn 4
+  let ok80 = check_int("W2: same depth as the save point, different content -> dirty", dirty(b11), 1)
+  let ok81 = check_str("W2: ... the diverging bytes", whole(b11), "XYAB")
+  let ok82 = check_str("W2: ... and the fresh txns got fresh ids", undo_ids(b11), "4 3")
+  let _u11c = undo_rp(b11)
+  let _u11d = undo_rp(b11)
+  let ok83 = check_int("W2: undoing the fresh edits does not reach the save point", dirty(b11), 1)
+  let ok84 = check_str("W2: ... content back to the pre-save state", whole(b11), "AB")
+
+  // The ordinary round trip: save, two edits, two undos -> the same txn id is
+  // on top again, so the depth coincidence IS the save point (clean).
+  let b12 = buffer.start()
+  send(b12, BLoad("ab"))
+  send(b12, BSave("/tmp/adme-u1-w2b.txt", self()))
+  let _sv12 = recv_after(5000)
+  send(b12, BInsert(2, "c"))
+  send(b12, BUndoSettle)
+  send(b12, BInsert(3, "d"))
+  send(b12, BUndoSettle)
+  let ok85 = check_int("W2: two edits past the save point are dirty", dirty(b12), 1)
+  let _u12a = undo_rp(b12)
+  let _u12b = undo_rp(b12)
+  let ok86 = check_int("W2: u u back to the save point is clean", dirty(b12), 0)
+  let ok87 = check_str("W2: ... the saved bytes are back", whole(b12), "ab")
+
+  // save -> u -> ctrl+r: the redo replays the very transaction that was
+  // newest at the save point, so the buffer is clean again (G2 idempotence).
+  send(b12, BInsert(2, "c"))
+  send(b12, BUndoSettle)
+  send(b12, BInsert(3, "d"))
+  send(b12, BUndoSettle)
+  send(b12, BSave("/tmp/adme-u1-w2c.txt", self()))
+  let _sv13 = recv_after(5000)
+  let ok88 = check_int("W2: clean at the deeper save point", dirty(b12), 0)
+  let _u12c = undo_rp(b12)
+  let ok89 = check_int("W2: u below the save point is dirty", dirty(b12), 1)
+  let _r12a = redo_rp(b12)
+  let ok90 = check_int("W2: ctrl+r back to the save point is clean", dirty(b12), 0)
+  let ok91 = check_str("W2: ... the saved bytes", whole(b12), "abcd")
+
+  // The explicit group (`c`): delete + typed bytes = ONE transaction, and the
+  // dirty bit follows the group's id across repeated undo/redo round trips.
+  let b13 = buffer.start()
+  send(b13, BLoad("abcd"))
+  send(b13, BSave("/tmp/adme-u1-w2d.txt", self()))
+  let _sv14 = recv_after(5000)
+  send(b13, BUndoGroup)
+  send(b13, BDelete(1, 2))
+  send(b13, BInsert(1, "XY"))
+  send(b13, BUndoSettle)
+  let ok92 = check_str("W2: c-group is ONE transaction", undo_ids(b13), "1")
+  let ok93 = check_str("W2: c-group swapped the bytes", whole(b13), "aXYd")
+  let ok94 = check_int("W2: c-group dirties the buffer", dirty(b13), 1)
+  let _u13a = undo_rp(b13)
+  let ok95 = check_int("W2: undo of the c-group is clean (back on the save point)", dirty(b13), 0)
+  let ok96 = check_str("W2: ... the original bytes", whole(b13), "abcd")
+  let _r13a = redo_rp(b13)
+  let ok97 = check_int("W2: redo of the c-group is dirty", dirty(b13), 1)
+  let _u13b = undo_rp(b13)
+  let ok98 = check_int("W2: second undo of the c-group is clean again", dirty(b13), 0)
+  let _r13b = redo_rp(b13)
+  let ok99 = check_int("W2: second redo of the c-group is dirty again", dirty(b13), 1)
+
+  // BLoad resets the save point AND the txn counter (saved = 0, next = 1).
+  let b14 = buffer.start()
+  send(b14, BInsert(0, "zz"))
+  send(b14, BUndoSettle)
+  send(b14, BSave("/tmp/adme-u1-w2e.txt", self()))
+  let _sv15 = recv_after(5000)
+  send(b14, BLoad("AB"))
+  let ok100 = check_int("W2: BLoad lands on the fresh save point (clean)", dirty(b14), 0)
+  let ok101 = check_str("W2: BLoad drops the undo log (nothing left to undo)", undo_rp(b14), "0/-1")
+  send(b14, BInsert(2, "C"))
+  send(b14, BUndoSettle)
+  let ok102 = check_str("W2: BLoad reset next: the first txn after it is id 1", undo_ids(b14), "1")
+  let ok103 = check_int("W2: the edit after BLoad is dirty", dirty(b14), 1)
+
+  // W1: the DELETE path re-enters the loop through edited() exactly like the
+  // insert path, so it empties `undone` too (a stale redo must not survive a
+  // delete — the BDelete branch is where the U1 refactor had stopped).
+  let b15 = buffer.start()
+  send(b15, BInsert(0, "ab"))
+  send(b15, BUndoSettle)
+  send(b15, BInsert(2, "cd"))
+  send(b15, BUndoSettle)
+  let _u15 = undo_rp(b15)            // "abcd" -> "ab", redo stack non-empty
+  send(b15, BDelete(1, 1))           // a delete is an edit too -> "a"
+  send(b15, BUndoSettle)
+    let ok104 = check_str("W1: a BDelete empties `undone` (no redo after it)", redo_rp(b15), "0/-1")
+  let ok105 = check_str("W1: ... and the deleted byte is gone", whole(b15), "a")
+
+  // ==== U1-FIX MUST-FIX-1: the nil branch of BRedo must SETTLE the open txn ====
+  // `ctrl+r` with an empty redo stack on a buffer that still holds an
+  // UNSETTLED edit (INSERT in flight, a streamed `+output` chunk) used to
+  // close that txn into a value it then threw away: the bytes moved, dirty
+  // said 0, and the edit was un-undoable ("Already at oldest change").
+  let b16 = buffer.start()
+  send(b16, BLoad("abc"))
+  send(b16, BInsert(0, "Z"))          // open txn: deliberately never settled
+  let ok106 = check_int("U1-FIX: redo on an open txn with an empty redo stack acks dirty", redo_dirty(b16), 1)
+  let ok107 = check_str("U1-FIX: ... and redoes nothing", redo_rp(b16), "0/-1")
+  let ok108 = check_int("U1-FIX: ... BDirty agrees with that ack", dirty(b16), 1)
+  let ok109 = check_str("U1-FIX: ... the open txn was SETTLED, not dropped", undo_ids(b16), "1")
+  let ok110 = check_str("U1-FIX: ... so `u` really undoes it", undo_rp(b16), "1/0")
+  let ok111 = check_str("U1-FIX: ... bytes back to the BLoad state", whole(b16), "abc")
+  let ok112 = check_int("U1-FIX: ... and the buffer is clean again", dirty(b16), 0)
+  let ok113 = check_str("U1-FIX: ... with nothing left to undo", undo_rp(b16), "0/-1")
+
+  // the other half of the nil branch: no open txn, nothing to redo => a pure
+  // no-op (the closed stack must come out exactly as it went in).
+  let b17 = buffer.start()
+  send(b17, BInsert(0, "ab"))
+  send(b17, BUndoSettle)
+  let ok114 = check_str("U1-FIX: redo on a settled buffer with an empty redo stack is a no-op", redo_rp(b17), "0/-1")
+  let ok115 = check_int("U1-FIX: ... dirty is unchanged by the no-op", dirty(b17), 1)
+  let ok116 = check_str("U1-FIX: ... the closed txn survived it", undo_ids(b17), "1")
+  let ok117 = check_str("U1-FIX: ... and is still undoable", undo_rp(b17), "1/0")
+  let ok118 = check_str("U1-FIX: ... bytes back to empty", whole(b17), "")
+
+
+
+    let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
     ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
     ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
     ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
-    ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49
-  if total == 49 {
+    ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 +
+    ok50 + ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 +
+    ok60 + ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68 +
+    ok69 + ok70 + ok70b + ok71 + ok72 + ok73 + ok74 + ok75 + ok76 +
+    ok77 + ok78 + ok79 + ok80 + ok81 + ok82 + ok83 + ok84 + ok85 + ok86 +
+    ok87 + ok88 + ok89 + ok90 + ok91 + ok92 + ok93 + ok94 + ok95 + ok96 +
+        ok97 + ok98 + ok99 + ok100 + ok101 + ok102 + ok103 + ok104 + ok105 +
+    ok106 + ok107 + ok108 + ok109 + ok110 + ok111 + ok112 + ok113 +
+    ok114 + ok115 + ok116 + ok117 + ok118
+  if total == 119 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(49 - total), " of 49 checks failed")))
+    print(str.concat("FAIL - ", str.concat(str.from_int(119 - total), " of 119 checks failed")))
     os.exit(1)
   }
 }

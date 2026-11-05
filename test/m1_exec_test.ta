@@ -38,6 +38,12 @@
 //   E16 `V` `@` with NO exec actor linked -> a status line says so (the refusal
 //                             is VISIBLE, not a silent drop), and the editor
 //                             keeps working afterwards
+//   E17 `@` runs are SEPARATE undo segments (M1.5 U1 G4): two `@` runs put two
+//                             outputs into `+output` and each `u` takes exactly
+//                             one of them back (before G4 one `u` emptied both)
+//   E18 `:q` after `@`      -> the `+output` buffer's dirty transactions never
+//                             block the exit (spec §2.5(6) — the G4 regression
+//                             pin: the exit path ignores isout windows)
 //
 // Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
 // pass (run_all.sh is red either way).
@@ -51,7 +57,7 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 
-const NCHECKS = 31
+const NCHECKS = 41
 
 // the fake-actor fixture: short lines, one WIDE-char line, a last line without
 // a trailing "\n" (so `V` there must not invent one)
@@ -232,6 +238,17 @@ fn check_str(label, got, want) {
   if ok { 1 } else { 0 }
 }
 
+fn check_int(label, got, want) {
+  let ok = got == want
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
 fn check_bool(label, ok) {
   if ok {
     print(str.concat("ok - ", label))
@@ -251,6 +268,19 @@ fn has_at(txt, sub, i) {
   if ls == 0 { true } else {
     if i + ls > lt { false } else {
       if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// how many times `sub` occurs in `txt` (E17 counts `+output` body rows)
+fn count_sub(txt, sub) { count_sub_at(txt, sub, 0) }
+
+fn count_sub_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { 0 } else {
+    if i + ls > lt { 0 } else {
+      if str.eq(str.substr(txt, i, ls), sub) { 1 + count_sub_at(txt, sub, i + 1) } else { count_sub_at(txt, sub, i + 1) }
     }
   }
 }
@@ -487,14 +517,87 @@ fn main() {
   let _q1 = recv_after(200)
   keys(ede, ":q!\r")
   let _x1 = wait_exit(snk_e, 3000)
+
+    // ---- E17/E18: G4 — one `@` run = ONE undo segment in `+output` (M1.5 U1) ----
+  // Run 1 executes the file line `echo echo B2`, so `+output` holds the row
+  // `echo B2`. Run 2 executes THAT line (the E14 shape: the output line is
+  // itself a runnable command printing `B2`). Each run must be its OWN undo
+  // transaction: the first `u` takes run 2's `B2` back and ONLY that one;
+  // the second `u` takes run 1's `echo B2`. Before G4 nothing ever settled
+  // the stream, so both runs merged into one transaction and one `u`
+  // emptied both (E17c's `echo B2 == 1` is exactly what went red).
+  let ph = mkex(24, 80, "echo echo B2\nplain")
+  let snk_h = p_snk(ph)
+  let edh = p_ed(ph)
+  let _qh = quiesce(snk_h, 500)
+  keys(edh, "V@")
+  let d17a = wait_dump(snk_h, "exec: exit 0", 8000)
+  let e17a = check_int("E17 first `@` run: `+output` holds the output line `echo B2`",
+    count_sub(d17a, "row \"echo B2\""), 1)
+  keys(edh, "V@")
+  let _q17b = quiesce(snk_h, 3000)
+  let d17b = sdump(snk_h)
+  let e17b = check_int("E17 second `@` run: its output `B2` is there too",
+    count_sub(d17b, "row \"B2\""), 1)
+  keys(edh, "u")
+  let _q17c = quiesce(snk_h, 1000)
+  let d17c = sdump(snk_h)
+  let e17c = check_int("E17 one `u` takes back EXACTLY the second run (two segments)",
+    count_sub(d17c, "row \"B2\""), 0)
+  let e17c2 = check_int("E17 ... and keeps the first run's output",
+    count_sub(d17c, "row \"echo B2\""), 1)
+  keys(edh, "u")
+  let _q17d = quiesce(snk_h, 1000)
+  let d17d = sdump(snk_h)
+  let e17d = check_int("E17 ... and the second `u` takes the first run's output",
+    count_sub(d17d, "row \"echo B2\""), 0)
+  // E18: the exit path ignores the `+output` buffer's (now dirty-tracking)
+  // transactions: the FILE buffer is clean, so `:q` must still pass.
+  keys(edh, "\x1b")
+  let _w17 = recv_after(200)
+  keys(edh, ":q\r")
+  let _x17 = wait_exit(snk_h, 3000)
+  let e18 = check_int("E18 `:q` after `@` runs exits (isout dirty never blocks)",
+    sexit(snk_h), 1)
+
   keys(p_ed(pf), "\x1b")
   let _q2 = recv_after(200)
   keys(p_ed(pf), ":q!\r")
   let _x2 = wait_exit(snk_f, 3000)
 
+    // ---- E19/E20: U1-FIX — `ctrl+r` in `+output` with an OPEN stream txn ----
+  // The `+output` actor takes one BInsert per streamed chunk and is settled
+  // only when the child exits (x_exit -> settle_outs), so a NORMAL-mode
+  // `ctrl+r` during a live run is the one path where BRedo meets cur != nil
+  // with an EMPTY redo stack. Before the fix that open txn was closed into a
+  // value the nil branch then threw away: the bytes stayed on screen, the ack
+  // said dirty while BDirty said clean, and the next `u` answered "Already at
+  // oldest change" — the streamed edit was un-undoable.
+  let pi = mkex(24, 80, "printf x; printf y; sleep 2\nplain")
+  let snk_i = p_snk(pi)
+  let edi = p_ed(pi)
+  let _qi = quiesce(snk_i, 500)
+  keys(edi, "V@")                      // `+output` is created and focused
+  let d19a = wait_dump(snk_i, "xy", 8000)
+  let e19a = check_bool("E19 `+output` shows the streamed chunk while the child still runs",
+    has(d19a, "xy"))
+  keys(edi, "\x12")                    // ctrl+r: nothing to redo, txn open
+  let _q19 = quiesce(snk_i, 800)
+  let e19b = check_bool("E19 ... `ctrl+r` there keeps the streamed bytes on screen",
+    has(sdump(snk_i), "xy"))
+  keys(edi, "u")                       // must undo the SETTLED stream txn
+  let _q19c = quiesce(snk_i, 800)
+  let d19c = sdump(snk_i)
+  let e20a = check_bool("E20 ... so `u` afterwards really undoes it (no `Already at oldest change`)",
+    lacks(d19c, "Already at oldest change"))
+  let e20b = check_bool("E20 ... and the streamed `xy` is gone from `+output`",
+    lacks(d19c, "xy"))
+
   let total = e1 + e2 + e3 + e4 + e5 + e5b + e6a + e6b + e6c + e6d +
     e7a + e7b + e8a + e8b + e8c + e9 + e10a + e10b + e11 + e12a + e12b + e12c +
-    e13a + e13b + e13c + e14 + e15a + e15b + e15c + e16a + e16b
+    e13a + e13b + e13c + e14 + e15a + e15b + e15c + e16a + e16b +
+    e17a + e17b + e17c + e17c2 + e17d + e18 +
+    e19a + e19b + e20a + e20b
 
   if total == NCHECKS {
     print("PASS")

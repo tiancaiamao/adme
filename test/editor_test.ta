@@ -582,6 +582,134 @@ fn main() {
   keys(ef, "\x1b")
   let f5 = quiesce(sf, 250)
 
+    // ================= 8. M1.5 U1: ctrl+r redo + dirty placement =============
+  // Editor-level pin for G2/G3/G7: `x` dirties the header star, `u` back to
+  // the saved state clears it, ctrl+r (\x12) replays the deleted byte AND
+  // re-dirties the star, and once undo walks back to the saved state `:q`
+  // passes again — the dirty bit the cmdline gate reads must track
+  // undo/redo, not just edits.
+  let p8 = mkpair("ab\ncd", "f.txt")
+  let e8 = p_ed(p8)
+  let s8 = p_snk(p8)
+  let g0 = quiesce(s8, 200)
+  // establish the saved point explicitly (the seeding BInsert is itself a
+  // transaction, so without this the pair starts dirty): `:w` to /tmp and
+  // remove the file at the end, section-4 style.
+  keys(e8, ":w /tmp/adme-u1-t8.txt\r")
+  let g0b = quiesce(s8, 250)
+
+  keys(e8, "x")
+  let g1 = quiesce(s8, 200)
+  let ok67 = check_str("8: x deletes the char", whole(p_buf(p8)), "b\ncd")
+  let ok68 = check_true("8: header shows dirty after x", contains(sdump(s8), "u1-t8.txt *"))
+
+  keys(e8, "u")
+  let g2 = quiesce(s8, 200)
+  let ok69 = check_str("8: u restores the bytes", whole(p_buf(p8)), "ab\ncd")
+      let ok70 = check_true("8: undo back to the saved state clears the star",
+    contains(sdump(s8), "u1-t8.txt *") == false)
+
+  keys(e8, "\x12")
+  let g3 = quiesce(s8, 250)
+  let ok71 = check_str("8: ctrl+r redoes the delete", whole(p_buf(p8)), "b\ncd")
+  let ok72 = check_true("8: redo past the save point marks dirty again",
+    contains(sdump(s8), "u1-t8.txt *"))
+
+  keys(e8, "u")
+  let g4 = quiesce(s8, 200)
+  keys(e8, "\x1b")
+  let g5 = wait_esc()
+  keys(e8, ":q\r")
+  let g6 = quiesce(s8, 250)
+    let ok73 = check_int("8: :q passes once undo returns to the saved state", sexit(s8), 1)
+  let rm8 = file.remove("/tmp/adme-u1-t8.txt")
+
+  // ========= 9. M1.5 U1-W2: save-point round trips + the `:q` gate =========
+  // The U1-FIX1 dirty formula is "the newest closed txn id != the id that was
+  // newest at the last :w", so a stack of the SAME depth as the save point
+  // can be dirty. Editor level pins the two ends the user feels: undo back to
+  // the save point is clean, two fresh edits at the saved depth dirty the
+  // header AND make `:q` refuse, and u+ctrl+r back to the save point is clean
+  // again (`:q` exits).
+  let p9 = mkpair("abcd", "u1-w9.txt")
+  let e9 = p_ed(p9)
+  let s9 = p_snk(p9)
+  let n0 = quiesce(s9, 200)
+  keys(e9, ":w /tmp/adme-u1-w9.txt\r") // save point = the seeding txn
+  let n1 = quiesce(s9, 250)
+  keys(e9, "x")                        // edit 1 -> "bcd"
+  let n2 = quiesce(s9, 200)
+  keys(e9, "x")                        // edit 2 -> "cd"
+  let n3 = quiesce(s9, 200)
+  let ok74 = check_str("9: two edits applied", whole(p_buf(p9)), "cd")
+  keys(e9, "u")
+  let n4 = quiesce(s9, 200)
+  keys(e9, "u")
+  let n5 = quiesce(s9, 200)
+  let ok75 = check_str("9: u u walks back to the saved bytes", whole(p_buf(p9)), "abcd")
+  let ok76 = check_true("9: undo to the save point clears the star",
+    contains(sdump(s9), "u1-w9.txt *") == false)
+  // Re-save at a deeper state, then undo below it and make TWO fresh edits:
+  // back at the saved depth, different bytes.
+  keys(e9, "x")
+  let n6 = quiesce(s9, 200)
+  keys(e9, "x")
+  let n7 = quiesce(s9, 200)
+  keys(e9, ":w\r")                     // save point = the "cd" stack
+  let n8 = quiesce(s9, 250)
+  let ok77 = check_true("9: re-saved at the deeper state (star gone)",
+    contains(sdump(s9), "u1-w9.txt *") == false)
+  keys(e9, "u")
+  let n9 = quiesce(s9, 200)
+  keys(e9, "u")
+  let n10 = quiesce(s9, 200)
+  keys(e9, "$aQ")
+  let n11 = quiesce(s9, 200)
+  keys(e9, "\x1b")
+  let w91 = wait_esc()
+  keys(e9, "$aW")
+  let n12 = quiesce(s9, 200)
+  keys(e9, "\x1b")
+  let w92 = wait_esc()
+  let ok78 = check_str("9: same depth as the save point, different bytes",
+    whole(p_buf(p9)), "abcdQW")
+  let ok79 = check_true("9: ... the header shows dirty", contains(sdump(s9), "u1-w9.txt *"))
+  keys(e9, ":q\r")
+  let n13 = quiesce(s9, 250)
+  let ok80 = check_int("9: :q is REFUSED at the same-depth dirty state", sexit(s9), 0)
+  let ok81 = check_true("9: ... with the guard message",
+    contains(sdump(s9), "No write since last change"))
+    // W5: u + ctrl+r each once. The ack's anchor is where the replayed txn
+  // sits, so the dot must MOVE there — park it at col 0 first, otherwise a
+  // stale dot would satisfy the check and a lost anchor would go unnoticed.
+  keys(e9, ":w\r")                     // save point = the newest txn
+  let n14 = quiesce(s9, 250)
+  let ok82 = check_true("9: re-save clears the star", contains(sdump(s9), "u1-w9.txt *") == false)
+  keys(e9, "0")                        // park the dot at col 0
+  let n14b = quiesce(s9, 150)
+  keys(e9, "u")
+  let n15 = quiesce(s9, 200)
+  let ok83 = check_true("9: u past the save point dirties again",
+    contains(sdump(s9), "u1-w9.txt *"))
+  let cu9 = cur_of(sdump(s9))
+  let ok84 = check_int("9: u anchors the dot at the undone insert (col 5)", car(cdr(cu9)), 5)
+  keys(e9, "0")                        // park again for the redo
+  let n15b = quiesce(s9, 150)
+  keys(e9, "\x12")
+  let n16 = quiesce(s9, 250)
+  let ok85 = check_true("9: ctrl+r back to the save point clears the star",
+    contains(sdump(s9), "u1-w9.txt *") == false)
+  let ok86 = check_str("9: ... the redone bytes are back", whole(p_buf(p9)), "abcdQW")
+  let cr9 = cur_of(sdump(s9))
+  let ok87 = check_int("9: redo anchors the dot at the replayed insert (col 5)", car(cdr(cr9)), 5)
+  let ok88 = check_true("9: ... the redone dot is inside the buffer (col < 6)",
+    car(cdr(cr9)) < str.length(whole(p_buf(p9))))
+  keys(e9, ":q\r")
+  let n17 = quiesce(s9, 250)
+  let ok89 = check_int("9: :q passes once the save point is current", sexit(s9), 1)
+  let rm9 = file.remove("/tmp/adme-u1-w9.txt")
+
+
   // ================= verdict =================
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 +
     ok10 + ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18a + ok18b + ok18c + ok19 +
@@ -591,11 +719,14 @@ fn main() {
     ok38 + ok39 + ok40 + ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 +
     ok48 + ok49 + ok50 + ok51 + ok52 +
     ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
-    ok61 + ok62 + ok63 + ok64 + ok65 + ok66
-  if total == 76 {
+    ok61 + ok62 + ok63 + ok64 + ok65 + ok66 +
+    ok67 + ok68 + ok69 + ok70 + ok71 + ok72 + ok73 +
+    ok74 + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 + ok81 + ok82 + ok83 +
+    ok84 + ok85 + ok86 + ok87 + ok88 + ok89
+  if total == 99 {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/76 checks passed")))
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/99 checks passed")))
     os.exit(1)
   }
 }

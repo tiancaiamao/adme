@@ -5,31 +5,31 @@
 {"frame": "screen 24 80\nheader \"INSERT /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"XYone two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 2\nmessage \"\" -\n", "t1": 1780231418}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"XYone two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 2\nmessage \"\" -\n", "t1": 1780231459}
 {"in": "u", "dt": 362}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1780231781}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1780231781}
 {"in": "l", "dt": 358}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 1\nmessage \"\" -\n", "t1": 1780232139}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 1\nmessage \"\" -\n", "t1": 1780232139}
 {"in": "l", "dt": 266}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 2\nmessage \"\" -\n", "t1": 1780232405}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 2\nmessage \"\" -\n", "t1": 1780232405}
 {"in": "0", "dt": 264}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1780232668}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1780232668}
 {"in": "$", "dt": 260}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 13\nmessage \"\" -\n", "t1": 1780232928}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 13\nmessage \"\" -\n", "t1": 1780232928}
 {"in": "j", "dt": 261}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 13\nmessage \"\" -\n", "t1": 1780233189}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 13\nmessage \"\" -\n", "t1": 1780233189}
 {"in": "k", "dt": 263}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 13\nmessage \"\" -\n", "t1": 1780233453}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 13\nmessage \"\" -\n", "t1": 1780233453}
 {"in": "w", "dt": 261}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 13\nmessage \"\" -\n", "t1": 1780233714}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 13\nmessage \"\" -\n", "t1": 1780233714}
 {"in": "b", "dt": 263}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 8\nmessage \"\" -\n", "t1": 1780233977}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 8\nmessage \"\" -\n", "t1": 1780233977}
 {"in": "g", "dt": 261}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 8\nmessage \"\" -\n", "t1": 1780234237}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 8\nmessage \"\" -\n", "t1": 1780234237}
 {"in": "g", "dt": 261}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1780234498}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1780234498}
 {"in": "G", "dt": 269}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 4 0\nmessage \"\" -\n", "t1": 1780234767}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 4 0\nmessage \"\" -\n", "t1": 1780234767}
 {"in": "x", "dt": 265}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt *\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 4 0\nmessage \"\" -\n", "t1": 1780235032}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 4 0\nmessage \"\" -\n", "t1": 1780235032}
 {"in": ":q!\n", "dt": 313}
 {"create": "/tmp/adme-fx-km.txt", "content": "one two three\nfour five six\nseven eight nine\n"}
 {"open": "/tmp/adme-fx-km.txt"}

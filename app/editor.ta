@@ -32,6 +32,11 @@
 // UNDO SETTLE (T4): BUndoSettle closes the open undo transaction before a
 // cursor-position change (h/j/k/l/w/b/0/$/gg/G/n search) and on INSERT
 // exit; `u` sends BUndo and requests a frame immediately.
+// M1.5 U1: `ctrl+r` (decoded code 18) sends BRedo the same way; the
+// BUndone/BRedoned acks carry the buffer's computed dirty bit (newest closed
+// txn id != the saved id, U1-FIX1) and the header `*` follows it. A `@`/`|`
+// run settles the `+output` transaction at its end (x_exit / settle_outs) so
+// each run is ONE separately-undoable output segment.
 //
 // REGISTER (R3, §5.1): `reg` holds the last delete for `p` — RegNone = none,
 // RegLine(txt) = linewise (dd), RegChar(txt) = charwise (x). `dd`/`x` fill it,
@@ -256,7 +261,8 @@ fn ed_step(st, r) {
       // acks may leave chg=1 (header/dirty/message changed) — settle them
       // now, not on the next keystroke
       BSaved(pth) -> ed_loop(settle(saved_ev(st, pth)))
-      BUndone(ops, pos) -> ed_loop(settle(undone_ev(st, ops, pos)))
+      BUndone(ops, pos, dr) -> ed_loop(settle(undone_ev(st, ops, pos, dr)))
+      BRedoned(ops, pos, dr) -> ed_loop(settle(redone_ev(st, ops, pos, dr)))
       _ -> ed_loop(st)
     }
   }
@@ -414,14 +420,35 @@ fn saved_ev(st, pth) {
 // already in flight for every `u` (requested by the u handler), and the
 // buffer replies BUndone before BViewOk — so the in-flight frame carries
 // the update; only a spurious ack with no frame in flight needs one.
-fn undone_ev(st, ops, pos) {
+// M1.5 U1 (G3/G7): the ack carries the buffer's computed dirty bit
+// (newest closed txn id != the id saved at the last `:w` — U1-FIX1), and dy
+// follows it — the header `*` and the `:q` gate both read dy, so undoing back
+// to the saved state makes `:q` pass again (and undoing past it makes it
+// refuse, like vim).
+fn undone_ev(st, ops, pos, dr) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       let cg2 = if fl == 1 { cg } else { 1 }
       if ops == 0 {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, pos, SelNone), wins_st, Msg("Already at oldest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), wins_st, Msg("Already at oldest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
       } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, pos, SelNone), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
+      }
+    }
+  }
+}
+
+// BRedoned ack: the mirror of undone_ev for ctrl+r (G2). ops == 0 = the redo
+// stack is empty ("Already at newest change"); the dirty bit rides along the
+// same way — redoing back TO the saved state clears the `*` again.
+fn redone_ev(st, ops, pos, dr) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      let cg2 = if fl == 1 { cg } else { 1 }
+      if ops == 0 {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), wins_st, Msg("Already at newest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
+      } else {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
       }
     }
   }
@@ -667,7 +694,8 @@ fn normal_ch(st, ch) {
 // error, never a wrap-around).
 //
 // Control codes (input.Ctrl): C-e=5, C-y=25, C-d=4, C-u=21, C-f=6, C-b=2.
-// Anything else (ctrl+g, ctrl+a, ...) is off the §5.1 list => ignored.
+// M1.5 U1: C-r=18 = redo (G2; see do_redo — decoded-code namespace, not
+// key_id). Anything else (ctrl+g, ctrl+a, ...) is off the §5.1 list => ignored.
 
 fn normal_ctrl(st, code) {
   if code == 5 {
@@ -688,11 +716,31 @@ fn normal_ctrl(st, code) {
             if code == 2 {
               do_pan(st, 0 - body_h_of(st))
             } else {
-              st
+                            if code == 18 {
+                do_redo(st)
+              } else {
+                st
+              }
             }
           }
         }
       }
+    }
+  }
+}
+
+// ctrl+r (code 18) = redo (M1.5 U1 G2; user ruling O3 — the blueprint's `Z`
+// proposal is NOT taken). Control bytes are dispatched on the DECODED CODE,
+// never through key_id (see normal_ctrl's header: a control byte has no
+// printable channel), so this cannot collide with key_id 18 = `d` — the two
+// live in different namespaces. Mirrors the `u` handler (key 13): send
+// BRedo, anchor := -1, render on the BRedoned ack. ops == 0 answers
+// "Already at newest change" on the message row, same style as `u`.
+fn do_redo(st) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      send(bufs, BRedo(self()))
+      request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl), wins_st, msg_st, Io(sn, ist, ep, fl, 0, q, xp, xq)))
     }
   }
 }
@@ -1756,7 +1804,15 @@ fn head_kl(xq) {
 // selection is cleared (SelNone — no inverse video residue). Empty stdout
 // therefore deletes the range (acme semantics: `|` with empty output makes
 // dot empty).
+//
+// M1.5 U1 (G4): a run's WHOLE output is ONE undo segment. The chunks of one
+// run merge naturally (adjacent inserts), but nothing ever settled them, so
+// consecutive `@` runs merged into one never-settled transaction. settle_outs
+// closes the `+output` transaction(s) exactly once per run end, so two runs
+// stay two separately-undoable segments. This is a NEW settle site — the
+// existing ~20 settle call sites (G8) are untouched.
 fn x_exit(st, code) {
+  settle_outs(st)
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       match xq {
@@ -1813,12 +1869,53 @@ fn x_exit(st, code) {
           let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk),
             Msg(exec_exit_msg(code, head_kl(xq)), if code == 0 { 0 } else { 1 }, rg),
             Io(sn, ist, ep, fl, 1, q, xp, nil))
-          match xq {
+                    match xq {
             nil -> st2
             cons(_done, rest) -> x_go(st2, rest)
           }
         }
       }
+    }
+  }
+}
+
+// settle_outs (M1.5 U1 G4, called from x_exit): send BUndoSettle to every
+// `+output` buffer this editor knows — the focused buffer when it IS
+// `+output`, every visible `+output` window's buffer, and every parked one.
+// At most a couple of idempotent sends (M1 keeps at most one `+output`
+// window); a buffer with no open transaction treats the settle as a no-op.
+// FILE windows' transactions are never touched from here.
+fn settle_outs(st) {
+  match st {
+    Ed(_, Doc(_, _, _, _, _, _, _, bufs, _, _), Wins(wab, wbl, _, _, pk), _, _) -> {
+      let _f = if isout_of(st) == 1 {
+        send(bufs, BUndoSettle)
+        nil
+      } else {
+        nil
+      }
+      settle_outs_ws(wab)
+      settle_outs_ws(wbl)
+      settle_outs_ws(pk)
+    }
+  }
+}
+
+fn settle_outs_ws(ws) {
+  match ws {
+    nil -> nil
+    cons(h, t) -> {
+      let _s = match h {
+        Win(bu, _, _, _, io, _, _, _, _) -> {
+          if io == 1 {
+            send(bu, BUndoSettle)
+            nil
+          } else {
+            nil
+          }
+        }
+      }
+      settle_outs_ws(t)
     }
   }
 }
