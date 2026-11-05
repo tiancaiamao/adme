@@ -143,6 +143,47 @@ fn unwrap_home(o) {
   }
 }
 
+fn env_or_empty(name) {
+  match os.getenv(name) {
+    Some(v) -> v
+    None -> ""
+  }
+}
+
+// ---- 跑 probe 子进程用哪把工具链 ------------------------------------------
+// TCHAIN-FIX-2 / M1：这里曾经写死 "<HOME>/project/tinyactor/tinyactor" ⇒ `make test`
+// 的 11 条 probe 断言跑的是**活树当前 HEAD**，而同一次 make test 的其它用例跑 pin
+// —— 一次交付横跨两套工具链。现在按 TINYACTOR → TA_PIN_DIR → $HOME/project/tinyactor-pin
+// 收口，与 Makefile / scripts/adme / test/*.sh 的默认值**三处同源**（Makefile 用
+// TINYACTOR=<root>/tinyactor 传下来；形状规则同 DEFECT-2：已经以 /tinyactor 结尾就
+// 直接用，否则当树根拼 /tinyactor）。
+fn toolchain_cli() {
+  let t = env_or_empty("TINYACTOR")
+  let root = if str.eq(t, "") {
+    let pin = env_or_empty("TA_PIN_DIR")
+    if str.eq(pin, "") { str.concat(unwrap_home(os.getenv("HOME")), "/project/tinyactor-pin") } else { pin }
+  } else {
+    t
+  }
+  let n = str.length(root)
+  let k = str.index_of(root, "/tinyactor")
+  if n >= 10 && k == n - 10 { root } else { str.concat(root, "/tinyactor") }
+}
+
+// 这个 CLI 到底在不在、可不可执行。**必须**借 /bin/sh 探：path 不存在时
+// process.run 直接崩（`error: car: expected pair`），拿它当探针就把"跳过"变成"红"。
+// proc_ok() 已经证明 sh 能起，所以这里的 Err 分支只是兜底。
+fn executable(path) {
+  let r = process.run("/bin/sh", ["-c", "test -x \"$0\"", path])
+  match r {
+    Ok(p) -> {
+      let c = process.wait(p)
+      if c == 0 { 1 } else { 0 }
+    }
+    Err(e) -> 0
+  }
+}
+
 // ---- probe child: stdout is a pipe held by the parent --------------------
 // Exercises the full enter/write/read/leave cycle and emits markers the
 // parent asserts on. The parent closes its stdin-write end, so term.read
@@ -162,10 +203,14 @@ fn probe() {
 // ---- parent ----------------------------------------------------------------
 
 fn probe_checks() {
+  let tiny = toolchain_cli()
   if proc_ok() == 0 {
     skipn("process dylib unavailable (upstream #203: cwd-relative dlopen, adme/lib has no process.dylib) — probe child not spawned — 11 checks skipped", 11)
+  } else if executable(tiny) == 0 {
+    // 工具链不可用 = 前置条件缺失 ⇒ SKIP（带原因 + 计数），不崩也不许算红。
+    // 反过来：CLI 在、但 probe 行为不对时下面照常 FAIL —— 跳过不是通过的替代品。
+    skipn(str.concat("toolchain CLI missing/not executable: ", str.concat(tiny, " (TINYACTOR / TA_PIN_DIR / $HOME/project/tinyactor-pin；先 make ta-pin) — probe child not spawned — 11 checks skipped")), 11)
   } else {
-    let tiny = str.concat(unwrap_home(os.getenv("HOME")), "/project/tinyactor/tinyactor")
     let run = process.run(tiny, ["run", "test/term_test.ta", "probe"])
     match run {
       Ok(p) -> {

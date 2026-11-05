@@ -37,7 +37,9 @@ if ! reason=$(pty_available); then
     exit 77
 fi
 
-TINYACTOR="${TINYACTOR:-$HOME/project/tinyactor/tinyactor}"
+# 默认工具链 = 钉住的 pin worktree（与 Makefile 的 TA_PIN_DIR、scripts/adme **三处同源**，
+# 改一处必须同步另两处）；活树 ~/project/tinyactor 不再是默认，对照用 make ta-canary。
+TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
 if [ ! -x "$TINYACTOR" ]; then
     echo "SKIP: tinyactor not found or not executable: $TINYACTOR (TINYACTOR=/path/to/tinyactor)"
     exit 77

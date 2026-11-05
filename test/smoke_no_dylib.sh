@@ -9,6 +9,10 @@ root=$(pwd)
 fail=0
 say() { printf '%s\n' "$*"; }
 
+# 直跑 CLI 用的工具链：默认 = 钉住的 pin worktree（与 Makefile 的 TA_PIN_DIR、
+# scripts/adme **三处同源**，改一处必须同步另两处）；活树不再是默认。
+TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
+
 mv_dylib() {
   for m in text term; do
     if [ -e "lib/$m.dylib" ]; then
@@ -35,7 +39,7 @@ out=$(sh scripts/adme </dev/null 2>&1 >/dev/null); rc=$?
 #    the current tavm aborts on the first C call into a missing dylib
 #    ("unknown C function ..." — readable, non-zero); older tavm returned
 #    nil silently and the TA null?() check reports it (upstream #203).
-out2=$(sh "$HOME/project/tinyactor/tinyactor" run app/main.ta </dev/null 2>&1 >/dev/null); rc2=$?
+out2=$(sh "$TINYACTOR" run app/main.ta </dev/null 2>&1 >/dev/null); rc2=$?
 
 restore
 trap - EXIT

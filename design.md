@@ -395,6 +395,29 @@ adme/
 
 launcher 调重建时**永远传规范化后的树根**（`make -B TINYACTOR="$tree" …`），所以两端不会各持一套解释。
 
+**工具链钉版本（`toolchain.pin` + `ta-*` 五件套）。** 默认工具链不再是活动 checkout，而是
+`$HOME/project/tinyactor-pin`（`TA_PIN_DIR` 可覆盖）—— 一棵 detach 在 `toolchain.pin` 的 `commit` 上、
+并且**自己 `make` 过**的 git worktree（源码 ≠ 工具链）。活树 `~/project/tinyactor` 降级为 **canary 对照**。
+同一个默认值**三处同源**（`Makefile` 的 `TA_PIN_DIR`、`scripts/adme`、`test/` 下的脚本与 `.ta` 用例），改一处必须同步其余。
+
+| 目标 | 作用 |
+|---|---|
+| `make ta-status` | 一行状态（挂在 `make` / `make test` 开头；不刷屏、不打 NOTE） |
+| `make ta-check` | **报告为主**：`MISSING` / `NOPIN` / `DRIFT` / `DIRTY` / `STALE` / `PATH` / `PASS`，非 PASS 也退出 0 |
+| `make ta-gate` | **门禁**：非 PASS 即非零。挂在 `all:` / `test-deps:`，并以 **order-only** 方式挂上三条产出规则（`lib/%.$(EXT)`、`$(IMAGE)`、`vendor`）⇒ **点名产物目标也绕不过**；`TA_LOOSE=1` 是唯一显式降级开关，且自己在 stderr 声明"这次的绿不构成可复现性证据" |
+| `make ta-pin [TA_REF=…]` | 升级 = 一次有意识的动作：worktree 就位 → 构建 → 摆出"升了什么"（提交清单 + 消费面 `CHANGED/NEW/GONE`）→ 原子写记录 → `make vendor` → 重建。**构建失败不改记录**；worktree 脏则拒绝（`TA_ALLOW_DIRTY=1` 才放行，且记录写 `dirty yes` + `dirtyfile` 清单，承认自己脏） |
+| `make ta-canary [TA_CANARY=…]` | 跟进上游**不动 pin**：对照树无产物时在隔离 worktree 里现建，adme 构建只落临时副本，跑 6 件核心用例（不含 tty 组，输出里明说）；红时**保留**工作目录并贴日志尾 |
+
+记录里 `commit` 只回答"源码树在哪"，`file lib/*.dylib` 这些 **sha256 行才回答"我们吃进去的字节是什么"** ——
+worktree 里手改源码或产物骗得过 commit 比对，骗不过哈希。这条把"可复现"从"记一下 commit"提升到"校验消费面字节"。
+
+**交互启动路径故意放行**：`scripts/adme` 在需要重建时以 `TA_LOOSE=1` 重建并往 stderr 打一行提示
+（"交互启动放行；手工 make/test 入口仍会拦"）。门禁是给**验证动作**设的，不该把想改代码的人挡在编辑器门外。
+
+上游 `tinyactor.lock`（#441）**不适用**本仓：它锁的是"被 import 的 git 树源码"，而本仓 `tinyactor.deps` 两行来源
+都是本地目录（`.` 与 `.build/tinyactor-view`）⇒ 无行可锁；且我们消费的是**工具链二进制**
+（`tavm` + CLI + `lib/*.dylib`），那一层 lock 管不到 —— 而"同一份交付跑在两套工具链上"正是出在这一层。
+
 `scripts/adme` 是启动器，**编辑器那一跳稳态只有一个进程**：
 
 ```

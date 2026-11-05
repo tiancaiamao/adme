@@ -4,3 +4,20 @@
 #   树名                          来源
 github.com/tiancaiamao/adme      .
 tinyactor                        .build/tinyactor-view
+# `tinyactor` 这行的来源是**派生树** `.build/tinyactor-view`：`make vendor` 把
+# 工具链的 lib/*.ta 全量软链过来，再用本仓 lib/{text,term}.ta 覆盖同名。它指向哪棵
+# 工具链由 make 的 TA_ROOT 决定 —— **默认就是钉住的 pin worktree**（toolchain.pin /
+# TA_PIN_DIR），所以「工具链换版本」在这份文件里**不需要改一个字**。
+#
+# 为什么不把这里直接写成 pin worktree 的路径（实测，别试：会把构建弄红）：
+#   tinyactor <pin-worktree 路径>   ⇒ vendor/tinyactor 直接指向上游树，而本仓的
+#   lib/{text,term}.ta（C 模块的 `external fn text.* / term.*` 声明）不在那棵树里
+#   ⇒ `module: not found: tinyactor:lib/text`；就算塞进去，声明也必须落在工具链
+#   **树名**之下才不被 mangle（上游 issue #433）。派生树正是"树名 = tinyactor 且
+#   含本仓声明"的唯一做法。
+#
+# 两行来源**都是本地目录** ⇒ 上游 #441 的 `tinyactor.lock`（一行一棵 git 树）在这里
+# 没有可锁的行，`tinyactor vendor` 也不会产生 lock 文件（实测：vendor 前后都没有
+# tinyactor.lock）。工具链的钉版本因此做在 adme 侧：toolchain.pin + make ta-check /
+# ta-pin / ta-canary（见 README「工具链钉版本」）。上游跟进建议见
+# .pge/gen-tchain-report.md。

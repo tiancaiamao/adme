@@ -24,7 +24,12 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 
-tc=${TINYACTOR:-$HOME/project/tinyactor}
+# 默认工具链 = **钉住的 pin worktree**（task TOOLCHAIN-PIN），与 Makefile 的
+# TA_PIN_DIR **同源**，也与 test/*.sh 的
+#   TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
+# 同源 —— **三处**，改一处必须同步另两处。活树 ~/project/tinyactor 已降级为
+# canary 的对照树（make ta-canary），不再是默认。
+tc=${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}}
 if [ -e "$tc/tavm" ]; then
     tree=$tc                       # 树根形态
 else
@@ -93,7 +98,7 @@ if [ ! -x "$tavm" ]; then
     # 报**用户给的值 + 两个候选**（与 make 侧 $(error) 同口径），不报派生路径
     # （旧写法只报 "$tavm"，对树根形态但 tavm 缺失这种真实损坏会印出 `//tavm`、
     # `/etc/tavm` 这类由 dirname 派生的怪路径，除 R2-小项 a）。
-    echo "adme: TINYACTOR='$tc' 不成工具链树根也不是 <root>/tinyactor: '$tc/tavm' 与 '$tree/tavm' 都不存在; 请传树根（例: TINYACTOR=$HOME/project/tinyactor）" >&2
+    echo "adme: TINYACTOR='$tc' 不成工具链树根也不是 <root>/tinyactor: '$tc/tavm' 与 '$tree/tavm' 都不存在; 请传树根（缺省 = 钉住的 pin worktree: ${TA_PIN_DIR:-$HOME/project/tinyactor-pin}；没建就 make ta-pin）" >&2
     exit 1
 fi
 
@@ -171,7 +176,15 @@ if [ -n "$targets" ]; then
     # 产物仍是旧的完整文件（recipe 先写临时文件再 mv）。make 的 stdout
     # 也走 stderr：编辑器自己的 stdout 是屏幕帧/录制流，编译噪音不能混进去。
     # TINYACTOR 传**规范化后的树根**：两端同名变量语义一致（DEFECT-2）。
-    if ! make -B TINYACTOR="$tree" $targets >&2; then
+    #
+    # TCHAIN-FIX-2 / S1：`make` / `make test*` 默认 fail-closed（工具链非 PASS 就
+    # 非零），但**交互启动不是门禁** —— 一份被手改过的 pin 不该让编辑器打不开。
+    # 所以这条重建调用显式降级（TA_LOOSE=1）；工具链真的非 PASS 时打一行提示到
+    # stderr：不静默（你知道你在用带病的工具链），也不阻塞（照样启动）。
+    if ! make -s TINYACTOR="$tree" ta-gate >/dev/null 2>&1; then
+        echo "adme: 注意 工具链不是 PASS（看 make ta-check）—— 交互启动放行；手工 make/test 入口仍会拦（TA_LOOSE=1 可临时放行）" >&2
+    fi
+    if ! make -B TINYACTOR="$tree" TA_LOOSE=1 $targets >&2; then
         echo "adme: rebuild failed (make -B$targets in $here)" >&2
         exit 1
     fi

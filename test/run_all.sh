@@ -26,12 +26,15 @@
 # delete the line). The summary always prints "known red N / new red M".
 #
 # Override the tinyactor CLI with TINYACTOR=/path/to/tinyactor (both shapes
-# work: the CLI path or the toolchain tree root).
+# work: the CLI path or the toolchain tree root). 缺省 = 钉住的 pin worktree
+# （见下面 TA_PIN_DIR 那行）。
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 
-TINYACTOR="${TINYACTOR:-$HOME/project/tinyactor/tinyactor}"
+# 默认工具链 = 钉住的 pin worktree（与 Makefile 的 TA_PIN_DIR、scripts/adme **三处同源**，
+# 改一处必须同步另两处）；活树 ~/project/tinyactor 不再是默认，对照用 make ta-canary。
+TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
 if [ ! -x "$TINYACTOR" ]; then
     echo "error: tinyactor not found or not executable: $TINYACTOR" >&2
     echo "hint:  TINYACTOR=/path/to/tinyactor sh test/run_all.sh $*" >&2

@@ -60,3 +60,161 @@
 - `make test_m1`：M1 竖切一条命令 = 7 个 `test/m1_*_test.ta` +
   7 条真 pty 脚本（含 `tty_m1_e2e.sh` 端到端闭环）+ 2 条 M1 replay fixture。
 - `make test_ta` / `test_golden` / `test_tty` / `test_replay` / `test_bench`：单组。
+
+## 工具链钉版本（toolchain pin）
+
+**问题**：工具链（`tavm` + `tinyactor` CLI + `lib/*.dylib`）不是 adme 的 import
+依赖，是**我们用的工具**。它漂一下，同一份交付就跑在两套工具链上 —— 2026-11-05
+实测上游 `main` 在 5 小时内漂了 5 次（`228b8e9 → … → 64d1a4e`），编译产物中途被
+重编一次，前 6 件测试与长套件因此跑在**不同二进制**上。所以：默认要可复现，
+升级要是一次有意识的动作，而跟进上游不能被我们挡死。
+
+### pin 是什么
+
+- **`toolchain.pin`**（git 跟踪，唯一真相）：记 `commit`（钉的 sha）、`path`
+  （pin worktree 在哪 —— 物理路径；它**参与判定**，不一致就 `PATH` 非 PASS）、
+  `origin`（上游主仓库）、`dirty yes|no` + 若干 `dirtyfile <path>`（这 pin 是从干净树
+  还是脏树钉的、脏了哪几个文件），以及
+  **消费面哈希** —— 我们真正吃进构建的那批文件（`tavm` + `tinyactor` +
+  `lib/bootstrap.tabc` + `lib/*.ta` + 运行期 dlopen 的 `lib/*.dylib`，排除
+  `*_asan/_tsan/_cov` 变体）每个的 sha256。光有 commit 不够：worktree 里一旦有人
+  手改源码/产物，commit 比对就被骗过去了，哈希不会。
+- **pin worktree**：上游主仓库的一个 `git worktree`，detached 在 pin 的 commit 上，
+  并且**自己 `make` 过一遍**（源码 ≠ 工具链）。默认路径
+  `$HOME/project/tinyactor-pin`（`TA_PIN_DIR` 可覆盖）。放在 adme 仓库之外 ⇒
+  `make clean` / `git clean -xdf` 带不走它。
+- **默认就用它**：`Makefile` 的 `TINYACTOR` 默认 = `$(TA_PIN_DIR)`，
+  `scripts/adme` 同源。活树 `~/project/tinyactor` 已降级为 canary 的对照树。
+  `TINYACTOR=…` 仍可覆盖（临时对照用）。
+
+`make` / `make test` 开头会各打一行状态（日志自带上下文）：
+
+```
+toolchain: 64d1a4e @ $HOME/project/tinyactor-pin [PASS]
+```
+
+### 校验：`make ta-check`
+
+```
+$ make ta-check
+toolchain: 64d1a4e @ $HOME/project/tinyactor-pin [PASS]
+```
+
+状态词（多个问题并列时报最严重的那个当状态，其余逐条列出）：
+
+| 状态 | 含义 | 怎么办 |
+|------|------|--------|
+| `PASS` | 树在、HEAD==pin、`path` 一致、消费面哈希一致；工作区干净 —— 或脏得**与记录一致**（`dirty yes` 且清单相同，另给一条 `NOTE`） | 什么都不用做 |
+| `MISSING` | pin worktree 不存在或没建（缺 `tavm`/`tinyactor`） | `make ta-pin` |
+| `DRIFT` | 树在，但 HEAD ≠ pin 的 commit（列出 `旧..新` 的条数与首行） | 想跟上去就 `ta-pin`；不想就用 `ta-canary` 先测 |
+| `DIRTY` | 已跟踪文件有未提交改动，且不是记录里那份脏清单（手改会骗过 commit 比对） | 处理掉那些改动，或重钉 |
+| `STALE` | 文件内容与 pin 记录的 sha256 不符（产物被重建/手改） | 查原因；确认无误就 `make ta-pin` 重钉 |
+| `PATH` | 实际消费的树 ≠ 记录里的 `path` 行（两侧都做过物理路径规范化） | 用记录里那棵树（别再传 `TINYACTOR`），或 `make ta-pin` 重钉 |
+| `NOPIN` | 没有 `toolchain.pin` 的 commit 行（首次） | `make ta-pin` |
+
+#### 哪些入口守门、哪些放行
+
+默认工具链已经是 pin worktree（它自己不会漂），所以"非 PASS"意味着**可复现性声明
+是假的**。因此构建与测试入口**默认 fail-closed**：
+
+| 入口 | 非 PASS 时 | 为什么 |
+|------|-----------|--------|
+| `make` / `make test` / `make test_m1` / 其它 `test_*` | **非零退出**，报 `make: ERROR 工具链 [DIRTY] 不是 PASS —— 拒绝继续` + 下一步（`make ta-pin` / 还原命令 / `TA_LOOSE=1`） | 这里的绿是要当证据用的，不能带病 |
+| **直接点名产物目标**：`make lib/text.dylib` / `make app/main.tabc` / `make vendor` | **同上，非零退出**（门禁以 order-only prerequisite 挂在产物规则上：不参与过期判定 ⇒ 不加剧重编，但先于产物执行） | 否则存在 "点名产物目标就能用非 PASS 工具链编出一个 adme" 的假绿通道 |
+| `make ta-check` / `make ta-status` | 退出码 0（**报告为主**），打全细节 | 人手查状态时不该被自己拦死；`TA_STRICT=1` 可让它非零（旧语义保留，且现在只是"更严"） |
+| `./scripts/adme`（交互启动） | **降级启动**：重建走 `TA_LOOSE=1`，并在 stderr 打一行 `adme: 注意 工具链不是 PASS（看 make ta-check）—— 交互启动放行；手工 make/test 入口仍会拦` | 用户要改代码，却被门禁拦在编辑器门外是荒谬的；但不静默 —— 你知道手里的工具链带病 |
+| `./scripts/adme --print-image-srcs` / `test/*.sh` 直跑 | 不看 pin（`--print-image-srcs` 是构建期清单生成；`test/*.sh` 只在经 make 调用时受门禁） | 清单生成不依赖工具链；直跑脚本是排查手段 |
+
+临时实验要带病跑一次：**显式**降级，且它会在 stderr 留一行"我知道我在降级"：
+
+```
+$ TA_LOOSE=1 make           # make: WARNING TA_LOOSE=1 —— 工具链 [DIRTY] 不是 PASS；我明确知道我在降级
+$ TA_LOOSE=1 make test      # 同上；这次的绿不构成可复现性证据
+```
+
+### 升级：`make ta-pin [TA_REF=<sha|branch|tag>]`
+
+缺省 `TA_REF` = 上游 `main` 当前 head。做的事：worktree 就位（不存在就
+`git worktree add --detach`）→ `git checkout --detach <目标>` → 在那棵树里
+`make` 建工具链 → **摆出升了什么** → 写钉记录 → `make vendor` → `make clean && make`
+重建 adme。
+
+纪律（都在 recipe 里，不是口头约定）：
+
+- worktree 有未提交改动就**拒绝升级**。`TA_ALLOW_DIRTY=1` 才放行，但它的语义是
+  **"把你现在这些手改后的字节钉进去"** —— 它**不会**还原/覆盖任何改动（改动仍在），
+  而是把脏内容写进记录，并在记录里留 `dirty yes` + 每个文件的 `dirtyfile <path>`：
+  那棵树从此被判为"钉时就是脏的"（清单一致 ⇒ `PASS` + 一条 `NOTE`，所以说"恒 DIRTY"
+  是旧行为）。想让 pin 干净：提交或还原那些改动，再 `make ta-pin` 一次。
+- 工具链构建失败 ⇒ **不改**钉记录，worktree 停在新 commit 上（`ta-check` 会报 `DRIFT`）。
+  新建出来的半成品 worktree **留在盘上**便于按日志排查，同时打印怎么清：
+  `git -C <origin> worktree remove --force <dir>`。
+- 一定会打印：`旧 pin → 新 pin`、`git log --oneline 旧..新`、以及**消费面哈希变了
+  的文件**（`CHANGED` / `NEW` / `GONE`），所以"升级会带来什么"是看得见的。
+- 重建走 `make clean && make`（不赌增量）：产物是老工具链编的，而 mtime 判定只到秒。
+
+### 跟进上游：`make ta-canary [TA_CANARY=<树>]`
+
+拿**比 pin 更新**的上游跑一遍 adme 的构建 + 6 件核心用例，**不动 pin**：
+
+- 对照树默认 `~/project/tinyactor` 当前 HEAD，`TA_CANARY=<path>` 可指定任意树。
+- 对照树没建过 ⇒ 在**隔离副本**里现建工具链（`git worktree add` 到 `$TMPDIR`，
+  主树一个字节都不写），输出里说明落点。
+- adme 那一侧的构建产物也只落在临时副本里（`tar` 出一份 adme 工作树到 `$TMPDIR`），
+  不污染本仓的 `app/`、`lib/`、`.build/`。
+- 跑 `buffer` / `editor` / `m1_exec` / `m1_pipe` / `m1_sel_ops` / `r3_keys` 六件
+  `.ta` 用例；**tty 组（真 pty）不跑**，输出里明说。
+- 有红 ⇒ **证据留着**（不删临时目录），打印真实路径 `$work`（含 adme 副本与每件的
+  `<case>.log`），并当场贴出每件日志的尾部 15 行；全绿才清理。
+- 结论一行，退出码 0=PASS、非 0=有红：
+
+```
+canary 7a4c740 vs pin 64d1a4e：PASS
+canary <sha> vs pin <sha>：2 件红（buffer r3_keys）    # 有红时：件数 + 名字
+```
+
+于是"要不要升级"变成一次可验证的例行操作，而不是靠感觉。
+
+### 为什么不用上游的 `git+url <tag>` / `tinyactor.lock`
+
+上游 `tinyactor.deps` 的第三列认分支/tag/40-hex sha，`tinyactor.lock`（#441）也会
+把解析结果钉成 `<树名> <url> <ref> <sha>`，但两套都**不适用**：
+
+1. **我们那两行来源都是本地目录**（`github.com/tiancaiamao/adme  .` 和
+   `tinyactor  .build/tinyactor-view`）。lock 一行一棵 **git 树**，本地目录没有
+   ref/sha 概念 —— 实测 `make vendor` 前后都不产生 `tinyactor.lock`（不是我们忘了用）。
+2. **lock 覆盖的是"要被 import 的 .ta 源"，不是工具链本身**。adme 消费的是
+   `tavm` 二进制 + `tinyactor` CLI + `lib/*.dylib`，这三样 lock 管不到；而工具链
+   二进制才是"同一份交付跑在两套工具上"的那一层。
+3. 想把工具链也变成 lock 可锁的 git 树，得先解决"从源码构建工具链"的代价问题
+   （见 `.pge/gen-tchain-report.md` 的上游跟进建议）。
+
+顺带一条：`tinyactor` 那行的来源**必须**是派生树 `.build/tinyactor-view`（本仓
+`lib/{text,term}.ta` 的 C 模块声明要落在工具链树名之下，否则 mangle；
+直接指到工具链树会报 `module not found: tinyactor:lib/text`）。派生树指向哪棵
+工具链由 `make` 的 `TA_ROOT` 决定 ⇒ 换工具链版本不需要改 `tinyactor.deps` 一个字。
+
+### 代价（实测，M-series macOS）
+
+状态行不是免费但很便宜（单次 `shasum`，不逐文件 fork；只哈希消费面 64 个文件、
+约 1.7MB，不扫整棵树）：
+
+| 动作 | 耗时 |
+|------|------|
+| `git -C <pin> rev-parse HEAD` | 2.5 ms |
+| `git -C <pin> status --porcelain -uno` | 6 ms |
+| 消费面哈希（64 文件 / 1.51 MB，单次 `shasum`） | 18 ms |
+| `make ta-status`（整条，含 make 启动） | 50 ms |
+| 一次 `make` 的总增量（相对不带状态行） | ≈50 ms（见注解） |
+
+注解：`ta-status` 只在 `make` / `make test` 开头跑一次；`make -B app/main.tabc`
+这类 `scripts/adme` 冷启动重建路径不跑它（交互启动不带额外开销）。
+
+### 新机器/新 clone 怎么起步
+
+```sh
+make ta-pin          # 默认按上游 main head 建 pin worktree + 建工具链 + 写 toolchain.pin
+make ta-check        # 应报 PASS
+make                 # 构建（首行会打 toolchain: <sha> @ <path> [PASS]）
+make test_m1         # 验收
+```

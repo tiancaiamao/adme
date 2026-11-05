@@ -26,7 +26,46 @@
 CC ?= cc
 UNAME_S := $(shell uname -s)
 
-# tinyactor 只读 checkout。
+# ---------------------------------------------------------------------------
+# 工具链钉版本（task TOOLCHAIN-PIN）—— 「默认可复现」的落点
+#
+# 上游工具链在 adme 这里不是 import 依赖，是**我们要用的工具**：tavm + tinyactor
+# CLI + lib/*.dylib 二进制。它漂一下，同一份交付就跑在两套工具链上（2026-11-05
+# 实测 5 小时漂 5 次）。上游 #441 的 `tinyactor.lock` 钉的是「要被 import 的 .ta
+# 源所在的 git 树」，而 adme 的 tinyactor.deps 两行来源**都是本地目录** ⇒ lock 里
+# 没有可锁的行（`tinyactor vendor` 在无 git 树时不产生 lock 文件），而且它也不覆盖
+# 「工具链二进制」这一层。所以钉在 adme 这边：
+#
+#   $HOME/project/tinyactor-pin = 上游主仓库的一个 **git worktree**，detached 在
+#   `toolchain.pin` 记的 commit 上，并且**自己 make 过一遍**（源码 ≠ 工具链）。
+#   放在 adme 仓库之外 ⇒ `make clean` / `git clean -xdf` 带不走它。
+#
+# 四个动作（细节见 README「工具链钉版本」与「哪些入口守门、哪些放行」）：
+#   make ta-check   查状态：树在不在 / HEAD==pin / 脏不脏 / 消费面哈希对不对 / path 对不对
+#                   （**报告为主**：人手查时不该被拦死；要看非零判定用 make ta-gate）
+#   make ta-gate    门禁：构建/测试入口（make、make test*）的 prerequisite —— 非 PASS
+#                   即非零退出，并给出下一步；TA_LOOSE=1 显式降级（只提示不拦）
+#   make ta-pin     升级：一条命令，且**必须**把「升了什么」摆出来（提交清单 +
+#                   消费面哈希变化），构建失败就不改钉记录
+#   make ta-canary  跟进：拿比 pin 新的上游跑构建 + 6 件核心用例，**不动 pin**
+TA_PIN_DIR    ?= $(HOME)/project/tinyactor-pin
+TA_PIN_ORIGIN ?= $(HOME)/project/tinyactor
+TA_PIN_FILE   ?= toolchain.pin
+TA_STRICT     ?=
+# 门禁降级开关（TCHAIN-FIX-2 / S1）：`make` / `make test*` 默认 **fail-closed**
+# —— 工具链不是 PASS 就非零退出。`TA_LOOSE=1` 是**显式**降级：放行，但在 stderr
+# 打一行"我知道我在降级"。它不改变判定（判定仍是 make ta-check），只改变"要不要
+# 拦下来"。交互启动路径（scripts/adme 的重建）也走 TA_LOOSE=1 —— 用户想改代码
+# 却被门禁拦在编辑器门外是荒谬的，见 README「哪些入口守门、哪些放行」。
+TA_LOOSE      ?=
+# canary 跑哪几件（task 指定的 6 件；tty 组不在 canary 里跑，见 ta-canary 输出）
+TA_CANARY_CASES := buffer editor m1_exec m1_pipe m1_sel_ops r3_keys
+
+# tinyactor 只读 checkout。**默认 = 钉住的 pin worktree**（活树降级为 canary 对照）；
+# TINYACTOR=... 仍可覆盖（临时对照、或在别的机器上指别处的同名 checkout）。
+# 同一个默认值在**三处**：这里（TA_PIN_DIR）、scripts/adme、test/*.sh 的
+#   TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
+# —— 改一处必须同步另两处（TCHAIN-FOLLOW-1：test 侧曾是活树，直跑脚本会绕过 pin）。
 # TINYACTOR 语义（R2-FIX / DEFECT-2）——与 scripts/adme 的同名规则**逐字同源**
 # （改一边必须同步另一边；两边注释互相点名）：
 #   规范形态 = 工具链**树根**（<root>/tavm、<root>/tinyactor、<root>/lib/…）；
@@ -35,14 +74,25 @@ UNAME_S := $(shell uname -s)
 #   消解二义只有一条规则：<TINYACTOR>/tavm 存在 ⇒ 它就是树根；否则取
 #   dirname 当树根。两种形态都可用；都不是 ⇒ 可读错误（下面的 $(error)），
 #   不再掉进 make 的 “No rule to make target '<tree>/tavm'”（复现见 design §4.6）。
-TINYACTOR ?= $(HOME)/project/tinyactor
+TINYACTOR ?= $(TA_PIN_DIR)
 ifeq ($(wildcard $(TINYACTOR)/tavm),)
 TA_ROOT := $(patsubst %/,%,$(dir $(TINYACTOR)))
 else
 TA_ROOT := $(TINYACTOR)
 endif
+# 校验/状态目标盯哪棵树：正常情形 = TA_ROOT。但「pin 还没建」时上面的二义消解会把
+# TA_ROOT 推成 dirname(TINYACTOR)（默认 /tmp），报 `@ /tmp [MISSING]` 误导人 ——
+# 此时盯 TINYACTOR 本身（= pin worktree 该在的位置）才对。
+TA_CHECK_ROOT := $(if $(filter $(TA_PIN_DIR),$(TINYACTOR)),$(TA_PIN_DIR),$(TA_ROOT))
+
 ifeq ($(wildcard $(TA_ROOT)/tavm),)
-$(error TINYACTOR='$(TINYACTOR)' 不成工具链树根也不是 <root>/tinyactor: '$(TINYACTOR)/tavm' 与 '$(TA_ROOT)/tavm' 都不存在; 请传树根（例: make TINYACTOR=$(HOME)/project/tinyactor；跑测试: TINYACTOR=/tmp/ta-head/tinyactor make test）)
+# 例外：钉版本相关目标与 clean/help **必须**在「pin 还没建起来」时也能跑 —— 否则
+# 首次 clone（或 pin 被删）时连 `make ta-pin` 都被这条 $(error) 挡在门外。
+# ta-check/ta-status 也要能跑：它们正是用来报 MISSING 的。
+TA_NO_TREE_OK := $(filter ta-pin ta-canary ta-check ta-status ta-gate clean help help_check,$(MAKECMDGOALS))
+ifeq ($(strip $(TA_NO_TREE_OK)),)
+$(error TINYACTOR='$(TINYACTOR)' 不成工具链树根也不是 <root>/tinyactor: '$(TINYACTOR)/tavm' 与 '$(TA_ROOT)/tavm' 都不存在; 默认用的是钉住的 pin worktree '$(TA_PIN_DIR)' —— 没建就 `make ta-pin` 一次（它会 git worktree add + make 出工具链）；临时换工具链: make TINYACTOR=<树根>；跟进上游: make ta-canary)
+endif
 endif
 
 ifeq ($(UNAME_S),Darwin)
@@ -52,6 +102,128 @@ else
 EXT := so
 SHARED_FLAGS :=
 endif
+
+# ---------------------------------------------------------------------------
+# 工具链钉版本的 shell 库：每个 ta-* recipe 前置 $(TA_LIB) 使用。
+# （make 的 `$$` 在这里是 shell 的 `$`；define 内不能写 `#` —— make 会当注释。）
+#
+# 消费面 = 我们**真正吃进构建的字节**（不是整棵树，所以要快）：
+#   tavm + tinyactor CLI + lib/bootstrap.tabc（编译半程种子）
+#   + lib/*.ta（stdlib 声明，import 的实体）
+#   + lib/*.$(EXT) 的**灰名单外**那些（运行期 dlopen 的 C 模块；sanitizer/coverage
+#     变体 *_asan/_tsan/_cov 永不被 plain tavm 加载，排除掉免得白哈希）
+# 只要 commit 比对一份哈希不够：worktree 里手改产物照样骗过 commit。
+# 实测代价见 README「代价」一节（单次 shasum，不逐文件 fork）。
+define TA_LIB
+TA_EXT='$(EXT)'; TA_PIN_FILE='$(TA_PIN_FILE)'; \
+ta_pin_get() { sed -n "s/^$$1[[:space:]]*//p" "$${2:-$$TA_PIN_FILE}" 2>/dev/null | head -1; }; \
+ta_short() { printf '%s' "$$1" | cut -c1-7; }; \
+ta_sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$$@"; else sha256sum "$$@"; fi; }; \
+ta_surface() { ( cd "$$1" 2>/dev/null || exit 1; \
+  _f=$$( { printf '%s\n' tavm tinyactor lib/bootstrap.tabc; \
+           find lib -maxdepth 1 -name '*.ta' -print; \
+           find lib -maxdepth 1 -name "*.$$TA_EXT" ! -name '*_asan.*' ! -name '*_tsan.*' ! -name '*_cov.*' -print; \
+         } 2>/dev/null | LC_ALL=C sort -u | while IFS= read -r _p; do [ -f "$$_p" ] && printf '%s\n' "$$_p"; done ); \
+  [ -n "$$_f" ] || exit 1; \
+  ta_sha $$_f | awk '{ print "file", $$2, $$1 }' ); }; \
+ta_delta() { if [ -s "$$1" ]; then \
+    awk 'NR==FNR { if ($$1 == "file") h[$$2] = $$3; next } \
+      $$1 == "file" { if ($$2 in h) { if (h[$$2] != $$3) print "CHANGED", $$2; delete h[$$2] } else print "NEW", $$2 } \
+      END { for (k in h) print "GONE", k }' "$$1" "$$2"; \
+  else awk '$$1 == "file" { print "NEW", $$2 }' "$$2"; fi | LC_ALL=C sort -k2; }; \
+ta_calc() { \
+  _t=$$1; TASTAT=PASS; : > "$$TA_DETAIL"; \
+  _pc=$$(ta_pin_get commit); \
+  if [ -z "$$_pc" ]; then TASTAT=NOPIN; \
+    printf '  %s 里没有 commit 行 —— 先跑 make ta-pin（首次钉）\n' "$$TA_PIN_FILE" >>"$$TA_DETAIL"; return 1; fi; \
+  _head=$$(git -C "$$_t" rev-parse HEAD 2>/dev/null); \
+  if [ -z "$$_head" ] || [ ! -x "$$_t/tavm" ] || [ ! -x "$$_t/tinyactor" ]; then TASTAT=MISSING; \
+    if [ -z "$$_head" ]; then printf '  MISSING 工具链树不存在（不是 git checkout）: %s\n' "$$_t" >>"$$TA_DETAIL"; \
+    else printf '  MISSING 树在但没建（缺 tavm 或 tinyactor）: %s\n' "$$_t" >>"$$TA_DETAIL"; fi; \
+    printf '         修复: make ta-pin [TA_REF=<sha|branch|tag>]（默认上游 main head）\n' >>"$$TA_DETAIL"; \
+    return 1; fi; \
+    _pp=$$(ta_pin_get path); \
+  _tp=$$( (cd "$$_t" 2>/dev/null && pwd -P) || printf '%s' "$$_t" ); \
+  _ppp=$$( [ -n "$$_pp" ] && cd "$$_pp" 2>/dev/null && pwd -P ); \
+  if [ -n "$$_pp" ] && [ "$$_ppp" != "$$_tp" ]; then TASTAT=PATH; \
+    printf '  PATH 消费的树 %s != pin 记录的 path %s（两侧都做过物理路径规范化）\n' "$$_tp" "$$_pp" >>"$$TA_DETAIL"; \
+    printf '         修法: 用记录里那棵树（TA_PIN_DIR=%s，别另传 TINYACTOR）；或 make ta-pin 重钉到当前树；临时对照: TA_LOOSE=1\n' "$$_pp" >>"$$TA_DETAIL"; fi; \
+  if [ "$$_head" != "$$_pc" ]; then TASTAT=DRIFT; \
+    _n=$$(git -C "$$_t" rev-list --count "$$_pc..$$_head" 2>/dev/null || echo '?'); \
+    _m=$$(git -C "$$_t" rev-list --count "$$_head..$$_pc" 2>/dev/null || echo '?'); \
+    { printf '  DRIFT 工具链 HEAD %s != pin %s（pin..HEAD %s 条 / HEAD..pin %s 条）\n' \
+        "$$(ta_short "$$_head")" "$$(ta_short "$$_pc")" "$$_n" "$$_m"; \
+      git -C "$$_t" log --oneline -5 "$$_pc..$$_head" 2>/dev/null | sed 's/^/         + /'; \
+      git -C "$$_t" log --oneline -5 "$$_head..$$_pc" 2>/dev/null | sed 's/^/         - /'; } >>"$$TA_DETAIL"; fi; \
+    _d=$$(git -C "$$_t" status --porcelain --untracked-files=no 2>/dev/null); \
+    _pd=$$(sed -n 's/^dirty yes$$/yes/p; s/^dirty no$$/no/p' "$$TA_PIN_FILE" 2>/dev/null | head -1); \
+  if [ -n "$$_d" ]; then \
+    _nowd=$$(printf '%s\n' "$$_d" | sed 's/^...//' | LC_ALL=C sort); \
+    _pind=$$(sed -n 's/^dirtyfile //p' "$$TA_PIN_FILE" 2>/dev/null | LC_ALL=C sort); \
+    if [ "$$_pd" = yes ] && [ "$$_nowd" = "$$_pind" ]; then \
+            printf '  NOTE 这条 pin 记录**钉的就是脏字节**（dirty yes，%s 个文件，清单与当前一致）：记录里的消费面哈希 = 当时那些手改字节的哈希，不是上游干净树的哈希。所以“树上有这几个手改”不构成新问题；反过来，一旦还原或重建过，消费面内容**对不上记录是正常的**（上面的 STALE 正是这么来的），不等于又坏了。要一个语义干净的 pin：还原（git -C %s checkout -- .）后 make ta-pin 重钉。\n' \
+        "$$(printf '%s\n' "$$_nowd" | wc -l | tr -d ' ')" "$$_t" >>"$$TA_DETAIL"; \
+    else \
+      [ "$$TASTAT" = PASS ] && TASTAT=DIRTY; \
+      { printf '  DIRTY 已跟踪文件有未提交改动（手改会骗过 commit 比对）:\n'; \
+        printf '%s\n' "$$_d" | head -10 | sed 's/^/         /'; \
+                if [ "$$_pd" = yes ]; then \
+          printf '         注: pin 记录说它钉时就是脏的（%s 个文件），但当前清单不同（现在 %s 个）⇒ 钉完之后又被改过\n' \
+            "$$(printf '%s\n' "$$_pind" | wc -l | tr -d ' ')" "$$(printf '%s\n' "$$_nowd" | wc -l | tr -d ' ')"; \
+        elif [ "$$_pd" = no ]; then \
+          printf '         注: pin 记录是**干净树**钉的（dirty no）⇒ 这些手改让"我们吃的字节"不再等于记录\n'; \
+        else \
+          printf '         注: 这条 pin 记录没有 dirty 行（旧格式，没记来源）⇒ 按脏树处理；make ta-pin 重钉会补上 dirty 行\n'; fi; \
+        printf '         修法: 还原（git -C %s checkout -- .）；或 make ta-pin 把当前字节当新记录\n' "$$_t"; } >>"$$TA_DETAIL"; \
+    fi; fi; \
+  _surf=$$(ta_surface "$$_t"); _now="$$TA_DETAIL.now"; \
+  if [ -z "$$_surf" ]; then [ "$$TASTAT" = PASS ] && TASTAT=STALE; \
+    printf '  STALE 算不出消费面哈希（%s 里没有可哈希的产物）\n' "$$_t" >>"$$TA_DETAIL"; \
+  else \
+    printf '%s\n' "$$_surf" > "$$_now"; _dl=$$(ta_delta "$$TA_PIN_FILE" "$$_now"); \
+    if [ -n "$$_dl" ]; then [ "$$TASTAT" = PASS ] && TASTAT=STALE; \
+      { printf '  STALE 消费面内容与 pin 记录不符（%s 个文件）:\n' "$$(printf '%s\n' "$$_dl" | wc -l | tr -d ' ')"; \
+        printf '%s\n' "$$_dl" | head -10 | sed 's/^/         /'; } >>"$$TA_DETAIL"; fi; \
+  fi; \
+  _po=$$(ta_pin_get origin); \
+  if [ -n "$$_po" ] && [ -e "$$_po/.git" ]; then \
+    _oh=$$(git -C "$$_po" rev-parse HEAD 2>/dev/null); \
+    if [ -n "$$_oh" ] && [ "$$_oh" != "$$_pc" ]; then \
+      _oa=$$(git -C "$$_po" rev-list --count "$$_pc..$$_oh" 2>/dev/null || echo 0); \
+      if [ "$$_oa" != 0 ]; then printf '  NOTE 上游 origin 已到 %s（领先 pin %s 条）—— 跟进: make ta-canary；要跟上去: make ta-pin\n' \
+        "$$(ta_short "$$_oh")" "$$_oa" >>"$$TA_DETAIL"; fi; \
+    fi; \
+  fi; \
+  [ "$$TASTAT" = PASS ]; }; \
+ta_report() { TA_DETAIL=$$(mktemp "$${TMPDIR:-/tmp}/adme-tastat.XXXXXX") || TA_DETAIL=/dev/null; \
+  ta_calc "$$1"; _rc=$$?; cat "$$TA_DETAIL" 2>/dev/null; \
+  printf 'toolchain: %s @ %s [%s]\n' "$$(ta_short "$$(ta_pin_get commit)")" "$$1" "$$TASTAT"; \
+  rm -f "$$TA_DETAIL" "$$TA_DETAIL.now"; [ "$$_rc" = 0 ]; }; \
+ta_status_line() { TA_DETAIL=$$(mktemp "$${TMPDIR:-/tmp}/adme-tastat.XXXXXX") || TA_DETAIL=/dev/null; \
+  ta_calc "$$1"; _rc=$$?; \
+  printf 'toolchain: %s @ %s [%s]\n' "$$(ta_short "$$(ta_pin_get commit)")" "$$1" "$$TASTAT"; \
+  rm -f "$$TA_DETAIL" "$$TA_DETAIL.now"; [ "$$_rc" = 0 ]; }; \
+ta_gate() { TA_DETAIL=$$(mktemp "$${TMPDIR:-/tmp}/adme-tastat.XXXXXX") || TA_DETAIL=/dev/null; \
+  ta_calc "$$1"; _rc=$$?; \
+  printf 'toolchain: %s @ %s [%s]\n' "$$(ta_short "$$(ta_pin_get commit)")" "$$1" "$$TASTAT"; \
+  [ "$$_rc" = 0 ] || cat "$$TA_DETAIL" 2>/dev/null; \
+  rm -f "$$TA_DETAIL" "$$TA_DETAIL.now"; \
+  if [ "$$_rc" = 0 ]; then return 0; fi; \
+  if [ -n '$(TA_LOOSE)' ]; then \
+    printf 'make: WARNING TA_LOOSE=1 —— 工具链 [%s] 不是 PASS；我明确知道我在降级（这次的绿不构成可复现性证据）\n' "$$TASTAT" >&2; \
+    return 0; fi; \
+  { printf 'make: ERROR 工具链 [%s] 不是 PASS —— 拒绝继续（默认 fail-closed）\n' "$$TASTAT"; \
+    printf 'make:   看细节: make ta-check\n'; \
+    case "$$TASTAT" in \
+      MISSING|NOPIN) printf 'make:   修法: make ta-pin [TA_REF=<sha|branch|tag>]（建 pin worktree + 建工具链 + 写记录）\n' ;; \
+      PATH) printf 'make:   修法: 用记录里那棵树（TA_PIN_DIR=%s，别另传 TINYACTOR）；或 make ta-pin 重钉到当前树\n' "$$(ta_pin_get path)" ;; \
+      *) printf 'make:   修法: 手改就还原（git -C %s checkout -- .）；要换版本就 make ta-pin 重钉\n' "$$1" ;; \
+    esac; \
+    printf 'make:   确认要带病跑一次: TA_LOOSE=1 make <同一个目标>\n'; } >&2; \
+  return 1; }; \
+
+endef
+
 
 CFLAGS := -Wall -Wextra -std=c99 -O2 -I$(TA_ROOT)
 
@@ -100,8 +272,19 @@ TOOLCHAIN_VIEW_LIBS := $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/t
 # （$tree/lib **递归** *.ta，剪 *.dSYM 调试包体 —— 与 image_srcs 同集合）
 TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc $(shell find $(TA_ROOT)/lib \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -print 2>/dev/null | sed 's/ /\\ /g')
 
-.PHONY: all clean vendor
-all: $(DYLIBS) $(IMAGE)
+.PHONY: all clean vendor ta-status ta-gate
+# ta-gate = 构建/测试入口的门禁（fail-closed；TA_LOOSE=1 显式降级）。它打印与
+# ta-status 同一行状态（所以 `make` 的输出形状不变），非 PASS 时多打细节 + 下一步。
+#
+# **必须挂成 order-only**（`目标: 依赖 | ta-gate`）：
+#   · 普通 prerequisite 不行 —— ta-gate 是 .PHONY，phony 依赖会让目标「永远过期」
+#     ⇒ 镜像每次重编（R2 抓的正是这个）；
+#   · order-only 既不参与「是否过期」的判定（不加剧重编），又**先于**目标执行
+#     ⇒ 非 PASS 时 make 在真正动手前就停。
+# 挂的位置见下面三处产物规则（$(DYLIBS) / $(IMAGE) / vendor）：直接点名产物目标
+# （`make lib/text.dylib`、`make app/main.tabc`、`make vendor`）也绕不过门禁。
+all: ta-gate $(DYLIBS) $(IMAGE)
+
 
 # vendor/ = 派生树 + `tinyactor vendor`（后者按 tinyactor.deps 建链接，已指对的
 # 不重链：稳态零写）。不动 mtime 是硬要求——镜像过期判定把 `vendor/**` 的目录
@@ -117,7 +300,7 @@ all: $(DYLIBS) $(IMAGE)
 # 文件比目录新 ⇒ 规则每次都「重做」，目录 mtime 一跳，镜像跟着每次重编（R2 抓的
 # 正是这个）。这里和下面 `tinyactor vendor` 一样：先摊派生树（来源目录得存在），
 # 再让工具自己建链接。工具链删掉的模块由末尾那趟顺手清掉。
-vendor:
+vendor: | ta-gate
 	@mkdir -p $(TOOLCHAIN_VIEW)/lib
 	@set -e; for f in $(TOOLCHAIN_VIEW_LIBS); do \
 		dst="$(TOOLCHAIN_VIEW)/lib/$$(basename $$f)"; \
@@ -130,7 +313,7 @@ vendor:
 # 「目录项增/删/改名」（`src/foo.c` 加进来、`src/text.c` 被改名/删掉），与
 # scripts/adme 里 `-path src -o -path "$tree"` 的两个起点同口径（同一份判定，
 # 两端依赖集合逐项一致：见 design §4.6 的依赖集合表）。
-lib/%.$(EXT): src/%.c $(TA_ROOT)/ta.h $(TA_ROOT)/ta_inline.h src $(TA_ROOT)
+lib/%.$(EXT): src/%.c $(TA_ROOT)/ta.h $(TA_ROOT)/ta_inline.h src $(TA_ROOT) | ta-gate
 	@echo "  CC    $@"
 	@tmp=lib/$*.tmp.$$$$.$(EXT); \
 	if $(CC) $(CFLAGS) -fPIC -shared $(SHARED_FLAGS) -o "$$tmp" $<; then \
@@ -142,7 +325,7 @@ lib/%.$(EXT): src/%.c $(TA_ROOT)/ta.h $(TA_ROOT)/ta_inline.h src $(TA_ROOT)
 # 镜像 = 编译半程（tinyactor build = tavm 驱动种子跑 tokenize/parse/
 # typecheck/compile），同样先写临时文件再 mv；清单在镜像就位**之后**
 # 用同一个 image_srcs 重算并原子替换（顺序刻意：中途死掉只会多重建一次）。
-$(IMAGE): $(TA_SRCS) $(TOOLCHAIN) | vendor
+$(IMAGE): $(TA_SRCS) $(TOOLCHAIN) | ta-gate vendor
 	@echo "  BUILD $@"
 	@tmp=app/main.tmp.$$$$.tabc; \
 	if $(TA_ROOT)/tinyactor build app/main.ta "$$tmp"; then \
@@ -201,7 +384,8 @@ toolchain-check:
 		exit 1; \
 	fi
 
-test-deps: toolchain-check $(DYLIBS) vendor
+test-deps: ta-gate toolchain-check $(DYLIBS) vendor
+
 
 # 全套：一个 runner 进程跑完所有分组。
 #
@@ -249,7 +433,12 @@ help:
 	@echo "  make test_bench   性能入口：bench-1mb --bench + test/bench_10mb.sh"
 	@echo "  make help         本清单"
 	@echo "  make help_check   自检：上面列出的 test_* 与真实目标集一致"
+	@echo "  make ta-check     工具链状态（报告为主）：MISSING/DRIFT/DIRTY/STALE/PATH/PASS"
+	@echo "  make ta-gate      构建/测试入口的门禁：非 PASS 即非零（TA_LOOSE=1 显式降级放行）"
+	@echo "  make ta-pin       升级工具链：make ta-pin [TA_REF=<sha|branch|tag>]（缺省上游 main head）"
+	@echo "  make ta-canary    跟进上游不动 pin：make ta-canary [TA_CANARY=<树>]，跑构建 + $(TA_CANARY_CASES)"
 	@echo "  make clean        删构建产物（含镜像与清单）"
+
 
 # 清单与真实目标的机器核对：真实集 = 本文件里所有 `test` / `test_<组>` 目标。
 # 列多/列少都会 FAIL，所以 help 不会随时间漂移成假文档。
@@ -263,3 +452,209 @@ help_check:
 		exit 1; \
 	fi; \
 	echo "help_check: OK — 清单与真实 test_* 目标一致: $$real"
+
+# ---------------------------------------------------------------------------
+# 工具链钉版本（task TOOLCHAIN-PIN）的四个目标：ta-status / ta-check / ta-pin /
+# ta-canary。钉记录 = $(TA_PIN_FILE)（git 跟踪，单一真相），工具链 = 上游主仓库
+# 里 detach 在那个 commit 上的 worktree（默认 $(TA_PIN_DIR)）。
+#
+# 为什么不用上游 #441 的 tinyactor.lock：lock 一行一棵**要被 import 的 git 树**，
+# 而 adme 的 tinyactor.deps 两行来源都是本地目录（`.` 和 `.build/tinyactor-view`）
+# ⇒ 没有 git 树可锁（实测 `make vendor` 不产 lock 文件），而且我们要钉的是**工具链
+# 二进制**（tavm + CLI + lib/*.dylib），lock 只覆盖 .ta 源。详见 README。
+
+# 一行工具链状态。**报告为主**（人手查状态不该被它拦死）；门禁在 ta-gate。
+ta-status:
+	@$(TA_LIB) ta_status_line '$(TA_CHECK_ROOT)' || { \
+		if [ -n '$(TA_STRICT)' ]; then \
+			echo "make: ERROR TA_STRICT=1 且工具链不是 PASS（见 make ta-check）" >&2; exit 1; \
+		fi; exit 0; }
+
+# 构建/测试入口的门禁：非 PASS ⇒ 非零退出（TA_LOOSE=1 显式降级、只提示不拦）。
+ta-gate:
+	@$(TA_LIB) ta_gate '$(TA_CHECK_ROOT)'
+
+# 查状态（报告为主，永不自己拦死）：树在不在 / HEAD==pin / 脏不脏 / 消费面哈希 / path。
+# 报 MISSING / DRIFT / DIRTY / STALE / PATH / PASS（首个最严重的当状态，其余并列列出）。
+ta-check:
+	@$(TA_LIB) ta_report '$(TA_CHECK_ROOT)' || { \
+		if [ -n '$(TA_STRICT)' ]; then exit 1; fi; \
+		echo "make: 非 PASS 但 ta-check 是报告目标 —— 你看到这行不代表构建/测试会放行（门禁: make ta-gate；要它非零: TA_STRICT=1）"; exit 0; }
+
+# 升级 = 一次有意识的动作：checkout 到 TA_REF（缺省上游 main head）→ 建工具链 →
+# 摆出「升了什么」（提交清单 + 消费面哈希变化）→ 写钉记录 → make vendor → 重建 adme。
+# 构建失败就**不改**钉记录；worktree 脏就拒绝（TA_ALLOW_DIRTY=1 才放行）。
+ta-pin:
+	@{ \
+	$(TA_LIB) \
+	ref='$(TA_REF)'; [ -n "$$ref" ] || ref=main; \
+	up='$(TA_PIN_ORIGIN)'; dir='$(TA_PIN_DIR)'; pin='$(TA_PIN_FILE)'; \
+	[ -d "$$up" ] || { echo "ta-pin: 上游主仓库不存在: $${up}（TA_PIN_ORIGIN 可覆盖）" >&2; exit 1; }; \
+	target=$$(git -C "$$up" rev-parse --verify --quiet "$$ref^{commit}") || { \
+		echo "ta-pin: 解析不出 TA_REF='$$ref'（要 sha / 分支 / tag）" >&2; exit 1; }; \
+	old=$$(ta_pin_get commit); pre=$$(git -C "$$dir" rev-parse HEAD 2>/dev/null); \
+	created=0; dirtylist=''; \
+	echo "ta-pin: 目标 $$(ta_short "$$target")（TA_REF=$${ref}）  现 pin = $${old:-<无，首次钉>}"; \
+	dirphys=$$( (cd "$$dir" 2>/dev/null && pwd -P) || printf '%s' "$$dir" ); \
+	wt_ours() { git -C "$$up" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | while IFS= read -r w; do \
+		[ "$$( (cd "$$w" 2>/dev/null && pwd -P) || printf '%s' "$$w" )" = "$$1" ] && { echo yes; break; }; done; }; \
+	if [ "$$(wt_ours "$$dirphys")" = yes ]; then \
+		_d=$$(git -C "$$dir" status --porcelain --untracked-files=no 2>/dev/null); \
+		if [ -n "$$_d" ]; then \
+			if [ -z '$(TA_ALLOW_DIRTY)' ]; then \
+				echo "ta-pin: 拒绝钉 —— pin worktree 有未提交改动（记录里的哈希会变成这些手改的字节）:" >&2; \
+				printf '%s\n' "$$_d" | head -10 | sed 's/^/  /' >&2; \
+				echo "ta-pin:   先处理: git -C $$dir checkout -- . && git -C $$dir clean -fd" >&2; \
+				echo "ta-pin:   或 TA_ALLOW_DIRTY=1 明确承担（= 把**这些手改后的字节**钉进记录，并在记录里留 dirty yes；它不会还原你的手改）" >&2; \
+				exit 1; \
+			fi; \
+			echo "ta-pin: WARNING TA_ALLOW_DIRTY=1 —— 它**不会**还原下面这些手改（改动仍在），而是把**手改后的字节**钉进记录，" >&2; \
+			echo "ta-pin:   并在 $(TA_PIN_FILE) 里写 dirty yes + dirtyfile 清单（那棵树此后靠清单比对，不是干净的）:" >&2; \
+			printf '%s\n' "$$_d" | head -10 | sed 's/^/  /' >&2; \
+			dirtylist=$$(printf '%s\n' "$$_d" | sed 's/^...//'); \
+		fi; \
+		git -C "$$dir" checkout --detach "$$target" >/dev/null 2>&1 || { echo "ta-pin: checkout --detach 失败" >&2; exit 1; }; \
+	else \
+		if [ -e "$$dir" ]; then \
+			echo "ta-pin: 路径已存在但不是 '$$up' 的 worktree: $${dir}（比较时两侧都做了物理路径规范化；先移走，或用 TA_PIN_DIR=<别处>）" >&2; exit 1; fi; \
+		echo "ta-pin: 建 worktree $${dir}（detached $$(ta_short "$$target")）"; \
+		git -C "$$up" worktree add --detach "$$dir" "$$target" >/dev/null || { echo "ta-pin: git worktree add 失败" >&2; exit 1; }; \
+		created=1; \
+	fi; \
+	log=$$(mktemp "$${TMPDIR:-/tmp}/adme-ta-pin.XXXXXX") || exit 1; \
+	if [ "$$pre" = "$$target" ] && [ -x "$$dir/tavm" ] && [ -x "$$dir/tinyactor" ]; then \
+		echo "ta-pin: 工具链已经是 $$(ta_short "$$target") 且建好了 —— 不重编（tavm 是 .PHONY，重链会换上新的 LC_UUID，白白把已钉的哈希弄成 STALE）"; \
+	else \
+		if ! make -C "$$dir" -j4 >"$$log" 2>&1; then \
+			tail -20 "$$log" >&2; rm -f "$$log"; \
+			echo "ta-pin: 工具链构建失败 —— 钉记录未改（仍是 $${old:-<无>}）" >&2; \
+			if [ "$$created" = 1 ]; then \
+				echo "ta-pin: 半成品 worktree 留在 $${dir}（保留是为了按上面的日志排查）" >&2; \
+				echo "ta-pin:   清掉它: git -C $$up worktree remove --force $$dir" >&2; fi; \
+			exit 1; fi; \
+	fi; \
+	rm -f "$$log"; \
+	if [ ! -x "$$dir/tavm" ] || [ ! -x "$$dir/tinyactor" ]; then \
+		echo "ta-pin: 构建后缺 tavm 或 tinyactor —— 钉记录未改" >&2; exit 1; fi; \
+	if [ -n "$$old" ] && [ "$$old" != "$$target" ]; then \
+		n=$$(git -C "$$dir" rev-list --count "$$old..$$target" 2>/dev/null || echo '?'); \
+		echo "ta-pin: $$(ta_short "$$old") → $$(ta_short "$$target")，期间的提交（$$old..$${target}，$$n 条）:"; \
+		git -C "$$dir" log --oneline "$$old..$$target" 2>/dev/null | head -40 | sed 's/^/  /'; \
+		if [ "$$n" != '?' ] && [ "$$n" -gt 40 ]; then echo "  ...（只列前 40 条）"; fi; \
+	fi; \
+	newsurf=$$(ta_surface "$$dir") || { echo "ta-pin: 算不出消费面哈希 —— 钉记录未改" >&2; exit 1; }; \
+	tmp=$$(mktemp "$$pin.XXXXXX") || exit 1; \
+	{ \
+		echo "# $(TA_PIN_FILE) — adme 消费的 tinyactor 工具链的单一真相（git 跟踪；生成者 = make ta-pin）。"; \
+		echo "#"; \
+		echo "# 工具链不是 import 依赖，是我们用的工具: tavm + tinyactor CLI + lib/*.ta + lib/*.dylib。"; \
+		echo "# 它来自一棵 detach 在下面 commit 上的 git worktree（path 那行；默认 \$$HOME/project/tinyactor-pin），"; \
+		echo "# 并且那棵树自己 make 过（源码 ≠ 工具链）。"; \
+		echo "#"; \
+		echo "# commit 只说明源码树在哪；file 行才说明我们吃进去的字节是什么 ——"; \
+		echo "# worktree 里手改源码/产物能骗过 commit 比对，骗不过这里的 sha256。"; \
+		echo "#"; \
+		echo "# 校验: make ta-check（报告）；门禁: make ta-gate（非 PASS 即非零，TA_LOOSE=1 显式降级）"; \
+		echo "# 升级: make ta-pin [TA_REF=<sha|branch|tag>]     跟进: make ta-canary"; \
+		echo "# 手改这个文件 = 制造假证据: ta-check 会报 STALE/DRIFT，别改。"; \
+		printf 'pin 1\n'; \
+		printf 'commit %s\n' "$$target"; \
+		printf 'ref %s\n' "$$ref"; \
+		printf 'path %s\n' "$$dirphys"; \
+		printf 'origin %s\n' "$$up"; \
+		printf 'pinned %s\n' "$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+		if [ -n "$$dirtylist" ]; then \
+			printf 'dirty yes\n'; \
+			printf '%s\n' "$$dirtylist" | while IFS= read -r _f; do [ -n "$$_f" ] && printf 'dirtyfile %s\n' "$$_f"; done; \
+		else \
+			printf 'dirty no\n'; \
+		fi; \
+		printf 'surface %s\n' "$$(printf '%s\n' "$$newsurf" | wc -l | tr -d ' ')"; \
+		printf '%s\n' "$$newsurf"; \
+	} > "$$tmp"; \
+	echo "ta-pin: 消费面变化了的文件（旧 pin → 新）:"; \
+	if [ -f "$$pin" ]; then chg=$$(ta_delta "$$pin" "$$tmp"); else chg=$$(ta_delta /dev/null "$$tmp"); fi; \
+	if [ -n "$$chg" ]; then printf '%s\n' "$$chg" | head -20 | sed 's/^/  /'; \
+	else echo "  （无：字节与旧 pin 记录逐一致）"; fi; \
+		mv -f "$$tmp" "$$pin" || { rm -f "$$tmp"; echo "ta-pin: 写 $$pin 失败" >&2; exit 1; }; \
+	chmod 644 "$$pin"; \
+	echo "ta-pin: 写入 $${pin}（commit $$(ta_short "$$target")）"; \
+	echo "ta-pin: make vendor + 重建 adme（clean 重编: 旧产物是老工具链编的，增量判据只到秒，别赌）"; \
+	echo "ta-pin: 下面三次子 make 显式 TA_LOOSE= —— 即使你用的是 TA_LOOSE=1 make ta-pin，钉完的重建仍 fail-closed（门禁语义不受调用者污染）"; \
+	$(MAKE) TA_LOOSE= vendor >/dev/null || { echo "ta-pin: make vendor 失败（pin 已写，去查）" >&2; exit 1; }; \
+	$(MAKE) TA_LOOSE= clean >/dev/null || exit 1; \
+	$(MAKE) TA_LOOSE= || { echo "ta-pin: pin 已更新但 adme 重建失败（去查，别当没事）" >&2; exit 1; }; \
+	echo "ta-pin: 完成 —— $(TA_PIN_FILE) 记 $$(ta_short "$$target")；复核: make ta-check"; \
+	}
+
+# 跟进上游而不动 pin：拿「比 pin 更新」的上游跑 adme 构建 + 6 件核心用例，
+# 结论一行给人决定要不要 ta-pin。**不碰** pin 记录与 pin worktree。
+# 对照树缺产物时在隔离副本（git worktree 到 $TMPDIR）里现建 —— 主树一个字节都不写；
+# adme 的构建产物也只落在临时副本里，不污染本仓。
+ta-canary:
+	@{ \
+	$(TA_LIB) \
+	canary='$(TA_CANARY)'; [ -n "$$canary" ] || canary='$(TA_PIN_ORIGIN)'; \
+	[ -d "$$canary" ] || { echo "ta-canary: 对照树不存在: $${canary}（TA_CANARY=... 可指定）" >&2; exit 1; }; \
+	[ "$$canary" = '$(TA_PIN_DIR)' ] && { echo "ta-canary: 对照树不能是 pin worktree 本身（那测不出新东西）" >&2; exit 1; }; \
+	csha=$$(git -C "$$canary" rev-parse HEAD 2>/dev/null) || { echo "ta-canary: $$canary 不是 git checkout" >&2; exit 1; }; \
+	psha=$$(ta_pin_get commit); \
+	cdirty=$$(git -C "$$canary" status --porcelain --untracked-files=no 2>/dev/null | wc -l | tr -d ' '); \
+	echo "ta-canary: 对照工具链 $$(ta_short "$$csha") @ $${canary}（pin = $${psha:-<无>}）$$([ "$$cdirty" != 0 ] && echo "；注意该树有 $$cdirty 个已跟踪文件脏")"; \
+	work=$$(mktemp -d "$${TMPDIR:-/tmp}/adme-ta-canary.XXXXXX") || exit 1; \
+	ct=''; iso=0; \
+	cleanup() { \
+		cleanup_tools; \
+		rm -rf "$$work"; }; \
+	cleanup_tools() { \
+		if [ "$$iso" = 1 ] && [ -n "$$ct" ]; then \
+			git -C "$$canary" worktree remove --force "$$ct" >/dev/null 2>&1 || rm -rf "$$ct"; \
+			git -C "$$canary" worktree prune >/dev/null 2>&1; fi; }; \
+	if [ -x "$$canary/tavm" ] && [ -x "$$canary/tinyactor" ]; then \
+		ct=$$canary; echo "ta-canary: 用该树现成产物（整程只读它）"; \
+	else \
+		iso=1; ct="$$work/ta-canary-$$(ta_short "$$csha")"; \
+		echo "ta-canary: 该树没有构建产物 ⇒ 隔离副本里现建工具链，落点 $${ct}（主树 $$canary 一个字节都不写）"; \
+		git -C "$$canary" worktree add --detach "$$ct" "$$csha" >/dev/null 2>&1 || { \
+			echo "ta-canary: git worktree add 失败" >&2; cleanup; exit 1; }; \
+		if ! make -C "$$ct" -j4 >"$$work/ta-build.log" 2>&1; then \
+			tail -20 "$$work/ta-build.log" >&2; \
+			echo "canary $$csha vs pin $${psha:-<无>}：构建红（该 commit 自己都建不出工具链）" >&2; \
+			cleanup; exit 1; fi; \
+	fi; \
+	mkdir -p "$$work/adme" || { cleanup; exit 1; }; \
+	tar -cf - --exclude=./.git --exclude=./.build --exclude=./vendor --exclude=./.pge \
+		--exclude='./lib/*.dylib' --exclude='./lib/*.so' --exclude='./app/*.tabc' . \
+		| tar -xf - -C "$$work/adme" || { echo "ta-canary: 复制 adme 工作树失败" >&2; cleanup; exit 1; }; \
+	echo "ta-canary: adme 副本 = $$work/adme（adme 的构建产物只落这里，本仓不被污染）"; \
+	if ! ( cd "$$work/adme" && make TINYACTOR="$$ct" TA_LOOSE=1 TA_STRICT= ) >"$$work/adme-build.log" 2>&1; then \
+		tail -25 "$$work/adme-build.log" >&2; \
+		echo "canary $$csha vs pin $${psha:-<无>}：构建红（adme 构建不过）"; \
+		cleanup; exit 1; fi; \
+	red=0; names=''; \
+	for c in $(TA_CANARY_CASES); do \
+		if ( cd "$$work/adme" && TINYACTOR="$$ct/tinyactor" "$$ct/tinyactor" run "test/$${c}_test.ta" ) >"$$work/$$c.log" 2>&1 \
+		   && grep -q '^PASS$$' "$$work/$$c.log"; then \
+			echo "  PASS  $$c"; \
+		else \
+			echo "  FAIL  $${c}（日志 $$work/$$c.log）"; \
+			red=$$((red + 1)); names="$$names $$c"; \
+		fi; \
+	done; \
+	echo "ta-canary: 跑的是 6 件 TA 用例（$(TA_CANARY_CASES)）；tty 组（真 pty）不在 canary 里跑"; \
+	if [ "$$red" -eq 0 ]; then \
+		echo "canary $$csha vs pin $${psha:-<无>}：PASS"; rc=0; \
+	else \
+		echo "canary $$csha vs pin $${psha:-<无>}：$$red 件红（$$(printf '%s' "$$names" | sed 's/^ //')）"; rc=1; \
+		echo "ta-canary: 红 ⇒ 证据留着（不删）: $${work}"; \
+		echo "ta-canary:   adme 副本 $${work}/adme；每件的日志 $${work}/<case>.log；末尾 15 行:"; \
+		for c in $$names; do \
+			echo "  --- $${c}.log"; \
+			tail -15 "$$work/$${c}.log" 2>/dev/null | sed 's/^/      /'; \
+		done; \
+	fi; \
+	if [ "$$rc" = 0 ]; then cleanup; else cleanup_tools; fi; \
+	exit $$rc; \
+	}
+
+.PHONY: ta-check ta-pin ta-canary
