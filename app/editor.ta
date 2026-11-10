@@ -1187,7 +1187,14 @@ fn cmdline_ev(st, ev) {
                   Ed(Cmd(m, chop(ci), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
                 }
               } else {
-                st
+                if str.eq(nm, "tab") {
+                  // §5.1 B4 的同一条口径搬到 `:` 行：`Tab` 不是命令，插一个
+                  // `\t` 字节。`a`/`i` 的「余文不 trim」因此能在**键路径**上
+                  // 断言（`:2a <TAB>x` ⇒ 余文 `\tx`），不必退回文法层。
+                  Ed(Cmd(m, str.concat(ci, "\t"), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+                } else {
+                  st
+                }
               }
             }
           }
@@ -1228,10 +1235,10 @@ fn ed_msg(st, m) {
   }
 }
 
-// do_addr_cmd: `:address`（裸地址 = goto）+ `:address verb`（动词 T1 不实现）。
+// do_addr_cmd: `:address`（裸地址 = goto）+ `:address verb`（T2: d a i p !）。
 // 求值是 app/addr.ta 的事（纯函数）；这里只负责「拿到 (lo,hi) 之后做什么」：
-// 移动前先 BUndoSettle（和 G / n / 方向键同一条规矩），动词一个字节都没生效
-// 就报「不支持」，绝不半执行。
+// 移动前先 BUndoSettle（和 G / n / 方向键同一条规矩）；求值失败 / 还没实现的
+// 动词（s x g v）一个字节都不生效再报错，绝不半执行。
 fn do_addr_cmd(st, a, verb) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
@@ -1239,7 +1246,7 @@ fn do_addr_cmd(st, a, verb) {
         AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
         AAt(lo, hi, e) -> {
           if str.length(verb) > 0 {
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(str.concat("Not supported yet: ", verb), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+            addr_verb(st, verb, lo, hi)
           } else {
             // 裸地址 = goto：dot 落到范围头（行地址 = 行首；匹配 = 匹配头）
             send(bufs, BUndoSettle)
@@ -1248,6 +1255,190 @@ fn do_addr_cmd(st, a, verb) {
         }
       }
     }
+  }
+}
+
+// ---- M2-T2: 动词 d / a / i / p / ! ----------------------------------------
+//
+// 地址求值给出 (lo, hi) 之后，**这里**决定动不动文本。词形由 app/addr.ta 给出：
+// 单字母动词，`a`/`i` 后面还挂着命令行余文（`3a hello` 的 verb 是 "a hello"）。
+// 还没实现的 s x g v 仍旧只报「不支持」、一个字节都不生效（T1 的不变量）。
+//
+// 一条动词 = 一个 undo 事务：d/a/i 各自先 BUndoSettle（和 del_sel/chg_at 同一条
+// 规矩），再接**一个**变异消息 —— BDelete 或 BReplace(len=0)。BReplace 每个消息
+// 自己 close_txn（buffer.ta），所以一次 `u` 就完整回退一次动词。
+//
+// 两道门在两件事之前：
+//   1. T2-FIX1 §F3：d / p / ! **不吃参数** —— 有余文就报 `trailing text: …`，
+//      零副作用（不走 BUndoSettle、不发 BufMsg、**一个进程都不起**）。`:1,$! sort`
+//      以前会把 buffer 的文本当脚本执行（敲 A 跑 B），现在报错停在原地。
+//      纯空白不算余文（`:2d␣␣` 与基线一致）；a/i 的余文是 payload，一个字节不碰。
+//   2. T2-FIX1 §F2：`+output` 是只读窗（M1.5 U2 的不变量对 `:` 也得成立）。
+//      d / a / i 走 ro_refuse（文案一个字不新造）；p 只追加 output、! 不碰缓冲，
+//      两个继续可用（U2 的「u 可以走段栈」同理）。
+fn addr_verb(st, verb, lo, hi) {
+  let sp = disp_split(verb)
+  let w = car(sp)
+  let txt = cdr(sp)
+  let rest = addr.rtrim(txt)
+  if and(addr.noarg_verb(w) == 1, str.length(rest) > 0) {
+    ed_msg(st, str.concat("trailing text: ", rest))
+  } else {
+    addr_verb_go(st, w, txt, lo, hi)
+  }
+}
+
+fn addr_verb_go(st, w, txt, lo, hi) {
+  if and(addr.mut_verb(w) == 1, isout_of(st) == 1) {
+    ro_refuse(st)
+  } else {
+    if str.eq(w, "d") { addr_del(st, lo, hi) } else {
+      if str.eq(w, "a") { addr_ins(st, lo, hi, txt, 1) } else {
+        if str.eq(w, "i") { addr_ins(st, lo, hi, txt, 0) } else {
+          if str.eq(w, "p") { addr_print(st, lo, hi) } else {
+            if str.eq(w, "!") { addr_exec(st, lo, hi) } else { ed_msg(st, str.concat("Not supported yet: ", w)) }
+          }
+        }
+      }
+    }
+  }
+}
+
+// disp_split: 动词 + 余文。两道切口，**口径与 app/addr.ta 同一份**：
+//   1. 第一个空白（空格或制表）= 分隔符，其后一个字节起全部算文本，**不 trim**：
+//      `2a \tx` 的余文就是 "\tx"，`2a  x` 是 " x"。
+//   2. 没有空白时，单字母动词按 addr.hang_head 的口径切出**词头**，其余字节
+//      全算余文（T2-FIX2 §A）：`d;` = `d` + ";"，`1p,` = `p` + ","，`!;` =
+//      `!` + ";"。以前没有这道切口，`d;` 整个当成一个不认识的词 ⇒ 分派层的
+//      `trailing text:` 门看不到 `;`（`:1!;` 于是执行了缓冲行）。
+// 这是本轮最容易写错的一条，断言在 test/addr_test.ta 的 ok182-ok189 与
+// test/m2_t2_test.ta 的 J 组（标点余文），Tab 分隔的格子见 K 组。
+fn disp_split(v) {
+  let n = str.length(v)
+  if n == 0 {
+    cons("", "")
+  } else {
+    let k = sep_at(v, 0)
+    if k >= 0 {
+      cons(str.substr(v, 0, k), str.substr(v, k + 1, n - k - 1))
+    } else {
+      let h = addr.hang_head(v)
+      if str.eq(h, "") { cons(v, "") } else { cons(h, str.substr(v, str.length(h), n - str.length(h))) }
+    }
+  }
+}
+
+fn sep_at(v, i) {
+  if i >= str.length(v) {
+    0 - 1
+  } else {
+    let c = str.char_at(v, i)
+    if c == 32 { i } else { if c == 9 { i } else { sep_at(v, i + 1) } }
+  }
+}
+
+// 三个文本动词（d/a/i）共用的成功消息口径：动词 + 生效的字节数。
+fn nbytes(verb, n) { str.concat(str.concat(verb, ": "), str.concat(str.from_int(n), " bytes")) }
+
+// 成功消息（merr=0，要一帧）——ed_msg 的错误版留着不动。
+fn ed_say(st, m) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
+      Ed(cmd_st, doc_st, wins_st, Msg(m, 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+  }
+}
+
+// `d`: 删掉 [lo, hi)，dot 落到删除点（零宽，clamp 到新长度），选区清掉。
+// 零宽 range（`:0,0d`、`:.,.d`）= 不动文本、不建事务、不报错 —— 只有 dot 与
+// 消息行动（`d: 0 bytes`）。行地址含行尾 '\n'（addr 的口径），所以 `:2d` 删的是
+// 整行。
+fn addr_del(st, lo, hi) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      if hi <= lo {
+        send(bufs, BUndoSettle)
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, mi(lo, str.length(b)), t, pa, cf, dy, wio, bufs, an, SelNone), wins_st, Msg(nbytes("d", 0), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        send(bufs, BUndoSettle)
+        send(bufs, BDelete(lo, hi - lo))
+        let b2 = del_at(b, lo, hi - lo)
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(lo, str.length(b2)), t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, Msg(nbytes("d", hi - lo), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      }
+    }
+  }
+}
+
+// `i`（after=0）/ `a`（after=1）：在 range 头 / 尾插入「余文 + '\n'」。
+// 一次只插一行（多行 / 转义挂账）；余文原样带上，空余文 = 插一个空行。
+// 插入点之后的内容整体后移，镜像 ins_at 同步。dot = 插入文本的起点（零宽）。
+//
+// T2-FIX1 §F4：`a` 的插入点前一个字节不是 '\n' 时先补一个 '\n'（`need_nl`），
+// 「插入文本自成一行」才是恒真的：`alpha\nbravo` 上的 `:2a x` 以前得
+// `alpha\nbravox\n`（两个词粘一行 = 内容损坏），现在是 `alpha\nbravo\nx\n`。
+// 补的字节算进消息行的 `nbytes`（如实报数），dot 落在文本首字节而不是补的 '\n'。
+// `i` 不加：它的插入点本来就是行首（或匹配头），条文口径不变。
+fn addr_ins(st, lo, hi, txt, after) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      let at = if after == 1 { ma(hi, lo) } else { lo }
+      let pre = if after == 1 { need_nl(b, at) } else { 0 }
+      let ins = if pre == 1 { str.concat("\n", str.concat(txt, "\n")) } else { str.concat(txt, "\n") }
+      send(bufs, BUndoSettle)
+      send(bufs, BReplace(at, 0, ins))
+      let b2 = ins_at(b, at, ins)
+      let w = if after == 1 { "a" } else { "i" }
+      Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(at + pre, str.length(b2)), t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, Msg(nbytes(w, str.length(ins)), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+    }
+  }
+}
+
+// need_nl: 1 iff 在 `at` 处插一行会粘到**末行**末尾 —— 也就是「文件没有尾 '\n'，
+// 插入点正好是 EOF」这一格（`alpha\nbravo` 上的 `:2a x`）。只认 EOF：
+// 行内坐标（`:/beta/a X` 的匹配尾）是 charwise 语义，插在匹配之后**不**补 '\n'
+// （C14 钉着这条），所以这里不能写成「前一个字节不是 '\n' 就补」。
+fn need_nl(b, at) {
+  if at <= 0 {
+    0
+  } else {
+    if at == str.length(b) { if str.char_at(b, at - 1) == 10 { 0 } else { 1 } } else { 0 }
+  }
+}
+
+// `p`: range 的**原始字节**追加到 `+output`（acme 的 cons 语义）—— 走 output_ev，
+// 也就是 `@`/`|` 用的那条路：不抢焦点、不 dirty、不产生 undo（`+output` 是派生
+// 内容，U2 的三条拒绝消息一个字都不变）。末尾不是 '\n' 就补一个，否则连着两次
+// `p` 会粘成一行。零宽 range 的确定行为：追加一个 '\n'（= 一个空行）；消息行的
+// 字节数口径不特判。
+fn addr_print(st, lo, hi) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      let raw = str.substr(b, lo, hi - lo)
+      let txt = if ends_nl(raw) == 1 { raw } else { str.concat(raw, "\n") }
+      ed_say(output_ev(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)), txt), nbytes("p", str.length(txt)))
+    }
+  }
+}
+
+fn ends_nl(s) {
+  if str.length(s) == 0 { 0 } else { if str.char_at(s, str.length(s) - 1) == 10 { 1 } else { 0 } }
+}
+
+// `!`: range 的**文本**当命令文本执行（sam 的 `!`），走既有 exec actor —— 和
+// `@` 唯一的差别是命令的来源（地址求值出的 range，不是 dot），其余全部复用：
+// 流式、'eof 先 drain 再 wait、超时口径、stderr 与 stdout 一样进 `+output`、
+// 失败面（`exec: exit N` / `exec: timeout` / `exec: no exec actor linked`）的
+// 文案一个字都不新造。**不改缓冲、不 dirty、不产生 undo**，dot 留在原处。
+// 空 range / 空白命令 ⇒ 一个请求都不发（绝不 `sh -c ""`），报 "!: empty command"
+// —— 和 `|` 的 "pipe: empty command" 同形。
+fn addr_exec(st, lo, hi) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
+      if hi <= lo {
+        ed_msg(st, "!: empty command")
+      } else {
+        let cmd = str.substr(b, lo, hi - lo)
+        if str.eq(str.trim(cmd), "") { ed_msg(st, "!: empty command") } else { x_request(st, cmd) }
+      }
   }
 }
 

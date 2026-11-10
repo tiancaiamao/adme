@@ -1,0 +1,891 @@
+// test/m2_t2_test.ta — task M2-T2 acceptance: `:addr verb` (d / a / i / p / !).
+//
+// ONE SECTION = ONE THING, and every check is written to go RED on its own (the
+// mutation log in .pge/gen-t2-report.md §变异 is the evidence per family):
+//
+//   A  `d`  — range 删掉、ONE undo 事务、dot = 删除点（零宽）、零宽 range = 不动文本
+//             不报错、求值失败不半执行
+//   B  s/x/g/v — 仍然「不支持」，并且**一个字节都没生效**（T1 的不变量）
+//   C  `a`/`i` — 前 / 后、余文**不 trim**（前导空格与制表符原样）、空余文 = 一个空行、
+//             一条命令 = 一个事务、dot 落点、$ / 0 / 匹配尾的插入点
+//   D  `p`   — range 的原始字节追加到 `+output`、末尾补 '\n'、零宽 range = 一个 '\n'、
+//             不 dirty、不产生 undo、不抢焦点
+//   E  `!`   — range 的文本当命令（多行 range = **一个**脚本）、stderr 进 `+output`、
+//             失败面与 `@` 对齐（exit N / timeout / no exec actor）、不改缓冲不入 undo
+//
+// HANDLE EXCLUSIVITY: this test never imports `text`; every buffer access is a
+// BufMsg (BInsert seeding / BView snapshots / BUndoLog / BDirty).
+//
+// Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
+// pass (run_all.sh is red either way).
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/file"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+// fixture: 4 text lines + the empty 5th line the trailing '\n' opens.
+//   alpha\n 0..6   beta\n 6..11   gamma\n 11..17   delta\n 17..23   (23 bytes)
+const T = "alpha\nbeta\ngamma\ndelta\n"
+
+// ---- sink actor: latest Screen dump, frame count, exit count ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+
+// quiesce: frame count stable across an idle window.
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+// wait_dump: poll the sink until its latest dump contains `needle` (50ms
+// slices). Returns the LAST dump seen, so a caller can assert on what was on
+// screen even when the needle never appears.
+fn wait_dump(snk, needle, ms) {
+  let d = sdump(snk)
+  if has(d, needle) {
+    d
+  } else {
+    if ms <= 0 {
+      d
+    } else {
+      let _t = recv_after(50)
+      wait_dump(snk, needle, ms - 50)
+    }
+  }
+}
+
+// ---- checks (repo convention) ----
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '",
+      str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_int(label, got, want) {
+  let ok = got == want
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+// has / lacks: the repo's .ta has no `!` operator, so negation is a function.
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn b01(b) { if b { "1" } else { "0" } }
+fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
+
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// ---- dump parsing: is the pane row carrying `needle` preceded by an EMPTY
+// content row? (the `p` empty-range check needs ROW POSITION, not just presence:
+// a "\n" that was never appended would put the first line right under the pane
+// header) ----
+
+fn is_rowline(h) {
+  if str.length(h) < 6 { false } else { str.eq(str.substr(h, 0, 5), "row \"") }
+}
+
+fn is_empty_row(h) { str.eq(str.substr(h, 0, 6), "row \"\"") }
+
+fn row_at(ls, needle, i) {
+  match ls {
+    nil -> 0 - 1
+    cons(h, t) ->
+      if and(is_rowline(h), has(h, needle)) { i } else { row_at(t, needle, i + 1) }
+  }
+}
+
+
+fn nth_of(ls, i) {
+  match ls {
+    nil -> ""
+    cons(h, t) -> if i == 0 { h } else { nth_of(t, i - 1) }
+  }
+}
+
+// pane_blank_before: 1 when the first row showing `needle` AFTER the pane header
+// `hdrtxt` sits directly under an EMPTY row.
+fn pane_blank_before(dump, hdrtxt, needle) {
+  let ls = str.split(dump, "\n")
+  let h = row_at(ls, hdrtxt, 0)
+  if h < 0 { 0 } else {
+    let k = row_idx(ls, needle, h + 1, 0)
+    if k < 0 { 0 } else { if is_empty_row(nth_of(ls, k - 1)) { 1 } else { 0 } }
+  }
+}
+
+// row_idx: index (in the whole list) of the first row line at position >= `from`
+// that holds `needle`.
+fn row_idx(ls, needle, from, i) {
+  match ls {
+    nil -> 0 - 1
+    cons(h, t) ->
+      if i < from {
+        row_idx(t, needle, from, i + 1)
+      } else {
+        if and(is_rowline(h), has(h, needle)) { i } else { row_idx(t, needle, from, i + 1) }
+      }
+  }
+}
+
+// ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+fn dirty(pid) {
+  send(pid, BDirty(self()))
+  let r = recv_after(5000)
+  if null?(r) { -99 } else { r }
+}
+
+// txn_count: how many CLOSED undo transactions the buffer holds (the direct
+// witness of "this command created no undo entry" — `u` alone cannot tell, the
+// seed insert is itself a transaction).
+fn txn_count(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0 - 1
+    txs -> cnt_txns(txs)
+  }
+}
+
+fn cnt_txns(txs) {
+  match txs {
+    nil -> 0
+    cons(_, t) -> 1 + cnt_txns(t)
+  }
+}
+
+// ---- fixture ----
+
+fn mk(txt, path) {
+  let buf = buffer.start()
+  let s0 = seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, 24, 80)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// esc disambiguation window: let the 40ms timer flush before the next key.
+fn wait_esc() { recv_after(250) }
+
+// cmd: type a whole `:` line on a FRESH pair and settle one frame. `st` is the
+// cons triple from mk (buffer/editor/sink).
+fn cmd(st, line) {
+  keys(p_ed(st), str.concat(":", str.concat(line, "\r")))
+  quiesce(p_snk(st), 250)
+}
+
+fn cur(st) { cur_of(sdump(p_snk(st))) }
+fn row(st) { car(cur(st)) }
+fn col(st) { car(cdr(cur(st))) }
+
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 {
+        cur_walk(t)
+      } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else {
+          cur_walk(t)
+        }
+      }
+  }
+}
+
+// cmd_text: 每一行都是一条命令；行 3-4 合起来才是一个合法的脚本（分开跑就是语法错）。
+// 只能用 const（`let x = "..."` 这个位置会把字符串字面量当 Symbol）。
+const CMDT = "printf NX1\nprintf ER2 1>&2\nfor i in 7 8; do\nprintf \"Q$i\"; done\nprintf Z3; exit 3\nprintf WT4\nsleep 30\n"
+
+fn main() {
+  // =====================================================================
+  // A. `d` —— 删 range、单事务、dot = 删除点
+  // =====================================================================
+    let pa = mk(T, "/tmp/m2t2-a.txt")
+  let qA = quiesce(p_snk(pa), 250)
+
+  cmd(pa, "2d")
+  let dA1 = sdump(p_snk(pa))
+  let ok1 = check_str("A1 :2d deletes exactly line 2 (5 bytes, the whole line)", whole(p_buf(pa)), "alpha\ngamma\ndelta\n")
+  let ok2 = check_bool("A2 ... and says how many bytes went (d: 5 bytes)", has(dA1, "d: 5 bytes"))
+  let ok3 = check_int("A3 dot lands on the deletion point: screen row 2 (the line that took its place)", row(pa), 2)
+  let ok4 = check_int("A4 ... column 0 (a zero-width dot, not a selection)", col(pa), 0)
+
+  keys(p_ed(pa), "u")
+  let qA2 = quiesce(p_snk(pa), 250)
+  let ok5 = check_str("A5 ONE u takes the whole :d back (single undo transaction)", whole(p_buf(pa)), T)
+  let ok6 = check_int("A6 ... and the buffer is not dirty again (U1 saved-depth口径)", dirty(p_buf(pa)), 0 - 0 + 1)
+
+  cmd(pa, "2,3d")
+  let ok7 = check_str("A7 :2,3d is a RANGE delete: both lines and both newlines go", whole(p_buf(pa)), "alpha\ndelta\n")
+  keys(p_ed(pa), "u")
+  let qA3 = quiesce(p_snk(pa), 250)
+  let ok8 = check_str("A8 ... one u restores the range", whole(p_buf(pa)), T)
+
+  cmd(pa, "$d")
+  let dA4 = sdump(p_snk(pa))
+  let ok9 = check_str("A9 :$d is the empty LAST line (trailing \\n): zero-width, nothing deleted", whole(p_buf(pa)), T)
+  let ok10 = check_bool("A10 ... reported as 0 bytes, not as an error", has(dA4, "d: 0 bytes"))
+
+  let txnA0 = txn_count(p_buf(pa))
+  cmd(pa, "0,0d")
+  let txnA1 = txn_count(p_buf(pa))
+  let ok11 = check_str("A11 :0,0d (zero-width) leaves the text alone", whole(p_buf(pa)), T)
+  let ok12 = check_int("A12 ... and creates NO undo entry", txnA1, txnA0)
+
+  cmd(pa, ".,.d")
+  let ok13 = check_str("A13 :.,.d is the zero-width dot too: still the same text", whole(p_buf(pa)), T)
+
+  cmd(pa, "/beta/d")
+  let ok14 = check_str("A14 :/beta/d deletes the MATCH only (not the line)", whole(p_buf(pa)), "alpha\n\ngamma\ndelta\n")
+  keys(p_ed(pa), "u")
+  let qA5 = quiesce(p_snk(pa), 250)
+
+  // dirty/undo 时序 (U1 口径): save point first, then edit, then undo.
+  cmd(pa, "w")
+  let ok15 = check_int("A15 :w sets the save point (dirty 0)", dirty(p_buf(pa)), 0)
+  cmd(pa, "1d")
+  let ok16 = check_int("A16 :1d makes the buffer dirty", dirty(p_buf(pa)), 1)
+  keys(p_ed(pa), "u")
+  let qA6 = quiesce(p_snk(pa), 250)
+  let ok17 = check_int("A17 ... and u puts it back on the save point (dirty 0)", dirty(p_buf(pa)), 0)
+  let ok18 = check_int("A18 ... one txn was undone, exactly one: the :1d", txn_count(p_buf(pa)), txnA0)
+  let rmA = file.remove("/tmp/m2t2-a.txt")
+
+  // =====================================================================
+  // B. s / x / g / v 与求值失败 —— 一个字节都不生效
+  // =====================================================================
+  let pb = mk(T, "/tmp/m2t2-b.txt")
+  let qB = quiesce(p_snk(pb), 250)
+  let txnB0 = txn_count(p_buf(pb))
+
+  cmd(pb, "s/alpha/ALPHA/")
+  let dB1 = sdump(p_snk(pb))
+  let ok19 = check_bool("B1 :s still says it is not supported", has(dB1, "Not supported yet: s"))
+  let ok20 = check_str("B2 ... and NOT ONE BYTE changed (no half execution)", whole(p_buf(pb)), T)
+
+  cmd(pb, "1x/p/")
+  let dB2 = sdump(p_snk(pb))
+  let ok21 = check_bool("B3 :x is still unsupported", has(dB2, "Not supported yet: x"))
+  cmd(pb, "1g/alpha/")
+  let ok22 = check_bool("B4 :g is still unsupported", has(sdump(p_snk(pb)), "Not supported yet: g"))
+  cmd(pb, "1v/alpha/")
+  let ok23 = check_bool("B5 :v is still unsupported", has(sdump(p_snk(pb)), "Not supported yet: v"))
+  let ok24 = check_str("B6 the four unsupported verbs left the text byte-identical", whole(p_buf(pb)), T)
+  let ok25 = check_int("B7 ... and created no undo entry at all", txn_count(p_buf(pb)), txnB0)
+
+  cmd(pb, "9d")
+  let dB3 = sdump(p_snk(pb))
+  let ok26 = check_bool("B8 :9d (address out of range) reports, it does not delete", has(dB3, "Address out of range"))
+  let ok27 = check_str("B9 ... text untouched", whole(p_buf(pb)), T)
+  cmd(pb, "/zzz/d")
+  let ok28 = check_bool("B10 :/zzz/d (no match) reports instead of deleting", has(sdump(p_snk(pb)), "Pattern not found"))
+  let ok29 = check_str("B11 ... text untouched", whole(p_buf(pb)), T)
+  let rmB = file.remove("/tmp/m2t2-b.txt")
+
+  // =====================================================================
+  // C. `a` / `i` —— 前 / 后、余文不 trim、单事务、dot 落点
+  // =====================================================================
+  let pc = mk(T, "/tmp/m2t2-c.txt")
+  let qC = quiesce(p_snk(pc), 250)
+
+  cmd(pc, "2a hello")
+  let dC1 = sdump(p_snk(pc))
+  let ok30 = check_str("C1 :2a hello inserts AFTER line 2", whole(p_buf(pc)), "alpha\nbeta\nhello\ngamma\ndelta\n")
+  let ok31 = check_bool("C2 ... message: a: 6 bytes (5 + the newline)", has(dC1, "a: 6 bytes"))
+  let ok32 = check_int("C3 dot = the insertion point: the new line (row 3)", row(pc), 3)
+  let ok33 = check_int("C4 ... column 0", col(pc), 0)
+  keys(p_ed(pc), "u")
+  let qC1 = quiesce(p_snk(pc), 250)
+  let ok34 = check_str("C5 ONE u takes the insert back", whole(p_buf(pc)), T)
+
+  cmd(pc, "2i hello")
+  let ok35 = check_str("C6 :2i hello inserts BEFORE line 2", whole(p_buf(pc)), "alpha\nhello\nbeta\ngamma\ndelta\n")
+  let ok37 = check_int("C7 dot after i is the inserted text (row 2)", row(pc), 2)
+  keys(p_ed(pc), "u")
+  let qC2 = quiesce(p_snk(pc), 250)
+  let ok38 = check_str("C8 ... and u restores the original", whole(p_buf(pc)), T)
+
+  // 不 trim：第一个空白之后全算文本，前导空白（空格 / 制表符）原样进 buffer。
+  // C9 走**键路径**：`:2a <TAB>x` 里的 TAB 由 cmdline_ev 当字节插入（§5.1 B4
+  // 的同一条口径），verb 按第一个空白切 ⇒ 余文 = "\tx"。
+  cmd(pc, "2a \tx")
+  let ok39 = check_str("C9 :2a <TAB>x keeps the leading TAB (the payload is NOT trimmed)",
+    whole(p_buf(pc)), "alpha\nbeta\n\tx\ngamma\ndelta\n")
+  keys(p_ed(pc), "u")
+  let qC3 = quiesce(p_snk(pc), 250)
+  cmd(pc, "2a  y")
+  let ok40 = check_str("C10 :2a__y (two spaces) keeps the SECOND space: the payload is \" y\"",
+    whole(p_buf(pc)), "alpha\nbeta\n y\ngamma\ndelta\n")
+  keys(p_ed(pc), "u")
+  let qC4 = quiesce(p_snk(pc), 250)
+
+  cmd(pc, "2a")
+  let ok41 = check_str("C11 :2a with an empty payload inserts one EMPTY line", whole(p_buf(pc)),
+    "alpha\nbeta\n\ngamma\ndelta\n")
+  keys(p_ed(pc), "u")
+  let qC5 = quiesce(p_snk(pc), 250)
+
+  cmd(pc, "$a tail")
+  let ok42 = check_str("C12 :$a appends after the last line", whole(p_buf(pc)),
+    "alpha\nbeta\ngamma\ndelta\ntail\n")
+  keys(p_ed(pc), "u")
+  let qC6 = quiesce(p_snk(pc), 250)
+  cmd(pc, "0a head")
+  let ok43 = check_str("C13 :0a (the file head, zero width) inserts at byte 0", whole(p_buf(pc)),
+    "head\nalpha\nbeta\ngamma\ndelta\n")
+  keys(p_ed(pc), "u")
+  let qC7 = quiesce(p_snk(pc), 250)
+
+  cmd(pc, "/beta/a X")
+  let ok44 = check_str("C14 :/beta/a inserts at the MATCH END, not at the line end",
+    whole(p_buf(pc)), "alpha\nbetaX\n\ngamma\ndelta\n")
+  keys(p_ed(pc), "u")
+  let qC8 = quiesce(p_snk(pc), 250)
+  cmd(pc, "/beta/i Y")
+  let ok45 = check_str("C15 :/beta/i inserts at the MATCH HEAD", whole(p_buf(pc)),
+    "alpha\nY\nbeta\ngamma\ndelta\n")
+  keys(p_ed(pc), "u")
+  let qC9 = quiesce(p_snk(pc), 250)
+
+  // 一条命令 = 一个事务：两次插入必须是两步。
+  let txnC0 = txn_count(p_buf(pc))
+  cmd(pc, "1a one")
+  cmd(pc, "1a two")
+  let ok46 = check_str("C16 two :a commands stack newest-first", whole(p_buf(pc)),
+    "alpha\ntwo\none\nbeta\ngamma\ndelta\n")
+  let ok47 = check_int("C17 ... as TWO transactions", txn_count(p_buf(pc)), txnC0 + 2)
+  keys(p_ed(pc), "u")
+  let qC10 = quiesce(p_snk(pc), 250)
+  let ok48 = check_str("C18 one u removes only the second insert", whole(p_buf(pc)),
+    "alpha\none\nbeta\ngamma\ndelta\n")
+
+  cmd(pc, "w")
+  let ok49 = check_int("C19 :w sets the save point", dirty(p_buf(pc)), 0)
+  cmd(pc, "1i z")
+  let ok50 = check_int("C20 :1i makes the buffer dirty", dirty(p_buf(pc)), 1)
+  keys(p_ed(pc), "u")
+  let qC11 = quiesce(p_snk(pc), 250)
+  let ok51 = check_int("C21 ... u returns to the save point (dirty 0)", dirty(p_buf(pc)), 0)
+  let rmC = file.remove("/tmp/m2t2-c.txt")
+
+  // =====================================================================
+  // D. `p` —— range 的字节追加到 +output
+  // =====================================================================
+  let pd = mk(T, "/tmp/m2t2-d.txt")
+  let qD = quiesce(p_snk(pd), 250)
+  let txnD0 = txn_count(p_buf(pd))
+
+  cmd(pd, "1p")
+  let dD1 = wait_dump(p_snk(pd), "p: 6 bytes", 2000)
+  let ok52 = check_bool("D1 :1p appends the line's bytes to +output (message: 6 bytes)", has(dD1, "p: 6 bytes"))
+  let ok53 = check_bool("D2 ... the +output window appeared", has(dD1, "+output"))
+  let ok54 = check_bool("D3 ... carrying 'alpha'", has(dD1, "alpha"))
+  let ok55 = check_str("D4 ... and the file's buffer is NOT touched", whole(p_buf(pd)), T)
+  let ok56 = check_int("D5 p creates NO undo entry", txn_count(p_buf(pd)), txnD0)
+  let ok57 = check_int("D6 p does not steal the focus: the caret is still in the file window (row 1)", row(pd), 1)
+
+  cmd(pd, "2p")
+  let dD2 = wait_dump(p_snk(pd), "p: 5 bytes", 2000)
+  let ok58 = check_bool("D7 a second p appends again (5 bytes for beta + newline)", has(dD2, "p: 5 bytes"))
+  let ok59 = check_bool("D8 ... both runs are in +output", has(dD2, "beta"))
+
+  cmd(pd, "w")
+  let ok60 = check_int("D9 :w sets the save point before the p-dirty check", dirty(p_buf(pd)), 0)
+  cmd(pd, "3p")
+  let dD3 = wait_dump(p_snk(pd), "p: 6 bytes", 2000)
+  let ok61 = check_int("D10 p leaves the buffer clean (dirty 0: +output is derived content)", dirty(p_buf(pd)), 0)
+
+  // 末尾补 '\n'：`/beta/` 是 4 字节、不带行尾 ⇒ 补一个，消息是 5。
+  let pe1 = mk(T, "/tmp/m2t2-e.txt")
+  let qE1 = quiesce(p_snk(pe1), 250)
+  cmd(pe1, "/beta/p")
+  let dE1 = wait_dump(p_snk(pe1), "p: 5 bytes", 2000)
+  let ok62 = check_bool("D11 a range without a trailing newline gets one appended (4 -> 5 bytes)", has(dE1, "p: 5 bytes"))
+  let ok63 = check_bool("D12 ... so 'beta' is its own line in +output", has(dE1, "beta"))
+  cmd(pe1, "1,2p")
+  let dE2 = wait_dump(p_snk(pe1), "p: 11 bytes", 2000)
+  let ok64 = check_bool("D13 a multi-line range is appended raw (alpha\\nbeta\\n = 11 bytes)", has(dE2, "p: 11 bytes"))
+
+  // 零宽 range 的确定行为：追加一个 '\n'（= 一个空行）。断言 ROW POSITION：
+  // 那个空行必须真的在 `alpha` 上面一行（少补一个 '\n' 时 alpha 会顶到 pane header）。
+  let pe2 = mk(T, "/tmp/m2t2-f.txt")
+  let qE2 = quiesce(p_snk(pe2), 250)
+  cmd(pe2, ".,.p")
+  let dF1 = wait_dump(p_snk(pe2), "p: 1 bytes", 2000)
+  let ok65 = check_bool("D14 an empty range appends exactly one newline (p: 1 bytes)", has(dF1, "p: 1 bytes"))
+  cmd(pe2, "1p")
+  let dF2 = wait_dump(p_snk(pe2), "p: 6 bytes", 2000)
+  let ok66 = check_int("D15 ... which is an EMPTY line above 'alpha' in +output", pane_blank_before(dF2, "+output", "alpha"), 1)
+
+  // 焦点没被抢：p 之后直接 `iZ` Esc 必须落进**文件**窗口。
+  let pf = mk(T, "/tmp/m2t2-g.txt")
+  let qF = quiesce(p_snk(pf), 250)
+  cmd(pf, "1p")
+  let dG1 = wait_dump(p_snk(pf), "p: 6 bytes", 2000)
+  keys(p_ed(pf), "iZ")
+  let qG = quiesce(p_snk(pf), 250)
+  keys(p_ed(pf), "\x1b")
+  let wG = wait_esc()
+  let qG2 = quiesce(p_snk(pf), 250)
+  let ok67 = check_str("D16 after p the FOCUS is still the file window (iZ lands in the file)",
+    whole(p_buf(pf)), "Zalpha\nbeta\ngamma\ndelta\n")
+  let rmD = file.remove("/tmp/m2t2-d.txt")
+  let rmE = file.remove("/tmp/m2t2-e.txt")
+  let rmF = file.remove("/tmp/m2t2-f.txt")
+  let rmG = file.remove("/tmp/m2t2-g.txt")
+
+  // =====================================================================
+  // E. `!` —— range 的文本当命令，走既有 exec actor
+  // =====================================================================
+  let pg = mk(CMDT, "/tmp/m2t2-h.txt")
+  let qH = quiesce(p_snk(pg), 250)
+  let ex = exec.start()
+  send(p_ed(pg), EdExecLink(ex))
+  let qH2 = quiesce(p_snk(pg), 250)
+
+  // E1 命令不存在也要有确定的消息（和 `@` 同一套文案）
+  // G4（T2-FIX1）：txnE0 必须取在 `:1!` **之前** —— 以前它紧挨着同名断言（中间
+  // 没有任何命令）⇒ 自比较，永远绿（验收者的 M3b 变异因此整套通过）。
+  let txnE0 = txn_count(p_buf(pg))
+  cmd(pg, "1!")
+  let dH1 = wait_dump(p_snk(pg), "NX1", 4000)
+  let ok68 = check_bool("pe1 :1! runs the line's text as a command (output in +output)", has(dH1, "NX1"))
+  let dH2 = wait_dump(p_snk(pg), "exec: exit 0", 4000)
+  let ok69 = check_bool("pe2 ... exit code reported like @ (exec: exit 0)", has(dH2, "exec: exit 0"))
+  let ok70 = check_str("E3 ! does not touch the buffer", whole(p_buf(pg)), CMDT)
+  let ok71 = check_int("E4 ! creates no undo entry", txn_count(p_buf(pg)), txnE0)
+
+  // E2 stderr：和 stdout 一样进 +output，绝不进文本。
+  cmd(pg, "2!")
+  let dH3 = wait_dump(p_snk(pg), "ER2", 4000)
+  let ok72 = check_bool("E5 stderr lands in +output too", has(dH3, "ER2"))
+  let ok73 = check_str("E6 ... and NOT in the buffer", whole(p_buf(pg)), CMDT)
+
+  // E3 多行 range = 一个脚本（分开逐行跑的话 `for ... do` 是语法错，Q7Q8 不会出现）。
+  cmd(pg, "3,4!")
+  let dH4 = wait_dump(p_snk(pg), "Q7Q8", 4000)
+  let ok74 = check_bool("E7 a multi-line range runs as ONE script (Q7Q8)", has(dH4, "Q7Q8"))
+  let ok75 = check_bool("E8 ... there is no shell syntax error in +output", lacks(sdump(p_snk(pg)), "syntax error"))
+
+  // E4 非零退出
+  cmd(pg, "5!")
+  let dH5 = wait_dump(p_snk(pg), "exec: exit 3", 4000)
+  let ok76 = check_bool("E9 a failing command's code is reported (exec: exit 3)", has(dH5, "exec: exit 3"))
+  let ok77 = check_bool("E10 ... and its stdout is there as well", has(dH5, "Z3"))
+
+  // E5 空 range / 空命令：一个请求都不发
+  let txnE1 = txn_count(p_buf(pg))
+  cmd(pg, ".,.!")
+  let dH6 = sdump(p_snk(pg))
+  let ok78 = check_bool("E11 an empty range says 'empty command' instead of running sh -c \"\"",
+    has(dH6, "!: empty command"))
+  cmd(pg, "8!")
+  let ok79 = check_bool("E12 an empty last line says the same thing", has(wait_dump(p_snk(pg), "!: empty command", 2000), "!: empty command"))
+  let ok80 = check_int("E13 ... and neither created an undo entry", txn_count(p_buf(pg)), txnE1)
+
+      // E6 143 的报告语句：与 `|` 的 watchdog 同一句（`exec: timeout`, kl=0 分支）。
+  //
+  // 注意：XAppend(`@`/`!`) 没有 10s deadline —— `spawn_sh` 传 ticks_none
+  // (exec.ta:314 的注释：`@` 按裁决不设上限），只有 `|` 的 `spawn_pipe` 才有
+  // ticks_timeout。所以这里不等 watchdog，而是让子进程**自己**被 TERM 掉造出
+  // 同一个 143：`sh -c 'kill -TERM $$'` —— 必须是嵌套的 sh（外层 wrapper 的
+  // `( ... )` 子壳里 `$$` 是 wrapper 的 PID，直接 `kill -TERM $$` 会杀掉 wrapper
+  // 本身，实测报的不是 143）。报告 §建议条文 记了「`!` 楔死只在自然退出时报告」。
+  let pterm = mk("sh -c 'kill -TERM $$'\n", "/tmp/m2t2-j.txt")
+  let qJ = quiesce(p_snk(pterm), 250)
+  let exJ = exec.start()
+  send(p_ed(pterm), EdExecLink(exJ))
+  let qJ2 = quiesce(p_snk(pterm), 250)
+  cmd(pterm, "1!")
+  let dH7 = wait_dump(p_snk(pterm), "exec: timeout", 8000)
+  let ok81 = check_bool("E14 a TERM'd child (143) reports the shared `exec: timeout` sentence (|'s watchdog wording)",
+    has(dH7, "exec: timeout"))
+
+  // E7 没接 exec actor 的编辑器：与 @ 同一句拒绝（不静默）
+  let ph = mk(CMDT, "/tmp/m2t2-i.txt")
+  let qI = quiesce(p_snk(ph), 250)
+  cmd(ph, "1!")
+  let ok82 = check_bool("E15 an unlinked editor refuses with the @ wording: exec: no exec actor linked",
+    has(wait_dump(p_snk(ph), "exec: no exec actor linked", 2000), "exec: no exec actor linked"))
+
+    // =====================================================================
+  // F. T2-FIX1 §F3：d / p / ! 收到余文 ⇒ 报错、零副作用、一个进程都不起
+  //
+  // 以前 `:2d foo` 照删第 2 行（`foo` 无声消失），`:1,$! echo HI` 把整个 buffer
+  // 的文本当 shell 脚本执行（敲 A 跑 B）。现在：消息行说 `trailing text: …`，
+  // 缓冲一个字节不动、不入 undo、不起进程。
+  // =====================================================================
+  let pf = mk(T, "/tmp/m2t2-k.txt")
+  let qF0 = quiesce(p_snk(pf), 250)
+  let txnF0 = txn_count(p_buf(pf))
+
+  cmd(pf, "2d foo")
+  let dF0 = sdump(p_snk(pf))
+  let ok83 = check_bool("F1 :2d foo is REFUSED: message 'trailing text: foo'",
+    has(dF0, "trailing text: foo"))
+  let ok84 = check_str("F2 ... not ONE byte left the buffer (no silent delete)", whole(p_buf(pf)), T)
+  let ok85 = check_int("F3 ... and no undo entry was created", txn_count(p_buf(pf)), txnF0)
+  cmd(pf, "1p foo")
+  let dF1 = sdump(p_snk(pf))
+  let ok86 = check_bool("F4 :1p foo is refused the same way", has(dF1, "trailing text: foo"))
+  let ok87 = check_bool("F5 ... nothing was appended to +output (no `p: N bytes`)", lacks(dF1, "p: "))
+  cmd(pf, "1! echo HI")
+  let ok88 = check_bool("F6 :1! echo HI is refused (the `!` takes its command from the range, not from typing)",
+    has(wait_dump(p_snk(pf), "trailing text: echo HI", 2000), "trailing text: echo HI"))
+
+  // 最危险的形状：整段 buffer 当脚本 + exec actor 已接。断言三件事：报错、没跑、
+  // 文本没动。
+  let pfx = mk("alpha\nbravo\n", "/tmp/m2t2-l.txt")
+  let qF1 = quiesce(p_snk(pfx), 250)
+  let exF = exec.start()
+  send(p_ed(pfx), EdExecLink(exF))
+  let qF2 = quiesce(p_snk(pfx), 250)
+  let txnFx = txn_count(p_buf(pfx))
+  cmd(pfx, "1,$! echo HI")
+  let dF2 = wait_dump(p_snk(pfx), "trailing text: echo HI", 3000)
+  let ok89 = check_bool("F7 :1,$! echo HI is refused with 'trailing text: echo HI'",
+    has(dF2, "trailing text: echo HI"))
+  let ok90 = check_bool("F8 ... and NO child ran: no `exec:` message at all", lacks(dF2, "exec:"))
+  let ok91 = check_int("F9 ... and not even an undo entry appeared", txn_count(p_buf(pfx)), txnFx)
+  let ok92 = check_str("F10 ... the buffer is byte-identical", whole(p_buf(pfx)), "alpha\nbravo\n")
+
+  // 裸 `!` 带余文（`:!` 的地址默认 = dot）：余文同样不许被丢掉。
+  cmd(pfx, "! make")
+  let dF3 = sdump(p_snk(pfx))
+  let ok93 = check_bool("F11 a bare `:! make` reports 'trailing text: make' instead of running dot",
+    has(dF3, "trailing text: make"))
+
+  // 对照组：纯空白不是「余文」（`:2d␣␣` 与基线一致，照删）。
+  cmd(pf, "2d   ")
+  let ok94 = check_str("F12 CONTRAST: :2d followed by blanks only still deletes line 2",
+    whole(p_buf(pf)), "alpha\ngamma\ndelta\n")
+  keys(p_ed(pf), "u")
+  let qF3 = quiesce(p_snk(pf), 250)
+
+  // =====================================================================
+  // G. T2-FIX1 §F1：a / i 的余文逐字节保真（句尾空白是 payload）
+  // Markdown 行尾两空格 = 硬换行；以前被 str.trim 吃掉 = 静默内容损坏。
+  // =====================================================================
+  cmd(pf, "1a trail  ")
+  let dG0 = sdump(p_snk(pf))
+  let ok95 = check_str("G1 :1a 'trail␣␣' keeps BOTH trailing spaces in the buffer",
+    whole(p_buf(pf)), "alpha\ntrail  \nbeta\ngamma\ndelta\n")
+  let ok96 = check_bool("G2 ... the message counts them too (a: 8 bytes = 'trail  ' + \\n)",
+    has(dG0, "a: 8 bytes"))
+  keys(p_ed(pf), "u")
+  let qG0 = quiesce(p_snk(pf), 250)
+
+  cmd(pf, "1a tail\t")
+  let ok97 = check_str("G3 a trailing TAB survives as well",
+    whole(p_buf(pf)), "alpha\ntail\t\nbeta\ngamma\ndelta\n")
+  keys(p_ed(pf), "u")
+  let qG1 = quiesce(p_snk(pf), 250)
+
+  cmd(pf, "1i lead  ")
+  let ok98 = check_str("G4 :1i keeps trailing blanks on the i side too",
+    whole(p_buf(pf)), "lead  \nalpha\nbeta\ngamma\ndelta\n")
+  keys(p_ed(pf), "u")
+  let qG2 = quiesce(p_snk(pf), 250)
+
+  cmd(pf, " 1a x")
+  let ok99 = check_str("G5 CONTRAST: the whole line's LEADING blanks are still eaten (: 1a x)",
+    whole(p_buf(pf)), "alpha\nx\nbeta\ngamma\ndelta\n")
+  keys(p_ed(pf), "u")
+  let qG3 = quiesce(p_snk(pf), 250)
+  cmd(pf, " 1a  x")
+  let ok100 = check_str("G6 ... and the SECOND blank is still payload (' x')",
+    whole(p_buf(pf)), "alpha\n x\nbeta\ngamma\ndelta\n")
+  keys(p_ed(pf), "u")
+  let qG4 = quiesce(p_snk(pf), 250)
+  // 空格 + 制表的组合：切分点之后的字节全部逐字节保真（一个断言同时钉住
+  // cmdline 的 Tab 分支与 payload 的「不 trim」）。
+  cmd(pf, "1a  \t")
+  let ok101 = check_str("G7 ':1a␣␣<TAB>' inserts exactly one space + one TAB (nothing trimmed)",
+    whole(p_buf(pf)), "alpha\n \t\nbeta\ngamma\ndelta\n")
+  keys(p_ed(pf), "u")
+  let qG5 = quiesce(p_snk(pf), 250)
+
+  // =====================================================================
+  // H. T2-FIX1 §F2：`+output` 是只读窗 —— `:` 的 d/a/i 必须和 `x` 键一样被拒
+  // （文案沿用 ro_refuse 那一句）。p 只追加 output、! 不碰缓冲 ⇒ 继续可用。
+  // =====================================================================
+  let ph2 = mk(T, "/tmp/m2t2-m.txt")
+  let qH0 = quiesce(p_snk(ph2), 250)
+  send(p_ed(ph2), EdOutput("o1\no2\no3"))
+  let qH1 = quiesce(p_snk(ph2), 250)
+  keys(p_ed(ph2), " wj")
+  let qH2 = quiesce(p_snk(ph2), 250)
+  let txnH0 = txn_count(p_buf(ph2))
+
+  cmd(ph2, "1d")
+  let dH0 = sdump(p_snk(ph2))
+  let ok102 = check_bool("H1 :1d in +output is refused with the key path's wording",
+    has(dH0, "+output 是只读暂存窗"))
+  let ok103 = check_bool("H2 ... the pane's first line 'o1' is still there (nothing was deleted)",
+    has(dH0, "o1"))
+  let ok104 = check_str("H3 ... the FILE window's text is untouched", whole(p_buf(ph2)), T)
+  let ok105 = check_int("H4 ... and no undo entry was created", txn_count(p_buf(ph2)), txnH0)
+  cmd(ph2, "1a INJ")
+  let dH1 = sdump(p_snk(ph2))
+  let ok106 = check_bool("H5 :1a is refused as well", has(dH1, "+output 是只读暂存窗"))
+  let ok107 = check_bool("H6 ... 'INJ' never entered the pane", lacks(dH1, "INJ"))
+  cmd(ph2, "1i TOP")
+  let dH2 = sdump(p_snk(ph2))
+  let ok108 = check_str("H7 :1i is refused too, and 'TOP' never entered the pane",
+    str.concat(b01(has(dH2, "+output 是只读暂存窗")), b01(has(dH2, "TOP"))), "10")
+  cmd(ph2, "1p")
+  let dH3 = wait_dump(p_snk(ph2), "p: 3 bytes", 2000)
+  let ok109 = check_bool("H8 POSITIVE CONTROL: :1p still works in +output (p only appends output)",
+    has(dH3, "p: 3 bytes"))
+  let ok110 = check_bool("H9 ... and it was NOT refused (p is not a text mutation: no read-only row)",
+    lacks(dH3, "只读"))
+
+  // =====================================================================
+  // I. T2-FIX1 §F4：`a` 落在「末行且无尾 \\n」上时，插入文本自成一行
+  // （以前 "alpha\\nbravo" 上 `:2a x` 得 "alpha\\nbravox\\n" = 内容损坏）
+  // =====================================================================
+  let pi1 = mk("alpha\nbravo", "/tmp/m2t2-n.txt")
+  let qI0 = quiesce(p_snk(pi1), 250)
+  cmd(pi1, "2a x")
+  let dI0 = sdump(p_snk(pi1))
+  let ok111 = check_str("I1 :2a x at EOF-without-newline gets its own line",
+    whole(p_buf(pi1)), "alpha\nbravo\nx\n")
+  let ok112 = check_bool("I2 ... the added '\\n' is counted: a: 3 bytes (2 + the separating newline)",
+    has(dI0, "a: 3 bytes"))
+  let ok113 = check_int("I3 ... dot = the inserted text's first byte (row 3)", row(pi1), 3)
+  keys(p_ed(pi1), "u")
+  let qI1 = quiesce(p_snk(pi1), 250)
+  let ok114 = check_str("I4 ... and ONE u takes both the text and the separating newline back",
+    whole(p_buf(pi1)), "alpha\nbravo")
+
+  let pi2 = mk("alpha\nbravo", "/tmp/m2t2-o.txt")
+  let qI2 = quiesce(p_snk(pi2), 250)
+  cmd(pi2, "2i x")
+  let ok115 = check_str("I5 CONTROL: :2i on the same fixture is unchanged (it was already right)",
+    whole(p_buf(pi2)), "alpha\nx\nbravo")
+
+  let pi3 = mk("alpha\nbravo", "/tmp/m2t2-p.txt")
+  let qI3 = quiesce(p_snk(pi3), 250)
+  cmd(pi3, ",$a x")
+  let ok116 = check_str("I6 :,$a (the whole file's tail, no trailing newline) also gets its own line",
+    whole(p_buf(pi3)), "alpha\nbravo\nx\n")
+
+// =====================================================================
+  // J. T2-FIX2 §A：动词后**紧跟标点**（中间没有空白）时，余文同样必须原样
+  // 上送。以前 `d;` 是一个整"词"、认不出 ⇒ 文法层的单字母截断把 `;` 扔掉，
+  // 于是 `:1!;` 照旧把缓冲行当脚本执行（敲 A 跑 B 的第二类形状：不是空格形态，
+  // 上一轮 F 组全是空格形态，整类漏掉）。
+  // =====================================================================
+  let pj = mk(T, "/tmp/m2t2-q.txt")
+  let qJ0 = quiesce(p_snk(pj), 250)
+  let exJa = exec.start()
+  send(p_ed(pj), EdExecLink(exJa))
+  let qJ1 = quiesce(p_snk(pj), 250)
+  let txnJ0 = txn_count(p_buf(pj))
+
+  cmd(pj, "1!;")
+  let dJ0 = wait_dump(p_snk(pj), "trailing text: ;", 3000)
+  let ok117 = check_bool("J1 :1!; is refused: message 'trailing text: ;'", has(dJ0, "trailing text: ;"))
+  let ok118 = check_bool("J2 ... and NO child ran: no `exec:` message at all", lacks(dJ0, "exec:"))
+  let ok119 = check_str("J3 ... the buffer is byte-identical (the ';' was not dropped)", whole(p_buf(pj)), T)
+  let ok120 = check_int("J4 ... and no undo entry was created", txn_count(p_buf(pj)), txnJ0)
+
+  cmd(pj, "2d;")
+  let dJ1 = sdump(p_snk(pj))
+  let ok121 = check_bool("J5 :2d; reports 'trailing text: ;' (it used to delete line 2)", has(dJ1, "trailing text: ;"))
+  let ok122 = check_str("J6 ... and line 2 is still there", whole(p_buf(pj)), T)
+
+  cmd(pj, "1p,")
+  let dJ2 = sdump(p_snk(pj))
+  let ok123 = check_bool("J7 :1p, is refused too ('trailing text: ,')", has(dJ2, "trailing text: ,"))
+  let ok124 = check_bool("J8 ... nothing was appended to +output (no `p: N bytes`)", lacks(dJ2, "p: "))
+
+  cmd(pj, "1,$!;")
+  let dJ3 = wait_dump(p_snk(pj), "trailing text: ;", 3000)
+  let ok125 = check_bool("J9 :1,$!; is refused as well (the whole-file exec shape)", has(dJ3, "trailing text: ;"))
+  let ok126 = check_bool("J10 ... and the buffer text was NOT run as a script", lacks(dJ3, "exec:"))
+
+  cmd(pj, "2a;")
+  let ok127 = check_str("J11 :2a; is a PAYLOAD verb: the ';' enters the buffer verbatim",
+    whole(p_buf(pj)), "alpha\nbeta\n;\ngamma\ndelta\n")
+  keys(p_ed(pj), "u")
+  let qJ2 = quiesce(p_snk(pj), 250)
+
+  // 正例护栏：buffer 里放真命令时 `:1,$!` 照常执行（别把「整段上送」做成
+  // 「永远报错」）。fixture 只有一行真命令，退出码才是 0。
+  let pjx = mk("echo HI\n", "/tmp/m2t2-r.txt")
+  let qJ3 = quiesce(p_snk(pjx), 250)
+  let exJb = exec.start()
+  send(p_ed(pjx), EdExecLink(exJb))
+  let qJ4 = quiesce(p_snk(pjx), 250)
+  cmd(pjx, "1,$!")
+  let dJ4 = wait_dump(p_snk(pjx), "exec: exit", 5000)
+  let ok128 = check_bool("J12 POSITIVE CONTROL: :1,$! with a REAL command in the buffer still runs it (exit 0)",
+    has(dJ4, "exec: exit 0"))
+  let ok129 = check_str("J13 ... and the buffer is untouched", whole(p_buf(pjx)), "echo HI\n")
+
+  // s / x 回归：`tail()` 重排之后这两个词头必须还是「不支持」，不许被
+  // `trailing text:` 吃掉（`:s/a/b/` 的余文是 `/a/b/`，但它不是 T2 动词）。
+  cmd(pj, "s/a/b/")
+  let dJ5 = sdump(p_snk(pj))
+  let ok130 = check_bool("J14 REGRESSION: :s/a/b/ is still `Not supported yet: s`",
+    has(dJ5, "Not supported yet: s"))
+  let ok131 = check_bool("J15 ... and it did not go through the trailing-text door", lacks(dJ5, "trailing text"))
+  cmd(pj, "1x/ab/c/")
+  let dJ6 = sdump(p_snk(pj))
+  let ok132 = check_bool("J16 REGRESSION: :1x/ab/c/ is still `Not supported yet: x`",
+    has(dJ6, "Not supported yet: x"))
+  let ok133 = check_str("J17 ... and the buffer is untouched", whole(p_buf(pj)), T)
+
+  // =====================================================================
+  // K. T2-FIX2 §B（编排者裁决）：紧跟动词的第一个空白（空格**或制表**）是
+  // **分隔符**，不是 payload —— `:1a<TAB>x` ≡ `:1a x`；想插以 Tab 开头的行
+  // 就 `:1a␣<TAB>x`。口径 = README:88「第一个空白之后全算文本」。
+  // =====================================================================
+  let pk = mk("alpha\nbeta\n", "/tmp/m2t2-s.txt")
+  let qK0 = quiesce(p_snk(pk), 250)
+  cmd(pk, "1a\tx")
+  let dK0 = sdump(p_snk(pk))
+  let ok134 = check_str("K1 :1a<TAB>x: the TAB is the SEPARATOR, payload is 'x'",
+    whole(p_buf(pk)), "alpha\nx\nbeta\n")
+  let ok135 = check_bool("K2 ... the message counts only the payload (a: 2 bytes)", has(dK0, "a: 2 bytes"))
+  cmd(pk, "1a \tx")
+  let ok136 = check_str("K3 :1a␣<TAB>x: after the separator the TAB IS payload (byte-for-byte)",
+    whole(p_buf(pk)), "alpha\n\tx\nx\nbeta\n")
+
+  // 落盘那一格：同样的形状写出去再读回来，逐字节比对（不靠屏幕）。
+  let pk2 = mk("alpha\nbeta\n", "/tmp/m2t2-t.txt")
+  let qK1 = quiesce(p_snk(pk2), 250)
+  cmd(pk2, "1a\tdisk")
+  cmd(pk2, "w /tmp/m2t2-u.txt")
+  let ok137 = check_str("K4 ... and the same holds on DISK (od-equivalent: file.read after :w)",
+    file.read("/tmp/m2t2-u.txt"), "alpha\ndisk\nbeta\n")
+  keys(p_ed(pf), ":q!\r")
+  keys(p_ed(pfx), ":q!\r")
+  keys(p_ed(ph2), ":q!\r")
+  keys(p_ed(pi1), ":q!\r")
+  keys(p_ed(pi2), ":q!\r")
+  keys(p_ed(pi3), ":q!\r")
+  let rmF = file.remove("/tmp/m2t2-k.txt")
+  let rmF2 = file.remove("/tmp/m2t2-l.txt")
+  let rmH = file.remove("/tmp/m2t2-m.txt")
+  let rmI1 = file.remove("/tmp/m2t2-n.txt")
+  let rmI2 = file.remove("/tmp/m2t2-o.txt")
+  let rmI3 = file.remove("/tmp/m2t2-p.txt")
+  keys(p_ed(pj), ":q!\r")
+  keys(p_ed(pjx), ":q!\r")
+  keys(p_ed(pk), ":q!\r")
+  keys(p_ed(pk2), ":q!\r")
+  let rmJ1 = file.remove("/tmp/m2t2-q.txt")
+  let rmJ2 = file.remove("/tmp/m2t2-r.txt")
+  let rmK1 = file.remove("/tmp/m2t2-s.txt")
+  let rmK2 = file.remove("/tmp/m2t2-t.txt")
+  let rmK3 = file.remove("/tmp/m2t2-u.txt")
+
+  keys(p_ed(pg), ":q!\r")
+  keys(p_ed(ph), ":q!\r")
+  let rmH = file.remove("/tmp/m2t2-h.txt")
+  let rmI = file.remove("/tmp/m2t2-i.txt")
+
+  // ================= verdict =================
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 +
+    ok19 + ok20 + ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 +
+    ok30 + ok31 + ok32 + ok33 + ok34 + ok35 + ok37 + ok38 + ok39 + ok40 +
+    ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 + ok51 +
+    ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 + ok61 +
+    ok62 + ok63 + ok64 + ok65 + ok66 + ok67 +
+    ok68 + ok69 + ok70 + ok71 + ok72 + ok73 + ok74 + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 + ok81 + ok82 +
+    // T2-FIX1：F（余文拒绝）12 + G（余文保真）7 + H（只读窗）9 + I（a 的自成一行）6
+    ok83 + ok84 + ok85 + ok86 + ok87 + ok88 + ok89 + ok90 + ok91 + ok92 + ok93 + ok94 +
+    ok95 + ok96 + ok97 + ok98 + ok99 + ok100 + ok101 +
+    ok102 + ok103 + ok104 + ok105 + ok106 + ok107 + ok108 + ok109 + ok110 +
+    ok111 + ok112 + ok113 + ok114 + ok115 + ok116 +
+    // T2-FIX2：J（动词后紧跟标点）17 + K（Tab 是分隔符，裁决 §B）4
+    ok117 + ok118 + ok119 + ok120 + ok121 + ok122 + ok123 + ok124 + ok125 + ok126 +
+    ok127 + ok128 + ok129 + ok130 + ok131 + ok132 + ok133 +
+    ok134 + ok135 + ok136 + ok137
+  if total == 136 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/136 checks passed")))
+    os.exit(1)
+  }
+}

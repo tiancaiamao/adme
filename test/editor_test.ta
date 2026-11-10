@@ -741,10 +741,14 @@ fn main() {
   let ok94 = check_int("10: /a.b is a regex hit (row 1 = where 'a' is)", car(c13), 1)
   let ok95 = check_int("10: ... at the match head (col 4)", car(cdr(c13)), 4)
 
+  // M2-T2 adapted this pair (was: ":2d says the verb is not supported" + "changed
+  // nothing"). `d` IS implemented now, so the same slot checks the real thing —
+  // the deletion is visible in the frame AND in the bytes; the unsupported-verb
+  // invariant moved to `:s` (ok99) and to test/m2_t2_test.ta §B.
   keys(e10, ":2d\r")
   let u14 = quiesce(s10, 250)
-  let ok96 = check_true("10: :2d says the verb is not supported", contains(sdump(s10), "Not supported yet: d"))
-  let ok97 = check_str("10: ... and changed nothing in the buffer", whole(p_buf(p10)), "alpha\nbeta\ngamma\n")
+  let ok96 = check_true("10: :2d reports the deleted bytes", contains(sdump(s10), "d: 5 bytes"))
+  let ok97 = check_str("10: ... and line 2 is gone from the buffer", whole(p_buf(p10)), "alpha\ngamma\n")
 
   keys(e10, ":9\r")
   let u15 = quiesce(s10, 250)
@@ -754,9 +758,11 @@ fn main() {
   let u16 = quiesce(s10, 250)
   let ok99 = check_true("10: :s/a/b/ is a hung verb head", contains(sdump(s10), "Not supported yet: s"))
 
-    keys(e10, ":w\r")
+      // M2-T2: the file now holds what the buffer holds (the `:2d` above is real),
+  // which is exactly what this check is about — `:w` still reaches the save path.
+  keys(e10, ":w\r")
   let u17 = quiesce(s10, 250)
-  let ok100 = check_str("10: :w still saves (APass -> cmd path)", file.read("/tmp/adme-t1-addr.txt"), "alpha\nbeta\ngamma\n")
+  let ok100 = check_str("10: :w still saves (APass -> cmd path)", file.read("/tmp/adme-t1-addr.txt"), "alpha\ngamma\n")
   let rm10 = file.remove("/tmp/adme-t1-addr.txt")
 
   // ================= verdict =================

@@ -272,13 +272,72 @@ fn main() {
   let ok103 = check_str(":3 is a bare address", lrepr(addr.line(":3")), "cmd(line3,)")
   let ok104 = check_str(":2,4 is a range address", lrepr(addr.line(":2,4")), "cmd(both(line2,line4),)")
   let ok105 = check_str(":/def/ is a regex address", lrepr(addr.line(":/def/")), "cmd(re(def),)")
-  let ok106 = check_str(":1d is an address + the (unsupported) verb d", lrepr(addr.line(":1d")), "cmd(line1,d)")
+  let ok106 = check_str(":1d is an address + the verb d", lrepr(addr.line(":1d")), "cmd(line1,d)")
   let ok107 = check_str(":1,2p is an address + p", lrepr(addr.line(":1,2p")), "cmd(both(line1,line2),p)")
   let ok108 = check_str(":s is a hung verb head", lrepr(addr.line(":s/a/b/")), "unsup(s)")
-  let ok109 = check_str(":a is a hung verb head", lrepr(addr.line(":a")), "unsup(a)")
+  // M2-T2：`a` 不再只是挂账词头 —— 裸写 = 地址默认 dot，余文随 verb 一起上去。
+  // （T1 这条断言钉的是占位口径 "unsup(a)"，本轮换成真口径，牙更硬。）
+  let ok109 = check_str(":a is a bare T2 verb with dot default", lrepr(addr.line(":a")), "cmd(.,a)")
   let ok110 = check_str(":1 zzz is not a verb -> not silently a move", lrepr(addr.line(":1 zzz")), "bad")
   let ok111 = check_str(":foo falls through to cmd.parse (M0 wording)", lrepr(addr.line(":foo")), "pass")
   let ok112 = check_str(":1 with a trailing blank is still a bare address", lrepr(addr.line(":1   ")), "cmd(line1,)")
+
+  // ---- M2-T2：动词词形的牙（d a i p ! 接上、s x g v 不动）----
+  // 裸动词 = 地址默认 dot（sam 的口径）；d/p/! 不吃参数；a/i 的余文从**第一个
+  // 空白之后**起、原样保留（editor 侧按这条切分，见 app/editor.ta 的 verb_split）。
+  let ok161 = check_str(":d is a bare T2 verb (dot default)", lrepr(addr.line(":d")), "cmd(.,d)")
+  let ok162 = check_str(":p is a bare T2 verb (dot default)", lrepr(addr.line(":p")), "cmd(.,p)")
+  let ok163 = check_str(":! is a bare T2 verb (the command comes from the range, no argument)",
+    lrepr(addr.line(":!")), "cmd(.,!)")
+  let ok164 = check_str(":2a hello carries the whole remainder as the verb",
+    lrepr(addr.line(":2a hello")), "cmd(line2,a hello)")
+  let ok165 = check_str(":2a \tx keeps the payload untrimmed (leading tab survives)",
+    lrepr(addr.line(":2a \tx")), "cmd(line2,a \tx)")
+  let ok166 = check_str(":2a  x keeps the SECOND space (split at the first blank only)",
+    lrepr(addr.line(":2a  x")), "cmd(line2,a  x)")
+  let ok167 = check_str(":1,2i x is a payload verb on a range too",
+    lrepr(addr.line(":1,2i x")), "cmd(both(line1,line2),i x)")
+  let ok168 = check_str(":2a with no payload is still the verb a (empty text)",
+    lrepr(addr.line(":2a")), "cmd(line2,a)")
+  let ok169 = check_str(":2! is the verb ! on line 2", lrepr(addr.line(":2!")), "cmd(line2,!)")
+    // T2-FIX1 §F3：d / p / ! 不吃参数 ⇒ 余文**不许**在文法层被丢掉（以前 `:1,$! echo HI`
+  // 只把 `!` 交上去，`echo HI` 无声消失，执行的是 buffer 自己的文本）。整段交上去，
+  // 由分派层报 `trailing text: …`。
+  let ok170 = check_str(":1d x KEEPS the tail: the grammar hands it up (T2-FIX1: no silent drop)",
+    lrepr(addr.line(":1d x")), "cmd(line1,d x)")
+  let ok175 = check_str(":1p foo keeps the tail too", lrepr(addr.line(":1p foo")), "cmd(line1,p foo)")
+  let ok176 = check_str(":1! echo HI keeps the tail (the `!` carries no argument)",
+    lrepr(addr.line(":1! echo HI")), "cmd(line1,! echo HI)")
+  let ok177 = check_str(":2d with pure blanks after it is still just the verb (blanks are not text)",
+    lrepr(addr.line(":1d   ")), "cmd(line1,d   )")
+  // T2-FIX1 §F1：句尾空白是 payload 的一部分，文法层一个字节都不许吃。
+  let ok178 = check_str(":2a trail<SP><SP> keeps the TRAILING blanks on the verb",
+    lrepr(addr.line(":2a trail  ")), "cmd(line2,a trail  )")
+  let ok179 = check_str(":1i lead<TAB> keeps a trailing TAB too", lrepr(addr.line(":1i lead\t")), "cmd(line1,i lead\t)")
+  let ok180 = check_str("both ends: leading blanks are eaten, trailing blanks survive",
+    lrepr(addr.line(":  2a  x  ")), "cmd(line2,a  x  )")
+  let ok181 = check_str("a bare verb keeps its trailing blanks as well", lrepr(addr.line(":a tail  ")), "cmd(.,a tail  )")
+  // T2-FIX2 §A：动词后**紧跟标点**（中间没有空白）也必须整段上送。以前先按
+  // 空白切词，`d;` 整段算一个认不出的词 ⇒ 退回单字母截断 ⇒ `;` 在文法层就
+  // 没了（`:1!;` 于是照旧执行缓冲行）。这四条 = 四个动词 × 四种标点。
+  let ok182 = check_str(":2d; hands up 'd;' — the ';' is NOT truncated away",
+    lrepr(addr.line(":2d;")), "cmd(line2,d;)")
+  let ok183 = check_str(":2a; hands up 'a;' (payload verb: the ';' is the text)",
+    lrepr(addr.line(":2a;")), "cmd(line2,a;)")
+  let ok184 = check_str(":1p, hands up 'p,'", lrepr(addr.line(":1p,")), "cmd(line1,p,)")
+  let ok185 = check_str(":1!; hands up '!;' (this is the shape that used to run the buffer)",
+    lrepr(addr.line(":1!;")), "cmd(line1,!;)")
+  let ok186 = check_str(":2d/cc/ hands up the whole tail, slashes and all",
+    lrepr(addr.line(":2d/cc/")), "cmd(line2,d/cc/)")
+  let ok189 = check_str(":1,$!; on a range hands the tail up too",
+    lrepr(addr.line(":1,$!;")), "cmd(both(line1,$),!;)")
+  // 不许误伤：s / x 带地址时还是「不支持」的词头（`:s/a/b/` 的余文不是 T2 余文）
+  let ok187 = check_str(":1x/ab/c/ is still the hung verb head x", lrepr(addr.line(":1x/ab/c/")), "cmd(line1,x)")
+  let ok188 = check_str(":1s/a/b/ is still the hung verb head s", lrepr(addr.line(":1s/a/b/")), "cmd(line1,s)")
+  let ok171 = check_str(":x is still a hung verb head (T2 did not touch it)", lrepr(addr.line(":x/ab/c/")), "unsup(x)")
+  let ok172 = check_str(":g is still a hung verb head", lrepr(addr.line(":g/x/ p")), "unsup(g)")
+  let ok173 = check_str(":v is still a hung verb head", lrepr(addr.line(":v/x/ d")), "unsup(v)")
+  let ok174 = check_str("payload_verb is exactly a/i", str.from_int(addr.payload_verb("a") + addr.payload_verb("i") + addr.payload_verb("d") + addr.payload_verb("p")), "2")
 
     // ============ 9. T1-fix 轮（B1 裸 ± / R1 大文件行号 / R3 反向 / R4 哨兵 / CJK）============
 
@@ -389,10 +448,13 @@ fn main() {
     ok121 + ok122 + ok123 + ok124 + ok125 + ok126 + ok127 + ok128 + ok129 + ok130 +
     ok131 + ok132 + ok133 + ok134 + ok135 + ok136 + ok137 + ok138 + ok139 + ok140 + ok141 + ok142 + ok143 + ok144 +
     ok145 + ok146 + ok147 + ok148 + ok149 + ok150 + ok151 + ok152 + ok153 + ok154 + ok155 + ok156 + ok157 + ok158 + ok159 + ok160
-  if total == 163 {
+    + ok161 + ok162 + ok163 + ok164 + ok165 + ok166 + ok167 + ok168 + ok169 + ok170 + ok171 + ok172 + ok173 + ok174
+    + ok175 + ok176 + ok177 + ok178 + ok179 + ok180 + ok181
+    + ok182 + ok183 + ok184 + ok185 + ok186 + ok187 + ok188 + ok189
+  if total == 192 {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/163 checks passed")))
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/192 checks passed")))
     os.exit(1)
   }
 }
