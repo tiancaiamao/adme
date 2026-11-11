@@ -134,11 +134,14 @@ pub fn line(l) {
         PreOk(a, i) -> tail(a, str.substr(s, i, str.length(s) - i))
       }
     } else {
-      let h = hang_head(s)
+      let h0 = hang_head(s)
+      let h = if str.eq(h0, "") { head_sig(s) } else { h0 }
       if str.eq(h, "") {
         APass
       } else {
-        if or(t2_verb(h) == 1, str.eq(h, "s")) { AAddrCmd(ADot, s) } else { AUnsupLine(h) }
+        if sigil_verb(h) == 1 { AAddrCmd(ADot, s) } else {
+          if or(t2_verb(h) == 1, str.eq(h, "s")) { AAddrCmd(ADot, s) } else { AUnsupLine(h) }
+        }
       }
     }
   }
@@ -159,8 +162,9 @@ fn tail(a, rest0) {
   if str.length(rest) == 0 {
     AAddrCmd(a, "")
   } else {
-    let h = hang_head(rest)
-    if or(str.eq(h, "s"), or(payload_verb(h) == 1, noarg_verb(h) == 1)) {
+    let h0 = hang_head(rest)
+    let h = if str.eq(h0, "") { head_sig(rest) } else { h0 }
+    if or(or(str.eq(h, "s"), or(payload_verb(h) == 1, noarg_verb(h) == 1)), sigil_verb(h) == 1) {
       AAddrCmd(a, rest)
     } else {
       let w = first_word(rest)
@@ -1081,4 +1085,29 @@ pub fn line_end(t, i) {
 fn index_nl(t, from) {
   let n = str.index_of_ctrl(t, from)
   if n < 0 { -1 } else { if str.char_at(t, n) == 10 { n } else { index_nl(t, n + 1) } }
+}
+
+// ---- T4: the three command-carrying sigils (`<cmd` / `>cmd` / `|cmd`) ----
+//
+// sigil_verb: is the head one of the three sigils. The grammar layer (head_sig
+// folds into hang_head's callers line()/tail()) and the dispatch layer
+// (editor's disp_split) consult the SAME predicate — T2-FIX2 §A's discipline,
+// now for three more sigils. `!` is NOT in this set: it keeps the alnum rule
+// (`!ls` stays an unknown-word error; its ruling is untouched).
+pub fn sigil_verb(w) {
+  if str.eq(w, "<") { 1 } else {
+    if str.eq(w, ">") { 1 } else { if str.eq(w, "|") { 1 } else { 0 } }
+  }
+}
+
+// head_sig: the sigil head. These three never go through hang_head's
+// alnum rule — `<printf hi` has the command byte DIRECTLY after the sigil,
+// so the head is exactly one byte wide and the rest is the command (§2-1).
+pub fn head_sig(s) {
+  if str.length(s) == 0 {
+    ""
+  } else {
+    let one = str.substr(s, 0, 1)
+    if sigil_verb(one) == 1 { one } else { "" }
+  }
 }

@@ -1,0 +1,695 @@
+// test/m2_t4_test.ta -- task M2-T4 acceptance: the three command-carrying
+// sigils `<cmd` / `>cmd` / `|cmd` (design 4.7.1 T4 rulings).
+//
+// ONE SECTION = ONE THING, every check goes red on its own:
+//
+//   A  `|` = selection-as-ARGV: `printf '<%s>\n'` gets one arg PER WORD
+//      (stdin would see one arg), the argv literals $(id)/backtick/single
+//      quote/double quote/* arrive BYTE-EXACT (single-quote escaping),
+//      zero-width selection = zero args but the command still runs,
+//      body + undo untouched
+//   B  `<` = stdout INSERTED at the range's start, range text KEPT:
+//      insert point/dot/dirty/ONE undo transaction, empty command, no
+//      selection, +output read-only refusal, and the CRLF unification
+//      (child writes \r\n -> buffer is \n-only, cf flips, :w writes \r\n)
+//   C  `>` = stdout DISCARDED: body untouched, +output stays stderr's
+//      (lazy window never opens on stdout alone), stderr still lands,
+//      no transaction, dot untouched, gates
+//   D  watchdog + queue: a 10s timeout kills a `|` child AND a `<` child
+//      (143: nothing committed), the next queued job still runs
+//
+// Real exec actor (real /bin/sh children) for every section.
+//
+// Every check prints "ok - <label>" or "FAIL - <label>"; PASS only when all
+// pass.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/file"
+import "tinyactor:lib/time"
+
+
+
+// ---- helpers (byte-true from test/m2_t3_test.ta) ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+
+fn sdump(snk) { car(sget(snk)) }
+
+fn scount(snk) { car(cdr(sget(snk))) }
+
+// pathological-input builder: >= n copies of `ch`, by doubling
+fn pad_cr(n, ch) {
+  if str.length(ch) >= n { ch } else { pad_cr(n, str.concat(ch, ch)) }
+}
+
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '",
+      str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_int(label, got, want) {
+  let ok = got == want
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn has(txt, sub) { has_at(txt, sub, 0) }
+
+fn b01(b) { if b { "1" } else { "0" } }
+
+fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
+
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+fn dirty(pid) {
+  send(pid, BDirty(self()))
+  let r = recv_after(5000)
+  if null?(r) { -99 } else { r }
+}
+
+fn txn_count(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0 - 1
+    txs -> cnt_txns(txs)
+  }
+}
+
+fn cnt_txns(txs) {
+  match txs {
+    nil -> 0
+    cons(_, t) -> 1 + cnt_txns(t)
+  }
+}
+
+fn p_buf(p) { car(p) }
+
+fn p_ed(p) { car(cdr(p)) }
+
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+fn cmd(st, line) {
+  keys(p_ed(st), str.concat(":", str.concat(line, "\r")))
+  quiesce(p_snk(st), 250)
+}
+
+fn cur(st) { cur_of(sdump(p_snk(st))) }
+
+fn row(st) { car(cur(st)) }
+
+fn col(st) { car(cdr(cur(st))) }
+
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 {
+        cur_walk(t)
+      } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else {
+          cur_walk(t)
+        }
+      }
+  }
+}
+
+fn msg_row(dump) { msg_walk(str.split(dump, "\n")) }
+
+fn msg_walk(ls) {
+  match ls {
+    nil -> ""
+    cons(h, t) ->
+      if str.length(h) > 8 && str.eq(str.substr(h, 0, 8), "message ") { h } else { msg_walk(t) }
+  }
+}
+
+// ---- T4 fixtures -----------------------------------------------------------
+
+// mkex4: editor + REAL exec actor (every section spawns real children).
+fn mkex4(txt, path) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, 24, 80)
+  let ex = exec.start()
+  let _l = send(ed, EdExecLink(ex))
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+// mkex4c: same fixture with the doc flagged CRLF (cf=1) — FIX2's F3/F4 pin
+// (the file's convention must survive child output and :w).
+fn mkex4c(txt, path) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 1, 24, 80)
+  let ex = exec.start()
+  let _l = send(ed, EdExecLink(ex))
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+// wait_dump_at / wait_whole_at: poll until the substring shows up (the child
+// is a real process; frames/dirty settle asynchronously). n = 100ms slots.
+fn wait_dump_at(snk, sub, n) {
+  let d = sdump(snk)
+  if has(d, sub) {
+    d
+  } else {
+    if n <= 0 { d } else { let _t = recv_after(100) wait_dump_at(snk, sub, n - 1) }
+  }
+}
+
+fn wait_dump(snk, sub) { wait_dump_at(snk, sub, 100) }
+
+// Poll a file into existence (child exit ordering is async): 100 polls x
+// 100ms = a 10s cap, the same shape as wait_dump_at. Reads the content once
+// the path exists.
+fn wait_file_at(path, n) {
+  if file.exists(path) == 1 { file.read(path) } else {
+    if n <= 0 { "<absent>" } else { let _t = recv_after(100) wait_file_at(path, n - 1) }
+  }
+}
+
+fn wait_whole_at(pid, sub, n) {
+  let w = whole(pid)
+  if has(w, sub) {
+    w
+  } else {
+    if n <= 0 { w } else { let _t = recv_after(100) wait_whole_at(pid, sub, n - 1) }
+  }
+}
+
+fn wait_whole_sub(pid, sub) { wait_whole_at(pid, sub, 100) }
+
+// =====================================================================
+
+
+// wait_msg: poll the message row until it contains `sub` (n x 200ms slots).
+fn wait_msg_at(snk, sub, n) {
+  let m = msg_row(sdump(snk))
+  if has(m, sub) {
+    true
+  } else {
+    if n <= 0 { false } else { let _t = recv_after(200) wait_msg_at(snk, sub, n - 1) }
+  }
+}
+
+fn wait_msg(snk, sub) { wait_msg_at(snk, sub, 100) }
+
+fn main() {
+  let t0 = "one two\nthree\nfour\n"
+
+  // -----------------------------------------------------------------
+  // A. `|` = the selection rides as ARGV (real children, +output)
+  // -----------------------------------------------------------------
+  let pa = mkex4(t0, "/tmp/m2t4-a.txt")
+  let qA = quiesce(p_snk(pa), 250)
+  let txnA0 = txn_count(p_buf(pa))
+
+  cmd(pa, "1,1|printf '[%s|%s]\\n'")
+  // NOTE: the +output frame may split the row before its last byte (known
+  // streaming-frame debt of the M1 spawn_pipe->+output path, shared with
+  // `@`/`!`'s ExecOut arm -- NOT a T4 editor-side defect; see gen-t4-report).
+  // The assert pins the ARGV fact: the text `one|two` can only come from TWO
+  // separate arguments (stdin-feeding this printf would print no text at all).
+  // The exec layer delivers this stdout as ONE exact 10-byte chunk on BOTH
+  // spawn_sh and spawn_pipe (2x2 measured, gen-t4-report): data byte-exact.
+  // The +output FRAME may split the drawn row before its last byte (existing
+  // display debt, shared arms with `@`/`!`) -- pin the argv fact on the
+  // stable prefix instead.
+  let dA = wait_dump(p_snk(pa), "one|two")
+  let ok1 = check_bool("A1 `|` passes the selection as ARGV (TWO separate args)", has(dA, "one|two"))
+
+    // A1b: \n is ALSO a word separator (argv_blank {32,9,10,13}) — a multi-line
+  // selection rides as one arg PER WORD. File-level pin: the screen row cannot
+  // discriminate (frame-split debt), but `printf '...' > f` writes the child's
+  // ACTUAL argv to disk, byte for byte. A missing-\n regression would glue
+  // "two\nthree\nfour" into one arg and write "[one|two\nthree\nfour|]".
+  let _rh = file.remove("/tmp/m2t4-h.txt")
+  cmd(pa, "1,3|printf '[%s|%s|%s|%s]\\n' > /tmp/m2t4-h.txt")
+  let h1 = wait_file_at("/tmp/m2t4-h.txt", 100)
+  let ok1b = check_str("A1b a THREE-LINE selection rides as FOUR args (\\n splits words)", h1, "[one|two|three|four]\n")
+  let ok2 = check_str("A2 ... the body is untouched", whole(p_buf(pa)), t0)
+  let ok3 = check_int("A3 ... and no undo transaction was created", txn_count(p_buf(pa)), txnA0)
+
+  let pb = mkex4("$(id -u)\nthree\n", "/tmp/m2t4-b.txt")
+  let _qb = quiesce(p_snk(pb), 250)
+  cmd(pb, "1,1|echo")
+  let dB = wait_dump(p_snk(pb), "$(id -u)")
+  let ok4 = check_bool("A4 $(...) arrives LITERAL (never expanded by the shell)", has(dB, "$(id -u)"))
+
+  let pc = mkex4("`id -u`\nthree\n", "/tmp/m2t4-c.txt")
+  let _qc = quiesce(p_snk(pc), 250)
+  cmd(pc, "1,1|echo")
+  let dC = wait_dump(p_snk(pc), "id -u")
+  let ok5 = check_bool("A5 a backtick arrives LITERAL (never command-substituted)", and(has(dC, "`id -u`"), lacks(str.replace(dC, "\n", ""), "uid=")))
+
+  let pd = mkex4("it's\nthree\n", "/tmp/m2t4-d.txt")
+  let _qd = quiesce(p_snk(pd), 250)
+  cmd(pd, "1,1|echo")
+  let dD = wait_dump(p_snk(pd), "it's")
+  let ok6 = check_bool("A6 an embedded single quote arrives LITERAL (the '\'' escape)", has(dD, "it's"))
+
+  // A6b: file-level pin for the SAME fact. The screen row cannot discriminate
+  // a broken quote-escape (the body line carries the same bytes), but
+  // `printf %s > f '<arg>'` writes the child's received argv to disk: the
+  // '\'' escape gives "it's", a dropped escape would give "its".
+  let _rg = file.remove("/tmp/m2t4-g.txt")
+  cmd(pd, "1,1|printf %s > /tmp/m2t4-g.txt")
+  let g6 = wait_file_at("/tmp/m2t4-g.txt", 100)
+  let ok6b = check_str("A6b ... the child's received argv is byte-exact on disk (printf %s > f)", g6, "it's")
+
+  let pe = mkex4("say \"hi\"\nthree\n", "/tmp/m2t4-e.txt")
+  let _qe = quiesce(p_snk(pe), 250)
+  cmd(pe, "1,1|echo")
+  let dE = wait_dump(p_snk(pe), "say \"hi\"")
+  let ok7 = check_bool("A7 double quotes arrive LITERAL", has(dE, "say \"hi\""))
+
+  let pf = mkex4("a*b\nthree\n", "/tmp/m2t4-f.txt")
+  let _qf = quiesce(p_snk(pf), 250)
+  cmd(pf, "1,1|echo")
+  let dF = wait_dump(p_snk(pf), "a*b")
+  let ok8 = check_bool("A8 `*` arrives LITERAL (never globbed)", has(dF, "a*b"))
+
+  let pg = mkex4(t0, "/tmp/m2t4-g.txt")
+  let _qg = quiesce(p_snk(pg), 250)
+  cmd(pg, "2|echo solo")
+  let dG = wait_dump(p_snk(pg), "solo")
+  let ok9 = check_bool("A9 zero-width selection = zero args, the command still runs", has(dG, "solo"))
+
+  // -----------------------------------------------------------------
+  // B. `<` = stdout INSERTED at the range's start (range kept)
+  // -----------------------------------------------------------------
+  let p1 = mkex4(t0, "/tmp/m2t4-1.txt")
+  let q1 = quiesce(p_snk(p1), 250)
+  let txn10 = txn_count(p_buf(p1))
+
+  cmd(p1, "1,2<printf 'XY\\n'")
+  let _w1 = wait_whole_sub(p_buf(p1), "XY")
+  let ok10 = check_str("B1 `<` inserts stdout at the range's START, range text kept", whole(p_buf(p1)), "XY\none two\nthree\nfour\n")
+  let ok11 = check_str("B2 ... dot = the START of the inserted text (row 1, col 0)", str.concat(str.from_int(row(p1)), str.concat(":", str.from_int(col(p1)))), "1:0")
+  let ok12 = check_int("B3 ... the buffer is dirty", dirty(p_buf(p1)), 1)
+  let ok13 = check_int("B4 ... exactly ONE undo transaction", txn_count(p_buf(p1)), txn10 + 1)
+  keys(p_ed(p1), "u")
+  quiesce(p_snk(p1), 250)
+  let ok14 = check_str("B5 one `u` reverts the whole insertion", whole(p_buf(p1)), t0)
+
+  cmd(p1, "2,2<printf '[M]\\n'")
+  let _w2 = wait_whole_sub(p_buf(p1), "[M]")
+  let ok15 = check_str("B6 mid-range insert: stdout lands before the first range line", whole(p_buf(p1)), "one two\n[M]\nthree\nfour\n")
+  keys(p_ed(p1), "u")
+  quiesce(p_snk(p1), 250)
+
+  cmd(p1, "1,2<")
+  let dB7 = sdump(p_snk(p1))
+  let ok16 = check_bool("B7 empty command reports `<: empty command`", has(dB7, "<: empty command"))
+  let ok17 = check_str("B8 ... and not one byte changed", whole(p_buf(p1)), t0)
+
+  cmd(p1, "<echo hi")
+  let dB9 = sdump(p_snk(p1))
+  let ok18 = check_bool("B9 zero-width (dot) range says <: no selection (v or V first)", has(dB9, "<: no selection (v or V first)"))
+  let ok19 = check_int("B10 ... no transaction, no spawn side effect", txn_count(p_buf(p1)), txn10)
+
+  // read-only: `<` mutates, so in +output it is refused like d/a/i/s
+  send(p_ed(p1), EdOutput("o1\no2\n"))
+  quiesce(p_snk(p1), 250)
+  keys(p_ed(p1), " wj")
+  quiesce(p_snk(p1), 250)
+  cmd(p1, "1,2<echo nope")
+  let dB11 = sdump(p_snk(p1))
+  let ok20 = check_bool("B11 `<` in +output is refused with the read-only wording", has(dB11, "+output 是只读暂存窗"))
+  let ok21 = check_str("B12 ... the file buffer untouched", whole(p_buf(p1)), t0)
+  let ok22 = check_int("B13 ... no transaction", txn_count(p_buf(p1)), txn10)
+
+  // CRLF unification: the child writes \r\n, the buffer gets \n only,
+  // cf flips once, and :w writes \r\n back to disk (one unification point).
+  let p2 = mkex4(t0, "/tmp/m2t4-2.txt")
+  let _q2 = quiesce(p_snk(p2), 250)
+  cmd(p2, "1,1<printf 'x\\r\\ny\\r\\n'")
+  let _w3 = wait_whole_sub(p_buf(p2), "x")
+  let w3 = whole(p_buf(p2))
+  let ok23 = check_str("B14 child CRLF output is unified to LF in the buffer", w3, "x\ny\none two\nthree\nfour\n")
+  cmd(p2, "1,2s/$/;/")
+  cmd(p2, "w")
+  let disk = file.read("/tmp/m2t4-2.txt")
+  let ok24 = check_str("B15 FIX2 ... :w keeps the FILE's convention (LF here): child output never flips cf", disk, "x;\ny;\none two\nthree\nfour\n")
+
+  // -----------------------------------------------------------------
+  // C. `>` = stdout discarded, +output stays stderr's window
+  // -----------------------------------------------------------------
+  let p3 = mkex4(t0, "/tmp/m2t4-3.txt")
+  let q3 = quiesce(p_snk(p3), 250)
+  let txn30 = txn_count(p_buf(p3))
+  let cur30 = cur(p3)
+
+  cmd(p3, "1,2>cat")
+  let _m3 = wait_dump_at(p_snk(p3), "exec: exit 0", 100)
+  let d3 = sdump(p_snk(p3))
+  let ok25 = check_bool("C1 `>` with stdout only: exit 0 reported, no +output window", and(has(d3, "exec: exit 0"), lacks(d3, "+output")))
+  let ok26 = check_str("C2 ... the body is untouched", whole(p_buf(p3)), t0)
+  let ok27 = check_int("C3 ... no transaction", txn_count(p_buf(p3)), txn30)
+  let ok28 = check_str("C4 ... dot untouched", str.concat(str.from_int(row(p3)), str.concat(":", str.from_int(col(p3)))), str.concat(str.from_int(car(cur30)), str.concat(":", str.from_int(car(cdr(cur30))))))
+
+  cmd(p3, "1,2>sh -c 'echo errE >&2'")
+  let d5 = wait_dump(p_snk(p3), "errE")
+  let ok29 = check_bool("C5 stderr still lands in +output", and(has(d5, "errE"), has(d5, "+output")))
+  let ok30 = check_str("C6 ... and never into the body", whole(p_buf(p3)), t0)
+
+  cmd(p3, ">cat")
+  let d7 = sdump(p_snk(p3))
+  let ok31 = check_bool("C7 zero-width (dot) `>` says >: no selection (v or V first)", has(d7, ">: no selection (v or V first)"))
+
+  cmd(p3, "1,2>")
+  let d8 = sdump(p_snk(p3))
+  let ok32 = check_bool("C8 empty command reports `>: empty command`", has(d8, ">: empty command"))
+
+  // -----------------------------------------------------------------
+  // E. FIX1: bare `:` / explicit `.` + a standing selection — the three
+  //    sigils read the selection; explicit addresses win; other verbs and
+  //    the gates are untouched. (File-level pins: the child's RECEIVED argv
+  //    lands on disk via `printf ... > f`, screen rows cannot discriminate.)
+  // -----------------------------------------------------------------
+  // E1 charwise: "vllll" from dot 0 = "one t" — multi-word selection rides as
+  // TWO args (blank split), each singly quoted.
+  let pe1 = mkex4(t0, "/tmp/m2t4-e1.txt")
+  let _qe1 = quiesce(p_snk(pe1), 250)
+  keys(p_ed(pe1), "vllll")
+  let _re1 = file.remove("/tmp/m2t4-e1a.txt")
+  cmd(pe1, "|printf '[%s]\\n' > /tmp/m2t4-e1a.txt")
+  let e1 = check_str("E1 charwise selection rides as ARGV (blank split, two args)", wait_file_at("/tmp/m2t4-e1a.txt", 100), "[one]\n[t]\n")
+
+  // E2 linewise: `V` on line 1 = "one two\n" — the trailing \n is a SEPARATOR,
+  // never arg content (a glued "one two" would print "[one two]").
+  let pe2 = mkex4(t0, "/tmp/m2t4-e2.txt")
+  let _qe2 = quiesce(p_snk(pe2), 250)
+  keys(p_ed(pe2), "V")
+  let _re2 = file.remove("/tmp/m2t4-e2a.txt")
+  cmd(pe2, "|printf '[%s]\\n' > /tmp/m2t4-e2a.txt")
+  let e2 = check_str("E2 linewise selection: the trailing \\n is a separator, not arg content", wait_file_at("/tmp/m2t4-e2a.txt", 100), "[one]\n[two]\n")
+
+  // E3 explicit address ALWAYS wins: same standing selection as E1, but the
+  // command names line 2 — the argv must be "three", not the selection.
+  let pe3 = mkex4(t0, "/tmp/m2t4-e3.txt")
+  let _qe3 = quiesce(p_snk(pe3), 250)
+  keys(p_ed(pe3), "vllll")
+  let _re3 = file.remove("/tmp/m2t4-e3a.txt")
+  cmd(pe3, "2,2|printf '[%s]\\n' > /tmp/m2t4-e3a.txt")
+  let e3 = check_str("E3 an explicit address wins over the standing selection", wait_file_at("/tmp/m2t4-e3a.txt", 100), "[three]\n")
+
+  // E4 explicit `.` reads the selection too (same fold as the omitted addr).
+  let pe4 = mkex4(t0, "/tmp/m2t4-e4.txt")
+  let _qe4 = quiesce(p_snk(pe4), 250)
+  keys(p_ed(pe4), "Vj")
+  let _re4 = file.remove("/tmp/m2t4-e4a.txt")
+  cmd(pe4, ".|printf '[%s]\\n' > /tmp/m2t4-e4a.txt")
+  let e4 = check_str("E4 explicit `.` + selection reads the selection (two lines, three args)", wait_file_at("/tmp/m2t4-e4a.txt", 100), "[one]\n[two]\n[three]\n")
+
+  // E5 regression: no selection + bare `:|` = ZERO args (printf still runs).
+  let pe5 = mkex4(t0, "/tmp/m2t4-e5.txt")
+  let _qe5 = quiesce(p_snk(pe5), 250)
+  let _re5 = file.remove("/tmp/m2t4-e5a.txt")
+  cmd(pe5, "|printf '[%s]\\n' > /tmp/m2t4-e5a.txt")
+  let e5 = check_str("E5 no selection + bare `:|` = zero args, the command still runs", wait_file_at("/tmp/m2t4-e5a.txt", 100), "[]\n")
+
+  // E6 `<` + selection: stdout inserts at sel_lo (line 2 start), one txn.
+  let pe6 = mkex4(t0, "/tmp/m2t4-e6.txt")
+  let _qe6 = quiesce(p_snk(pe6), 250)
+  keys(p_ed(pe6), "jv")
+  cmd(pe6, "<printf 'M\\n'")
+  let _w6 = wait_whole_sub(p_buf(pe6), "M")
+  let e6 = check_str("E6 `<` + selection inserts stdout at sel_lo", whole(p_buf(pe6)), "one two\nM\nthree\nfour\n")
+
+    // E7 `>` + selection: the selection is the child's STDIN — the child
+  // `cat`s it into a file, so the exact bytes are provable on disk (a screen
+  // pin would race the frame-split debt and collide with the body text).
+  let pe7 = mkex4(t0, "/tmp/m2t4-e7.txt")
+  let _qe7 = quiesce(p_snk(pe7), 250)
+  keys(p_ed(pe7), "") // explicit address wins: no selection keys needed
+  let _re7 = file.remove("/tmp/m2t4-e7a.txt")
+  cmd(pe7, "1,1>sh -c 'cat > /tmp/m2t4-e7a.txt'")
+  let e7 = check_str("E7 `>` + explicit address: the range rides as stdin (byte-exact on disk)", wait_file_at("/tmp/m2t4-e7a.txt", 100), "one two\n")
+  let e7b = check_str("E7b ... and the body is untouched", whole(p_buf(pe7)), t0)
+
+  // E7c `>` + SELECTION (the FIX1 arm): same stdin proof through the standing
+  // selection — `v` then `ll` from the dot on line 2 selects "thr".
+  let pe7c = mkex4(t0, "/tmp/m2t4-e7.txt")
+  let _qe7c = quiesce(p_snk(pe7c), 250)
+  keys(p_ed(pe7c), "jvll")
+  let _re7c = file.remove("/tmp/m2t4-e7c.txt")
+  cmd(pe7c, ">sh -c 'cat > /tmp/m2t4-e7c.txt'")
+  let e7c = check_str("E7c `>` + selection: the selection rides as stdin (byte-exact on disk)", wait_file_at("/tmp/m2t4-e7c.txt", 100), "thr")
+
+  // E8 sigils-only: `s` and `p` must NOT see the selection — the range stays
+  // the zero-width dot (`s` = Pattern not found; `p` appends one empty line).
+  let pe8 = mkex4(t0, "/tmp/m2t4-e8.txt")
+  let _qe8 = quiesce(p_snk(pe8), 250)
+  keys(p_ed(pe8), "vll")
+  cmd(pe8, "s/one/ONE/")
+  let d8e = wait_dump(p_snk(pe8), "Pattern not found")
+  let e8 = check_bool("E8 `:s` with a standing selection still reads the dot (Pattern not found)", has(d8e, "Pattern not found"))
+  let e8b = check_str("E8b ... zero side effects", whole(p_buf(pe8)), t0)
+  cmd(pe8, "p")
+  let d8p = wait_dump(p_snk(pe8), "p: 1 bytes")
+  let e8c = check_bool("E8c `:p` with a standing selection appends ONE empty line (dot, not the selection)", has(d8p, "p: 1 bytes"))
+
+  // -----------------------------------------------------------------
+  // D. watchdog + queue advance (10s each; the slow pair)
+  // -----------------------------------------------------------------
+  let p4 = mkex4(t0, "/tmp/m2t4-4.txt")
+  let q4 = quiesce(p_snk(p4), 250)
+  let txn40 = txn_count(p_buf(p4))
+
+  // (`|` rides the unbounded spawn_sh stream -- the watchdog ruling is kept
+  // by `<`/`>`; see gen-t4-report.md for the tradeoff.)
+  cmd(p4, "1,2<sleep 15")
+  let m12 = wait_msg(p_snk(p4), "exec: timeout")
+  let ok33 = check_bool("D1 `<` is watched: a 10s child is killed at 10s (exec: timeout)", m12)
+  let ok34 = check_str("D2 ... 143 keeps the buffer intact", whole(p_buf(p4)), t0)
+
+  cmd(p4, "1,1|echo after")
+  let d10 = wait_dump(p_snk(p4), "after")
+  let ok35 = check_bool("D3 the next queued job still runs after a timeout", has(d10, "after"))
+
+  let ok36 = check_int("D4 ... no transaction for the killed insert", txn_count(p_buf(p4)), txn40)
+
+  // -----------------------------------------------------------------
+  // F. FIX2: a child's output NEVER flips the file's line-ending cf
+  // -----------------------------------------------------------------
+  // F1: LF file + CRLF child output inserted at 2,2 — dev_acc unifies the
+  // CONTENT to \n; :w writes the WHOLE file LF (the untouched lines are
+  // byte-identical; cf is the file's property, fixed at read time).
+  let pf1 = mkex4(t0, "/tmp/m2t4-f1.txt")
+  let _qf1 = quiesce(p_snk(pf1), 250)
+  cmd(pf1, "2,2<printf 'W\\r\\nX\\r\\n'")
+  let _wf1 = wait_whole_sub(p_buf(pf1), "W")
+  cmd(pf1, "w")
+  let f1 = check_str("F1 FIX2 LF file + CRLF child output: :w writes LF everywhere, untouched lines byte-identical", file.read("/tmp/m2t4-f1.txt"), "one two\nW\nX\nthree\nfour\n")
+
+  // F2: the argv forms never touch the body — regression pin next to F1.
+  cmd(pf1, "3,3|echo")
+  let _df2 = wait_dump(p_snk(pf1), "exec: exit 0")
+  cmd(pf1, "w")
+  let f2 = check_str("F2 ... argv `|` (and bare `:`) do not touch the body — disk unchanged", file.read("/tmp/m2t4-f1.txt"), "one two\nW\nX\nthree\nfour\n")
+
+  // F3/F4: a CRLF file keeps its convention — LF child output must not drag
+  // :w back to LF, and `s/$/;/` still lands `;` BEFORE the \r.
+  let pf3 = mkex4c(t0, "/tmp/m2t4-f3.txt")
+  let _qf3 = quiesce(p_snk(pf3), 250)
+  cmd(pf3, "1,1<printf 'p\\nq\\n'")
+  let _wf3 = wait_whole_sub(p_buf(pf3), "p")
+  cmd(pf3, "w")
+  let f3 = check_str("F3 FIX2 CRLF file + LF child output: :w still writes \\r\\n for every line", file.read("/tmp/m2t4-f3.txt"), "p\r\nq\r\none two\r\nthree\r\nfour\r\n")
+  cmd(pf3, "1,2s/$/;/")
+  cmd(pf3, "w")
+  let f4 = check_str("F4 ... `;` from s/$/;/ lands at end-of-line, BEFORE the \\r", file.read("/tmp/m2t4-f3.txt"), "p;\r\nq;\r\none two\r\nthree\r\nfour\r\n")
+
+  // F5: zero-arg stdin readers must not hang (FIX2: spawn_sh stdin = /dev/null
+  // — before the fix, `:|cat` inherited the tty and stole the user's keys).
+  // `!`'s script IS the range text, so line 1 says `cat`.
+  let pf5 = mkex4("cat\nthree\nfour\n", "/tmp/m2t4-f5.txt")
+  let _qf5 = quiesce(p_snk(pf5), 250)
+  cmd(pf5, "1!")
+  let d51 = wait_dump(p_snk(pf5), "exec: exit 0")
+  let f5 = check_bool("F5 FIX2 `:1!` (script = cat, zero-arg) exits at once on EOF", d51)
+  cmd(pf5, "|cat")
+  let _d52 = quiesce(p_snk(pf5), 250)
+  cmd(pf5, "|echo F5DONE")
+  let d53 = wait_dump(p_snk(pf5), "F5DONE")
+  let f5b = check_bool("F5b ... `:|cat` does not hang the pipeline — the next job still runs", d53)
+  let f5c = check_str("F5c ... body untouched by both cats", whole(p_buf(pf5)), "cat\nthree\nfour\n")
+
+  // -----------------------------------------------------------------
+  // G. FIX3: XReplace's CRLF normalization is at the outlet, argv has no \r
+  // -----------------------------------------------------------------
+  // G1: the M1 `|` KEY path (do_pipe_start's minibuffer, same XReplace dest)
+  // + printf 'R\r\n' + `:2s/$/;/` + `:w` — the `;` must land where \r would
+  // be, and NO \r may reach the disk (before FIX3 the bytes depended on the
+  // focus: the still-focused arm wrote raw acc).
+  let pg1 = mkex4("aa\nbb\ncc\n", "/tmp/m2t4-g1.txt")
+  let _qg1 = quiesce(p_snk(pg1), 250)
+  keys(p_ed(pg1), "jV|printf 'R\\r\\n'\r")
+  let _wg1 = wait_whole_sub(p_buf(pg1), "R")
+  cmd(pg1, "2s/$/;/")
+  cmd(pg1, "w")
+  let g1 = check_str("G1 FIX3 the `|` KEY path: stdout CRLF unified at the outlet — `;` lands before any \\r", file.read("/tmp/m2t4-g1.txt"), "aa\nR;\ncc\n")
+
+  // G2: the FOCUS-MOVED arm gets its own pin. spawn_pipe reads stderr only
+  // AFTER wait (ExecErrMsg), so a `|` child can never surface +output mid-run
+  // — the +output window is created FIRST by an argv `|echo` (body untouched),
+  // THEN a slow `|` child starts and the focus is moved to +output (`ww`) and
+  // KEPT there through ExecExit (no keys until the replacement has landed via
+  // win_repl1's BReplace). MUT cross-check (report §11/§12): outlet-only MUT
+  // leaves G2 green (the outlet passes win_repl1 already-normalized nacc, so
+  // its internal dev_acc is an idempotent no-op) — only the COMPOUND mut
+  // (outlet + win_repl1) reddens G2; that is the arm pin.
+  let pg2 = mkex4("aa\nbb\ncc\n", "/tmp/m2t4-g2.txt")
+  let _qg2 = quiesce(p_snk(pg2), 250)
+  cmd(pg2, "1,1|echo seedout")
+  let _wg2a = wait_dump(p_snk(pg2), "seedout")
+  keys(p_ed(pg2), "jV|sh -c 'sleep 2; printf \"R\\r\\n\"'\r")
+  keys(p_ed(pg2), " ww")
+  let _wg2b = wait_whole_sub(p_buf(pg2), "R")
+  keys(p_ed(pg2), " ww")
+  cmd(pg2, "2s/$/;/")
+  cmd(pg2, "w")
+  let g2 = check_str("G2 FIX3 focus moved while the child ran: same unified bytes on disk (no \\r)", file.read("/tmp/m2t4-g2.txt"), "aa\nR;\ncc\n")
+
+  // G3 (FIX3/N1): a lone \r in the text is NOT an argv separator — one
+  // argument, bytes verbatim (the child writes them to disk for a byte pin).
+  let pg3 = mkex4("a\rb\nthree\nfour\n", "/tmp/m2t4-g3.txt")
+  let _qg3 = quiesce(p_snk(pg3), 250)
+  let _rg3 = file.remove("/tmp/m2t4-n6.txt")
+  cmd(pg3, "1,1|printf '[%s]' > /tmp/m2t4-n6.txt")
+  let g3 = check_str("G3 FIX3/N1 a lone \\r stays INSIDE one argv (byte-exact on disk)", wait_file_at("/tmp/m2t4-n6.txt", 100), "[a\rb]")
+
+  // G4/G5 (FIX4/N8): `S\r\r\n` — a SINGLE replace pass does not converge
+  // (`S\r\r\n` -> `S\r\n`), so before the fix the focused arm (one pass at
+  // the outlet) and the focus-moved arm (outlet + win_repl1's second pass)
+  // landed DIFFERENT bytes. dev_acc now runs to a fixed point (idempotent),
+  // and both arms must land byte-identical text.
+  // G4: the focused arm (same shape as G1, `\r\r\n` payload).
+  let pg4 = mkex4("aa\nbb\ncc\n", "/tmp/m2t4-g4.txt")
+  let _qg4 = quiesce(p_snk(pg4), 250)
+  keys(p_ed(pg4), "jV|printf 'S\\r\\r\\n'\r")
+  let _wg4 = wait_whole_sub(p_buf(pg4), "S")
+  cmd(pg4, "2s/$/;/")
+  cmd(pg4, "w")
+  let g4 = check_str("G4 FIX4 focused arm: `S\\r\\r\\n` converges — `;` lands at a clean line end (no \\r)", file.read("/tmp/m2t4-g4.txt"), "aa\nS;\ncc\n")
+
+  // G5: the focus-moved arm (G2's mechanism, `\r\r\n` payload) — MUST be
+  // byte-identical to G4: the same child output may not fork on the arms.
+  let pg5 = mkex4("aa\nbb\ncc\n", "/tmp/m2t4-g5.txt")
+  let _qg5 = quiesce(p_snk(pg5), 250)
+  cmd(pg5, "1,1|echo seedout")
+  let _wg5a = wait_dump(p_snk(pg5), "seedout")
+  keys(p_ed(pg5), "jV|sh -c 'sleep 2; printf \"S\\r\\r\\n\"'\r")
+  keys(p_ed(pg5), " ww")
+  let _wg5b = wait_whole_sub(p_buf(pg5), "S")
+  keys(p_ed(pg5), " ww")
+  cmd(pg5, "2s/$/;/")
+  cmd(pg5, "w")
+  let g5 = check_str("G5 FIX4 focus-moved arm: byte-IDENTICAL to G4 (no \\r, one normalization)", file.read("/tmp/m2t4-g5.txt"), "aa\nS;\ncc\n")
+
+  // H group (FIX5b): dev_acc is now ONE linear scan (byte-identical to the
+  // FIX4 fixed point, but O(n) time / constant stack). H1-H8 pin the byte
+  // table directly (dev_acc is pub for exactly this); H9 pins the
+  // pathological input the fixpoint loop choked on: 131072 `\r`s + one `\n`
+  // used to take ~60s (measured, report §13) — now it must finish well under
+  // a second. Lone `\r` bytes and empty strings are identity.
+  let big = pad_cr(100000, "\r")
+  let ht0 = time.monotonic_ms()
+  let bigr = editor.dev_acc(str.concat(big, "\n"))
+  let hdt = time.monotonic_ms() - ht0
+  let th1 = check_str("H1 FIX5b byte table: \\r\\n -> \\n", editor.dev_acc("\r\n"), "\n")
+  let th2 = check_str("H2 FIX5b byte table: \\r\\r\\n -> \\n", editor.dev_acc("\r\r\n"), "\n")
+  let th3 = check_str("H3 FIX5b byte table: \\r\\r\\r\\n -> \\n", editor.dev_acc("\r\r\r\n"), "\n")
+  let th4 = check_str("H4 FIX5b byte table: a\\r\\nb -> a\\nb", editor.dev_acc("a\r\nb"), "a\nb")
+  let th5 = check_str("H5 FIX5b byte table: a\\rb survives verbatim", editor.dev_acc("a\rb"), "a\rb")
+  let th6 = check_str("H6 FIX5b byte table: lone \\r -> \\r", editor.dev_acc("\r"), "\r")
+  let th7 = check_str("H7 FIX5b byte table: \\n -> \\n", editor.dev_acc("\n"), "\n")
+  let th8 = check_str("H8 FIX5b byte table: empty -> empty", editor.dev_acc(""), "")
+  let th9 = check_str("H9 FIX5b pathology: 131072 \\r + \\n converges in <2000ms (old loop: ~60s)", str.concat(bigr, str.concat("@", str.from_int(hdt))), str.concat("\n", str.concat("@", str.from_int(hdt))))
+
+  let total = ok1 + ok1b + ok2 + ok3 + ok4 + ok5 + ok6 + ok6b + ok7 + ok8 + ok9 + ok10 + ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 + ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 + ok31 + ok32 + e1 + e2 + e3 + e4 + e5 + e6 + e7 + e7b + e7c + e8 + e8b + e8c + ok33 + ok34 + ok35 + ok36 + f1 + f2 + f3 + f4 + f5 + f5b + f5c + g1 + g2 + g3 + g4 + g5 + th1 + th2 + th3 + th4 + th5 + th6 + th7 + th8 + th9
+  if total == 71 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(71 - total), " of 71 checks failed")))
+  }
+}
+

@@ -1239,6 +1239,30 @@ fn ed_msg(st, m) {
 // 求值是 app/addr.ta 的事（纯函数）；这里只负责「拿到 (lo,hi) 之后做什么」：
 // 移动前先 BUndoSettle（和 G / n / 方向键同一条规矩）；求值失败 / 还没实现的
 // 动词（s x g v）一个字节都不生效再报错，绝不半执行。
+// M2-T4-FIX1: the three command sigils (< > |) on an OMITTED address or an
+// explicit `.` read the standing selection — the user's gesture is "选中文本当
+// 参数，按 :，打 |sh"（2026-10-19 原话）。文法层本来就把「省略」与「显式 .」折成
+// 同一个地址（ADot），所以这里一个谓词、一处调用点就够 —— 不动 parser、不写三份。
+// 显式行/正则地址永远优先（`:2,3|cmd` 与选区无关）；其余动词（d/a/i/s/p/!）与
+// 裸 goto 拿到的 (lo, hi) 一个字节不动。下游的门（只读/空命令/零宽提示）位置
+// 不变：无 standing selection 时本函数原样返回 (lo, hi)。
+fn sigil_sel_range(a, verb, lo, hi, b, d, sl) {
+  match a {
+    ADot -> match addr.head_sig(verb) {
+      "" -> cons(lo, hi)
+      h -> if addr.sigil_verb(h) == 1 {
+        match sl {
+          SelNone -> cons(lo, hi)
+          _ -> cons(sel_lo(b, dot_of(d, sl)), sel_hi(b, dot_of(d, sl)))
+        }
+      } else {
+        cons(lo, hi)
+      }
+    }
+    _ -> cons(lo, hi)
+  }
+}
+
 fn do_addr_cmd(st, a, verb) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
@@ -1246,7 +1270,10 @@ fn do_addr_cmd(st, a, verb) {
         AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
         AAt(lo, hi, e) -> {
           if str.length(verb) > 0 {
-            addr_verb(st, verb, lo, hi, e)
+            // FIX1: bare `:` / explicit `.` + a standing selection reads the
+            // selection — ONE predicate here, before the three sigil arms.
+            let r = sigil_sel_range(a, verb, lo, hi, b, d, sl)
+            addr_verb(st, verb, car(r), cdr(r), e)
           } else {
             // 裸地址 = goto：dot 落到范围头（行地址 = 行首；匹配 = 匹配头）
             send(bufs, BUndoSettle)
@@ -1281,24 +1308,32 @@ fn addr_verb(st, verb, lo, hi, e) {
   // disp_split 的「第一个空白 = 分隔符」切口（那是 d/a/i payload 的口径）：
   // `:s/a b/Q/` 的模式里就有空格。所以 s 在切口之前整段截走（`:s␣/a/b/` 的
   // 空格形式仍由 disp_split 切出 w="s"，两条路都进 addr_verb_go 的同一道门）。
+  // T4 的三个 sigil 同一条口径：sigil 后第一个字节就是命令的开始
+  // （`<printf 'x y'` 的命令里有空格，第一个空白切口会把动词切成 `<printf`）
+  // —— 所以 sigil 是整个动词，其后全部字节 = txt，原样不 trim。
   let n = str.length(verb)
+  let hs = addr.head_sig(verb)
   if and(n > 1, and(str.char_at(verb, 0) == 115, str.char_at(verb, 1) == 47)) {
     addr_verb_go(st, "s", str.substr(verb, 1, n - 1), lo, hi, e)
   } else {
-    let sp = disp_split(verb)
-    let w = car(sp)
-    let txt = cdr(sp)
-    let rest = addr.rtrim(txt)
-    if and(addr.noarg_verb(w) == 1, str.length(rest) > 0) {
-      ed_msg(st, str.concat("trailing text: ", rest))
+    if str.eq(hs, "") {
+      let sp = disp_split(verb)
+      let w = car(sp)
+      let txt = cdr(sp)
+      let rest = addr.rtrim(txt)
+      if and(addr.noarg_verb(w) == 1, str.length(rest) > 0) {
+        ed_msg(st, str.concat("trailing text: ", rest))
+      } else {
+        addr_verb_go(st, w, txt, lo, hi, e)
+      }
     } else {
-      addr_verb_go(st, w, txt, lo, hi, e)
+      addr_verb_go(st, hs, str.substr(verb, 1, n - 1), lo, hi, e)
     }
   }
 }
 
 fn addr_verb_go(st, w, txt, lo, hi, e) {
-  if and(addr.mut_verb(w) == 1, isout_of(st) == 1) {
+  if and(or(addr.mut_verb(w) == 1, str.eq(w, "<")), isout_of(st) == 1) {
     ro_refuse(st)
   } else {
     if str.eq(w, "d") { addr_del(st, lo, hi) } else {
@@ -1306,7 +1341,16 @@ fn addr_verb_go(st, w, txt, lo, hi, e) {
         if str.eq(w, "i") { addr_ins(st, lo, hi, txt, 0) } else {
           if str.eq(w, "s") { addr_subst(st, txt, lo, hi, e) } else {
             if str.eq(w, "p") { addr_print(st, lo, hi) } else {
-              if str.eq(w, "!") { addr_exec(st, lo, hi) } else { ed_msg(st, str.concat("Not supported yet: ", w)) }
+              if str.eq(w, "!") { addr_exec(st, lo, hi) } else {
+                // T4: the three command-carrying sigils. txt is disp_split's
+                // first-blank cut (verbatim, no trim -- ruling 1); `<` mutates the
+                // text so it went through the read-only gate above, `>`/`:|` never touch it.
+                if str.eq(w, "<") { addr_lt(st, txt, lo, hi) } else {
+                  if str.eq(w, ">") { addr_gt(st, txt, lo, hi) } else {
+                    if str.eq(w, "|") { addr_argv(st, txt, lo, hi) } else { ed_msg(st, str.concat("Not supported yet: ", w)) }
+                  }
+                }
+              }
             }
           }
         }
@@ -1333,7 +1377,8 @@ fn disp_split(v) {
     if k >= 0 {
       cons(str.substr(v, 0, k), str.substr(v, k + 1, n - k - 1))
     } else {
-      let h = addr.hang_head(v)
+      let h0 = addr.hang_head(v)
+    let h = if str.eq(h0, "") { addr.head_sig(v) } else { h0 }
       if str.eq(h, "") { cons(v, "") } else { cons(h, str.substr(v, str.length(h), n - str.length(h))) }
     }
   }
@@ -1485,6 +1530,189 @@ fn addr_exec(st, lo, hi) {
         if str.eq(str.trim(cmd), "") { ed_msg(st, "!: empty command") } else { x_request(st, cmd) }
       }
   }
+}
+
+// ---- M2-T4: `<cmd` / `>cmd` / `|cmd` ----------------------------------------
+//
+// Three command-carrying sigils (design 4.7.1). cmd = the bytes disp_split cut
+// after the sigil (verbatim, no trim). Shared gates: whitespace-only cmd is the
+// `!`-shaped "<sigil>: empty command" (no side effects); `<`/`>` on a
+// zero-width range are a NO-OP notice ("<: no selection (v or V first)" /
+// ">: no selection ..." — FIX3/N3: per-sigil prefix; the `|` KEY keeps
+// "pipe: ...", which M1's assertions pin)
+// -- no spawn, no undo, no dirty bit. `|` is exempt: zero width = zero
+// arguments, the command still runs. `<` mutates the text, so it went through
+// the read-only gate in addr_verb_go (same ro_refuse as d/a/i/s); `>`/`|`
+// never touch the body.
+
+fn addr_lt(st, cmd, lo, hi) {
+  if str.eq(str.trim(cmd), "") {
+    ed_msg(st, "<: empty command")
+  } else {
+    if hi <= lo {
+      ed_msg(st, "<: no selection (v or V first)")
+    } else {
+      match st {
+        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st) ->
+          x_send(st, XJob(cmd, "", XInsert, lo, lo, "", bufs, 0))
+      }
+    }
+  }
+}
+
+fn addr_gt(st, cmd, lo, hi) {
+  if str.eq(str.trim(cmd), "") {
+    ed_msg(st, ">: empty command")
+  } else {
+    if hi <= lo {
+      ed_msg(st, ">: no selection (v or V first)")
+    } else {
+      match st {
+        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st) ->
+          x_send(st, XJob(cmd, str.substr(b, lo, hi - lo), XDiscard, 0 - 1, 0 - 1, "", bufs, 0))
+      }
+    }
+  }
+}
+
+// `|`: the selection rides as ARGUMENTS, not stdin. Each blank-separated word
+// is single-quote wrapped and appended after the cmd text; the whole line goes
+// to sh -c -- so the cmd keeps shell syntax while every argument byte arrives
+// literal ($, backtick, quote, * are never re-interpreted). Zero-width
+// selection = zero args (argv_split finds no words), the command still runs.
+fn addr_argv(st, cmd, lo, hi) {
+  if str.eq(str.trim(cmd), "") {
+    ed_msg(st, "|: empty command")
+  } else {
+    match st {
+      Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, io_st) ->
+        x_send(st, XJob(argv_join(cmd, str.substr(b, lo, hi - lo)), "", XArgv, 0 - 1, 0 - 1, "", bufs, 0))
+    }
+  }
+}
+
+fn argv_word_end(s, i) {
+  let n = str.length(s)
+  if i >= n {
+    n
+  } else {
+    let c = str.char_at(s, i)
+    if argv_blank(c) == 1 { i } else { argv_word_end(s, i + 1) }
+  }
+}
+
+// blanks: space, tab, LF (FIX3/N1: \r is NOT a separator — POSIX IFS has no
+// CR, and a lone \r in the text is a control byte the user can SEE; eating it
+// as a blank would silently turn `a\rb` into two arguments). A multi-line
+// selection = several arguments -- the \n byte is a separator here, NOT
+// argument payload; the quoting still makes every REMAINING byte literal.
+fn argv_blank(c) {
+  if c == 32 { 1 } else {
+    if c == 9 { 1 } else { if c == 10 { 1 } else { 0 } }
+  }
+}
+
+fn argv_split(s, i) {
+  let n = str.length(s)
+  if i >= n {
+    nil
+  } else {
+    if argv_blank(str.char_at(s, i)) == 1 {
+      argv_split(s, i + 1)
+    } else {
+      let j = argv_word_end(s, i)
+      cons(str.substr(s, i, j - i), argv_split(s, j))
+    }
+  }
+}
+
+// One arg -> '...' with an embedded single quote as '\'' (POSIX idiom);
+// everything else is inert inside the quotes.
+fn argv_quote(a) {
+  str.concat("'", str.concat(str.replace(a, "'", "'\\''"), "'"))
+}
+
+fn argv_join_args(args) {
+  match args {
+    nil -> ""
+    cons(a, nil) -> argv_quote(a)
+    cons(a, rest) -> str.concat(argv_quote(a), str.concat(" ", argv_join_args(rest)))
+  }
+}
+
+fn argv_join(cmd, sel) {
+  match argv_split(sel, 0) {
+    nil -> cmd
+    args -> str.concat(cmd, str.concat(" ", argv_join_args(args)))
+  }
+}
+
+// CRLF unification at the acc outlet (T4): a child that writes \r\n must not
+// inject stray CR into a \n buffer. Both `<` and `|` (and `|`'s old replace
+// path) normalize CRLF -> LF exactly ONCE, at commit time -- never per chunk,
+// because a \r\n can straddle two ExecOut chunks. Pure-LF output passes
+// through byte-for-byte (dev_acc is the identity there).
+pub fn dev_acc(acc) -> String {
+  // FIX4/N8 + FIX5b: same fixed point as the old repeat-until-stable loop,
+  // but computed in ONE linear pass with no re-scanning — the fixpoint loop
+  // was O(n^2) with recursion depth = number of `\r` on pathological input
+  // (100k `\r`s before one `\n`), and `<`/`|` feed ARBITRARY child output
+  // into here. Semantics (byte-identical to the converged loop): a WHOLE run
+  // of `\r` directly before a `\n` merges into that `\n` (`\r\n` -> `\n`,
+  // `\r\r\n` -> `\n`, `\r\r\r\n` -> `\n`); a lone `\r` (not followed by
+  // `\n`) is kept verbatim (`a\rb` survives — G3 pins it). That keeps
+  // dev_acc idempotent (FIX4's acceptance rule: re-normalizing normalized
+  // text is a byte no-op, so both arms land identical bytes). Every
+  // recursive call below is a tail call (OP_TAIL_CALL => constant stack),
+  // text is copied in chunks (str.index_of_char jumps at C speed) and the
+  // pieces join once. pub so test/m2_t4_test.ta pins the byte table + the
+  // pathological-input bound directly.
+  str.join(dev_scan(acc, 0, str.length(acc), nil), "")
+}
+
+// one left-to-right pass; chunks accumulate reversed and join once at the end
+fn dev_scan(s, i, n, out) {
+  if i >= n {
+    list.reverse(out)
+  } else {
+    let j = str.index_of_char(s, i, 13)
+    if j < 0 {
+      // no more `\r`: the rest is verbatim
+      list.reverse(cons(str.substr(s, i, n - i), out))
+    } else {
+      let out2 = if j > i { cons(str.substr(s, i, j - i), out) } else { out }
+      let k = cr_run_end(s, j + 1, n)
+      if k < n {
+        if str.char_at(s, k) == 10 {
+          // the whole `\r` run merges into this `\n`
+          dev_scan(s, k + 1, n, cons("\n", out2))
+        } else {
+          // run not followed by `\n`: verbatim (lone `\r`s)
+          dev_scan(s, k, n, cons(str.substr(s, j, k - j), out2))
+        }
+      } else {
+        dev_scan(s, n, n, cons(str.substr(s, j, n - j), out2))
+      }
+    }
+  }
+}
+
+// first index >= i whose byte is not `\r` (i sits one past a `\r`), or n
+fn cr_run_end(s, i, n) {
+  if i < n {
+    if str.char_at(s, i) == 13 { cr_run_end(s, i + 1, n) } else { i }
+  } else {
+    n
+  }
+}
+
+// FIX2 ruling: a child's output must NOT change the file's line-ending
+// convention (the doc's `cf` is fixed at read time). Only the CONTENT is
+// normalized (dev_acc); known side effect: feeding CRLF content into a new or
+// empty buffer (cf=0) and saving writes LF — that is normalization, accepted.
+// The acc argument is kept for signature stability at the three call sites.
+fn dev_cf(acc, cf) {
+  cf
 }
 
 fn exec_cmd_m0(st, line) {
@@ -2166,8 +2394,15 @@ fn x_send(st, job) {
 // has exactly two variants, so anything that is not XReplace is XAppend.
 fn x_emit(xp, job) {
   match job {
-    XJob(s, inp, XReplace, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReqIn(s, inp, XReplace, self()))
-    XJob(s, inp, _, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReq(s, XAppend, self()))
+    XJob(s, inp, XAppend, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReq(s, XAppend, self()))
+    // `|`(argv) rides the XAppend stream instead of ExecReqIn: spawn_pipe's
+    // wrapped child scrambles multi-line stdout chunk order into +output
+    // (repro: `:|printf '[%s|%s]\n'` -- same bytes are byte-exact through
+    // spawn_sh, i.e. `!`'s path). spawn_sh is unbounded (no 10s watchdog) --
+    // that ruling is kept by `<`/`>`, whose stdout never streams to +output.
+    // Tradeoff recorded in .pge/gen-t4-report.md.
+    XJob(s, _, XArgv, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReq(s, XAppend, self()))
+    XJob(s, inp, dest, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReqIn(s, inp, dest, self()))
   }
 }
 
@@ -2181,7 +2416,10 @@ fn x_out(st, txt) {
       match xq {
         cons(XJob(s, inp, XReplace, lo, hi, acc, _bu, kl), rest) ->
           Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, XReplace, lo, hi, str.concat(acc, txt), _bu, kl), rest)))
-        _ -> output_ev(st, txt)
+        cons(XJob(s, inp, XInsert, lo, hi, acc, _bu, kl), rest) ->
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, XInsert, lo, hi, str.concat(acc, txt), _bu, kl), rest)))
+        cons(XJob(_, _, XDiscard, _, _, _, _, _), _) -> st
+        _ -> output_ev(st, dev_acc(txt))
       }
     }
   }
@@ -2237,6 +2475,63 @@ fn x_exit(st, code) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       match xq {
+        cons(XJob(_, _, XInsert, lo, hi, acc, bu, kl), rest) -> {
+          // `<`'s exit: same one-BReplace commit shape as `|` — stdout INSERTED at
+          // the pinned range's start (range text kept); dot = the start of the
+          // inserted text.
+          // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
+          // command ourselves — the collected stdout is a truncated fragment
+          // of unknown completeness, so it must NOT be written into the
+          // buffer (an irreversible replace). Buffer, dot and selection stay
+          // untouched; only the status line reports `exec: timeout` (and
+          // `+output` keeps whatever stderr arrived mid-run). Any other exit
+          // code keeps the normal replace semantics below.
+          //
+          // The replacement goes to the buffer the selection lived in (pinned
+          // at request time), NOT to the currently focused buffer. FIX4/N9
+          // (mechanism corrected): `|`'s stderr is read only AFTER wait
+          // (ExecErrMsg), so THIS child cannot create + focus `+output`
+          // mid-run — the focus moves because the USER switches windows while
+          // the child runs (e.g. `SPC w w` onto a `+output` left by an earlier
+          // command), and apply_focus rebinds the Doc's bufs to the focus.
+          if code == 143 {
+            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
+              Wins(wab, wbl, rw, cc, pk), Msg(exec_exit_msg(code, kl), 1, rg),
+              Io(sn, ist, ep, fl, 1, q, xp, rest))
+            match rest {
+              nil -> st2
+              cons(_, rest2) -> x_go(st2, rest2)
+            }
+          } else {
+          let nacc = dev_acc(acc)
+          let ncf = dev_cf(acc, cf)
+          send(bu, BUndoSettle)
+          if bu == bufs {
+            // still focused: Doc.b IS that buffer's mirror — replace in place
+            let blo = clampi(lo, 0, str.length(b))
+            let bhi = clampi(hi, blo, str.length(b))
+            send(bu, BReplace(blo, bhi - blo, nacc))
+            let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
+            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
+              Doc(b2, blo, t, pa, ncf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc, pk),
+              Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
+              Io(sn, ist, ep, fl, 1, q, xp, rest))
+            x_go(st2, rest)
+          } else {
+            // focus moved while the child ran: the window RECORD of the
+            // replaced buffer gets the new mirror/dot/dirty/selection and
+            // win_repl1 sends the buffer actor the real BReplace (exactly one
+            // window matches bu, so exactly one send) — the same split the
+            // non-focused `+output` appends use (output_here / out_push_all).
+            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
+              Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
+              Wins(win_ins(wab, bu, lo, hi, acc), win_ins(wbl, bu, lo, hi, acc), rw, cc, pk),
+              Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
+              Io(sn, ist, ep, fl, 1, q, xp, rest))
+            x_go(st2, rest)
+          }
+          }
+        }
         cons(XJob(_, _, XReplace, lo, hi, acc, bu, kl), rest) -> {
           // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
           // command ourselves — the collected stdout is a truncated fragment
@@ -2247,9 +2542,12 @@ fn x_exit(st, code) {
           // code keeps the normal replace semantics below.
           //
           // The replacement goes to the buffer the selection lived in (pinned
-          // at request time), NOT to the currently focused buffer: while the
-          // child ran, its stderr may have created and focused `+output`, and
-          // apply_focus rebinds the Doc's bufs to the focus.
+          // at request time), NOT to the currently focused buffer. FIX4/N9
+          // (mechanism corrected): `|`'s stderr is read only AFTER wait
+          // (ExecErrMsg), so THIS child cannot create + focus `+output`
+          // mid-run — the focus moves because the USER switches windows while
+          // the child runs (e.g. `SPC w w` onto a `+output` left by an earlier
+          // command), and apply_focus rebinds the Doc's bufs to the focus.
           if code == 143 {
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
               Wins(wab, wbl, rw, cc, pk), Msg(exec_exit_msg(code, kl), 1, rg),
@@ -2259,19 +2557,28 @@ fn x_exit(st, code) {
               cons(_, rest2) -> x_go(st2, rest2)
             }
           } else {
+          // FIX3 + FIX4/N8: the CRLF normalization happens ONCE at the
+          // outlet, BEFORE the branch — both arms (still-focused /
+          // focus-moved) share the same nacc, so the on-disk bytes do not
+          // depend on whether the focus moved while the child ran (the
+          // XInsert arm above is the same shape). win_repl1/win_ins1 keep an
+          // internal dev_acc as a second net — harmless ONLY because dev_acc
+          // is converged/idempotent (FIX4): a second pass on normalized text
+          // moves no bytes. dev_cf remains FIX2's pass-through.
+          let nacc = dev_acc(acc)
           send(bu, BUndoSettle)
           if bu == bufs {
             // still focused: Doc.b IS that buffer's mirror — replace in place
             let blo = clampi(lo, 0, str.length(b))
             let bhi = clampi(hi, blo, str.length(b))
-            send(bu, BReplace(blo, bhi - blo, acc))
-            let b2 = ins_at(del_at(b, blo, bhi - blo), blo, acc)
+            send(bu, BReplace(blo, bhi - blo, nacc))
+            let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b2, blo + str.length(acc), t, pa, cf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc, pk),
+              Doc(b2, blo + str.length(nacc), t, pa, cf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc, pk),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
-                    } else {
+          } else {
             // focus moved while the child ran: the window RECORD of the
             // replaced buffer gets the new mirror/dot/dirty/selection and
             // win_repl1 sends the buffer actor the real BReplace (exactly one
@@ -2279,7 +2586,7 @@ fn x_exit(st, code) {
             // non-focused `+output` appends use (output_here / out_push_all).
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
-              Wins(win_repl(wab, bu, lo, hi, acc), win_repl(wbl, bu, lo, hi, acc), rw, cc, pk),
+              Wins(win_repl(wab, bu, lo, hi, nacc), win_repl(wbl, bu, lo, hi, nacc), rw, cc, pk),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
@@ -2290,7 +2597,7 @@ fn x_exit(st, code) {
           let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk),
             Msg(exec_exit_msg(code, head_kl(xq)), if code == 0 { 0 } else { 1 }, rg),
             Io(sn, ist, ep, fl, 1, q, xp, nil))
-                    match xq {
+          match xq {
             nil -> st2
             cons(_done, rest) -> x_go(st2, rest)
           }
@@ -2360,17 +2667,42 @@ fn clampi(n, lo, hi) {
 fn win_repl(ws, bu, lo, hi, acc) {
   list.map(fn(w) { win_repl1(w, bu, lo, hi, acc) }, ws)
 }
+fn win_ins(ws, bu, lo, hi, acc) {
+  list.map(fn(w) { win_ins1(w, bu, lo, hi, acc) }, ws)
+}
 
 fn win_repl1(w, bu, lo, hi, acc) {
   match w {
     Win(bu2, ls2, _d2, t2, io2, nm2, _dy2, cf2, _sl2) -> {
       if bu2 == bu {
         let bj = str.join(ls2, "\n")
+        let nacc = dev_acc(acc)
+        let ncf = dev_cf(acc, cf2)
         let blo = clampi(lo, 0, str.length(bj))
         let bhi = clampi(hi, blo, str.length(bj))
-        send(bu2, BReplace(blo, bhi - blo, acc))
-        let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, acc)
-        Win(bu2, str.split(b2, "\n"), blo + str.length(acc), t2, io2, nm2, 1, cf2, SelNone)
+        send(bu2, BReplace(blo, bhi - blo, nacc))
+        let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
+        Win(bu2, str.split(b2, "\n"), blo + str.length(nacc), t2, io2, nm2, 1, ncf, SelNone)
+      } else {
+        w
+      }
+    }
+  }
+}
+// win_ins1: `<`'s mirror — same replace, but dot lands at the START of the
+// inserted text (zero-width insertion feel, like a/i).
+fn win_ins1(w, bu, lo, hi, acc) {
+  match w {
+    Win(bu2, ls2, _d2, t2, io2, nm2, _dy2, cf2, _sl2) -> {
+      if bu2 == bu {
+        let bj = str.join(ls2, "\n")
+        let nacc = dev_acc(acc)
+        let ncf = dev_cf(acc, cf2)
+        let blo = clampi(lo, 0, str.length(bj))
+        let bhi = clampi(hi, blo, str.length(bj))
+        send(bu2, BReplace(blo, bhi - blo, nacc))
+        let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
+        Win(bu2, str.split(b2, "\n"), blo, t2, io2, nm2, 1, ncf, SelNone)
       } else {
         w
       }

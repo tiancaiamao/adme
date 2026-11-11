@@ -143,6 +143,9 @@ fn dmark(dest) {
   match dest {
     XAppend -> "A"
     XReplace -> "R"
+    XDiscard -> "D"
+    XInsert -> "I"
+    XArgv -> "G"
   }
 }
 

@@ -90,10 +90,19 @@
   | `:addr p` | range 的原始字节追加进 `+output`（不抢焦点、不 dirty、不入 undo；末尾不是 `\n` 就补一个，**`n` 含补的那个 `\n`**；零宽 range ⇒ 追加一个空行 = `p: 1 bytes`） | `p: <n> bytes` |
   | `:addr !` | range 的文本当命令执行（`sh -c`，与 `@` 同一条 exec 路径：stdout/stderr 进 `+output`，不改缓冲） | `exec: exit N` |
   | `:addr s/pat/repl/[g]` | range 内**逐行**替换：每行从左到右找 `pat`；缺省只换**每行第一个**匹配，`g` 放大**非零宽**匹配（零宽匹配同一行最多生效一次，故 `s/^/X/g` ≡ `s/^/X/`）；`^` 锚行首、`$` 锚行尾（不含 `\n`）；空 `pat` = `No search pattern`；一个都不匹配 = `Pattern not found` 且零副作用 | `s: <n> subs` |
+  | `:addr <cmd` | stdout **插入**到 range 起点（range 文本保留，dot = 插入文本的起点，一个 undo 事务）；空命令报 `<: empty command`；10s watchdog 与 M1 的 `|` 同（`exec: timeout`，超时不插入） | `exec: exit N` |
+  | `:addr >cmd` | range 文本当 stdin，stdout **丢弃**（纯副作用：正文、dot、脏位全不动）；stderr 进 `+output`；10s watchdog 同 | `exec: exit N` |
+  | `:addr \|cmd` | range 文本按空白（空格/制表/**换行**）切成**参数**，逐参单引号转义后 argv 直达（`$`、反引号、`'`、`*` 字节不被 shell 解释）；stdout 进 `+output`；零宽 range = 零参数照常执行；正文/dot/脏位不动 | `exec: exit N` |
+
+  三个 sigil 在**地址省略**（裸 `:|cmd`）或**显式 `.`**时读当前 standing selection（`v`/`V` 起的选区）——这是「选中文本当参数，按 `:`，打 `|sh`」的原话姿势；**显式行/正则地址永远优先**（`:2,3|cmd` 与选区无关），其余动词（`d`/`a`/`i`/`s`/`p`/`!`）与裸地址 goto 不受影响。 另（FIX2）：子进程的**输出**只把内容里的 `\r\n` 归一成 `\n` 进正文，**从不改变文件自身的行尾惯例**——`cf` 在读入时定：CRLF 文件被灌入 LF 输出后 `:w` 仍全 CRLF，LF 文件被灌入 CRLF 输出后 `:w` 仍全 LF（新/空缓冲被灌入 CRLF 内容后写 LF = 归一，可接受）；所有 exec 子进程的 stdin 都是受控 fd（spawn_sh 接 `/dev/null`），零参数 stdin 读者（`:|cat`）不会再抢 tty 按键。
+
+  空命令与零宽面（都不起进程、零副作用）：动词后只有空白 ⇒ 同形前缀的四句 `!: empty command` / `<: empty command` / `>: empty command` / `|: empty command`；`<` / `>` 打在**零宽 range** 上是 no-op 提示，各自带前缀（`<: no selection (v or V first)` / `>: no selection (v or V first)`），而 **`|` 键**（V 后按 `|`）的文案保持 `pipe:` 前缀（无选区 `pipe: no selection`、空命令 `pipe: empty command`）。`<` **不喂 stdin**（子进程 stdin 为空，range 文本保留），插入落点全靠 range ⇒ 需要**非零宽 range** 才有落点。
+
 
   `s` 的 `n` 数的是**实际替换次数**（非零宽匹配各计 1；零宽匹配每行最多计 1）；正则引擎与 `/` 同一套（`^` 锚**搜索起点**、`$` 锚**文本末尾**、无 `\` 转义，逐行切块后 `^`/`$` 即行首/行尾口径，见 M2-T3 报告 §6）。
 
   每个动词 = **一个 undo 事务**（一次 `u` 完整回退）；`p` / `!` 不产生 undo、不改脏标记。
+  `<` 产生一个事务；`>` / `|`（argv 形态）不动正文，也无 undo。已知限制：`|`（argv 形态）走 spawn_sh 直通流，**没有 10s watchdog**（同 `!`/`@`，挂住用 `:kill`）；`+output` 流式分帧可能在行末字节前断行（显示面老债，见 `.pge/gen-t4-report.md`）；`<` / `|` 在只读 `+output` 窗被拒（`+output 是只读暂存窗`），`>` / `p` / `!` 照常可用。
   `a` 落在「末行且文件没有尾 `\n`」时先补一个 `\n`，**插入文本自成一行**（`n` 含它）。
   `p` 追加 range 的原始字节，末尾不是 `\n` 就补一个（零宽 range ⇒ 追加一个空行）。
 - **余文的分隔符 = 第一个空白（空格或制表）**：紧跟动词的那个 `Tab` 是分隔符、

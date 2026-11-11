@@ -72,6 +72,22 @@ import "tinyactor:lib/file"
 pub type XDest {
   XAppend
   XReplace
+  // T4 `>`: stdout is DISCARDED (nothing into the text, nothing into +output;
+  // that window stays stderr's). stdin still carries the range's bytes.
+  XDiscard
+  // T4 `<`: stdout is INSERTED at the pinned range's start lo (the range text
+  // itself is kept); the job pins [lo, lo) — a zero-width replace = insert.
+  // dot lands at the START of the inserted text (§2-5).
+  XInsert
+  // T4 `:|`: the selection went out as ARGV (stdin=""), but it rides the
+  // XAppend stream: x_emit rewrites it to ExecReq(XAppend) BEFORE exec ever
+  // sees it, so the actual spawn is spawn_sh (no 10s watchdog). Why not
+  // spawn_pipe: its wrapper scrambles multi-line stdout CHUNK ORDER into
+  // +output (repro: `:|printf '[%s|%s]\n'`); the same bytes are byte-exact
+  // through spawn_sh. spawn_sh is unbounded — same ruling as `@`/`!`; the
+  // watchdog survives on `<`/`>` (spawn_pipe, stdout never streams).
+  // Tradeoff recorded in .pge/gen-t4-report.md §6.2.
+  XArgv
 }
 
 // One request: the script, the destination, the reply address.
@@ -191,14 +207,28 @@ fn exec_loop(fp) {
 fn run_req(fp, script, dest, who) {
   match dest {
     XAppend -> spawn_sh(fp, script, who)
+    // T4: the three new dests all carry stdin, so on THIS path (none
+    // attached) they are protocol errors — x_emit routes them to run_req_in.
     XReplace -> send(who, ExecErr("exec: XReplace carries its stdin (M1-T4: use ExecReqIn)"))
+    XDiscard -> send(who, ExecErr("exec: XDiscard carries its stdin (T4: use ExecReqIn)"))
+    XInsert -> send(who, ExecErr("exec: XInsert carries its stdin (T4: use ExecReqIn)"))
+    XArgv -> send(who, ExecErr("exec: XArgv carries its argv (T4: use ExecReqIn)"))
   }
 }
 
 // run_req_in: same dispatch, for the request that carries stdin bytes.
 fn run_req_in(fp, cmd, input, dest, who) {
   match dest {
+    // `<`/`>` (and M1's `|`) take spawn_pipe: 10s watchdog, children-first
+    // kill, private stderr file. FIX1 NOTE: the XArgv arm below is DEAD via
+    // the editor — x_emit rewrites XArgv into ExecReq(XAppend) (spawn_sh,
+    // no watchdog) because spawn_pipe scrambles stdout chunk order into
+    // +output; see the XArgv decl above. It stays for protocol symmetry: it
+    // is reachable only if a future caller posts ExecReqIn(XArgv) directly.
     XReplace -> spawn_pipe(fp, cmd, input, who)
+    XDiscard -> spawn_pipe(fp, cmd, input, who)
+    XInsert -> spawn_pipe(fp, cmd, input, who)
+    XArgv -> spawn_pipe(fp, cmd, input, who)
     XAppend -> send(who, ExecErr("exec: XAppend carries no stdin (M1-T4: use ExecReq)"))
   }
 }
@@ -313,7 +343,11 @@ fn tree_kill(trigger) {
 // `exec 2>&1` — the two gates are one line apart and do different jobs.
 fn spawn_sh(fp, script, who) {
   let _rm = file.remove(fp)
-  let script2 = str.concat("exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none()))
+  // FIX2: the child's stdin must be a controlled fd, never the editor's tty —
+  // a zero-arg stdin reader (`:|wc`, `:|cat`) would otherwise steal the user's
+  // keystrokes and hang until :q!. `<`/`>` don't need this (spawn_pipe owns
+  // their stdin). `exec </dev/null` runs before the child script: EOF at once.
+  let script2 = str.concat("exec </dev/null; exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none()))
   match process.run("/bin/sh", ["-c", script2]) {
     Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
     Ok(p) -> {
