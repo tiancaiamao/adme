@@ -1,0 +1,446 @@
+// test/m2_t3_test.ta — task M2-T3 acceptance: `s/pat/repl/[g]` substitution.
+//
+// ONE SECTION = ONE THING, and every check is written to go RED on its own:
+//
+//   A  基本路由/落点 — 显式地址、dot 缺省、dirty、dot = 第一处替换起点、
+//      一个 s = 一个 undo 事务、u 完整回退
+//   B  裁决口径 — 逐行扫描：`:2,3s/^/# /` 每行一次行首前缀；`s/^/X/g` ≡
+//      `s/^/X/`（零宽同行至多一次）；`s/x*/Y/g` 一行一个 Y 且终止；
+//      `s/$/;/` 行尾一次；g 只放大非零宽（aaaa+aa→XX 不重叠）；CRLF 行不动 \r
+//   C  错误面 — 全部零副作用：No search pattern / Bad flag / Bad replacement /
+//      Bad regex / Pattern not found；体里可以有空格（s 的定界符是 '/'）
+//   D  +output 只读窗 — `:1s` 被拒（沿用 ro_refuse 文案），pane 与文件原样
+//   E  T2 旧账 — `:9d` Address out of range；`:` 行上的 Tab 是字节不是分隔符；
+//      1MB 文本 `:1,$d` 及时且正确
+//
+// HANDLE EXCLUSIVITY: this test never imports `text`; every buffer access is a
+// BufMsg (BInsert seeding / BView snapshots / BUndoLog / BDirty).
+//
+// Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
+// pass (run_all.sh is red either way).
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/time"
+
+// fixture: 4 text lines + the empty 5th line the trailing '\n' opens.
+//   alpha\n 0..6   beta\n 6..11   gamma\n 11..17   delta\n 17..23   (23 bytes)
+const T = "alpha\nbeta\ngamma\ndelta\n"
+
+// ---- sink actor: latest Screen dump, frame count, exit count ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+
+// quiesce: frame count stable across an idle window.
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+// ---- checks (repo convention) ----
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '",
+      str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_int(label, got, want) {
+  let ok = got == want
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+// has / lacks: the repo's .ta has no `!` operator, so negation is a function.
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn b01(b) { if b { "1" } else { "0" } }
+fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
+
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// ---- buffer access ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+fn dirty(pid) {
+  send(pid, BDirty(self()))
+  let r = recv_after(5000)
+  if null?(r) { -99 } else { r }
+}
+
+// txn_count: how many CLOSED undo transactions the buffer holds.
+fn txn_count(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0 - 1
+    txs -> cnt_txns(txs)
+  }
+}
+
+fn cnt_txns(txs) {
+  match txs {
+    nil -> 0
+    cons(_, t) -> 1 + cnt_txns(t)
+  }
+}
+
+// ---- fixture ----
+
+fn mk(txt, path) {
+  let buf = buffer.start()
+  let s0 = seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, 24, 80)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// cmd: type a whole `:` line and settle one frame. `st` is the cons triple
+// from mk (buffer/editor/sink).
+fn cmd(st, line) {
+  keys(p_ed(st), str.concat(":", str.concat(line, "\r")))
+  quiesce(p_snk(st), 250)
+}
+
+fn cur(st) { cur_of(sdump(p_snk(st))) }
+fn row(st) { car(cur(st)) }
+fn col(st) { car(cdr(cur(st))) }
+
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 {
+        cur_walk(t)
+      } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else {
+          cur_walk(t)
+        }
+      }
+  }
+}
+
+// =====================================================================
+// msg_row: pull the `message "..."` line out of a screen dump.
+fn msg_row(dump) { msg_walk(str.split(dump, "\n")) }
+
+fn msg_walk(ls) {
+  match ls {
+    nil -> ""
+    cons(h, t) ->
+      if str.length(h) > 8 && str.eq(str.substr(h, 0, 8), "message ") { h } else { msg_walk(t) }
+  }
+}
+
+// ---- run ----
+
+fn main() {
+  // A. 基本：显式地址 / dot 缺省 / dirty / dot 落点 / 一个 s 一个事务 / u 回退
+  // =====================================================================
+  let pa = mk(T, "/tmp/m2t3-a.txt")
+  let qA = quiesce(p_snk(pa), 250)
+  let txnA0 = txn_count(p_buf(pa))
+
+  cmd(pa, "1s/a/X/")
+  let dA1 = sdump(p_snk(pa))
+  let ok1 = check_bool("A1 :1s/a/X/ reports `s: 1 subs`", has(dA1, "s: 1 subs"))
+  let ok2 = check_str("A2 ... and line 1 is substituted (first match only)", whole(p_buf(pa)), "Xlpha\nbeta\ngamma\ndelta\n")
+  let ok3 = check_int("A3 ... the buffer is dirty", dirty(p_buf(pa)), 1)
+
+  cmd(pa, "2s/a/Q/")
+  let ok4 = check_str("A4 :2s/a/Q/ hits line 2", whole(p_buf(pa)), "Xlpha\nbetQ\ngamma\ndelta\n")
+  let ok5 = check_str("A5 ... and dot = the FIRST substitution point (row 2, col 3)", str.concat(str.from_int(row(pa)), str.concat(":", str.from_int(col(pa)))), "2:3")
+
+  keys(p_ed(pa), "u")
+  quiesce(p_snk(pa), 250)
+  let ok6 = check_str("A6 one `u` undoes the LAST substitution only", whole(p_buf(pa)), "Xlpha\nbeta\ngamma\ndelta\n")
+  let ok7 = check_int("A7 ... and after undoing one, exactly one s transaction remains",
+    txn_count(p_buf(pa)), txnA0 + 1)
+
+  cmd(pa, "1,3s/a/Q/g")
+  let ok8 = check_bool("A8 :1,3s/a/Q/g reports `s: 4 subs` (g widens: Xlpha+beta share 2, gamma 2)", has(sdump(p_snk(pa)), "s: 4 subs"))
+  let ok9 = check_str("A9 ... every remaining `a` in lines 1-3 is gone", whole(p_buf(pa)), "XlphQ\nbetQ\ngQmmQ\ndelta\n")
+  keys(p_ed(pa), "u")
+  quiesce(p_snk(pa), 250)
+
+  // dot 缺省（裸写 s）：goto 之后 dot 是零宽点 ⇒ 空 range 永不匹配（§4 口径，
+  // 与 m2_t2 B1/J14 同一条钉）：报 Pattern not found，一个字节不动。
+  cmd(pa, "2")
+  cmd(pa, "s/e/E/")
+  let ok10 = check_bool("A10 bare `s/e/E/` on the zero-width dot says Pattern not found", has(sdump(p_snk(pa)), "Pattern not found"))
+  let ok10b = check_str("A10b ... and NOT ONE BYTE changed", whole(p_buf(pa)), "Xlpha\nbeta\ngamma\ndelta\n")
+
+  // =====================================================================
+  // B. 裁决口径（M2-T3 §4 补充）：扫描按行、`^`/`$` 锚在行上、零宽同行至多一次
+  // （新起一个 fixture，从 T 原文出发，每条之间 u 回退）
+  // =====================================================================
+  let pk = mk(T, "/tmp/m2t3-k.txt")
+  let qK = quiesce(p_snk(pk), 250)
+  cmd(pk, "2,3s/^/# /")
+  let dB1 = sdump(p_snk(pk))
+  let ok11 = check_bool("B1 RULING: :2,3s/^/# / reports `s: 2 subs` (one prefix per line)", has(dB1, "s: 2 subs"))
+  let ok12 = check_str("B2 ... both lines got exactly one `# ` prefix", whole(p_buf(pk)), "alpha\n# beta\n# gamma\ndelta\n")
+  keys(p_ed(pk), "u")
+  quiesce(p_snk(pk), 250)
+
+  cmd(pk, "2s/^/X/g")
+  let ok13 = check_bool("B3 RULING: `s/^/X/g` is still ONE hit (`g` never widens zero-width)", has(sdump(p_snk(pk)), "s: 1 subs"))
+  let ok14 = check_str("B4 ... the line got one X, not one per byte (and it terminated)", whole(p_buf(pk)), "alpha\nXbeta\ngamma\ndelta\n")
+  keys(p_ed(pk), "u")
+  quiesce(p_snk(pk), 250)
+
+  cmd(pk, "1s/x*/Y/g")
+  let ok15 = check_str("B5 RULING: `s/x*/Y/g` on a line with no x = ONE zero-width Y at the line start", whole(p_buf(pk)), "Yalpha\nbeta\ngamma\ndelta\n")
+  let ok16 = check_bool("B6 ... and it terminated (`s: 1 subs`)", has(sdump(p_snk(pk)), "s: 1 subs"))
+  keys(p_ed(pk), "u")
+  quiesce(p_snk(pk), 250)
+
+    cmd(pk, "1,$s/$/;/")
+  let ok17 = check_str("B7 RULING: :1,$s/$/;/ appends `;` at EVERY line end, once each", whole(p_buf(pk)), "alpha;\nbeta;\ngamma;\ndelta;\n")
+  let ok18 = check_bool("B8 ... `s: 4 subs` (one hit per line; `$` anchors the line slice end)", has(sdump(p_snk(pk)), "s: 4 subs"))
+  keys(p_ed(pk), "u")
+  quiesce(p_snk(pk), 250)
+
+  // g 只放大非零宽 + 不重叠：aaaa + s/aa/X/g = XX（两次命中，命中后从匹配尾继续）。
+  let pb = mk("aaaa\n", "/tmp/m2t3-b.txt")
+  let qB = quiesce(p_snk(pb), 250)
+  cmd(pb, "1s/aa/X/g")
+  let ok19 = check_str("B9 RULING: s/aa/X/g on aaaa = XX (non-overlapping, both consumed)", whole(p_buf(pb)), "XX\n")
+  let ok20 = check_bool("B10 ... `s: 2 subs`", has(sdump(p_snk(pb)), "s: 2 subs"))
+
+  // CRLF 行：行 = '\n' 结尾那段，'\r' 是行内普通字节，替换不碰它。
+  let pc = mk("alpha\r\nbeta\r\n", "/tmp/m2t3-c.txt")
+  let qC = quiesce(p_snk(pc), 250)
+  cmd(pc, "1s/a/Q/")
+  let ok21 = check_str("B11 CRLF: s keeps the `\\r` byte exactly where it was", whole(p_buf(pc)), "Qlpha\r\nbeta\r\n")
+
+  // 体里可以有空格：s 的定界符是 '/'，不走「第一个空白 = 分隔符」的切口。
+  let pd = mk("a b c\n", "/tmp/m2t3-d.txt")
+  let qD = quiesce(p_snk(pd), 250)
+  cmd(pd, "1s/a b/Q/")
+  let ok22 = check_str("B12 the s body may contain SPACES (delimiter is `/`, not whitespace)", whole(p_buf(pd)), "Q c\n")
+
+  // =====================================================================
+  // C. 错误面：每一条都零副作用（文本不动、无事务、dot 不动）
+  // =====================================================================
+  let pe = mk(T, "/tmp/m2t3-e.txt")
+  let qE = quiesce(p_snk(pe), 250)
+  let txnE0 = txn_count(p_buf(pe))
+  let dotE0 = cur(pe)
+
+  cmd(pe, "1s/a/b/3")
+  let ok23 = check_bool("C1 `Bad flag: 3` (only trailing g exists)", has(sdump(p_snk(pe)), "Bad flag: 3"))
+  cmd(pe, "1s/a/b/gp")
+  let ok24 = check_bool("C2 `Bad flag: gp` (junk after g)", has(sdump(p_snk(pe)), "Bad flag: gp"))
+  cmd(pe, "1s/a/b/")
+  let ok25 = check_bool("C3 unclosed repl is ACCEPTED (sam-like): it substitutes", has(sdump(p_snk(pe)), "s: 1 subs"))
+  keys(p_ed(pe), "u")
+  quiesce(p_snk(pe), 250)
+  cmd(pe, "1s/a/\\1/")
+  let ok26 = check_bool("C4 `Bad replacement: \\1` (backlog escapes are refused, not silent)", has(sdump(p_snk(pe)), "Bad replacement: \\1"))
+  cmd(pe, "1s/a/&/")
+  let ok27 = check_bool("C5 `Bad replacement: &` (whole-match backlog is refused)", has(sdump(p_snk(pe)), "Bad replacement: &"))
+  cmd(pe, "s")
+  let ok28 = check_bool("C6 bare `:s` says `No search pattern`", has(sdump(p_snk(pe)), "No search pattern"))
+    cmd(pe, "1s//x/")
+  let dC7 = sdump(p_snk(pe))
+  let ok29 = check_bool("C7 empty pattern says `No search pattern`", has(dC7, "No search pattern"))
+  let ok29b = check_str("C7b ... the message row verbatim", msg_row(dC7), "message \"No search pattern\" 0:17:err")
+  cmd(pe, "1s(/X/")
+  let ok30 = check_bool("C8 body not starting with `/` says `Bad flag: (/X/`", has(sdump(p_snk(pe)), "Bad flag: (/X/"))
+  cmd(pe, "1s/(/X/")
+  let ok31 = check_bool("C9 compile failure says `Bad regex: ...`", has(sdump(p_snk(pe)), "Bad regex"))
+  cmd(pe, "1s/zzz/Q/")
+  let ok32 = check_bool("C10 no match says `Pattern not found`", has(sdump(p_snk(pe)), "Pattern not found"))
+  cmd(pe, "9s/a/Q/")
+  let ok33 = check_bool("C11 out-of-range address still reports before s runs", has(sdump(p_snk(pe)), "Address out of range"))
+
+  let ok34 = check_str("C12 every failed s above left the text byte-identical", whole(p_buf(pe)), T)
+  let ok35 = check_int("C13 ... and created NO undo transaction", txn_count(p_buf(pe)), txnE0)
+  let dotE1 = cur(pe)
+  let ok36 = check_str("C14 ... and never moved dot",
+    str.concat(str.from_int(car(dotE1)), str.concat(":", str.from_int(car(cdr(dotE1))))),
+    str.concat(str.from_int(car(dotE0)), str.concat(":", str.from_int(car(cdr(dotE0))))))
+
+  // 类（[/]）是匹配 '/' 的唯一写法（引擎无反斜杠转义的口径不变）。
+  let pf = mk("a/b c\n", "/tmp/m2t3-f.txt")
+  let qF = quiesce(p_snk(pf), 250)
+  cmd(pf, "1s/a[/]b/Q/")
+  let ok37 = check_str("C15 `a[/]b` matches a slash (pattern syntax unchanged)", whole(p_buf(pf)), "Q c\n")
+  cmd(pf, "1s/a\\/b/Q2/")
+  let ok38 = check_bool("C16 `\\/` is NOT a pattern escape: the `/` closes the pattern => Bad flag", has(sdump(p_snk(pf)), "Bad flag"))
+
+  // =====================================================================
+  // D. +output 只读窗：`:1s` 必须和 d/a/i 一样被拒（ro_refuse 同一句文案）
+  // =====================================================================
+  let pg = mk(T, "/tmp/m2t3-g.txt")
+  let qG0 = quiesce(p_snk(pg), 250)
+  send(p_ed(pg), EdOutput("o1\no2\no3"))
+  let qG1 = quiesce(p_snk(pg), 250)
+  keys(p_ed(pg), " wj")
+  let qG2 = quiesce(p_snk(pg), 250)
+  let txnG0 = txn_count(p_buf(pg))
+
+  cmd(pg, "1s/a/X")
+  let dG0 = sdump(p_snk(pg))
+  let ok39 = check_bool("D1 :1s in +output is refused with the read-only wording", has(dG0, "+output 是只读暂存窗"))
+  let ok40 = check_bool("D2 ... the pane's first line `o1` is still there", has(dG0, "o1"))
+  let ok41 = check_str("D3 ... the FILE window's text is untouched", whole(p_buf(pg)), T)
+  let ok42 = check_int("D4 ... and no undo entry was created", txn_count(p_buf(pg)), txnG0)
+
+  // =====================================================================
+  // E. T2 旧账（随 T3 一并钉住）
+  // =====================================================================
+  let ph = mk(T, "/tmp/m2t3-h.txt")
+  let qH = quiesce(p_snk(ph), 250)
+  cmd(ph, "9d")
+  let ok43 = check_bool("E1 :9d (out of range) reports, it does not delete", has(sdump(p_snk(ph)), "Address out of range"))
+  let ok44 = check_str("E2 ... text untouched", whole(p_buf(ph)), T)
+
+  // `:` 行上第一个空白之后的 Tab 是 payload 字节，不是分隔符（`:1a␣<TAB>tt`）。
+  let pi = mk(T, "/tmp/m2t3-i.txt")
+  let qI = quiesce(p_snk(pi), 250)
+  cmd(pi, "1a \ttt")
+  let ok45 = check_str("E3 :1a<TAB-after-separator> keeps the TAB as a payload byte", whole(p_buf(pi)), "alpha\n\ttt\nbeta\ngamma\ndelta\n")
+
+  // 1MB 文本的 `:1,$d`：及时（< 5s）且一字不剩。
+  let big = str.pad_start("", 1048576, 122)
+  let pj = mk(big, "/tmp/m2t3-j.txt")
+  let qJ = quiesce(p_snk(pj), 250)
+  let tJ0 = time.monotonic_ms()
+  cmd(pj, "1,$d")
+  let tJ1 = time.monotonic_ms()
+  let ok46 = check_bool("E4 :1,$d on a 1MB buffer finishes in time", tJ1 - tJ0 < 5000)
+  let ok47 = check_str("E5 ... and the buffer is byte-empty afterwards", whole(p_buf(pj)), "")
+  let ok48 = check_bool("E6 ... reporting the true byte count", has(sdump(p_snk(pj)), "d: 1048576 bytes"))
+
+
+  // F. FIX1：空行 / 空缓冲上的零宽匹配（口径钉在地址层：行地址 vs 点地址）
+  // =====================================================================
+  // F1 空缓冲的第 1 行是「存在的行」（字节宽 0）：行地址的零宽匹配必须生效。
+  let pf = mk("", "/tmp/m2t3-f1.txt")
+  quiesce(p_snk(pf), 250)
+  cmd(pf, "1s/^/X/")
+  let f1 = check_bool("F1 :1s/^/X/ on an EMPTY buffer inserts (the phantom line is a real line)",
+    has(sdump(p_snk(pf)), "s: 1 subs"))
+  let f2 = check_str("F1b ... buffer is exactly `X`", whole(p_buf(pf)), "X")
+  // F2 口径边界：点地址（裸 s，dot 落在非空行内）仍然 Pattern not found。
+  cmd(pf, "s/^/# /")
+  let f3 = check_bool("F2 bare `:s/^/# /` on a real line still says Pattern not found (ruling 5 intact)",
+    has(sdump(p_snk(pf)), "Pattern not found"))
+  let f4 = check_str("F2b ... and NOT ONE BYTE changed", whole(p_buf(pf)), "X")
+  // F3 口径边界：重合的点地址（`:1,1` 打在空缓冲上）也是点 ⇒ 同样报错。
+  let pg = mk("", "/tmp/m2t3-f3.txt")
+  quiesce(p_snk(pg), 250)
+  cmd(pg, "1,1s/^/X/")
+  let f5 = check_bool("F3 `:1,1s/^/X/` on an empty buffer is a coincident POINT address: Pattern not found",
+    has(sdump(p_snk(pg)), "Pattern not found"))
+  // F4 第 2 行是空行的 `:2,2s/^/# /` 必须生效（行地址，别拿 lo==hi 当空 range）。
+  let ph = mk("alpha\n\nbeta\n", "/tmp/m2t3-f4.txt")
+  quiesce(p_snk(ph), 250)
+  cmd(ph, "2,2s/^/# /")
+  let f6 = check_bool("F4 :2,2s/^/# / with EMPTY line 2 works (a line address is not a point)",
+    has(sdump(p_snk(ph)), "s: 1 subs"))
+  let f7 = check_str("F4b ... line 2 becomes `# `", whole(p_buf(ph)), "alpha\n# \nbeta\n")
+  // F5 多行 range 含空行：`:1,$s/^/# /` 不得静默跳过空行。
+  let pi = mk("alpha\nbeta\n\ndelta\n", "/tmp/m2t3-f5.txt")
+  quiesce(p_snk(pi), 250)
+  cmd(pi, "1,$s/^/# /")
+  let f8 = check_bool("F5 :1,$s/^/# / counts the EMPTY line too (`s: 4 subs`)",
+    has(sdump(p_snk(pi)), "s: 4 subs"))
+  let f9 = check_str("F5b ... every line prefixed, empty one included", whole(p_buf(pi)),
+    "# alpha\n# beta\n# \n# delta\n")
+  // F6 空行上的 `x*`：一行一个 Y，仍守零宽名额。
+  let pj = mk("alpha\nbeta\n\ndelta\n", "/tmp/m2t3-f6.txt")
+  quiesce(p_snk(pj), 250)
+  cmd(pj, "3s/x*/Y/")
+  let f10 = check_bool("F6 `x*` on the empty line fires (`s: 1 subs`)", has(sdump(p_snk(pj)), "s: 1 subs"))
+  let f11 = check_str("F6b ... the empty line becomes `Y`", whole(p_buf(pj)), "alpha\nbeta\nY\ndelta\n")
+
+  // ---- verdict (fixed sum; keep in sync when adding/removing checks) ----
+  let total =
+    ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 +
+    ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
+        ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok29b + ok10b +
+        f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11
+  if total == 61 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/61 checks passed")))
+  }
+}

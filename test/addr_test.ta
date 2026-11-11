@@ -274,7 +274,8 @@ fn main() {
   let ok105 = check_str(":/def/ is a regex address", lrepr(addr.line(":/def/")), "cmd(re(def),)")
   let ok106 = check_str(":1d is an address + the verb d", lrepr(addr.line(":1d")), "cmd(line1,d)")
   let ok107 = check_str(":1,2p is an address + p", lrepr(addr.line(":1,2p")), "cmd(both(line1,line2),p)")
-  let ok108 = check_str(":s is a hung verb head", lrepr(addr.line(":s/a/b/")), "unsup(s)")
+  // M2-T3：s 接上了 —— 体（`/a/b/`）是它自己的文法，整段上送；裸写 = 地址默认 dot。
+  let ok108 = check_str(":s now routes as an addr verb with its own body", lrepr(addr.line(":s/a/b/")), "cmd(.,s/a/b/)")
   // M2-T2：`a` 不再只是挂账词头 —— 裸写 = 地址默认 dot，余文随 verb 一起上去。
   // （T1 这条断言钉的是占位口径 "unsup(a)"，本轮换成真口径，牙更硬。）
   let ok109 = check_str(":a is a bare T2 verb with dot default", lrepr(addr.line(":a")), "cmd(.,a)")
@@ -333,7 +334,8 @@ fn main() {
     lrepr(addr.line(":1,$!;")), "cmd(both(line1,$),!;)")
   // 不许误伤：s / x 带地址时还是「不支持」的词头（`:s/a/b/` 的余文不是 T2 余文）
   let ok187 = check_str(":1x/ab/c/ is still the hung verb head x", lrepr(addr.line(":1x/ab/c/")), "cmd(line1,x)")
-  let ok188 = check_str(":1s/a/b/ is still the hung verb head s", lrepr(addr.line(":1s/a/b/")), "cmd(line1,s)")
+  // M2-T3：带地址的 s 同样接上 —— 余文整段（`/a/b/`）随 verb 上送。
+  let ok188 = check_str(":1s/a/b/ now routes as an addr verb with its own body", lrepr(addr.line(":1s/a/b/")), "cmd(line1,s/a/b/)")
   let ok171 = check_str(":x is still a hung verb head (T2 did not touch it)", lrepr(addr.line(":x/ab/c/")), "unsup(x)")
   let ok172 = check_str(":g is still a hung verb head", lrepr(addr.line(":g/x/ p")), "unsup(g)")
   let ok173 = check_str(":v is still a hung verb head", lrepr(addr.line(":v/x/ d")), "unsup(v)")

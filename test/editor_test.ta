@@ -754,9 +754,13 @@ fn main() {
   let u15 = quiesce(s10, 250)
   let ok98 = check_true("10: :9 is out of range", contains(sdump(s10), "Address out of range"))
 
-  keys(e10, ":s/a/b/\r")
+    keys(e10, ":1,2s/a/b/\r")
   let u16 = quiesce(s10, 250)
-  let ok99 = check_true("10: :s/a/b/ is a hung verb head", contains(sdump(s10), "Not supported yet: s"))
+  let ok99 = check_true("10: :1,2s/a/b/ substitutes (M2-T3; was `Not supported yet: s`)", contains(sdump(s10), "s: 2 subs"))
+
+  // s 真的改了文本，先撤回去，让下面的 `:w` 断言还是原三条文本。
+  keys(e10, "u")
+  quiesce(s10, 250)
 
       // M2-T2: the file now holds what the buffer holds (the `:2d` above is real),
   // which is exactly what this check is about — `:w` still reaches the save path.

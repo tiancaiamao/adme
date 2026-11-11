@@ -337,7 +337,9 @@ fn main() {
 
   cmd(pb, "s/alpha/ALPHA/")
   let dB1 = sdump(p_snk(pb))
-  let ok19 = check_bool("B1 :s still says it is not supported", has(dB1, "Not supported yet: s"))
+  // M2-T3：s 接上了。裸 s 的地址默认 dot，而这里的 dot 是零宽空 range ——
+  // §4 口径：空 range 永不匹配 ⇒ `Pattern not found`，一个字节都不生效。
+    let ok19 = check_bool("B1 bare :s on the empty dot range says Pattern not found (M2-T3; was `Not supported yet: s`)", has(dB1, "Pattern not found"))
   let ok20 = check_str("B2 ... and NOT ONE BYTE changed (no half execution)", whole(p_buf(pb)), T)
 
   cmd(pb, "1x/p/")
@@ -801,12 +803,13 @@ fn main() {
     has(dJ4, "exec: exit 0"))
   let ok129 = check_str("J13 ... and the buffer is untouched", whole(p_buf(pjx)), "echo HI\n")
 
-  // s / x 回归：`tail()` 重排之后这两个词头必须还是「不支持」，不许被
-  // `trailing text:` 吃掉（`:s/a/b/` 的余文是 `/a/b/`，但它不是 T2 动词）。
+  // s 回归：T3 起 s 走它自己的文法（不再是「不支持」）；这里的 dot 是零宽
+  // 空 range ⇒ `Pattern not found`（§4：空 range 永不匹配），同时证明没被
+  // `trailing text:` 门吃掉。x 仍是挂账词头。
   cmd(pj, "s/a/b/")
   let dJ5 = sdump(p_snk(pj))
-  let ok130 = check_bool("J14 REGRESSION: :s/a/b/ is still `Not supported yet: s`",
-    has(dJ5, "Not supported yet: s"))
+  let ok130 = check_bool("J14 REGRESSION: :s/a/b/ now routes to the s verb (empty dot range => Pattern not found; M2-T3)",
+    has(dJ5, "Pattern not found"))
   let ok131 = check_bool("J15 ... and it did not go through the trailing-text door", lacks(dJ5, "trailing text"))
   cmd(pj, "1x/ab/c/")
   let dJ6 = sdump(p_snk(pj))

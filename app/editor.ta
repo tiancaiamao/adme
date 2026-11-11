@@ -1246,7 +1246,7 @@ fn do_addr_cmd(st, a, verb) {
         AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
         AAt(lo, hi, e) -> {
           if str.length(verb) > 0 {
-            addr_verb(st, verb, lo, hi)
+            addr_verb(st, verb, lo, hi, e)
           } else {
             // 裸地址 = goto：dot 落到范围头（行地址 = 行首；匹配 = 匹配头）
             send(bufs, BUndoSettle)
@@ -1274,29 +1274,40 @@ fn do_addr_cmd(st, a, verb) {
 //      以前会把 buffer 的文本当脚本执行（敲 A 跑 B），现在报错停在原地。
 //      纯空白不算余文（`:2d␣␣` 与基线一致）；a/i 的余文是 payload，一个字节不碰。
 //   2. T2-FIX1 §F2：`+output` 是只读窗（M1.5 U2 的不变量对 `:` 也得成立）。
-//      d / a / i 走 ro_refuse（文案一个字不新造）；p 只追加 output、! 不碰缓冲，
+//      d / a / i / s 走 ro_refuse（文案一个字不新造）；p 只追加 output、! 不碰缓冲，
 //      两个继续可用（U2 的「u 可以走段栈」同理）。
-fn addr_verb(st, verb, lo, hi) {
-  let sp = disp_split(verb)
-  let w = car(sp)
-  let txt = cdr(sp)
-  let rest = addr.rtrim(txt)
-  if and(addr.noarg_verb(w) == 1, str.length(rest) > 0) {
-    ed_msg(st, str.concat("trailing text: ", rest))
+fn addr_verb(st, verb, lo, hi, e) {
+  // s 的体以它自己的定界符 '/' 开始，空白是体里的**普通字节** —— 不能走
+  // disp_split 的「第一个空白 = 分隔符」切口（那是 d/a/i payload 的口径）：
+  // `:s/a b/Q/` 的模式里就有空格。所以 s 在切口之前整段截走（`:s␣/a/b/` 的
+  // 空格形式仍由 disp_split 切出 w="s"，两条路都进 addr_verb_go 的同一道门）。
+  let n = str.length(verb)
+  if and(n > 1, and(str.char_at(verb, 0) == 115, str.char_at(verb, 1) == 47)) {
+    addr_verb_go(st, "s", str.substr(verb, 1, n - 1), lo, hi, e)
   } else {
-    addr_verb_go(st, w, txt, lo, hi)
+    let sp = disp_split(verb)
+    let w = car(sp)
+    let txt = cdr(sp)
+    let rest = addr.rtrim(txt)
+    if and(addr.noarg_verb(w) == 1, str.length(rest) > 0) {
+      ed_msg(st, str.concat("trailing text: ", rest))
+    } else {
+      addr_verb_go(st, w, txt, lo, hi, e)
+    }
   }
 }
 
-fn addr_verb_go(st, w, txt, lo, hi) {
+fn addr_verb_go(st, w, txt, lo, hi, e) {
   if and(addr.mut_verb(w) == 1, isout_of(st) == 1) {
     ro_refuse(st)
   } else {
     if str.eq(w, "d") { addr_del(st, lo, hi) } else {
       if str.eq(w, "a") { addr_ins(st, lo, hi, txt, 1) } else {
         if str.eq(w, "i") { addr_ins(st, lo, hi, txt, 0) } else {
-          if str.eq(w, "p") { addr_print(st, lo, hi) } else {
-            if str.eq(w, "!") { addr_exec(st, lo, hi) } else { ed_msg(st, str.concat("Not supported yet: ", w)) }
+          if str.eq(w, "s") { addr_subst(st, txt, lo, hi, e) } else {
+            if str.eq(w, "p") { addr_print(st, lo, hi) } else {
+              if str.eq(w, "!") { addr_exec(st, lo, hi) } else { ed_msg(st, str.concat("Not supported yet: ", w)) }
+            }
           }
         }
       }
@@ -1368,13 +1379,47 @@ fn addr_del(st, lo, hi) {
   }
 }
 
+// `s/pat/repl/[g]`（M2-T3）：体是自己的文法（addr.s_parse 整段解析），失败
+// 全部零副作用 —— 不 settle、不 dirty、不动 dot（和 a/i/d/p 的报错同一口径）。
+// 没有匹配 = `Pattern not found`，同样一个字节都不改、不入 undo。
+// 命中：BUndoSettle + 一次 BReplace(lo, hi-lo, reg)（整个 range 一段换掉，和
+// 底层 del_at/ins_at 镜像同一个思路），文本 = s 求值出的新全文，dirty = 1，
+// dot = 第一处替换的起点（替换前后同一坐标：它之前的前缀一字节没动；零宽时
+// 也是这个格 —— 新文本里这里就是插入的内容），选区清空。
+fn addr_subst(st, txt, lo, hi, e) {
+  match addr.s_parse(txt) {
+    SNoPat -> ed_msg(st, "No search pattern")
+    SBadFlag(rest) -> ed_msg(st, str.concat("Bad flag: ", rest))
+        SBadRepl(raw) -> ed_msg(st, str.concat("Bad replacement: ", raw))
+    SArgs(pat, repl, g) ->
+      match st {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+          match addr.subst(b, lo, hi, pat, repl, g, 1 - e) {
+            SNone -> ed_msg(st, "Pattern not found")
+            SFail(f) -> ed_msg(st, addr.fail_msg(f))
+                        SDone(_new, reg, cnt, first) -> {
+              send(bufs, BUndoSettle)
+              send(bufs, BReplace(lo, hi - lo, reg))
+              let b2 = ins_at(del_at(b, lo, hi - lo), lo, reg)
+              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(first, str.length(b2)), t, pa, cf, 1, wio, bufs, an, SelNone), wins_st, Msg(ssubs(cnt), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+            }
+          }
+        }
+      }
+  }
+}
+
+// s 的消息行文案（契约原文：`s: <n> subs`）。
+fn ssubs(n) { str.concat(str.concat("s: ", str.from_int(n)), " subs") }
+
 // `i`（after=0）/ `a`（after=1）：在 range 头 / 尾插入「余文 + '\n'」。
 // 一次只插一行（多行 / 转义挂账）；余文原样带上，空余文 = 插一个空行。
 // 插入点之后的内容整体后移，镜像 ins_at 同步。dot = 插入文本的起点（零宽）。
 //
-// T2-FIX1 §F4：`a` 的插入点前一个字节不是 '\n' 时先补一个 '\n'（`need_nl`），
-// 「插入文本自成一行」才是恒真的：`alpha\nbravo` 上的 `:2a x` 以前得
-// `alpha\nbravox\n`（两个词粘一行 = 内容损坏），现在是 `alpha\nbravo\nx\n`。
+// T2-FIX1 §F4：`a` 的插入点在「文件末尾且文件没有尾 '\n'」时先补一个 '\n'
+// （need_nl 只认 EOF 这一格，见下），「插入文本自成一行」才是恒真的：
+// `alpha\nbravo` 上的 `:2a x` 以前得 `alpha\nbravox\n`（两个词粘一行 =
+// 内容损坏），现在是 `alpha\nbravo\nx\n`。
 // 补的字节算进消息行的 `nbytes`（如实报数），dot 落在文本首字节而不是补的 '\n'。
 // `i` 不加：它的插入点本来就是行首（或匹配头），条文口径不变。
 fn addr_ins(st, lo, hi, txt, after) {

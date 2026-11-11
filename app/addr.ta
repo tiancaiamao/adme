@@ -75,6 +75,21 @@ pub type AParse {
   ABadAddr(msg)
 }
 
+// s 动词的体（disp_split 切出的余文）解析结果（M2-T3）。
+pub type SArg {
+  SArgs(pat, repl, g)   // /pat/repl/[g]；g=1 = 收尾 '/' 后的旗标 g（非零宽全换）
+  SNoPat                // 空体（`:s`）或空模式（`s//x/`）⇒ No search pattern
+  SBadFlag(rest)        // 定界符缺失 / 旗标 junk ⇒ Bad flag: <rest>（零副作用）
+  SBadRepl(raw)         // 替换串里的挂账转义 \x（x ≠ /）或 & ⇒ Bad replacement: <raw>
+}
+
+// subst 的结果：editor 只做消息映射与 BReplace。
+pub type SRes {
+  SDone(t2, reg, n, first) // 新全文 / [lo,hi) 的新区段（BReplace 用）/ 次数 / 第一处替换起点
+  SNone                    // 一个匹配都没有 ⇒ Pattern not found、零副作用、dot 不动
+  SFail(f)                 // ABadRe → Bad regex（复用 AFail 的文案映射 fail_msg）
+}
+
 // run 的结果：地址 + 吃掉的字节数。
 pub type APre {
   PreOk(a, i)
@@ -101,7 +116,8 @@ pub type AComma {
 // 进地址文法，其余一律 APass —— 这就是 `:w :q :wq :kill` 一个字都不变的保证。
 //
 // T2：已经实现的动词（d a i p !）可以**裸写**，地址默认 = dot（sam 的口径），
-// 所以整行余文作为 verb 交上去（带余文的 a/i 由上层切）。还没实现的 s/x/g/v
+// 所以整行余文作为 verb 交上去（带余文的 a/i 由上层切）。T3 起接上了 s：
+// 它的余文是**自己的文法**（`s/pat/repl/[g]`），同样整段上送。还没实现的 x/g/v
 // 仍旧走 AUnsupLine —— 「不支持」的文案与不半执行都不变。
 //
 // 空白口径（T2-FIX1 §F1）：这里**只去前导空白**，句尾字节一个都不碰 ——
@@ -122,7 +138,7 @@ pub fn line(l) {
       if str.eq(h, "") {
         APass
       } else {
-        if t2_verb(h) == 1 { AAddrCmd(ADot, s) } else { AUnsupLine(h) }
+        if or(t2_verb(h) == 1, str.eq(h, "s")) { AAddrCmd(ADot, s) } else { AUnsupLine(h) }
       }
     }
   }
@@ -144,7 +160,7 @@ fn tail(a, rest0) {
     AAddrCmd(a, "")
   } else {
     let h = hang_head(rest)
-    if or(payload_verb(h) == 1, noarg_verb(h) == 1) {
+    if or(str.eq(h, "s"), or(payload_verb(h) == 1, noarg_verb(h) == 1)) {
       AAddrCmd(a, rest)
     } else {
       let w = first_word(rest)
@@ -234,8 +250,8 @@ fn addr_start(s) {
   }
 }
 
-// hang_word: 句法上认识的单字母动词 / 词头。T1 里它们全部只报「不支持」；
-// T2 接上了 d a i p !（见 t2_verb），剩下的 s x g v 仍是挂账（T3/T4）。
+// hang_word: 句法上认识的单字母动词 / 词头。T2 接上了 d a i p !，T3 接上 s
+// （见各自口径），剩下的 x g v 仍是挂账（T4）。
 // `!` 没有参数（命令文本来自地址 range），所以它也只占一个字母。
 fn hang_word(w) {
   if str.eq(w, "a") { 1 } else {
@@ -255,8 +271,8 @@ fn hang_word(w) {
   }
 }
 
-// t2_verb: T2 已经实现的动词 —— 允许裸写（地址默认 dot），并且拿到 (lo,hi) 后
-// 真的动文本 / `+output` / exec。s x g v 不在这里。
+// t2_verb: T2 已经实现的动词 —— 允许裸写（地址默认 dot）。s 的余文是它自己
+// 的文法（`s/pat/repl/[g]`），在 line/tail 里单独整段上送；x g v 不在这里。
 fn t2_verb(w) {
   if str.eq(w, "a") { 1 } else {
     if str.eq(w, "i") { 1 } else {
@@ -281,10 +297,12 @@ pub fn noarg_verb(w) {
   }
 }
 
-// mut_verb: 真的改文本的动词 d / a / i —— 只读的 `+output` 窗口只拒这三个
+// mut_verb: 真的改文本的动词 d / a / i / s —— 只读的 `+output` 窗口只拒这四个
 // （p 只追加 output、! 不碰缓冲，两个都照旧可用；见 editor 的 ro_refuse）。
 pub fn mut_verb(w) {
-  if str.eq(w, "d") { 1 } else { if str.eq(w, "a") { 1 } else { if str.eq(w, "i") { 1 } else { 0 } } }
+  if str.eq(w, "d") { 1 } else {
+    if str.eq(w, "a") { 1 } else { if str.eq(w, "i") { 1 } else { if str.eq(w, "s") { 1 } else { 0 } } }
+  }
 }
 
 fn first_word(s) {
@@ -749,6 +767,251 @@ fn has_before(t, pat, lo, s) {
   match find_from(t, pat, s) {
     AFailed(_) -> false
     AAt(l, h, e) -> l < lo
+  }
+}
+
+// ---- s 动词：语法与求值（M2-T3）----
+//
+// 体（disp_split 切出的余文）文法：`/pat/repl/[g]`。pat 的画法与地址 `/re/`
+// 同一份（re_body_end：收尾 '/' 必须不在 `[...]` 类里，`[/]` 是匹配 '/' 的唯一
+// 写法；引擎没有 `\` 转义的口径不变）。repl 里**唯一**新增的转义是 `\/` =
+// 字面 '/'，且只在这一层松开；其余 `\x`（`\1` `\n` `\t`…）与 `&`（匹配全文）
+// 都是挂账 ⇒ `Bad replacement: <原替换串>`、零副作用 —— 不许把 `\1` 静默当
+// 字面量。旗标只认收尾 '/' 之后的 `g`（句尾纯空白不算，与 d/p 同一规矩），
+// 其余 junk ⇒ `Bad flag: <余文>`。没有收尾 '/'（`s/a/b`）按 sam 接受：替换串
+// = 剩余全部、无旗标。空体（`:s`）与空模式（`s//x/`）都报 `No search pattern`
+// —— 不实现 sam 的「`s` 单独 = 重放上次替换」（要记上次模式，backlog）。
+pub fn s_parse(body) {
+  let n = str.length(body)
+  if n == 0 {
+    SNoPat
+  } else {
+    if str.char_at(body, 0) != 47 {
+      SBadFlag(body)
+    } else {
+            let j = re_body_end(body, 1, 0)
+      if j < 0 {
+        SBadFlag(body)
+      } else {
+        // 空模式（`s//x/`）= §4 钉死的 `No search pattern`（不许滑成
+        // 「空模式永匹配」或 Pattern not found）。
+        let pat = str.substr(body, 1, j - 1)
+        if str.length(pat) == 0 {
+          SNoPat
+        } else {
+          repl_scan(body, j + 1, j + 1, pat)
+        }
+      }
+    }
+  }
+}
+
+// repl_scan: 从 i 起扫替换串，到收尾 '/'（`\/` 不算收尾）；start = 替换串起点。
+// 报 Bad replacement 要**原替换串原文**（含反斜杠原样）：替换串的结束就是它
+// 后面第一个 '/'（没有就到句尾），所以从这里向后找 '/' 定长度。
+fn repl_scan(body, i, start, pat) {
+  let n = str.length(body)
+  if i >= n {
+    SArgs(pat, str.substr(body, start, n - start), 0)
+  } else {
+    let c = str.char_at(body, i)
+    if c == 92 {
+      if i + 1 < n {
+        if str.char_at(body, i + 1) == 47 { repl_scan(body, i + 2, start, pat) } else { SBadRepl(repl_raw(body, start, i)) }
+      } else {
+        SBadRepl(repl_raw(body, start, i))
+      }
+    } else {
+      if c == 38 {
+        SBadRepl(repl_raw(body, start, i))
+      } else {
+        if c == 47 {
+          flag_scan(body, i + 1, pat, str.substr(body, start, i - start))
+        } else {
+          repl_scan(body, i + 1, start, pat)
+        }
+      }
+    }
+  }
+}
+
+// repl_raw: 原替换串 = [start, 下一个 '/')；没有收尾 '/' 就到句尾。from 起
+// 才算（挂账转义占 2 字节，扫过它之后从 i 找）。
+fn repl_raw(body, start, from) {
+  let n = str.length(body)
+  repl_raw_at(body, start, from, n)
+}
+
+fn repl_raw_at(body, start, i, n) {
+  if i >= n {
+    str.substr(body, start, n - start)
+  } else {
+    if str.char_at(body, i) == 47 {
+      str.substr(body, start, i - start)
+    } else {
+      repl_raw_at(body, start, i + 1, n)
+    }
+  }
+}
+
+// flag_scan: 收尾 '/' 之后只认 `g`（句尾纯空白先 rtrim，`:2s/a/b/␣` 与 d 同规）。
+fn flag_scan(body, i, pat, repl) {
+  let rest = rtrim(str.substr(body, i, str.length(body) - i))
+  if str.eq(rest, "") {
+    SArgs(pat, repl, 0)
+  } else {
+    if str.eq(rest, "g") {
+      SArgs(pat, repl, 1)
+    } else {
+      SBadFlag(rest)
+    }
+  }
+}
+
+// s_unesc: 解析成功的替换串去转义：`\/` → `/`，其余字节原样（`\x`、& 在
+// s_parse 已拒绝，这里见不到）。
+fn s_unesc(s) {
+  let n = str.length(s)
+  if n == 0 {
+    ""
+  } else {
+    unesc_at(s, 0, "")
+  }
+}
+
+fn unesc_at(s, i, acc) {
+  let n = str.length(s)
+  if i >= n {
+    acc
+  } else {
+    if str.char_at(s, i) == 92 {
+      unesc_at(s, i + 2, str.concat(acc, "/"))
+    } else {
+      unesc_at(s, i + 1, str.concat(acc, str.substr(s, i, 1)))
+    }
+  }
+}
+
+// subst: 在 [lo, hi) 内做逐行正则替换。
+//
+// 裁决口径（M2-T3 补充）：扫描按**行**进行，行 = '\n' 结尾的那一段、**不含**
+// 行尾 '\n'；正则直接跑在行切片上 ⇒ 引擎的 `^` 锚 = 行首、`$` 锚 = 行尾
+// （传给引擎的文本就是切片，锚点是「搜索起点 / 传入文本末尾」）。
+//   * 缺省每行只换**第一个**匹配 —— `:2,5s/^/# /` 天然 = 每行一次行首前缀；
+//   * `g` 只放大**非零宽**匹配；零宽匹配同一行最多生效一次 ——
+//     `s/^/X/g` 与 `s/^/X/` 同效（`^` 在每行扫描起点永远成立，按「推进 1 字节」
+//     照扫会把整行插满 X），`s/x*/Y/g` 在只有零宽命中的行只插一个 Y；
+//   * 零宽命中之后从下一字节继续 ⇒ 必终止；非零宽 from = 匹配尾 ⇒ 不重叠
+//     （`s/aa/X/g` 在 aaaa 上 = XX）；
+//   * range 边界：最后一行只扫到 hi，伸出去的匹配按「不在 range 内」跳过
+//     （不截断匹配、也不跨出行替换）；
+//   * 多行 range 的行尾 '\n' 不参与匹配、原样保留。
+// first = 第一处替换的起点（替换前后同一坐标：它之前的前缀一字节没动），
+// editor 落 dot 用。没有匹配 = SNone（一个字节都不改、不入 undo）。
+pub fn subst(t, lo, hi, pat, repl, g, ln) {
+  if str.length(pat) == 0 {
+    SNone
+  } else {
+    // 编译错误在这里一次报清（find_from 逐行再报也一样，但先编译少 k 次编译）
+    match regexp.compile(pat) {
+      BadPattern(why) -> SFail(ABadRe(why))
+      Compiled(_) ->
+        if hi < lo {
+          SNone
+        } else {
+          if hi == lo {
+            // 空 range 的口径在**地址层**：ln = 1 表示这个地址覆盖了「一行」
+            // （行地址；空缓冲的第 1 行字节宽天然是 0），零宽模式必须能命中；
+            // ln = 0 是**点**地址（dot / 零宽匹配 / 重合的 `,` 两端）⇒ 裁决 5
+            // 的空 range ⇒ Pattern not found、零副作用（m2_t2 ok19/ok130 钉）。
+            if ln == 0 {
+              SNone
+            } else {
+              // 一整条空行：行切片就是 ""。只试这一次；零宽命中即插入。
+              match line_subs("", pat, s_unesc(repl), g, 0, "", 0, 0 - 1, 0) {
+                LFail(f) -> SFail(f)
+                LDone(out, k, flo) -> if k == 0 {
+                  SNone
+                } else {
+                  let t2 = str.concat(str.substr(t, 0, lo), str.concat(out, str.substr(t, lo, str.length(t) - lo)))
+                  SDone(t2, out, k, lo + flo)
+                }
+              }
+            }
+          } else {
+            subst_lines(t, lo, hi, pat, s_unesc(repl), g, line_of(t, lo), line_of(t, hi - 1), lo, "", 0, 0 - 1)
+          }
+        }
+    }
+  }
+}
+
+// 逐行走 [lo, hi)：每行切片 [max(ls,lo), min(行尾不含'\n', hi))，行与行之间把
+// range 里的 '\n'（与任何夹缝字节）原样接上。i/pos/acc/cnt/first 是累加器。
+fn subst_lines(t, lo, hi, pat, repl, g, i, i1, pos, acc, cnt, first) {
+  let n = str.length(t)
+  if or(i > i1, pos >= hi) {
+    let reg = if pos < hi { str.concat(acc, str.substr(t, pos, hi - pos)) } else { acc }
+    if cnt == 0 {
+      SNone
+    } else {
+      let t2 = str.concat(str.substr(t, 0, lo), str.concat(reg, str.substr(t, hi, n - hi)))
+      SDone(t2, reg, cnt, first)
+    }
+  } else {
+    let ls = line_start(t, i)
+    let le = line_end(t, i)
+    let le2 = if str.char_at(t, le - 1) == 10 { le - 1 } else { le }
+    let a = if ls > lo { ls } else { lo }
+    let b = if le2 < hi { le2 } else { hi }
+    let gap = if a > pos { str.substr(t, pos, a - pos) } else { "" }
+    match line_subs(str.substr(t, a, b - a), pat, repl, g, 0, "", 0, 0 - 1, 0) {
+      LFail(f) -> SFail(f)
+      LDone(out, k, flo) -> subst_lines(t, lo, hi, pat, repl, g, i + 1, i1, b, str.concat(str.concat(acc, gap), out), cnt + k, if and(first < 0, flo >= 0) { a + flo } else { first })
+    }
+  }
+}
+
+// 一行内的替换。line_subs(slice, pat, repl, g, pos, acc, k, flo, zw)：
+// 坐标 = 行内局部；k = 次数；flo = 第一处替换的局部偏移（-1 = 还没换过）；
+// zw = 1 表示这一行已经换过一个零宽匹配。
+type LRes {
+  LDone(out, k, flo)
+  LFail(f)
+}
+
+fn line_subs(slice, pat, repl, g, pos, acc, k, flo, zw) {
+  let n = str.length(slice)
+  if pos > n {
+    LDone(acc, k, flo)
+  } else {
+        match find_from(slice, pat, pos) {
+      // 这一行没有匹配 = 正常（别的行可能有）：行文本原样交回去（含 [pos,n) 尾巴）
+      AFailed(ANoMatch) -> LDone(str.concat(acc, str.substr(slice, pos, n - pos)), k, flo)
+      AFailed(f) -> LFail(f)
+      AAt(mlo, mhi, _e) -> {
+        if and(mhi == mlo, zw == 1) {
+          // 这一行的零宽名额用掉了：跳过、推进 1 字节（必终止）；跳过的那个
+          // 字节要随身携带（零宽匹配不消耗字节）
+          line_subs(slice, pat, repl, g, mlo + 1, str.concat(acc, str.substr(slice, pos, mlo + 1 - pos)), k, flo, 1)
+        } else {
+          let acc2 = str.concat(str.concat(acc, str.substr(slice, pos, mlo - pos)), repl)
+          let k2 = k + 1
+          let flo2 = if flo < 0 { mlo } else { flo }
+                    if g == 0 {
+            // 缺省 = 每行第一个匹配：换完即停（匹配之后的行尾尾巴要带上）
+            LDone(str.concat(acc2, str.substr(slice, mhi, n - mhi)), k2, flo2)
+          } else {
+            if mhi == mlo {
+              // 换了一个零宽匹配：这一行的名额用掉，下一个字节原样携带
+              line_subs(slice, pat, repl, g, mlo + 1, str.concat(acc2, str.substr(slice, mlo, 1)), k2, flo2, 1)
+            } else {
+              line_subs(slice, pat, repl, g, mhi, acc2, k2, flo2, zw)
+            }
+          }
+        }
+      }
+    }
   }
 }
 

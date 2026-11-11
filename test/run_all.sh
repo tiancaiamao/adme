@@ -266,7 +266,7 @@ if selected tty; then
              frame_bytes_oracle.sh tty_u_after_open.sh term_restore.sh \
              tty_b4_pan.sh tty_m1_win.sh tty_m1_t1b.sh tty_m1_sel.sh \
              tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh \
-             tty_m1_sel_ops.sh tty_m2_t2.sh; do
+                          tty_m1_sel_ops.sh tty_m2_t2.sh tty_m2_t3.sh; do
         echo "== test/$s"
         case_sh_tmo "test/$s" "tty:test/$s"
     done
