@@ -217,13 +217,14 @@ type Editor { Ed(cmd, doc, wins, msg, io) }
 |---|---|---|
 | `cmd` | `mode` `cmdin` `pend` `lead` `pat` `qsave` | 输入侧"人正在做什么"：模式、命令行文本、单按前缀（`d`/`g`）、leader 序列、`/` 搜索串、`:wq` 武装标志 |
 | `doc` | `body` `dot` `top` `path` `crlf` `dirty` `isout` `buf` `anchor` | **焦点窗**的文档与视口：正文、光标、视口顶、文件身份、行尾、脏标志、`+output` 身份、buffer actor、锚点 |
-| `wins` | `abv` `blw` `rows` `cols` | 焦点窗**之外**的窗口（上/下，最近优先，`app/win.ta`）＋ 终端几何（唯一来源仍是 screen 层，这里只存值） |
+| `wins` | `tree` `focus` `rows` `cols` `park` `next` | 窗口**树**（`LTree`，叶 = `wid`；M2-T5 起，§4.7.8）＋ 焦点窗的 `wid`＋ 终端几何（唯一来源仍是 screen 层，这里只存值）＋ 被 park 的窗＋`wid` 发放器。（M1–T4 的 `abv`/`blw` zipper 降级为 `flatten(tree)` 派生值） |
 | `msg` | `msg` `merr` `reg` | 状态行消息与错误标志、删除寄存器（`Reg`） |
 | `io` | `snk` `ist` `epoch` `infl` `chg` `queue` | sink actor、输入解码器、§4.4 帧一致性状态机 |
 
 **两条不变的纪律：**
 
 1. **焦点窗的状态就在 `Ed` 自己的字段里**（`doc` 组），窗口顺序 = `reverse(abv) ++ [focus] ++ blw`。这是刻意的：**任何按键处理器都不需要判断"当前是哪个窗口"**，与 §5.1「同一套键位作用于焦点窗」一一对应。**不要**改成"焦点窗也存一个 `Win` 记录当唯一真源"——那会让每个处理器多一层窗口间接，只留下 `apply_focus`/`cw_win` 两个转换点是可接受的代价（重构后它们只碰一组字段）。
+   > **M2-T5 校准（2026-11-11）**：窗口从 zipper 换成树（§4.7.8），纪律 1 的**实质**不变（焦点活状态仍住 `doc`，处理器不判断窗口）；但树里的焦点叶存的是**上次快照**，所以「扫全部窗口」的代码必须用 `doc` 活值替换焦点叶，且只许有一份实现。
    > **实测校准（M1-T1a2，2026-10-19）**：`cw_win` 确实只碰 `doc` 一组；而 `apply_focus` 除 `doc` + `wins` 的聚焦项外，**仍照旧清 `cmd` 的 `pend`/`lead` 并 `io.chg`+1** —— 这是 T1a 既有的语义，分组没有改它、只是把「这一处到底动了哪几组」摆到明面上。
 2. **每次按键仍然重建整个状态值**（TA 没有字段级更新语法）。分组的目的是让"改一个字段"只重建**它所属的那一组**、并让行读成意图（`Ed(cmd, doc_with_dot(doc, i), wins, msg, io)`），**不是**为了省掉重建本身。
 
@@ -1012,6 +1013,81 @@ vyi dos 式正确），而直接 `BInsert` 带 `\r\n` 的文本时行体含 `\r`
    得让 `cf` 在"空缓冲"这一种情况下例外 —— 目前判定不值得（会让 `cf` 又变成"可被子进程影响"）。
 
 
+### 4.7.8 窗口树（切分）落地口径（M2-T5；2026-11-11 定稿，提案 `.pge/gen-t5a-report.md` 经裁决）
+
+**形状（批准，`Wins` 组换成树 + 焦点身份）**
+
+```ta
+pub type LTree { LLeaf(wid: int)  LSplit(dir: int, a: LTree, b: LTree) }  // dir: 0 = 上下，1 = 左右
+type WinsState { Wins(tree, focus /*wid*/, rows, cols, park, next /*wid 发放器*/) }
+pub type Win { Win(wid: int, bufs, lines, dot, top, isout, wname, dirty, cf, sel) }  // +wid 一个字段
+```
+
+- 原 `abv`/`blw` zipper **降级为派生值** `flatten(tree)`（DFS 读序）；`Focus` 三元组类型删除。
+  树与树操作（`flatten`/`take`/`give`/`split_at`/`close_at`/`focus_geo`）都住 `app/win.ta`，**不新开模块**。
+- **`wid` 单调发放、close 不回收**：身份稳定，测试可当句柄。用"树路径"当身份的方案被否（close 会让兄弟子树
+  整体位移，stale 路径指错窗）。
+- **两个被否的形状**（写下来防回潮）：①zipper + 几何树并存（同一窗两份身份，双写必漂移）；
+  ②`Win` 里存 `(y,x,h,w)`（几何随 resize/切分失效，"每个动几何的路径记得重算所有窗"正是 §4.7 几何契约要防的事）。
+
+**§4.2.1 纪律 1 的实质不变，但多一条硬规则**
+
+焦点窗的**活状态仍然住在 `doc` 组**（处理器不必判断"当前是哪个窗"）。变的是焦点窗的记录位置：树里那片叶子存的是
+**上次快照**（`apply_focus` 交出焦点时写回）。因此：
+
+> **硬规则（T5 起）**：任何"扫全部窗口"的代码（`any_file_dirty`、`nfile_of`、`settle_outs`、`header_of`、
+> `win_repl`/`win_ins` 家族、表头计数）都**必须**用 `doc` 的活值替换焦点叶的记录，且这个替换只能有**一份**实现
+> （一个 `pane_list(wins, doc)` 类 helper），不许各处自己拼。写错的表现是"焦点窗的改动在别人的扫描里不存在"
+> ——帧看着对，`:q` 却漏拒。
+
+**布局求解器（几何仍是纯函数，每帧现算）**
+
+- 等式（逐 split 节点成立）：`dir=0` ⇒ `h_a + h_b + 1 == h`（+1 = 分隔行）；`dir=1` ⇒ `w_a + w_b + 1 == w`（+1 = 分隔列）。
+  这是 §4.7「screen 层是唯一几何来源」那条等式在 2D 上的推广，**不是**新契约。
+- **不把几何存进 `Win`**：几何 = `(rows, cols, tree)` 的函数，下一帧自动新布局。
+- **最小可读尺寸 `MIN_ROWS=3` / `MIN_COLS=10`**（常量进 screen 层，`TAB_STOP` 先例）。**放不下就拒绝切分**：
+  `SPC w s/v` 目标叶切完任一侧小于 MIN ⇒ **no-op + `Not enough room` + 照样画一帧**，不动树。理由：切分是用户的
+  **主动动作**，主动动作产出"永远读不了"的窗 = 把内容藏起来（同 `win_close` 拒绝 park 最后文件窗的 loud-refuse 风格）。
+- **resize 不受此限**：用户缩终端无法拒绝 ⇒ 压到 MIN 以下时按现行 sweep 语义退化成 0 行 pane（照画、不崩、cmdline/
+  message 行仍在）。切分（主动）与 resize（被动）的**不同处置**是刻意的。
+- **分隔的呈现**：水平切 = 现行分隔行（`--- [win k/n] …` + 焦点段反显）；竖直切 = **一列 `|`**（ASCII，不加 SGR），
+  焦点判定从"分隔行下面那个窗是焦点"推广为"分隔两侧是否含焦点叶"（纯几何谓词）。窗名/`[k/n]` 仍在全局表头。
+- **n==1 帧字节必须与 pre-M1 逐字节相同**（单叶树 ⇒ 无分隔 ⇒ 现行两道闸原样挡住；golden 集不跑新代码路径）。
+
+**焦点与关闭**
+
+- `SPC w k/j` 语义**升级为几何相邻**（正上/正下），`SPC w h/l` 为左右相邻；`SPC w w` = DFS 读序下一个（尾回环）。
+  `[k/n]` 的下标 = 焦点在 DFS 读序里的位置，与循环严格一致。边缘窗按方向键 = no-op + 一帧（现行语义）。
+- 关闭焦点叶：**兄弟接管父亲的位置**；兄弟是子树 ⇒ 落到该子树 **DFS 首叶**；焦点叶是根（单窗）⇒ 现行"先下后上"
+  兜底（且最后文件窗拒绝，§4.4 不变）。`+output` 窗 close 语义不变（park，`@` 继续追加）。
+- **`+output` 窗不允许被切分**（split 目标 `isout==1` ⇒ no-op + 消息）：流式 append 只 patch 焦点镜像，
+  双 view 会让非焦点 output view 永久 stale —— 一刀砍掉整类"流式镜像多份"bug。要放开得先把 append 改成广播，列 backlog。
+
+**脏位与 undo（同 buffer 多 view 是新的常态）**
+
+- **`dirty` 的单一真相仍在 buffer actor**；per-view 的 `dy` 只是镜像 ⇒ ack 到达时**广播** patch 树内**所有**
+  `bufs` pid 相同的记录。**T4 的 `win_repl`/`win_ins` 那句 "exactly one window matches `bu`" 假设就此作废**
+  （在切分世界里它是错的，不是"不适用"）——理由与反例：同 buffer 双 view 时第二个 view 的镜像/dot 会落后，
+  表现是"B 窗看不到 A 窗刚打的字"和"`:q` 漏拒"。
+- **`u`/`ctrl+r` 事务粒度不变**：undo 日志在 buffer actor，双 view 共享一个日志 ⇒ 在 B 上 `u` 会撤销 A 做的编辑。
+  这是**共享真源的必然**（vim 同），不是缺陷；必须保证的是"另一 view 的 `dot`/`top` 指向已缩水文本时不炸"
+  ——现行 `view.scroll_top` 的 clamp + `place_cursor` 的 clamp 已是兜底，测试要钉住。
+
+**resize 路径（T5c 实现，本轮只定路径）**
+
+C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，TA 侧 `term.wait_resize()` / `term.size()`
+被 `term_test` 钉过，**app 侧零调用者**。补法：`run_term` 分支装配一个 watcher actor（`wait_resize` → `size` →
+`send(ed, Resize(r,c))`），editor 的 `handle_ev` 加一臂 `Resize`（内部事件，不经 `decode`，**不占 §5.1 键位**）
+⇒ 只重建 `Wins.rows/cols` + clamp 树内各记录 `top` ⇒ 照常 `settle`/`request` 走 §4.4 帧状态机（**不新增异步点**）。
+`--virtual`/`--replay` **不装** watcher（vterm 固定 24×80，fixture 几何不动）。子进程全是管道，**无 pty 尺寸可传播**。
+
+**待追认（M2-T5，4 条；用户点头前按本文执行）**
+1. **`+output` 窗不可切分**（理由见上；反选 = append 全改广播，测试面翻倍）。
+2. **`MIN_ROWS=3` / `MIN_COLS=10`，且放不下就拒绝切分**（反选 = 允许退化空窗，每条帧断言都要多一层豁免）。
+3. **resize 键形 `SPC w +`/`-`（高）/ `>` / `<`（宽）/ `=`（本 split 节点均分）**，不用 `HJKL`（大写键在现行
+   leader 表里是全新区道，且与 `hjkl` 的"移焦点 vs 移窗"混淆）。
+4. **`resize` 可以让窗压到 MIN 以下（退化但不拒绝）**，与"切分必须拒绝"的不对称是刻意的（主动动作 vs 被动事件）。
+
 ## 5. 验收场景（P0）
 
 ### 5.1 M0 键位清单（审查 M6；R3 起：**清单是权威，spec 是它的可执行化**）
@@ -1123,15 +1199,23 @@ vyi dos 式正确），而直接 `BInsert` 带 `\r\n` 的文本时行体含 `\r`
   右移请用 `l`。本键是**长期基建**：`space` 开头的键位以后会成批增加，新增时先改本节。
 - **`SPC w` = 窗口前缀（leader 子表）**：
   - `SPC w w` 焦点切到**下一个窗口**（M1 两窗时即「上下互切」）；
-  - `SPC w k` 焦点切到**上**窗；`SPC w j` 焦点切到**下**窗；
+  - `SPC w k` 焦点切到**上**窗；`SPC w j` 焦点切到**下**窗（**M2-T5 起语义升级为几何相邻**：正上/正下，
+    不是「布局序相邻」）；
+  - **`SPC w h`** / **`SPC w l`** 焦点切到**正左** / **正右**窗（**M2-T5 新增**，§4.7.8）；边缘窗 no-op + 一帧；
+  - **`SPC w s`** 水平切分（上下两叶，焦点留上）；**`SPC w v`** 竖直切分（左右两叶，焦点留左）
+    （**M2-T5 新增**；放不下 = `MIN_ROWS/MIN_COLS` 不满足 ⇒ no-op + `Not enough room` + 一帧）；
+  - **`SPC w +`** / **`SPC w -`** 焦点叶高度 ±1；**`SPC w >`** / **`SPC w <`** 焦点叶宽度 ±1；
+    **`SPC w =`** 把所在 split 节点均分（**M2-T5 新增**；压到 MIN 以下 = no-op + 消息）；
+    `+`/`-`/`>`/`<` 与 `<`/`>`/`|` 的**命令行动词**是不同通道（leader 表 vs `:` 行首），不冲突；
+  - `SPC w w` = DFS 读序下一个（尾回环）；
   - **`SPC w c`** 关闭**焦点窗**（**M1.1 新增**，c = close；只剩一个窗 ⇒ no-op + 状态提示；
     关 `+output` 只影响可见性，buffer 与内容保留、下次 `@` 继续追加；与 `:kill` 互不隐式触发，§4.7.4）；
   - **焦点在哪个窗，后续按键就作用于哪个窗的 buffer**（编辑窗/输出窗同权）。
 - **M1 窗口模型 = 布局 A**（用户 2026-10-18 选定）：编辑窗与输出窗**上下两窗**；窗高由 **Screen 层
   （唯一几何来源，§4.7 的 `screen.*` 契约）**给出；**多窗口是确定方向**（用户 2026-10-18「多窗口
   肯定是会有的呀」）⇒ M1 的窗口模型要按「**窗口列表 + 唯一焦点**」建，**不要**写成「两窗特例的
-    补丁」；M1 落 `SPC w w`/`SPC w k`/`SPC w j`，**M1.1 补 `SPC w c`（关闭）**，其余（分割/左右窗/
-  which-key 提示）进 backlog，见上一段。
+    补丁」；M1 落 `SPC w w`/`SPC w k`/`SPC w j`，**M1.1 补 `SPC w c`（关闭）**，
+  **M2-T5 补分割/左右窗/resize（`s v h l + - > < =`，§4.7.8）**；which-key 提示仍在 backlog，见上一段。
 - **选择键（M1 新增，三档并列、只写 dot）**：`v` + motion = charwise 选择；**`V` + motion = linewise 选择（选整行）**；`*` = ExpandDot（成对定界符 / 文件路径[`:地址`] / URL / word 的智能扩，等价 vim `viw`/`vi"`）。三者与动作键（`@` `|` `d`…）**正交**；**选区反显可见**；空选区下动作 = no-op + 状态提示。模型与理由见 §4.7.3。
 - **`@` ExecuteDot**（M1 新增）：**执行 dot 选中的内容**（裸光标 = 无选区 ⇒ **no-op + 状态提示**，**不隐式扩行/不隐式扩词**）；多行 = 一个脚本交给 `sh -c`；**输出进 `+output`**（新窗，stdout+stderr 合并）。选择键（`v`/`V`/`*`）见 §4.7.3；语义与证据见 §4.7.1/§4.7.2 与附录 A。
 - **`|`**（M1 新增）：dot 喂给命令 stdin，stdout **替换 dot**；stderr 进 `+output`（§4.7.2）。
