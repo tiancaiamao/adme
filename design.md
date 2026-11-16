@@ -217,7 +217,7 @@ type Editor { Ed(cmd, doc, wins, msg, io) }
 |---|---|---|
 | `cmd` | `mode` `cmdin` `pend` `lead` `pat` `qsave` | 输入侧"人正在做什么"：模式、命令行文本、单按前缀（`d`/`g`）、leader 序列、`/` 搜索串、`:wq` 武装标志 |
 | `doc` | `body` `dot` `top` `path` `crlf` `dirty` `isout` `buf` `anchor` | **焦点窗**的文档与视口：正文、光标、视口顶、文件身份、行尾、脏标志、`+output` 身份、buffer actor、锚点 |
-| `wins` | `tree` `focus` `rows` `cols` `park` `next` | 窗口**树**（`LTree`，叶 = `wid`；M2-T5 起，§4.7.8）＋ 焦点窗的 `wid`＋ 终端几何（唯一来源仍是 screen 层，这里只存值）＋ 被 park 的窗＋`wid` 发放器。（M1–T4 的 `abv`/`blw` zipper 降级为 `flatten(tree)` 派生值） |
+| `wins` | `tree` `focus` `rows` `cols` `park` `next` | 窗口**树**（`LTree`，叶 = `Win` 记录、`wid` 是它的身份字段；M2-T5 起，§4.7.8）＋ 焦点窗的 `wid`＋ 终端几何（唯一来源仍是 screen 层，这里只存值）＋ 被 park 的窗＋`wid` 发放器。（M1–T4 的 `abv`/`blw` zipper 降级为 `flatten(tree)` 派生值） |
 | `msg` | `msg` `merr` `reg` | 状态行消息与错误标志、删除寄存器（`Reg`） |
 | `io` | `snk` `ist` `epoch` `infl` `chg` `queue` | sink actor、输入解码器、§4.4 帧一致性状态机 |
 
@@ -1018,7 +1018,7 @@ vyi dos 式正确），而直接 `BInsert` 带 `\r\n` 的文本时行体含 `\r`
 **形状（批准，`Wins` 组换成树 + 焦点身份）**
 
 ```ta
-pub type LTree { LLeaf(wid: int)  LSplit(dir: int, a: LTree, b: LTree) }  // dir: 0 = 上下，1 = 左右
+pub type LTree { LLeaf(w: Win)  LSplit(dir: int, a: LTree, b: LTree) }  // dir: 0 = 上下，1 = 左右；wid 由 w.wid 取
 type WinsState { Wins(tree, focus /*wid*/, rows, cols, park, next /*wid 发放器*/) }
 pub type Win { Win(wid: int, bufs, lines, dot, top, isout, wname, dirty, cf, sel) }  // +wid 一个字段
 ```
@@ -1087,6 +1087,17 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 3. **resize 键形 `SPC w +`/`-`（高）/ `>` / `<`（宽）/ `=`（本 split 节点均分）**，不用 `HJKL`（大写键在现行
    leader 表里是全新区道，且与 `hjkl` 的"移焦点 vs 移窗"混淆）。
 4. **`resize` 可以让窗压到 MIN 以下（退化但不拒绝）**，与"切分必须拒绝"的不对称是刻意的（主动动作 vs 被动事件）。
+
+**T5b 落地记录（已实现，切分/焦点/关闭；resize 留给 T5c）**
+
+- **`LLeaf` 携带整条 `Win`**（形状块已按此改写）：树的叶就是窗口记录的**唯一**存放处。裸 `wid` 会逼出一份
+  "wid → 记录"的旁路表，那是被否形状 ① 的变体（同一窗两份身份）。
+- **孪生同帧同步**：`pane_list(wins, doc)` 每帧在焦点叶 `win.put` 之后，对**其余** `bufs` 相同的叶调
+  `sync_twin_tree`（同帧、各保自己的 `top`、`dy` 取 `doc` 活值）。反例（修前）：普通模式编辑不经过焦点臂，
+  未聚焦孪生窗格会一直渲染旧镜像，直到焦点切过去 —— 帧看着对、`:q` 漏拒。
+- **同步不许造镜像大串**：`sync_twin_tree` 收**行列表**（调用点传 `str.split`/`flines`）。造串版本让
+  `bench_10mb` 每帧一次 ~10MB 分配 ⇒ actor arena 爆（`rc=134`），是真实回归不是理论风险。
+- **帧路径两条并存**：n==1 走 `build1`（legacy 路径，golden 闸钉字节 —— 别删），n≥2 走 `build2`。
 
 ## 5. 验收场景（P0）
 
@@ -1205,7 +1216,8 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
   - **`SPC w s`** 水平切分（上下两叶，焦点留上）；**`SPC w v`** 竖直切分（左右两叶，焦点留左）
     （**M2-T5 新增**；放不下 = `MIN_ROWS/MIN_COLS` 不满足 ⇒ no-op + `Not enough room` + 一帧）；
   - **`SPC w +`** / **`SPC w -`** 焦点叶高度 ±1；**`SPC w >`** / **`SPC w <`** 焦点叶宽度 ±1；
-    **`SPC w =`** 把所在 split 节点均分（**M2-T5 新增**；压到 MIN 以下 = no-op + 消息）；
+    **`SPC w =`** 把所在 split 节点均分（**M2-T5 新增；T5c 落地**——T5b 只把 `=` 绑成「定义好的一帧」，
+    因为份额是 solver 现算的、没有可偏移的存储尺寸；`+`/`-`/`>`/`<` 在 T5c 之前是清单外 = 忽略）；
     `+`/`-`/`>`/`<` 与 `<`/`>`/`|` 的**命令行动词**是不同通道（leader 表 vs `:` 行首），不冲突；
   - `SPC w w` = DFS 读序下一个（尾回环）；
   - **`SPC w c`** 关闭**焦点窗**（**M1.1 新增**，c = close；只剩一个窗 ⇒ no-op + 状态提示；
