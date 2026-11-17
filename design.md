@@ -1128,6 +1128,87 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
   `bench_10mb` 每帧一次 ~10MB 分配 ⇒ actor arena 爆（`rc=134`），是真实回归不是理论风险。
 - **帧路径两条并存**：n==1 走 `build1`（legacy 路径，golden 闸钉字节 —— 别删），n≥2 走 `build2`。
 
+### 4.7.9 M3「可编程（9p）」落地口径（2026-11-17 定稿；提案 `.pge/gen-m3-proposal.md` 经裁决）
+
+里程碑定义见 §4.7 表 M3 行（`:671`）与 §7 的映射表（`:1314-1336`）。本节是**裁决后的口径**，与提案的差异都在这里；
+提案里标【建议】而本节没写的，就是没被采纳。
+
+**A1 传输层：项目侧最小 C 模块，工具链零改动（否决"改 pin"）**
+- 已双证固定工具链没有 AF_UNIX：`grep -rn 'AF_UNIX\|sockaddr_un' tinyactor-pin` 空；`lib/net.c:670` 只有 `socket(AF_INET,…)`。
+- 但 `net_accept()`（`lib/net.c:695-713`）对 fd 的协议族**无假设**（EAGAIN ⇒ `vm_watch_fd`+`vm_yield`），
+  且 `process.stdout_r` 的 pipe fd 已在走这条路 ⇒ **AF_UNIX 的 fd 直接喂 `net.accept/read/write/close` 是同构用法**。
+- 所以：新增 `src/unixsock.c`，只暴露 `unixsock.listen(path : String) -> fd | -1`（`socket(AF_UNIX)`+`bind`+`listen`+`O_NONBLOCK`，
+  `sun_path` 超长返回 -1）。**I/O 不复制** net.c 的循环。接线三处：`Makefile` 的 `MODS`、`TOOLCHAIN_VIEW_LIBS`、`scripts/adme` 的 `mods`。
+- **不许动 `tinyactor-pin/` 与 `toolchain.pin`**（`ta_surface()` 只哈希工具链树，项目侧 C 模块不在其中 ⇒ 不需要 `make ta-pin`）。
+
+**A2 协议：9P2000（不是 .L），`msize=8192`，小端；报文子集 + 只读 `Tstat`**
+- 做：`Tversion/Rversion`、`Tattach/Rattach`、`Twalk/Rwalk`、`Topen/Ropen`、`Tread/Rread`、`Twrite/Rwrite`、
+  `Tclunk/Rclunk`、`Tflush/Rflush`、`Rerror`，以及**只读最小 `Tstat`**（真客户端列目录/挂载会发；payload 按 9P2000 stat 定长）。
+- 不做：`Tauth`、`Tcreate`、`Tremove`、`Twstat`（后者回 `Rerror "9p: unsupported: wstat"`）。
+- qid 只要 `{type, version=0, path=<稳定小整数>}`；`walk` 只从根逐段解析，不支持 `..`。
+
+**A3 客户端模型：v1 单客户端**
+- 第二连接 `accept` 后立即关闭 + `log` 写一行 `9p: single client only`（协议层还没 attach，不发 Rerror）。
+- fid ≤ 64；超出 `Rerror "9p: too many fids"`。多客户端以后按"每连接一套 fid 表 + editor 消息带 client-id"扩，协议不变。
+
+**A4 文件树与读写语义（含与 acme 的差异）**
+
+| 路径 | read | write |
+|---|---|---|
+| `/ctl` | 快照：`dot <q0> <q1>` / `addr <q0> <q1>` / `focus <win>` 各一行 | 命令表见 A5 |
+| `/log` | 最近 ≤64KiB 事件行（环形，新在尾） | 拒（`9p: readonly: log`） |
+| `/index` | 每窗一行 `<win> <path> <dirty> <focus>` | 拒 |
+| `/<win>/body` | **只读**：整份正文原始字节 | 拒（`9p: readonly: body`） |
+| `/<win>/addr` | 当前地址区间文本（默认 `1,$`） | 地址表达式（复用 `app/addr.ta` 语法） |
+| `/<win>/data` | **addr 区间**的文本（无 addr ⇒ 整份） | 替换 addr 区间，**一个 undo 事务**，写后 dot = 写入末字节之后 |
+| `/<win>/tag` | tag 行（文件名 + 标记） | 只接受改文件名部分；非法 ⇒ `9p: bad tag` |
+| `/<win>/event` | 只读、**每次 Tread 阻塞一条事件**、可 `Tflush` 取消 | 拒 |
+
+- **`body` 只读是刻意的**（比提案更严）：外部整份替换会绕过 undo 粒度与 dirty 语义；要改正文走 `addr`+`data`。
+- **不引 `rdsel`/`wrsel`**（§7 `:1315`）：外部执行完的输出来回写 `/<win>/addr` + `/<win>/data`，不需要新文件。
+
+**A5 `ctl` 命令面**：`dot=addr`（用 addr 文件当前区间定位 dot）、`addr=<addr>`（兼容别名，等价写 addr 文件）、
+`get`（从磁盘重读）、`put`（保存）、`del`（关窗，走既有 `:kill` 语义）。其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
+一律 `Rerror "9p: unsupported: <cmd>"` —— **`spawn` 永不实现**：进程只由 exec actor 起（§4.7.2）。
+
+**A6 `event` 载荷**：自描述行 + 负载 —— `execute <kind> <srcwin> <destwin> <len>\n<len 字节>\n`，`kind ∈ {body,scratch}`。
+- `body` = 整份正文（`<` 的形状）；`scratch` = dot 选中的内容（`@`/`|` 的形状）。
+- `destwin` 说明输出该回哪里：`@` ⇒ `+output` 窗 id，`|` ⇒ 源窗 id（原地替换 dot）。
+- **没人听就内置兜底**（§4.7.1 的 ad 口径不变）：有挂起 `Tread` 才投递外部、否则走既有 `@`/`|` 路径。
+- 队列满不丢事件：editor 侧入队非阻塞，丢弃时 `log` 写 `9p: event dropped`（可观测，不假绿）。
+
+**A7 生命周期与安全（硬要求，不是洁癖）**
+- 路径：`-9p=<path>` > `ADME_9P_PATH` > `$TMPDIR/adme-<pid>.sock` > `/tmp/adme-<uid>-<pid>.sock`；父目录 `0700`、socket `0600`。
+- **stale 检测 = 先 `connect` 探测**：连上 ⇒ 有 live server，报错退出并**绝不 unlink**；`ECONNREFUSED` ⇒ 旧文件，unlink 后 bind。
+  （spike 已实测进程退出后 socket 残留且 connect 得 `ECONNREFUSED`。）不提供 `--9p-clean` 子命令。
+- 启动成功后向 **stderr** 打印一行 `ADME_9P_PATH=<path>`；**绝不写 stdout**（真 pty 的 stdout 是帧字节流）。
+- 无 `Tauth`：socket 权限是唯一鉴权。第二客户端、世界可读路径都按 A3/A7 拒绝。
+
+**A8 并发与可见性**
+- `-9p` 只 attach 后台 actor（仿 `app/main.ta:253-254` 的 exec attach）；listener/连接 actor parked 在 `net.accept/read`，
+  **不得挡帧路径**（spike 实测 accept 停驻期主循环 tick 继续 +10）。
+- 所有写（body/addr/dot/ctl）都经 `EdMsg` 进 editor 单门；fs actor 不碰 `Screen`/renderer。
+- **零可见 UI 变化**：不加窗口、不加模式标签、不动 header ⇒ **13 个默认 golden 一个字节都不许变**。
+
+**A9 背压数值**：`msize=8192`、fid ≤64、挂起 event 读 ≤4、`log` 环形 ≤64KiB；超限 `9p: busy` / `9p: msize exceeded`。
+
+**任务拆分（依赖顺序）**
+| 卡 | 内容 |
+|---|---|
+| M3-T1 | `src/unixsock.c` + `lib/unixsock.ta` + 三处接线 + stale 探测/权限 + spike 级 e2e（外部 Python 连入收发字节、非阻塞证明） |
+| M3-T2 | `app/fs9p.ta` 编解码 + fid 表 + 文件树骨架（`ctl`/`log`/`index` 只读面），`test/m3_wire_test.ta` + `test/golden_wire/*.bin`（fake client 逐字节） |
+| M3-T3 | 接 editor：`/<win>/{body,addr,data,tag}` 读写走 `EdMsg`，一个 Twrite = 一个 undo 事务；帧数不因非视觉写变化 |
+| M3-T4 | `event` 通道 + `ExecuteBody/ExecuteScratch` 暴露 + 外部客户端替编辑器执行 dot 的端到端（含内置兜底仍可用） |
+| M3-T5 | `app/rules.ta` 规则 actor + 生命周期/安全收口 + `test/tty_m3_9p.sh`（真 `adme -9p` + 外部客户端 + golden 不变） |
+
+**待追认（M3，5 条；用户点头前按本文执行）**
+1. **新增一个项目侧 C 模块 `src/unixsock.c`**（约 50 行，只做 AF_UNIX listen）：不动工具链，但仓库第一次出现除 text/term 外的 C 模块。
+2. **`body` 只读 + `data` 按 addr 区间读写**（与 acme 一致、比提案更严）：外部整份替换被禁，改正文必须 addr+data。
+3. **新增只读 `Tstat`**（提案建议不加）：理由是将来真挂载/列目录要它，现在加比以后改 golden 便宜。
+4. **`event` 用"自描述行 + 裸字节"**（不是 JSON）：一行 `execute <kind> <srcwin> <destwin> <len>` + `<len>` 字节；
+   解析器按行读到 `len` 满为止（acme 的 event 行同理，省一个编码器）。
+5. **`ctl` 只做 5 条（`dot=addr`/`addr=`/`get`/`put`/`del`）**，`spawn` 永不实现：外部要执行就走 `event`，进程只由 exec actor 起。
+
 ## 5. 验收场景（P0）
 
 ### 5.1 M0 键位清单（审查 M6；R3 起：**清单是权威，spec 是它的可执行化**）
