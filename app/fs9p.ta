@@ -1,0 +1,762 @@
+// app/fs9p.ta — 9P2000 wire codec + fid table + read-only tree skeleton.
+//
+// Pure values only: bytes in, bytes out. No I/O, no socket, no scheduler.
+// The caller threads an explicit State through step(); all data the next card
+// must supply arrives through the 3-callback Provider (read/stat/win_ids).
+//
+// Wire: size[4 LE] | type[1] | tag[2] | payload.  string = u16 len + bytes.
+// qid = {type[1], version[4]=0, path[8]}.  msize is min(client, 8192).
+// Tflush is a pure pair: one connection, no in-flight requests, so it replies
+// immediately and never records anything.
+//
+// Message numbers follow 9P2000 (Tread=116, Twrite=118, Tclunk=120), not .L.
+
+const MMAX = 8192
+const NOTAG = 65535
+const NOFID = 4294967295
+const MAXFIDS = 64
+const LOGCAP = 65536
+const QTDIR = 128
+const QTFILE = 0
+
+const TVERSION = 100
+const RVERSION = 101
+const TAUTH = 102
+const TATTACH = 104
+const RATTACH = 105
+const RERROR = 107
+const TFLUSH = 108
+const RFLUSH = 109
+const TWALK = 110
+const RWALK = 111
+const TOPEN = 112
+const ROPEN = 113
+const TCREATE = 114
+const TREAD = 116
+const RREAD = 117
+const TWRITE = 118
+const RWRITE = 119
+const TCLUNK = 120
+const RCLUNK = 121
+const TREMOVE = 122
+const TSTAT = 124
+const RSTAT = 125
+const TWSTAT = 126
+
+const OWRITE = 1
+const OTRUNC = 16
+
+// ---- public value shapes ------------------------------------------------
+
+pub type Qid {
+  Qid(kind, path)
+}
+
+pub type Req {
+  QVersion(msize, version)
+  QAttach(fid, uname, aname)
+  QWalk(fid, newfid, names)
+  QOpen(fid, mode)
+  QRead(fid, off, count)
+  QWrite(fid, off, data)
+  QClunk(fid)
+  QStat(fid)
+  QFlush(oldtag)
+}
+
+pub type Decoded {
+  DReq(tag, req)
+  DBad(tag, msg)
+}
+
+pub type Resp {
+  PVersion(tag, msize, version)
+  PAttach(tag, qid)
+  PWalk(tag, qids)
+  POpen(tag, qid, iounit)
+  PRead(tag, data)
+  PWrite(tag, count)
+  PClunk(tag)
+  PStat(tag, stat)
+  PFlush(tag)
+  PErr(tag, msg)
+}
+
+pub type Node {
+  NRoot
+  NSys(name, qpath)
+  NWinDir(win, qpath)
+  NWinFile(win, name, qpath)
+}
+
+pub type Lookup {
+  LNode(node, qids)
+  LErr(msg)
+}
+
+pub type Provider {
+  Provider(read, stat, win_ids)
+}
+
+pub type State {
+  FsState(msize, fids, log)
+}
+
+type Fid {
+  Fid(fid, node)
+}
+
+type StrRes {
+  SOk(value, next)
+  SBad
+}
+
+type NamesRes {
+  NOk(names, next)
+  NBad
+}
+
+type DelRes {
+  DDelOk(fids)
+  DDelNone
+}
+
+// ---- little-endian primitives -------------------------------------------
+
+fn u16(v) {
+  str.concat(str.chr(v % 256), str.chr((v / 256) % 256))
+}
+
+fn u32(v) {
+  str.concat(u16(v % 65536), u16(v / 65536))
+}
+
+fn u64(v) {
+  str.concat(u32(v % 4294967296), u32(v / 4294967296))
+}
+
+fn u16_at(s, i) {
+  str.char_at(s, i) + str.char_at(s, i + 1) * 256
+}
+
+fn u32_at(s, i) {
+  u16_at(s, i) + u16_at(s, i + 2) * 65536
+}
+
+fn u64_at(s, i) {
+  u32_at(s, i) + u32_at(s, i + 4) * 4294967296
+}
+
+fn pstring(v) {
+  str.concat(u16(str.length(v)), v)
+}
+
+fn frame(kind, tag, payload) {
+  str.concat(str.concat(str.concat(u32(7 + str.length(payload)), str.chr(kind)), u16(tag)), payload)
+}
+
+fn qid_bytes(q) {
+  match q {
+    Qid(kind, path) -> str.concat(str.concat(str.chr(kind), u32(0)), u64(path))
+  }
+}
+
+fn qids_bytes(qs, acc) {
+  match qs {
+    nil -> acc
+    cons(q, t) -> qids_bytes(t, str.concat(acc, qid_bytes(q)))
+  }
+}
+
+fn list_len(xs, n) {
+  match xs {
+    nil -> n
+    cons(_, t) -> list_len(t, n + 1)
+  }
+}
+
+fn append(xs, ys) {
+  match xs {
+    nil -> ys
+    cons(h, t) -> cons(h, append(t, ys))
+  }
+}
+
+fn clip(s, off, n) {
+  let len = str.length(s)
+  if off >= len || n <= 0 {
+    ""
+  } else {
+    let avail = len - off
+    if n > avail { str.substr(s, off, avail) } else { str.substr(s, off, n) }
+  }
+}
+
+// ---- decode -------------------------------------------------------------
+
+fn take_string(s, i, lim) {
+  if i + 2 > lim {
+    SBad
+  } else {
+    let n = u16_at(s, i)
+    let end = i + 2 + n
+    if end > lim { SBad } else { SOk(str.substr(s, i + 2, n), end) }
+  }
+}
+
+fn take_names(s, i, lim, n) {
+  if n == 0 {
+    NOk(nil, i)
+  } else if i + 2 > lim || n > (lim - i) / 2 {
+    NBad
+  } else {
+    match take_string(s, i, lim) {
+      SBad -> NBad
+      SOk(v, end) -> match take_names(s, end, lim, n - 1) {
+        NBad -> NBad
+        NOk(rest, final) -> NOk(cons(v, rest), final)
+      }
+    }
+  }
+}
+
+fn has_slash(s, i) {
+  if i >= str.length(s) {
+    false
+  } else {
+    if str.char_at(s, i) == 47 { true } else { has_slash(s, i + 1) }
+  }
+}
+
+fn bad_name(name) {
+  str.eq(name, "..") || has_slash(name, 0)
+}
+
+fn decode_body(s, tag, sz) {
+  let typ = str.char_at(s, 4)
+  if typ == TAUTH { DBad(tag, "9p: unsupported: auth") }
+  else if typ == TCREATE { DBad(tag, "9p: unsupported: create") }
+  else if typ == TREMOVE { DBad(tag, "9p: unsupported: remove") }
+  else if typ == TWSTAT { DBad(tag, "9p: unsupported: wstat") }
+  else if typ == TVERSION {
+    if sz < 13 { DBad(tag, "9p: bad payload") } else {
+      match take_string(s, 11, sz) {
+        SBad -> DBad(tag, "9p: bad payload")
+        SOk(v, end) -> if end != sz { DBad(tag, "9p: bad payload") }
+          else { DReq(tag, QVersion(u32_at(s, 7), v)) }
+      }
+    }
+  } else if typ == TATTACH {
+    // 9P2000: fid[4] afid[4] uname[s] aname[s]; afid is mandatory.
+    // No auth in this subset: only afid == NOFID is accepted. MUT-ATTACH-AFID:
+    // deleting the next `else if` line lets afid != NOFID be silently accepted.
+    if sz < 19 { DBad(tag, "9p: bad payload") }
+    else if u32_at(s, 11) != NOFID { DBad(tag, "9p: unsupported: auth") }
+    else {
+      match take_string(s, 15, sz) {
+        SBad -> DBad(tag, "9p: bad payload")
+        SOk(u, end) -> match take_string(s, end, sz) {
+          SBad -> DBad(tag, "9p: bad payload")
+          SOk(a, final) -> if final != sz { DBad(tag, "9p: bad payload") }
+            else { DReq(tag, QAttach(u32_at(s, 7), u, a)) }
+        }
+      }
+    }
+  } else if typ == TWALK {
+    if sz < 17 { DBad(tag, "9p: bad payload") } else {
+      let n = u16_at(s, 15)
+      match take_names(s, 17, sz, n) {
+        NBad -> DBad(tag, "9p: bad name")
+        NOk(names, end) -> {
+          let invalid = fn_check_names(names)
+          if invalid { DBad(tag, "9p: bad name") }
+          else if end != sz { DBad(tag, "9p: bad payload") }
+          else { DReq(tag, QWalk(u32_at(s, 7), u32_at(s, 11), names)) }
+        }
+      }
+    }
+  } else if typ == TOPEN {
+    if sz != 12 { DBad(tag, "9p: bad payload") }
+    else { DReq(tag, QOpen(u32_at(s, 7), str.char_at(s, 11))) }
+  } else if typ == TREAD {
+    if sz != 23 { DBad(tag, "9p: bad payload") }
+    else { DReq(tag, QRead(u32_at(s, 7), u64_at(s, 11), u32_at(s, 19))) }
+  } else if typ == TWRITE {
+    if sz < 23 { DBad(tag, "9p: bad payload") } else {
+      let n = u32_at(s, 19)
+      if 23 + n != sz { DBad(tag, "9p: bad payload") }
+      else { DReq(tag, QWrite(u32_at(s, 7), u64_at(s, 11), str.substr(s, 23, n))) }
+    }
+  } else if typ == TCLUNK {
+    if sz != 11 { DBad(tag, "9p: bad payload") }
+    else { DReq(tag, QClunk(u32_at(s, 7))) }
+  } else if typ == TSTAT {
+    if sz != 11 { DBad(tag, "9p: bad payload") }
+    else { DReq(tag, QStat(u32_at(s, 7))) }
+  } else if typ == TFLUSH {
+    if sz != 9 { DBad(tag, "9p: bad payload") }
+    else { DReq(tag, QFlush(u16_at(s, 7))) }
+  } else {
+    DBad(tag, "9p: unknown type")
+  }
+}
+
+fn fn_check_names(names) {
+  match names {
+    nil -> false
+    cons(h, t) -> bad_name(h) || fn_check_names(t)
+  }
+}
+
+pub fn decode(frame, msize) {
+  let len = str.length(frame)
+  let tag = if len >= 7 { u16_at(frame, 5) } else { 0 }
+  if len < 7 { DBad(tag, "9p: short frame") } else {
+    let sz = u32_at(frame, 0)
+    if sz < 7 { DBad(tag, "9p: short frame") }
+    else if sz > msize { DBad(tag, "9p: msize exceeded") }
+    else if sz > len { DBad(tag, "9p: truncated frame") }
+    else if sz < len { DBad(tag, "9p: bad size") }
+    else if tag == NOTAG { DBad(tag, "9p: bad tag") }
+    else { decode_body(frame, tag, sz) }
+  }
+}
+
+// ---- request encoder (fake clients + T3 message builders) ---------------
+
+fn req_type(req) {
+  match req {
+    QVersion(_, _) -> TVERSION
+    QAttach(_, _, _) -> TATTACH
+    QWalk(_, _, _) -> TWALK
+    QOpen(_, _) -> TOPEN
+    QRead(_, _, _) -> TREAD
+    QWrite(_, _, _) -> TWRITE
+    QClunk(_) -> TCLUNK
+    QStat(_) -> TSTAT
+    QFlush(_) -> TFLUSH
+  }
+}
+
+fn names_payload(names) {
+  match names {
+    nil -> ""
+    cons(h, t) -> str.concat(pstring(h), names_payload(t))
+  }
+}
+
+fn req_payload(req) {
+  match req {
+    QVersion(m, v) -> str.concat(u32(m), pstring(v))
+    QAttach(f, u, a) -> str.concat(str.concat(str.concat(u32(f), u32(NOFID)), pstring(u)), pstring(a))
+    QWalk(f, nf, ns) -> str.concat(str.concat(str.concat(u32(f), u32(nf)), u16(list_len(ns, 0))), names_payload(ns))
+    QOpen(f, m) -> str.concat(u32(f), str.chr(m))
+    QRead(f, o, c) -> str.concat(str.concat(u32(f), u64(o)), u32(c))
+    QWrite(f, o, d) -> str.concat(str.concat(str.concat(u32(f), u64(o)), u32(str.length(d))), d)
+    QClunk(f) -> u32(f)
+    QStat(f) -> u32(f)
+    QFlush(old) -> u16(old)
+  }
+}
+
+pub fn request(tag, req) {
+  frame(req_type(req), tag, req_payload(req))
+}
+
+// Public builders: type constructors stay module-private, so fake clients use
+// these instead of reaching into the algebraic data types.
+pub fn version_req(m, v) { QVersion(m, v) }
+pub fn attach_req(f, u, a) { QAttach(f, u, a) }
+pub fn walk_req(f, nf, ns) { QWalk(f, nf, ns) }
+pub fn open_req(f, mode) { QOpen(f, mode) }
+pub fn read_req(f, off, count) { QRead(f, off, count) }
+pub fn write_req(f, off, data) { QWrite(f, off, data) }
+pub fn clunk_req(f) { QClunk(f) }
+pub fn stat_req(f) { QStat(f) }
+pub fn flush_req(old) { QFlush(old) }
+
+pub fn err_bytes(tag, msg) { encode(PErr(tag, msg)) }
+pub fn read_bytes(tag, data) { encode(PRead(tag, data)) }
+
+
+// ---- response encoder ---------------------------------------------------
+
+fn stat_bytes(name, kind, qpath, length) {
+  let body = str.concat(
+    str.concat(str.concat(u16(0), u32(0)), str.concat(qid_bytes(Qid(kind, qpath)), u32(if kind == QTDIR { 365 } else { 292 }))),
+    str.concat(str.concat(str.concat(u32(0), u32(0)), u64(length)),
+      str.concat(str.concat(pstring(name), pstring("")), str.concat(pstring(""), pstring("")))))
+  str.concat(u16(str.length(body)), body)
+}
+
+pub fn encode(resp) {
+  match resp {
+    PVersion(tag, m, v) -> frame(RVERSION, tag, str.concat(u32(m), pstring(v)))
+    PAttach(tag, q) -> frame(RATTACH, tag, qid_bytes(q))
+    PWalk(tag, qs) -> frame(RWALK, tag, str.concat(u16(list_len(qs, 0)), qids_bytes(qs, "")))
+    POpen(tag, q, unit) -> frame(ROPEN, tag, str.concat(qid_bytes(q), u32(unit)))
+    PRead(tag, data) -> frame(RREAD, tag, str.concat(u32(str.length(data)), data))
+    PWrite(tag, n) -> frame(RWRITE, tag, u32(n))
+    PClunk(tag) -> frame(RCLUNK, tag, "")
+        PStat(tag, stat) -> frame(RSTAT, tag, str.concat(u16(str.length(stat)), stat))
+    PFlush(tag) -> frame(RFLUSH, tag, "")
+    PErr(tag, msg) -> frame(RERROR, tag, pstring(msg))
+  }
+}
+
+// ---- fid table ----------------------------------------------------------
+
+fn fid_get(fids, fid) {
+  match fids {
+    nil -> nil
+    cons(Fid(f, n), t) -> if f == fid { n } else { fid_get(t, fid) }
+  }
+}
+
+fn fid_put(fids, fid, node) {
+  match fids {
+    nil -> cons(Fid(fid, node), nil)
+    cons(Fid(f, n), t) -> if f == fid { cons(Fid(fid, node), t) }
+      else { cons(Fid(f, n), fid_put(t, fid, node)) }
+  }
+}
+
+fn fid_del(fids, fid) {
+  match fids {
+    nil -> DDelNone
+    cons(Fid(f, n), t) -> if f == fid { DDelOk(t) } else {
+      match fid_del(t, fid) {
+        DDelNone -> DDelNone
+        DDelOk(rest) -> DDelOk(cons(Fid(f, n), rest))
+      }
+    }
+  }
+}
+
+// ---- tree lookup --------------------------------------------------------
+
+fn win_index(wins, win, i) {
+  match wins {
+    nil -> -1
+    cons(h, t) -> if str.eq(h, win) { i } else { win_index(t, win, i + 1) }
+  }
+}
+
+fn leaf_index(name) {
+  if str.eq(name, "body") { 0 }
+  else if str.eq(name, "addr") { 1 }
+  else if str.eq(name, "data") { 2 }
+  else if str.eq(name, "tag") { 3 }
+  else if str.eq(name, "event") { 4 }
+  else { -1 }
+}
+
+fn root_child(name, wins) {
+  if str.eq(name, "ctl") { LNode(NSys("ctl", 1), nil) }
+  else if str.eq(name, "log") { LNode(NSys("log", 2), nil) }
+  else if str.eq(name, "index") { LNode(NSys("index", 3), nil) }
+  else {
+    let i = win_index(wins, name, 0)
+    if i >= 0 { LNode(NWinDir(name, 100 + i), nil) }
+    else { LErr("9p: no such file") }
+  }
+}
+
+fn win_child(name, win, qb) {
+  let li = leaf_index(name)
+  if li >= 0 {
+    LNode(NWinFile(win, name, 1000 + (qb - 100) * 10 + li), nil)
+  } else {
+    LErr("9p: no such file")
+  }
+}
+
+fn node_qid(node) {
+  match node {
+    NRoot -> Qid(QTDIR, 0)
+    NSys(_, q) -> Qid(QTFILE, q)
+    NWinDir(_, q) -> Qid(QTDIR, q)
+    NWinFile(_, _, q) -> Qid(QTFILE, q)
+  }
+}
+
+fn node_kind(node) {
+  match node {
+    NRoot -> QTDIR
+    NSys(_, _) -> QTFILE
+    NWinDir(_, _) -> QTDIR
+    NWinFile(_, _, _) -> QTFILE
+  }
+}
+
+fn node_path(node) {
+  match node {
+    NRoot -> "/"
+    NSys(n, _) -> str.concat("/", n)
+    NWinDir(w, _) -> str.concat("/", w)
+    NWinFile(w, n, _) -> str.concat(str.concat("/", w), str.concat("/", n))
+  }
+}
+
+fn node_name(node) {
+  match node {
+    NRoot -> ""
+    NSys(n, _) -> n
+    NWinDir(w, _) -> w
+    NWinFile(_, n, _) -> n
+  }
+}
+
+fn walk_from(node, names, wins) {
+  match names {
+    nil -> LNode(node, nil)
+    cons(name, rest) -> {
+      if bad_name(name) { LErr("9p: bad name") } else {
+        match node {
+          NRoot -> match root_child(name, wins) {
+            LErr(m) -> LErr(m)
+            LNode(child, _) -> walk_more(child, rest, wins)
+          }
+          NWinDir(w, qb) -> match win_child(name, w, qb) {
+            LErr(m) -> LErr(m)
+            LNode(child, _) -> walk_more(child, rest, wins)
+          }
+          _ -> LErr("9p: not a directory")
+        }
+      }
+    }
+  }
+}
+
+fn walk_more(child, rest, wins) {
+  match walk_from(child, rest, wins) {
+    LErr(m) -> LErr(m)
+    LNode(final, qs) -> LNode(final, cons(node_qid(child), qs))
+  }
+}
+
+// ---- log ring -----------------------------------------------------------
+
+fn ends_nl(s) {
+  if str.length(s) == 0 { false }
+  else { str.char_at(s, str.length(s) - 1) == 10 }
+}
+
+fn line_len(s, i) {
+  if i >= str.length(s) { str.length(s) - i }
+  else if str.char_at(s, i) == 10 { i + 1 }
+  else { line_len(s, i + 1) }
+}
+
+fn first_line_len(s) {
+  if str.length(s) == 0 { 0 } else { line_len(s, 0) }
+}
+
+fn trim_log(log, need) {
+  if need <= 0 { log }
+  else if str.length(log) == 0 { "" }
+  else {
+    let d = first_line_len(log)
+    if d <= 0 { "" }
+    else { trim_log(str.substr(log, d, str.length(log) - d), need - d) }
+  }
+}
+
+pub fn log_append(st, line) {
+  match st {
+    FsState(m, fids, log) -> {
+      let nl = if str.length(line) == 0 || ends_nl(line) { line } else { str.concat(line, "\n") }
+      if str.length(nl) > LOGCAP { FsState(m, fids, log) } else {
+        let need = str.length(log) + str.length(nl) - LOGCAP
+        let kept = if need > 0 { trim_log(log, need) } else { log }
+        FsState(m, fids, str.concat(kept, nl))
+      }
+    }
+  }
+}
+
+pub fn log_read(st, off, n) {
+  match st {
+    FsState(_, _, log) -> clip(log, off, n)
+  }
+}
+
+// ---- T2 provider: pure, deterministic, no external state ---------------
+
+fn t2_win_ids() {
+  cons("0", cons("1", nil))
+}
+
+fn t2_ctl() {
+  "dot 1 1\naddr 1 $\nfocus 0\n"
+}
+
+fn t2_index(wins, focus, acc) {
+  match wins {
+    nil -> acc
+    cons(w, t) -> t2_index(t, focus, str.concat(acc, str.concat(w, str.concat(" - 0 ", str.concat(focus, "\n")))))
+  }
+}
+
+fn t2_read(path, off, n) {
+  if str.eq(path, "/ctl") { clip(t2_ctl(), off, n) }
+  else if str.eq(path, "/index") { clip(t2_index(t2_win_ids(), "0", ""), off, n) }
+  else { "" }
+}
+
+fn t2_stat(path) {
+  if str.eq(path, "/ctl") { str.length(t2_ctl()) }
+  else if str.eq(path, "/index") { str.length(t2_index(t2_win_ids(), "0", "")) }
+  else { 0 }
+}
+
+pub fn t2_provider() {
+  Provider(t2_read, t2_stat, t2_win_ids)
+}
+
+pub fn fresh(msize) {
+  FsState(msize, cons(Fid(0, NRoot), nil), "")
+}
+
+// ---- step ---------------------------------------------------------------
+
+fn out(st, resp) {
+  cons(st, cons(encode(resp), nil))
+}
+
+fn err(st, tag, msg) {
+  out(st, PErr(tag, msg))
+}
+
+fn bit_set(n, b) {
+  (n / b) % 2 == 1
+}
+
+fn write_bits(mode) {
+  bit_set(mode, OWRITE) || bit_set(mode, OTRUNC)
+}
+
+fn sys_name(node) {
+  match node {
+    NSys(n, _) -> n
+    _ -> ""
+  }
+}
+
+fn win_leaf(node) {
+  match node {
+    NWinFile(_, n, _) -> n
+    _ -> ""
+  }
+}
+
+fn handle(tag, req, st, prov) {
+  match st {
+    FsState(msize, fids, log) -> match prov {
+      Provider(read, stat, wins) -> match req {
+        QVersion(client, ver) -> {
+          if client < 7 { err(st, tag, "9p: bad msize") }
+          else if str.eq(ver, "9P2000") == false { err(st, tag, "9p: bad version") }
+          else {
+            let m = if client > MMAX { MMAX } else { client }
+            out(FsState(m, cons(Fid(0, NRoot), nil), log), PVersion(tag, m, "9P2000"))
+          }
+        }
+        QAttach(fid, _, _) -> {
+          if null?(fid_get(fids, fid)) == false { err(st, tag, "9p: fid in use") }
+          else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
+          else { out(FsState(msize, fid_put(fids, fid, NRoot), log), PAttach(tag, node_qid(NRoot))) }
+        }
+        QWalk(fid, newfid, names) -> {
+          match fid_get(fids, fid) {
+            nil -> err(st, tag, "9p: no such fid")
+            node -> {
+              if newfid == fid { err(st, tag, "9p: fid in use") }
+              else if null?(fid_get(fids, newfid)) == false { err(st, tag, "9p: fid in use") }
+              else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
+              else {
+                match walk_from(node, names, wins()) {
+                  LErr(msg) -> err(st, tag, msg)
+                  LNode(final, qs) -> out(FsState(msize, fid_put(fids, newfid, final), log), PWalk(tag, qs))
+                }
+              }
+            }
+          }
+        }
+        QOpen(fid, mode) -> {
+          match fid_get(fids, fid) {
+            nil -> err(st, tag, "9p: no such fid")
+            node -> match node {
+              NSys(_, _) -> if write_bits(mode) { err(st, tag, str.concat("9p: readonly: ", sys_name(node))) }
+                else { out(st, POpen(tag, node_qid(node), msize - 11)) }
+              _ -> out(st, POpen(tag, node_qid(node), msize - 11))
+            }
+          }
+        }
+        QRead(fid, off, count) -> {
+          match fid_get(fids, fid) {
+            nil -> err(st, tag, "9p: no such fid")
+            node -> match node {
+              NRoot -> err(st, tag, "9p: not a directory")
+              NWinDir(_, _) -> err(st, tag, "9p: not a directory")
+              NWinFile(_, name, _) -> err(st, tag, str.concat("9p: unavailable: ", name))
+              NSys("log", _) -> {
+                let cap = msize - 11
+                let n = if count > cap { cap } else { count }
+                out(st, PRead(tag, log_read(st, off, n)))
+              }
+              NSys(_, _) -> {
+                let cap = msize - 11
+                let n = if count > cap { cap } else { count }
+                out(st, PRead(tag, read(node_path(node), off, n)))
+              }
+            }
+          }
+        }
+        QWrite(fid, _, _) -> {
+          match fid_get(fids, fid) {
+            nil -> err(st, tag, "9p: no such fid")
+            node -> match node {
+              NWinFile(_, name, _) -> err(st, tag, str.concat("9p: unavailable: ", name))
+              NSys(_, _) -> err(st, tag, str.concat("9p: readonly: ", sys_name(node)))
+              _ -> err(st, tag, "9p: not a directory")
+            }
+          }
+        }
+        QClunk(fid) -> {
+          match fid_del(fids, fid) {
+            DDelNone -> err(st, tag, "9p: no such fid")
+            DDelOk(rest) -> out(FsState(msize, rest, log), PClunk(tag))
+          }
+        }
+        QStat(fid) -> {
+          match fid_get(fids, fid) {
+            nil -> err(st, tag, "9p: no such fid")
+            node -> out(st, PStat(tag, stat_bytes(node_name(node), node_kind(node),
+              qpath_of(node_qid(node)), stat(node_path(node)))))
+          }
+        }
+        QFlush(_) -> out(st, PFlush(tag))
+      }
+    }
+  }
+}
+
+fn qpath_of(q) {
+  match q {
+    Qid(_, p) -> p
+  }
+}
+
+pub fn step(st, frame, prov) {
+  match decode(frame, state_msize(st)) {
+    DBad(tag, msg) -> err(st, tag, msg)
+    DReq(tag, req) -> handle(tag, req, st, prov)
+  }
+}
+
+fn state_msize(st) {
+  match st {
+    FsState(m, _, _) -> m
+  }
+}
