@@ -1168,7 +1168,7 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 - **不引 `rdsel`/`wrsel`**（§7 `:1315`）：外部执行完的输出来回写 `/<win>/addr` + `/<win>/data`，不需要新文件。
 
 **A5 `ctl` 命令面**：`dot=addr`（用 addr 文件当前区间定位 dot）、`addr=<addr>`（兼容别名，等价写 addr 文件）、
-`get`（从磁盘重读）、`put`（保存）、`del`（关窗，走既有 `:kill` 语义）。其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
+`get`（从磁盘重读）、`put`（保存）、`del`（关窗，走既有 `win_close` 路径 —— **不是 `:kill`**：`:kill` 是杀 exec 子进程，§4.7.4）。其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
 一律 `Rerror "9p: unsupported: <cmd>"` —— **`spawn` 永不实现**：进程只由 exec actor 起（§4.7.2）。
 
 **A6 `event` 载荷**：自描述行 + 负载 —— `execute <kind> <srcwin> <destwin> <len>\n<len 字节>\n`，`kind ∈ {body,scratch}`。
