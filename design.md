@@ -1018,7 +1018,8 @@ vyi dos 式正确），而直接 `BInsert` 带 `\r\n` 的文本时行体含 `\r`
 **形状（批准，`Wins` 组换成树 + 焦点身份）**
 
 ```ta
-pub type LTree { LLeaf(w: Win)  LSplit(dir: int, a: LTree, b: LTree) }  // dir: 0 = 上下，1 = 左右；wid 由 w.wid 取
+pub type LTree { LLeaf(w: Win)  LSplit(dir: int, wa: int, wb: int, a: LTree, b: LTree) }  // dir: 0 = 上下，1 = 左右；wid 由 w.wid 取
+// wa/wb = 每叶权重（正整数，出生 1:1）：节点目标份额 = leaf_count(a)×wa : leaf_count(b)×wb（T5c，2026-11-17 定）
 type WinsState { Wins(tree, focus /*wid*/, rows, cols, park, next /*wid 发放器*/) }
 pub type Win { Win(wid: int, bufs, lines, dot, top, isout, wname, dirty, cf, sel) }  // +wid 一个字段
 ```
@@ -1045,6 +1046,16 @@ pub type Win { Win(wid: int, bufs, lines, dot, top, isout, wname, dirty, cf, sel
 - 等式（逐 split 节点成立）：`dir=0` ⇒ `h_a + h_b + 1 == h`（+1 = 分隔行）；`dir=1` ⇒ `w_a + w_b + 1 == w`（+1 = 分隔列）。
   这是 §4.7「screen 层是唯一几何来源」那条等式在 2D 上的推广，**不是**新契约。
 - **不把几何存进 `Win`**：几何 = `(rows, cols, tree)` 的函数，下一帧自动新布局。
+- **份额存在 split 节点上（T5c，2026-11-17 定，提案 `.pge/gen-t5c-proposal.md`）**：`LSplit.wa/wb` 是**每叶**权重，
+  节点目标份额 = `leaf_count(a)×wa : leaf_count(b)×wb`；`sb = floor(avail×B/(A+B))`、`sa = avail − sb`（**余数恒给 a 侧**），
+  `avail` 已扣掉该节点的 1 行/列分隔。三条不变量：
+  ① **被动 resize 对权重零写入**（终端 80→60→80 必须回到同一布局；权重的语义是"用户意图"）；
+  ② **新 split 出生 1:1，祖先零改动**（所以 24×80 连切两次得 26/26/26、再切一次得 20/19/19/19，gutter 在显示列 27 / 54）；
+  ③ **余数给 a 侧**与 T5b 的 `avail/2` 逐字节一致（默认竖切仍 40/39、gutter 仍在第 41 列）。
+  推论（**写下来防"修"**）：切哪一侧会带来 ±1 差异 —— 切左叶得 26/26/26，切右叶得 27/26/25。这是"余数给 a"的
+  确定性后果，不是 bug；验收断言必须**钉住切分序列与焦点**，不许写成"近似等分"。
+- **`+output` 叶所在 split 的份额由 `out_h` 遮蔽，主动 resize 拒绝**（`Cannot resize the output window`）；权重仍存但不生效。
+
 - **最小可读尺寸 `MIN_ROWS=3` / `MIN_COLS=10`**（常量进 screen 层，`TAB_STOP` 先例）。**放不下就拒绝切分**：
   `SPC w s/v` 目标叶切完任一侧小于 MIN ⇒ **no-op + `Not enough room` + 照样画一帧**，不动树。理由：切分是用户的
   **主动动作**，主动动作产出"永远读不了"的窗 = 把内容藏起来（同 `win_close` 拒绝 park 最后文件窗的 loud-refuse 风格）。
@@ -1078,19 +1089,32 @@ pub type Win { Win(wid: int, bufs, lines, dot, top, isout, wname, dirty, cf, sel
   这是**共享真源的必然**（vim 同），不是缺陷；必须保证的是"另一 view 的 `dot`/`top` 指向已缩水文本时不炸"
   ——现行 `view.scroll_top` 的 clamp + `place_cursor` 的 clamp 已是兜底，测试要钉住。
 
-**resize 路径（T5c 实现，本轮只定路径）**
+**resize 路径（T5c 定稿，2026-11-17；T5b 只走到"切分/焦点/关闭"）**
 
 C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，TA 侧 `term.wait_resize()` / `term.size()`
 被 `term_test` 钉过，**app 侧零调用者**。补法：`run_term` 分支装配一个 watcher actor（`wait_resize` → `size` →
 `send(ed, Resize(r,c))`），editor 的 `handle_ev` 加一臂 `Resize`（内部事件，不经 `decode`，**不占 §5.1 键位**）
-⇒ 只重建 `Wins.rows/cols` + clamp 树内各记录 `top` ⇒ 照常 `settle`/`request` 走 §4.4 帧状态机（**不新增异步点**）。
-`--virtual`/`--replay` **不装** watcher（vterm 固定 24×80，fixture 几何不动）。子进程全是管道，**无 pty 尺寸可传播**。
+⇒ 只重建 `Wins.rows/cols` + clamp **树内每个叶**（不只焦点）的 `top` ⇒ 照常 `settle`/`request` 走 §4.4 帧状态机
+（**不新增异步点**）。`--virtual`/`--replay` **不装** watcher（vterm 固定 24×80，fixture 几何不动）。子进程全是管道，
+**无 pty 尺寸可传播**。
+
+- **同尺寸 `Resize` 完全早退**（不改状态、不 `request`、不出帧）：拖窗口时 SIGWINCH 会连发同尺寸事件，
+  重画既是洪水、又会与紧随的真尺寸帧抢帧。**不去抖、不加 timer**（去抖会引入 §4.4 之外的状态机）。
+- **resize 路径不写权重、不重跑 `dy` 同步**：`dy` 是焦点活值的镜像，只有 `pane_list` 每帧那一处同步点（硬规则）。
+- resize 之后的一句话不变量：**每个叶的 `top` 满足 `0 ≤ top ≤ max(0, nlines − h)`，且 `dy` 等于 `doc` 活值**；
+  帧状态机照旧，缩到 MIN 以下照画（见上）。
+
+- **主动 resize 键的 MIN 口径**：预检的是**目标 split 节点里每个叶的对应尺寸**都要 ≥ MIN，
+  不是"侧总宽 ≥ MIN"（多叶侧按总宽放行会把其中一叶压到 <10）。破 MIN / 无匹配轴 / `=` 无目标 ⇒
+  **no-op + `Not enough room` + 照样画一帧**，权重不动。
+- **`SPC w =` 只改焦点所在的目标 split 节点**（`wa=wb=1`），**不递归**整棵子树（递归会抹掉更深层的用户调整，
+  且让 `=` 的语义随树深漂移）。
 
 **待追认（M2-T5，4 条；用户点头前按本文执行）**
 1. **`+output` 窗不可切分**（理由见上；反选 = append 全改广播，测试面翻倍）。
 2. **`MIN_ROWS=3` / `MIN_COLS=10`，且放不下就拒绝切分**（反选 = 允许退化空窗，每条帧断言都要多一层豁免）。
 3. **resize 键形 `SPC w +`/`-`（高）/ `>` / `<`（宽）/ `=`（本 split 节点均分）**，不用 `HJKL`（大写键在现行
-   leader 表里是全新区道，且与 `hjkl` 的"移焦点 vs 移窗"混淆）。
+   leader 表里是全新区道，且与 `hjkl` 的"移焦点 vs 移窗"混淆）。语义是 "含焦点叶的目标 split 节点，焦点侧每叶权重 ±1 档"。
 4. **`resize` 可以让窗压到 MIN 以下（退化但不拒绝）**，与"切分必须拒绝"的不对称是刻意的（主动动作 vs 被动事件）。
 
 **T5b 落地记录（已实现，切分/焦点/关闭；resize 留给 T5c）**
@@ -1220,9 +1244,11 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
   - **`SPC w h`** / **`SPC w l`** 焦点切到**正左** / **正右**窗（**M2-T5 新增**，§4.7.8）；边缘窗 no-op + 一帧；
   - **`SPC w s`** 水平切分（上下两叶，焦点留上）；**`SPC w v`** 竖直切分（左右两叶，焦点留左）
     （**M2-T5 新增**；放不下 = `MIN_ROWS/MIN_COLS` 不满足 ⇒ no-op + `Not enough room` + 一帧）；
-  - **`SPC w +`** / **`SPC w -`** 焦点叶高度 ±1；**`SPC w >`** / **`SPC w <`** 焦点叶宽度 ±1；
-    **`SPC w =`** 把所在 split 节点均分（**M2-T5 新增；T5c 落地**——T5b 只把 `=` 绑成「定义好的一帧」，
-    因为份额是 solver 现算的、没有可偏移的存储尺寸；`+`/`-`/`>`/`<` 在 T5c 之前是清单外 = 忽略）；
+  - **`SPC w +`** / **`SPC w -`** 焦点所在的目标 split 节点**焦点侧每叶权重** ±1 档（高度轴）；
+    **`SPC w >`** / **`SPC w <`** 同（宽度轴）；
+    **`SPC w =`** 把所在 split 节点权重置 1:1（**M2-T5c 落地**，2026-11-17 定口径；T5b 只把 `=` 绑成「定义好的一帧」，
+    因为那时份额是 solver 现算的、没有可偏移的存储尺寸；`+`/`-`/`>`/`<` 在 T5c 之前是清单外 = 忽略）。
+    破 MIN / 无匹配轴 ⇒ no-op + `Not enough room`；目标是 `+output` 节点 ⇒ `Cannot resize the output window`（§4.7.8）；
     `+`/`-`/`>`/`<` 与 `<`/`>`/`|` 的**命令行动词**是不同通道（leader 表 vs `:` 行首），不冲突；
   - `SPC w w` = DFS 读序下一个（尾回环）；
   - **`SPC w c`** 关闭**焦点窗**（**M1.1 新增**，c = close；只剩一个窗 ⇒ no-op + 状态提示；
