@@ -190,8 +190,16 @@ type DocState {
   Doc(body, dot, top, path, crlf, dirty, isout, buf, anchor, sel)
 }
 
+// M2-T5 (design §4.7.8): `tree` is the split tree (app/win.ta's LTree — the
+// leaves carry the OTHER windows' records; the focus leaf holds the last
+// snapshot), `focus` is the focus window's `wid`, `rows/cols` the terminal
+// geometry (only stored values; the solver lives in the screen layer),
+// `park` the closed windows, `next` the wid dispenser (monotone, never
+// recycled). The M1 `abv`/`blw` zipper is gone — the layout order is the
+// DFS read order of `tree`, and every scan that needs the FOCUS window's
+// LIVE values goes through pane_list() below (doc replaces the focus leaf).
 type WinsState {
-  Wins(abv, blw, rows, cols, park)
+  Wins(tree, focus, rows, cols, park, next)
 }
 
 type MsgState {
@@ -213,17 +221,17 @@ pub fn start(buf, snk, path, crlf, rows, cols) {
 }
 
 fn init_st(buf, snk, path, crlf, rows, cols) {
-  // M1-T1a tail: the focus IS the only window (nothing above/below it), no
-  // leader sequence is open, and the focus is a file window — `+output` is
-  // created lazily, on the first EdOutput (spec §2.5(2)).
-  let wab = nil
-  let wbl = nil
+  // M2-T5 tail: the focus IS the only window (a single-leaf tree, focus wid 0,
+  // the dispenser hands out 1 next), no leader sequence is open, and the focus
+  // is a file window — `+output` is created lazily, on the first EdOutput
+  // (spec §2.5(2)).
+  let tree = LLeaf(Win(0, buf, nil, 0, 0, 0, path, 0, crlf, SelNone))
   let wld = nil
   let wio = 0
   // M1-T1b: xp (the exec actor's link) is nil until EdExecLink arrives and xq
   // (the exec queue) is empty — an editor that was never linked simply refuses
   // an EdExec with a status line, which is what every pre-T1b test sees.
-  request(Ed(Cmd("normal", "", "", wld, "", 0), Doc("", 0, 0, path, crlf, 0, wio, buf, -1, SelNone), Wins(wab, wbl, rows, cols, nil), Msg("", 0, RegNone), Io(snk, input.new(), 0, 0, 0, nil, nil, nil)))
+  request(Ed(Cmd("normal", "", "", wld, "", 0), Doc("", 0, 0, path, crlf, 0, wio, buf, -1, SelNone), Wins(tree, 0, rows, cols, nil, 1), Msg("", 0, RegNone), Io(snk, input.new(), 0, 0, 0, nil, nil, nil)))
 }
 
 // ---- main loop ------------------------------------------------------------
@@ -385,7 +393,7 @@ fn enqueue(st, ev) {
 // BViewOk: epoch-checked snapshot -> Screen -> drain pending -> settle.
 fn view_ok(st, lines, ep2) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       if ep2 == ep {
         let body2 = str.join(lines, "\n")
         let nl2 = list.length(lines)
@@ -393,7 +401,7 @@ fn view_ok(st, lines, ep2) {
         let lb2 = lb_of(body2, dot2)
         let l2 = car(lb2)
         let cb2 = car(cdr(lb2))
-                let t2 = view.scroll_top(t, l2, nl2, screen.pane_h(rw, nwin_of(st), idx_of(st)))
+                let t2 = view.scroll_top(t, l2, nl2, screen.leaf_h(rw, cc, tr, fw))
         let cmdline = if str.eq(m, "cmd") { ci } else { "" }
         // P2-T1: the editor's mode travels into the Screen — the view layer
         // turns it into the header tag (indicator) and the caret shape.
@@ -405,9 +413,9 @@ fn view_ok(st, lines, ep2) {
         // clamped cursor) — so the caret and the inverse run can never disagree.
         let spans = sel_spans(body2, dot_of(dot2, sl))
         let scr = screen.build_panes_sel(rw, cc, header_of(st), panes_of(st, lines, t2),
-          idx_of(st), l2, cb2, cmdline, ms, mr, nil, m, spans)
+          tr, fw, l2, cb2, cmdline, ms, mr, nil, m, spans)
         send(sn, scr)
-        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq))
+        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq))
         settle(feed(st2, q))
       } else {
         st
@@ -420,10 +428,13 @@ fn view_ok(st, lines, ep2) {
 // path (header) follows the file actually written.
 fn saved_ev(st, pth) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       // path := pth (position 8) — the file actually written; dirty := 0;
-      // message row cleared — all visible in the settled frame
-      let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pth, cf, 0, wio, bufs, an, sl), wins_st, Msg("", 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      // message row cleared — all visible in the settled frame.
+      // M2-T5 (§4.7.8): the dirty CLEAR broadcasts to every tree record
+      // showing this buffer (dy_sync_tree) — a twin view's stale dirty=1 must
+      // not keep the `*` lit or gate `:q` after a save.
+      let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pth, cf, 0, wio, bufs, an, sl), Wins(dy_sync_tree(tr, bufs, 0), fw, rw, cc, pk, nx), Msg("", 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
       if qs == 1 {
         quit_now(st2)
       } else {
@@ -444,12 +455,17 @@ fn saved_ev(st, pth) {
 // refuse, like vim).
 fn undone_ev(st, ops, pos, dr) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      // M2-T5 (§4.7.8): the computed dirty bit broadcasts to EVERY tree record
+      // showing this buffer — the focus leaf is replaced live at render time,
+      // but the TWINS would otherwise keep a stale dy and outvote the truth
+      // in any_file_dirty.
+      let tr2 = dy_sync_tree(tr, bufs, dr)
       let cg2 = if fl == 1 { cg } else { 1 }
       if ops == 0 {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), wins_st, Msg("Already at oldest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), Wins(tr2, fw, rw, cc, pk, nx), Msg("Already at oldest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
       } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
       }
     }
   }
@@ -460,12 +476,14 @@ fn undone_ev(st, ops, pos, dr) {
 // same way — redoing back TO the saved state clears the `*` again.
 fn redone_ev(st, ops, pos, dr) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      // M2-T5 (§4.7.8): same dirty broadcast as undone_ev (see there).
+      let tr2 = dy_sync_tree(tr, bufs, dr)
       let cg2 = if fl == 1 { cg } else { 1 }
       if ops == 0 {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), wins_st, Msg("Already at newest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), Wins(tr2, fw, rw, cc, pk, nx), Msg("Already at newest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
       } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq))
       }
     }
   }
@@ -771,11 +789,12 @@ fn do_redo(st) {
 }
 
 // The height every vertical move (ctrl+d/u/f/b) translates by is the height of
-// the FOCUS pane — screen.pane_h is the single geometry source, so a window's
-// drawn height and its page size can never disagree (spec §2.3.4); with one
-// window pane_h returns screen.body_h, i.e. the pre-M1 value exactly.
+// the FOCUS pane — screen.leaf_h is the single geometry source (the solver's
+// rectangle for the focus wid), so a window's drawn height and its page size
+// can never disagree (spec §2.3.4); with one window it answers screen.body_h,
+// i.e. the pre-M1 value exactly.
 fn body_h_of(st) {
-  screen.pane_h(rows_of(st), nwin_of(st), idx_of(st))
+  screen.leaf_h(rows_of(st), cols_of(st), tree_of(st), focus_of(st))
 }
 
 // ⌈h/2⌉ in one rounded step (h >= 1 in practice; a degenerate h <= 0 still
@@ -788,9 +807,9 @@ fn half_body(st, dir) {
 
 fn do_pan(st, n) {
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       send(bufs, BUndoSettle)
-            let h = screen.pane_h(rw, nwin_of(st), idx_of(st))
+            let h = screen.leaf_h(rw, cc, tr, fw)
       let hh = if h > 0 { h } else { 1 }
       let nn = nlines(b)
       let maxtop = if nn > hh { nn - hh } else { 0 }
@@ -800,7 +819,7 @@ fn do_pan(st, n) {
       let cb = car(cdr(lb))
       let l2 = view.clamp(l, t2, t2 + hh - 1)
       let cb2 = mi(cb, str.length(line_at(b, l2)))
-      Ed(cmd_st, Doc(b, abs_of(b, l2, cb2), t2, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+      Ed(cmd_st, Doc(b, abs_of(b, l2, cb2), t2, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
     }
   }
 }
@@ -1879,13 +1898,21 @@ fn quit_now(st) {
 // field is the whole prefix already typed, so NESTING IS DATA: `space b n` is
 // LGroup("", "b") + LCommand("b", "n", ...) with no second level of code and no
 // depth limit (spec §2.1.6). M1 hangs the `w` window prefix under `space`, and
-// M1.1 adds `SPC w c` (close the focus window) as one more data row:
+// M1.1 adds `SPC w c` (close the focus window) as one more data row. M2-T5
+// (§4.7.8) extends the same table with pure data rows — no new dispatch code:
+// geometric left/right (h/l), splits (s = below, v = right) and `=` (equalize;
+// today a defined re-frame, the T5c resize keys will hang off it).
 fn leader_table() {
   cons(LGroup("", "w"),
     cons(LCommand("w", "w", "win_next"),
       cons(LCommand("w", "k", "win_up"),
         cons(LCommand("w", "j", "win_down"),
-          cons(LCommand("w", "c", "win_close"), nil)))))
+          cons(LCommand("w", "h", "win_left"),
+            cons(LCommand("w", "l", "win_right"),
+              cons(LCommand("w", "s", "win_split_h"),
+                cons(LCommand("w", "v", "win_split_v"),
+                  cons(LCommand("w", "=", "win_equalize"),
+                    cons(LCommand("w", "c", "win_close"), nil))))))))))
 }
 
 // name -> handler, same shape (a handler is `fn(st) -> st`; a closure is a value,
@@ -1894,7 +1921,12 @@ fn leader_handlers() {
   cons(LHandler("win_next", fn(st) { win_move(st, 2) }),
     cons(LHandler("win_up", fn(st) { win_move(st, 0) }),
       cons(LHandler("win_down", fn(st) { win_move(st, 1) }),
-        cons(LHandler("win_close", fn(st) { win_close(st) }), nil))))
+        cons(LHandler("win_left", fn(st) { win_move(st, 3) }),
+          cons(LHandler("win_right", fn(st) { win_move(st, 4) }),
+            cons(LHandler("win_split_h", fn(st) { win_split(st, 0) }),
+              cons(LHandler("win_split_v", fn(st) { win_split(st, 1) }),
+                cons(LHandler("win_equalize", fn(st) { win_equalize(st) }),
+                                    cons(LHandler("win_close", fn(st) { win_close(st) }), nil)))))))))
 }
 
 type LHandler {
@@ -1960,103 +1992,170 @@ fn leader_set(st, wld2) {
   }
 }
 
-// ---- M1-T1a: the focus switch (spec §2.3/§2.4) ----------------------------
+// ---- M2-T5: focus switches and splits (design §4.7.8) ---------------------
 
-// `SPC w w | k | j`. 0 = up, 1 = down, 2 = next-in-layout-order (which wraps at
-// the end of the ring, so with two windows it is the up/down toggle). All three
-// leave through ONE path: the current window is handed to app/win.ta as a Win
-// record and the returned triple is swapped in. There is no "if there is a
-// window above" here, and no two-window case — the ints only select which list
-// operation runs (spec §2.2).
+// `SPC w w | k | j | h | l`. 2 = next in DFS read order (wraps at the end of
+// the ring), 0/1 = geometric up/down, 3/4 = geometric left/right. All leave
+// through ONE path: the current window is written back into its tree leaf as
+// a Win record (`win.put`), the new focus wid is looked up (ring walk or
+// nearest-rectangle search over screen.geo), and apply_focus takes it. There
+// is no "if there is a window above" here and no two-window case; at an edge
+// the search answers the same wid — a DEFINED no-op that still draws one
+// frame (spec §2.2).
 fn win_move(st, which) {
   match st {
-    Ed(_, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), _, _) -> {
-      let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
-      apply_focus(st, win_pick(wab, cw, wbl, which))
+    Ed(_, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), _, _) -> {
+      let cw = Win(fw, bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
+      let tr2 = win.put(tr, fw, cw)
+      apply_focus(st, tr2, win_pick(tr2, fw, rw, cc, which))
     }
   }
 }
 
-fn win_pick(wab, cw, wbl, which) {
-  if which == 0 {
-    win.focus_up(wab, cw, wbl)
+fn win_pick(tr, fw, rw, cc, which) {
+  if which == 2 {
+    win.next_focus(tr, fw)
   } else {
-    if which == 1 { win.focus_down(wab, cw, wbl) } else { win.next(wab, cw, wbl) }
+    // geometric: 0/1/3/4 -> win.neighbor's dir 0/1/2/3 (up/down/left/right)
+    let dir = if which == 3 { 2 } else { if which == 4 { 3 } else { which } }
+    win.neighbor(win.flatten(tr), screen.geo(rw, cc, tr), fw, dir)
   }
 }
 
-// THE TAKE POINT (spec §2.4): the single place where "the focus window" changes,
-// and therefore the single place where "current window => current buffer and
-// viewport" is resolved. Every key handler keeps working on the state's head
-// fields and stays window-agnostic.
+// THE TAKE POINT (spec §2.4): the single place where "the focus window"
+// changes, and therefore the single place where "current window => current
+// buffer and viewport" is resolved. Every key handler keeps working on the
+// state's head fields and stays window-agnostic.
 //
-// `f` comes from app/win.ta and already carries the OLD focus as a Win record
-// (win_move split the body mirror back into that window's line snapshot), so
-// after the swap the head fields ARE the new focus' fields — body, dot, top,
-// path, crlf, dirty (the header star follows the window), cursor column and
-// isout (the `:w` refusal follows the window).
+// `tr2` carries the OLD focus' fresh record already (win_move put it back;
+// the focus leaf holds the last snapshot, §4.7.8) and `fw2` names the window
+// taking over. After the swap the head fields ARE the new focus' fields —
+// body, dot, top, path, crlf, dirty (the header star follows the window),
+// crlf and isout (the `:w` refusal follows the window).
 //
-//   * `pd` (a pending `g`/`d`) and `lead` are cleared: a prefix sequence does
+//   * `pd` (a pending `g`) and `lead` are cleared: a prefix sequence does
 //     not travel into another window;
 //   * anchor := -1 and BUndoSettle closes the buffer we are leaving — the same
-//     discipline every cursor-moving key follows (§4.4); the buffer side owns the
-//     real transaction state, so no undo grouping leaks across the switch;
-//   * cg := 1: exactly one frame is requested next, and its BView goes to the NEW
-//     focus' buffer, which is what refreshes `body` from a snapshot after a
-//     switch (a window that was never focused has only its kept mirror).
-//     The epoch is deliberately untouched: this runs only with no frame in flight
-//     (dispatch1 parks every event, EdOutput included), so no reply can be
-//     mis-attributed to the new focus.
-fn apply_focus(st, f) {
+//     discipline every cursor-moving key follows (§4.4); the buffer side owns
+//     the real transaction state, so no undo grouping leaks across the switch;
+//   * cg := 1: exactly one frame is requested next, and its BView goes to the
+//     NEW focus' buffer, which is what refreshes `body` from a snapshot after
+//     a switch (a window that was never focused has only its kept mirror).
+//     The epoch is deliberately untouched: this runs only with no frame in
+//     flight (dispatch1 parks every event, EdOutput included), so no reply
+//     can be mis-attributed to the new focus.
+//
+// M2-T5 脏位纪律 (§4.7.8): the leaf's `dy` is a snapshot, the buffer actor is
+// the truth. Between acks the freshest bit a same-buffer view last carried is
+// the max over the loaded record and its twin leaves (the acks broadcast —
+// dy_sync below — so the leaves only disagree in the window between an edit
+// and the next switch, and then the editing side carries the truth).
+fn apply_focus(st, tr2, fw2) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       send(bufs, BUndoSettle)
-      match f {
-        Focus(ab2, cw2, bl2) -> match cw2 {
-          Win(bu2, ls2, d2, t2, io2, nm2, dy2, cf2, sl2) ->
-            // M1-T2: the whole dot VALUE (cursor + selection) comes back with the
-            // window — `sl2` is the pair the window record kept, so a selection
-            // survives a `SPC w w` and is not shared between windows.
-            Ed(Cmd(m, ci, "", nil, p, qs), Doc(str.join(ls2, "\n"), d2, t2, nm2, cf2, dy2, io2, bu2, -1, sl2), Wins(ab2, bl2, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+            match win.get(tr2, fw2) {
+        cons(Win(w2, bu2, ls2, d2, t2, io2, nm2, dy2, cf2, sl2), _) ->
+          // M1-T2: the whole dot VALUE (cursor + selection) comes back with the
+          // window — `sl2` is the pair the window record kept, so a selection
+          // survives a `SPC w w` and is not shared between windows.
+                    Ed(Cmd(m, ci, "", nil, p, qs), Doc(str.join(ls2, "\n"), d2, t2, nm2, cf2,
+            max_int(dy2, win.max_dirty_buf(tr2, bu2, w2)), io2, bu2, -1, sl2),
+            Wins(tr2, fw2, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+        // fw2 always names a leaf of tr2 (win.neighbor/next_focus/close_at all
+        // answer a wid from this very tree) — this arm only satisfies the
+        // match checker.
+        nil -> st
+      }
+    }
+  }
+}
+
+fn max_int(a, b) {
+  if a > b { a } else { b }
+}
+
+// `SPC w s` / `SPC w v` (§4.7.8): split the focus leaf — dir 0 puts the new
+// window BELOW (focus keeps the top), dir 1 puts it RIGHT (focus keeps the
+// left). The new view shows the SAME buffer (there is no `:e` in the command
+// set): its record copies the mirror/dot/top/dirty/crlf and starts with no
+// selection. Refusals are loud and still draw one frame:
+//   * a `+output` window cannot be split — its streaming append patches the
+//     single focused mirror, a second view would go permanently stale;
+//   * a split that would leave either side under screen.min_rows/min_cols is
+//     refused — an ACTIVE action may not create an unreadable pane (the
+//     passive resize counterpart in T5c degrades instead of refusing).
+// The tree is the only state that changes (plus the dispenser): geometry is
+// re-solved for the next frame, nothing stored.
+fn win_split(st, dir) {
+  match st {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      if wio == 1 {
+        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(split_out_msg(), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+      } else {
+        let gh = screen.leaf_h(rw, cc, tr, fw)
+        let gw = screen.leaf_w(rw, cc, tr, fw)
+        let ok = if dir == 0 { gh >= 2 * screen.min_rows() + 1 } else { gw >= 2 * screen.min_cols() + 1 }
+        if ok {
+          let nw = Win(nx, bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, SelNone)
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(win.split_at(tr, fw, dir, nw), fw, rw, cc, pk, nx + 1), Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+        } else {
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
         }
       }
     }
   }
 }
 
-// `SPC w c` (M1.1, design §4.7.4): close the focus window; the focus moves to
-// a remaining one (the window below, else the last one above) through
-// app/win.ta's `close` and the same TAKE POINT every focus change uses.
+fn split_out_msg() {
+  "Cannot split the output window"
+}
+
+// `SPC w =` (§4.7.8): equalize the split node holding the focus. Shares are
+// solver-derived (even split, out_h for the `+output` side) — there is no
+// stored size to un-skew, so today this is a defined re-frame: one frame, no
+// tree change. It stays table-bound as the anchor the T5c resize keys
+// (`+`/`-`/`>`/`<`) will re-balance against.
+fn win_equalize(st) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
+      Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+  }
+}
+
+// `SPC w c` (M1.1, design §4.7.4; M2-T5 §4.7.8): close the focus window; the
+// SIBLING takes the parent's place and the focus lands on its DFS-first leaf
+// (win.close_at), through the same TAKE POINT every focus change uses.
 //
 // Closing HIDES, it does not destroy: the closed window's Win record goes to
-// `Wins.park`, so its buffer actor and its last mirror stay alive. That is what
-// makes "关 `+output` 只影响可见性" true — the next `@` re-shows the SAME buffer
-// (output_unpark) with everything it already collected. No process is killed
-// here: closing a window and `:kill` are independent (§4.7.4).
+// `Wins.park`, so its buffer actor and its last mirror stay alive. That is
+// what makes "关 `+output` 只影响可见性" true — the next `@` re-shows the SAME
+// buffer (output_unpark) with everything it already collected. No process is
+// killed here: closing a window and `:kill` are independent (§4.7.4).
 //
-// With one window left there is nothing to close (`win.close` answers nil): the
-// status line says so and the state is otherwise untouched — one frame, no
-// crash, no exit (`:q` is the way out).
+// With one window left there is nothing to close (`win.close_at` answers
+// nil): the status line says so and the state is otherwise untouched — one
+// frame, no crash, no exit (`:q` is the way out).
 //
-// A FILE WINDOW IS NEVER PARKED (M1.1-FIX1, ruling §4.7.4 / F1): `park` is a
-// hiding place with no way back — `output_unpark` is its only reader and it
-// re-shows `+output` — so parking the last file window would strand its buffer
-// and its unsaved edits where no key can reach them. The refusal happens BEFORE
-// win.close, so nothing is parked and only the message row changes. `+output`
-// (the only window that can sit next to a file window in M1) still closes
-// normally, which is what W5–W11 and "close hides, the next `@` re-shows" need.
+// A FILE WINDOW IS NEVER PARKED when it is the LAST one (M1.1-FIX1, ruling
+// §4.7.4 / F1): `nfile_of` counts every file view (two views of one buffer
+// count twice, §4.7.8), so with `+output` beside it a file window still
+// closes — that is what W5–W11 and "close hides, the next `@` re-shows"
+// need. With splits, closing one of TWO views of the same buffer is fine:
+// the other view keeps the buffer on screen, and `any_file_dirty` still sees
+// it (park keeps the record's dirty bit as the belt to that braces).
 fn win_close(st) {
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       if wio == 0 && nfile_of(st) == 1 {
-        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(close_last_file_msg(st), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(close_last_file_msg(st), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
       } else {
-        let cw = Win(bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
-        match win.close(wab, cw, wbl) {
+        let cw = Win(fw, bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)
+        match win.close_at(tr, fw) {
           nil ->
-            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg("Only one window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
-          f ->
-            apply_focus(park_add(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)), cw), f)
+            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg("Only one window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          cons(tr2, cons(fw2, _tl)) ->
+            apply_focus(park_add(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)), cw), tr2, fw2)
         }
       }
     }
@@ -2072,8 +2171,8 @@ fn close_last_file_msg(st) {
 
 fn park_add(st, cw) {
   match st {
-    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, pk), msg_st, io_st) ->
-      Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, cons(cw, pk)), msg_st, io_st)
+    Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx), msg_st, io_st) ->
+      Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, cons(cw, pk), nx), msg_st, io_st)
   }
 }
 
@@ -2190,26 +2289,33 @@ fn output_focus(st, txt) {
 // appending cannot scroll the window you are editing (spec §2.3.2 isolation).
 fn output_here(st, txt) {
   match st {
-    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
-      Ed(cmd_st, doc_st, Wins(out_push_all(wab, txt), out_push_all(wbl, txt), rw, cc, pk), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+    Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
+      Ed(cmd_st, doc_st, Wins(out_push_tree(tr, txt), fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
   }
 }
 
-fn out_push_all(ws, txt) {
-  list.map(fn(w) { out_push(w, txt) }, ws)
+// append to every `+output` leaf in the tree (usually exactly one — `+output`
+// windows cannot be split), leaving file windows alone: the buffer actor gets
+// the bytes and each record gets the new mirror (join + concat + split — the
+// mirror is the editor's last-known content, so a non-focused window needs no
+// BView round trip).
+fn out_push_tree(t, txt) {
+  match t {
+    LLeaf(w) -> LLeaf(out_push(w, txt))
+    LSplit(d, a, b) -> LSplit(d, out_push_tree(a, txt), out_push_tree(b, txt))
+  }
 }
-
 // Append to an output window, leaving file windows alone: the buffer actor gets
 // the bytes and the Win record gets the new mirror (join + concat + split — the
 // mirror is the editor's last-known content, so a non-focused window needs no
 // BView round trip).
 fn out_push(w, txt) {
   match w {
-    Win(bu, ls, dt, tp, io, nm, dy, cf, sl) -> {
+    Win(id, bu, ls, dt, tp, io, nm, dy, cf, sl) -> {
       if io == 1 {
         let cur = str.join(ls, "\n")
         send(bu, BInsert(str.length(cur), txt))
-        Win(bu, str.split(str.concat(cur, txt), "\n"), dt, tp, io, nm, dy, cf, sl)
+        Win(id, bu, str.split(str.concat(cur, txt), "\n"), dt, tp, io, nm, dy, cf, sl)
       } else {
         w
       }
@@ -2229,12 +2335,26 @@ fn out_push(w, txt) {
 // The window still has to be VISIBLE — the frame the append requests shows the
 // new pane with its text, and every later chunk lands through output_here
 // (out_count == 1) on the same mirror path as before.
+// First content (M1.5 U2 B): spawn the buffer actor, insert the bytes, and
+// show the new window BELOW the focus (a split of the focus leaf, §4.7.8) —
+// WITHOUT moving the focus.
+//
+// acme is the model: `@`/`|` runs where you typed it, and looking at the output
+// is your move (`SPC w j`, or `SPC w w`). Stealing the focus also cost the U1
+// invariants more than it was worth: a focus switch sends BUndoSettle to the
+// buffer being left (apply_focus), so the file you were typing in would have its
+// INSERT transaction closed by a child's first byte of stdout.
+//
+// The window still has to be VISIBLE — the frame the append requests shows the
+// new pane with its text, and every later chunk lands through output_here
+// (out_count == 1) on the same mirror path as before.
 fn output_new(st, txt) {
   match st {
-    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       let ob = buffer.start()
       send(ob, BInsert(0, txt))
-      Ed(cmd_st, doc_st, Wins(wab, cons(Win(ob, str.split(txt, "\n"), 0, 0, 1, "+output", 0, 0, SelNone), wbl), rw, cc, pk), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+      let ow = Win(nx, ob, str.split(txt, "\n"), 0, 0, 1, "+output", 0, 0, SelNone)
+      Ed(cmd_st, doc_st, Wins(win.split_at(tr, fw, 0, ow), fw, rw, cc, pk, nx + 1), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
     }
   }
 }
@@ -2242,7 +2362,7 @@ fn output_new(st, txt) {
 // a closed (`SPC w c`) `+output` window waits in `Wins.park`
 fn out_parked(st) {
   match st {
-    Ed(_, _, Wins(_, _, _, _, pk), _, _) -> has_out(pk)
+    Ed(_, _, Wins(_, _, _, _, pk, _), _, _) -> has_out(pk)
   }
 }
 
@@ -2253,8 +2373,8 @@ fn out_parked(st) {
 // same rule as output_new).
 fn output_unpark(st, txt) {
   match st {
-    Ed(cmd_st, doc_st, Wins(wab, wbl, rw, cc, pk), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
-      Ed(cmd_st, doc_st, Wins(wab, cons(out_push(out_find(pk), txt), wbl), rw, cc, out_drop(pk)), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+    Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
+      Ed(cmd_st, doc_st, Wins(win.split_at(tr, fw, 0, out_push(out_find(pk), txt)), fw, rw, cc, out_drop(pk), nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
   }
 }
 
@@ -2276,7 +2396,7 @@ fn out_drop(pk) {
 }
 
 fn out_count(st) {
-  has_out(abv_of(st)) + has_out(blw_of(st))
+  has_out(pane_list0(st))
 }
 
 fn has_out(ws) {
@@ -2288,7 +2408,7 @@ fn has_out(ws) {
 
 fn is_out(w) {
   match w {
-    Win(_, _, _, _, io, _, _, _, _) -> io
+    Win(_, _, _, _, _, io, _, _, _, _) -> io
   }
 }
 
@@ -2473,7 +2593,7 @@ fn head_kl(xq) {
 fn x_exit(st, code) {
   settle_outs(st)
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
       match xq {
         cons(XJob(_, _, XInsert, lo, hi, acc, bu, kl), rest) -> {
           // `<`'s exit: same one-BReplace commit shape as `|` — stdout INSERTED at
@@ -2496,7 +2616,7 @@ fn x_exit(st, code) {
           // command), and apply_focus rebinds the Doc's bufs to the focus.
           if code == 143 {
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
-              Wins(wab, wbl, rw, cc, pk), Msg(exec_exit_msg(code, kl), 1, rg),
+              Wins(tr, fw, rw, cc, pk, nx), Msg(exec_exit_msg(code, kl), 1, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             match rest {
               nil -> st2
@@ -2507,25 +2627,30 @@ fn x_exit(st, code) {
           let ncf = dev_cf(acc, cf)
           send(bu, BUndoSettle)
           if bu == bufs {
-            // still focused: Doc.b IS that buffer's mirror — replace in place
+            // still focused: Doc.b IS that buffer's mirror — replace in place;
+            // any OTHER tree record showing this buffer (a twin view, §4.7.8)
+            // gets the same mirror/dot/dirty silently (sync_twin_tree — its
+            // leaf is a snapshot, but the next apply_focus must not load a
+            // stale twin).
             let blo = clampi(lo, 0, str.length(b))
             let bhi = clampi(hi, blo, str.length(b))
             send(bu, BReplace(blo, bhi - blo, nacc))
             let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b2, blo, t, pa, ncf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc, pk),
+              Doc(b2, blo, t, pa, ncf, 1, wio, bufs, an, SelNone), Wins(sync_twin_tree(tr, bufs, str.split(b2, "\n"), blo, 1, cf), fw, rw, cc, pk, nx),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
           } else {
-            // focus moved while the child ran: the window RECORD of the
-            // replaced buffer gets the new mirror/dot/dirty/selection and
-            // win_repl1 sends the buffer actor the real BReplace (exactly one
-            // window matches bu, so exactly one send) — the same split the
-            // non-focused `+output` appends use (output_here / out_push_all).
+            // focus moved while the child ran: every tree record showing the
+            // replaced buffer gets the new mirror/dot/dirty/selection and the
+            // buffer actor receives the real BReplace EXACTLY ONCE (the first
+            // matching leaf in DFS order — §4.7.8) — the same split the
+            // non-focused `+output` appends use (output_here / out_push_tree).
+            let r = win_ins_tree(tr, bu, lo, hi, nacc, 0)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
-              Wins(win_ins(wab, bu, lo, hi, acc), win_ins(wbl, bu, lo, hi, acc), rw, cc, pk),
+              Wins(car(r), fw, rw, cc, pk, nx),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
@@ -2550,7 +2675,7 @@ fn x_exit(st, code) {
           // command), and apply_focus rebinds the Doc's bufs to the focus.
           if code == 143 {
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
-              Wins(wab, wbl, rw, cc, pk), Msg(exec_exit_msg(code, kl), 1, rg),
+              Wins(tr, fw, rw, cc, pk, nx), Msg(exec_exit_msg(code, kl), 1, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             match rest {
               nil -> st2
@@ -2561,32 +2686,35 @@ fn x_exit(st, code) {
           // outlet, BEFORE the branch — both arms (still-focused /
           // focus-moved) share the same nacc, so the on-disk bytes do not
           // depend on whether the focus moved while the child ran (the
-          // XInsert arm above is the same shape). win_repl1/win_ins1 keep an
-          // internal dev_acc as a second net — harmless ONLY because dev_acc
-          // is converged/idempotent (FIX4): a second pass on normalized text
-          // moves no bytes. dev_cf remains FIX2's pass-through.
+          // XInsert arm above is the same shape). repl_walk does not
+          // re-normalize (the T4 second net is gone with the per-window send;
+          // dev_acc is converged/idempotent per FIX4, dev_cf is FIX2's
+          // pass-through).
           let nacc = dev_acc(acc)
           send(bu, BUndoSettle)
           if bu == bufs {
-            // still focused: Doc.b IS that buffer's mirror — replace in place
+            // still focused: Doc.b IS that buffer's mirror — replace in place;
+            // any OTHER tree record showing this buffer (a twin view, §4.7.8)
+            // gets the same mirror/dot/dirty silently (sync_twin_tree).
             let blo = clampi(lo, 0, str.length(b))
             let bhi = clampi(hi, blo, str.length(b))
             send(bu, BReplace(blo, bhi - blo, nacc))
             let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b2, blo + str.length(nacc), t, pa, cf, 1, wio, bufs, an, SelNone), Wins(wab, wbl, rw, cc, pk),
+              Doc(b2, blo + str.length(nacc), t, pa, cf, 1, wio, bufs, an, SelNone), Wins(sync_twin_tree(tr, bufs, str.split(b2, "\n"), blo + str.length(nacc), 1, cf), fw, rw, cc, pk, nx),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
           } else {
-            // focus moved while the child ran: the window RECORD of the
-            // replaced buffer gets the new mirror/dot/dirty/selection and
-            // win_repl1 sends the buffer actor the real BReplace (exactly one
-            // window matches bu, so exactly one send) — the same split the
-            // non-focused `+output` appends use (output_here / out_push_all).
+            // focus moved while the child ran: every tree record showing the
+            // replaced buffer gets the new mirror/dot/dirty/selection and the
+            // buffer actor receives the real BReplace EXACTLY ONCE (the first
+            // matching leaf in DFS order — §4.7.8) — the same split the
+            // non-focused `+output` appends use (output_here / out_push_tree).
+            let r = win_repl_tree(tr, bu, lo, hi, nacc, 0)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl),
-              Wins(win_repl(wab, bu, lo, hi, nacc), win_repl(wbl, bu, lo, hi, nacc), rw, cc, pk),
+              Wins(car(r), fw, rw, cc, pk, nx),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest))
             x_go(st2, rest)
@@ -2594,7 +2722,7 @@ fn x_exit(st, code) {
           }
         }
         _ -> {
-          let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(wab, wbl, rw, cc, pk),
+          let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx),
             Msg(exec_exit_msg(code, head_kl(xq)), if code == 0 { 0 } else { 1 }, rg),
             Io(sn, ist, ep, fl, 1, q, xp, nil))
           match xq {
@@ -2615,16 +2743,25 @@ fn x_exit(st, code) {
 // FILE windows' transactions are never touched from here.
 fn settle_outs(st) {
   match st {
-    Ed(_, Doc(_, _, _, _, _, _, _, bufs, _, _), Wins(wab, wbl, _, _, pk), _, _) -> {
+    Ed(_, Doc(_, _, _, _, _, _, _, bufs, _, _), Wins(tr, _, _, _, pk, _), _, _) -> {
       let _f = if isout_of(st) == 1 {
         send(bufs, BUndoSettle)
         nil
       } else {
         nil
       }
-      settle_outs_ws(wab)
-      settle_outs_ws(wbl)
+      settle_outs_tree(tr)
       settle_outs_ws(pk)
+    }
+  }
+}
+
+fn settle_outs_tree(t) {
+  match t {
+    LLeaf(w) -> settle_outs_ws(cons(w, nil))
+    LSplit(_, a, b) -> {
+      settle_outs_tree(a)
+      settle_outs_tree(b)
     }
   }
 }
@@ -2634,7 +2771,7 @@ fn settle_outs_ws(ws) {
     nil -> nil
     cons(h, t) -> {
       let _s = match h {
-        Win(bu, _, _, _, io, _, _, _, _) -> {
+                Win(_, bu, _, _, _, io, _, _, _, _) -> {
           if io == 1 {
             send(bu, BUndoSettle)
             nil
@@ -2658,55 +2795,88 @@ fn clampi(n, lo, hi) {
   }
 }
 
-// win_repl: stdout replaced [lo, hi) of the buffer `bu` while `bu`'s window is
-// NOT the focus (the child's stderr focused `+output` instead) — patch that
-// window's RECORD (mirror lines, dot at the end of the inserted text, dirty,
-// selection cleared) and send the buffer actor the real BReplace (exactly one
-// window matches bu, so exactly one send). The focused Doc — the `+output`
-// buffer's mirror — is not touched.
-fn win_repl(ws, bu, lo, hi, acc) {
-  list.map(fn(w) { win_repl1(w, bu, lo, hi, acc) }, ws)
+// win_repl / win_ins (M2-T5, §4.7.8): stdout replaced [lo, hi) of the buffer
+// `bu` while `bu` is NOT the focus' buffer — patch EVERY tree record showing
+// `bu` (two views of one buffer are normal now) and send the buffer actor the
+// real BReplace EXACTLY ONCE (the first matching leaf in DFS order; the T4
+// "exactly one window matches bu" assumption is void). The focused Doc — the
+// other buffer's mirror — is not touched.
+//   win_repl_tree: dot at the end of the inserted text (`|`)
+//   win_ins_tree:  dot at the START of the inserted text (`<`, zero-width
+//                  insertion feel, like a/i)
+// Each answers cons(tree2, sent) — sent = 1 once the BReplace has gone out.
+fn win_repl_tree(t, bu, lo, hi, nacc, sent) {
+  repl_walk(t, bu, lo, hi, nacc, sent, 0)
 }
-fn win_ins(ws, bu, lo, hi, acc) {
-  list.map(fn(w) { win_ins1(w, bu, lo, hi, acc) }, ws)
+fn win_ins_tree(t, bu, lo, hi, acc, sent) {
+  repl_walk(t, bu, lo, hi, acc, sent, 1)
 }
 
-fn win_repl1(w, bu, lo, hi, acc) {
-  match w {
-    Win(bu2, ls2, _d2, t2, io2, nm2, _dy2, cf2, _sl2) -> {
-      if bu2 == bu {
-        let bj = str.join(ls2, "\n")
-        let nacc = dev_acc(acc)
-        let ncf = dev_cf(acc, cf2)
-        let blo = clampi(lo, 0, str.length(bj))
-        let bhi = clampi(hi, blo, str.length(bj))
-        send(bu2, BReplace(blo, bhi - blo, nacc))
-        let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
-        Win(bu2, str.split(b2, "\n"), blo + str.length(nacc), t2, io2, nm2, 1, ncf, SelNone)
-      } else {
-        w
+// dot_at_end: 0 = `|` (dot after the insertion), 1 = `<` (dot at its start)
+fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) {
+  match t {
+    LLeaf(w) ->
+      match w {
+        Win(id, bu2, ls2, _d2, t2, io2, nm2, _dy2, cf2, _sl2) ->
+          if bu2 == bu {
+            let bj = str.join(ls2, "\n")
+            let blo = clampi(lo, 0, str.length(bj))
+            let bhi = clampi(hi, blo, str.length(bj))
+            if sent == 0 {
+              send(bu2, BReplace(blo, bhi - blo, nacc))
+            } else {
+              nil
+            }
+            let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
+            let d2 = if dot_at_start == 1 { blo } else { blo + str.length(nacc) }
+            cons(LLeaf(Win(id, bu2, str.split(b2, "\n"), d2, t2, io2, nm2, 1, cf2, SelNone)), cons(1, nil))
+          } else {
+            cons(t, cons(sent, nil))
+          }
       }
+    LSplit(d, a, b) -> {
+      let r1 = repl_walk(a, bu, lo, hi, nacc, sent, dot_at_start)
+      let r2 = repl_walk(b, bu, lo, hi, nacc, car(cdr(r1)), dot_at_start)
+      cons(LSplit(d, car(r1), car(r2)), cons(car(cdr(r2)), nil))
     }
   }
 }
-// win_ins1: `<`'s mirror — same replace, but dot lands at the START of the
-// inserted text (zero-width insertion feel, like a/i).
-fn win_ins1(w, bu, lo, hi, acc) {
-  match w {
-    Win(bu2, ls2, _d2, t2, io2, nm2, _dy2, cf2, _sl2) -> {
-      if bu2 == bu {
-        let bj = str.join(ls2, "\n")
-        let nacc = dev_acc(acc)
-        let ncf = dev_cf(acc, cf2)
-        let blo = clampi(lo, 0, str.length(bj))
-        let bhi = clampi(hi, blo, str.length(bj))
-        send(bu2, BReplace(blo, bhi - blo, nacc))
-        let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
-        Win(bu2, str.split(b2, "\n"), blo, t2, io2, nm2, 1, ncf, SelNone)
-      } else {
-        w
+
+// the doc-side twin patch (§4.7.8 别漏 doc 侧): the focused branch of x_exit
+// already replaced the buffer in place and sent ONE BReplace; every tree
+// record still showing that buffer gets the SAME mirror/dot/dirty/selection
+// silently (its leaf is a snapshot anyway — pane_list replaces it while
+// focused — but the next apply_focus must not load a stale twin).
+fn sync_twin_tree(t, bu, ls2, dot2, dy2, cf2) {
+  match t {
+    LLeaf(w) ->
+      match w {
+        Win(id, bu2, _ls2, _d2, t2, io2, nm2, _dy2, _cf2, _sl2) ->
+          if bu2 == bu {
+            LLeaf(Win(id, bu2, ls2, dot2, t2, io2, nm2, dy2, cf2, SelNone))
+          } else {
+            t
+          }
       }
-    }
+    LSplit(d, a, b) -> LSplit(d, sync_twin_tree(a, bu, ls2, dot2, dy2, cf2), sync_twin_tree(b, bu, ls2, dot2, dy2, cf2))
+  }
+}
+
+// the dy broadcast (§4.7.8): every ack that moves a buffer's dirty bit
+// (BUndone/BRedoned/BSaved) patches ALL tree records showing that buffer —
+// a stale twin must never outvote the truth in any_file_dirty.
+fn dy_sync_tree(t, bu, dy2) {
+  match t {
+    LLeaf(w) ->
+      match w {
+        Win(id, bu2, ls2, d2, t2, io2, nm2, _dy2, cf2, sl2) ->
+          if bu2 == bu {
+            LLeaf(Win(id, bu2, ls2, d2, t2, io2, nm2, dy2, cf2, sl2))
+          } else {
+            t
+          }
+      }
+    LSplit(d, a, b) -> LSplit(d, dy_sync_tree(a, bu, dy2), dy_sync_tree(b, bu, dy2))
   }
 }
 
@@ -2741,29 +2911,48 @@ fn x_go(st, rest) {
   }
 }
 
-// ---- M1-T1a: render input (spec §2.3(4)/(6)) ------------------------------
+// ---- M1-T1a / M2-T5: render input (spec §2.3(4)/(6), §4.7.8) --------------
 
-// The panes in layout order (top window first): the FRESH `flines` snapshot and
-// the just-scrolled `ftop` for the focus window (the reply being rendered), and
-// every other window's own kept mirror. No geometry is computed here —
-// screen.build_panes derives every height from `rows` (spec §2.3(4)).
-fn panes_of(st, flines, ftop) {
-  list.map(pane_of, win.layout(abv_of(st), cw_win(st, flines, ftop), blw_of(st)))
+// THE one "list of windows" helper (裁决 ①, §4.7.8): every scan-all-windows
+// consumer goes through pane_list — the tree's leaves in DFS layout order,
+// with the FOCUS leaf REPLACED by the doc's live values. The focus leaf holds
+// only the LAST SNAPSHOT (win.put writes it on switches/splits); the Doc group
+// is the single truth for the focused window, so a scan that reads records
+// directly would see stale lines/top/dirty for it.
+//
+// `flines`/`ftop` are the reply being rendered (the fresh snapshot and the
+// scrolled viewport). Non-render scans pass the doc's own mirror and top
+// (pane_list0) — record content only feeds dy/io readers there, so the exact
+// snapshot does not matter, only that it is not stale.
+fn pane_list(st, flines, ftop) {
+  match st {
+        Ed(_, Doc(_, d, t, pa, cf, dy, wio, bufs, _, sl), Wins(tr, fw, _, _, _, _), _, _) ->
+      // The focus leaf is rebuilt from the doc's live values; every OTHER leaf
+      // showing the same buffer (a twin view, §4.7.8) is synced from the same
+      // truth in the SAME frame — an unfocused twin pane must never render a
+      // stale mirror (sync_twin_tree keeps each leaf's own viewport/topline).
+            win.flatten(sync_twin_tree(win.put(tr, fw, Win(fw, bufs, flines, d, ftop, wio, pa, dy, cf, sl)), bufs, flines, d, dy, cf))
+  }
 }
 
-// the focus window as a Win record whose line snapshot is the reply we hold and
-// whose top is the viewport this very frame was scrolled to (not the state's
-// pre-scroll top: the pane and the caret must agree on one top)
-fn cw_win(st, flines, ftop) {
+fn pane_list0(st) {
   match st {
-    Ed(_, Doc(_, d, t, pa, cf, dy, wio, bufs, _, sl), _, _, _) ->
-      Win(bufs, flines, d, ftop, wio, pa, dy, cf, sl)
+    Ed(_, Doc(b, d, t, pa, cf, dy, wio, bufs, _, sl), Wins(tr, fw, _, _, _, _), _, _) ->
+      win.flatten(win.put(tr, fw, Win(fw, bufs, str.split(b, "\n"), d, t, wio, pa, dy, cf, sl)))
   }
+}
+
+// The panes in layout order: the FRESH `flines` snapshot and the just-scrolled
+// `ftop` for the focus window (the reply being rendered), and every other
+// window's own kept mirror. No geometry is computed here — screen.build_panes
+// derives every height from `rows` (spec §2.3(4)).
+fn panes_of(st, flines, ftop) {
+  list.map(pane_of, pane_list(st, flines, ftop))
 }
 
 fn pane_of(w) {
   match w {
-    Win(_, ls, _, tp, io, nm, dy, cf, _) -> Pane(ls, tp, nm, file_dy(io, dy))
+    Win(_, _, ls, _, tp, io, nm, dy, cf, _) -> Pane(ls, tp, nm, file_dy(io, dy))
   }
 }
 
@@ -2803,18 +2992,18 @@ fn pend_mark(st) {
 // window never blocks the exit (spec §2.5(6)), which is what makes "derived
 // content" mean something on the quit path.
 //
-// M1.1-FIX1 (ruling §4.7.4 / F1): the windows above/below the focus are not the
-// only place a file window can live — `Wins.park` holds the ones closed with
-// `SPC w c`, and a parked `Win` record keeps its dirty flag. Scanning `park`
-// too means `:q` cannot be talked out of the `No write since last change` guard
-// by hiding the dirty window first. (win_close now also refuses to park the
-// last file window, so in practice `park` holds `+output` only — this check is
-// the belt to that braces: free when the invariant holds, edits saved when it
-// does not.)
+// M1.1-FIX1 (ruling §4.7.4 / F1): closed windows live in `Wins.park` with their
+// dirty flag kept, and M2-T5 (§4.7.8) routes the visible scan through
+// pane_list0 — the one helper that swaps the focus' last snapshot for the doc's
+// live values before flattening. Scanning `park` too means `:q` cannot be talked
+// out of the `No write since last change` guard by hiding the dirty window
+// first. (win_close also refuses to park the last file window, so in practice
+// `park` holds `+output` only — this check is the belt to that braces: free
+// when the invariant holds, edits saved when it does not.)
 fn any_file_dirty(st) {
   match st {
-    Ed(_, Doc(_, _, _, _, _, dy, wio, _, _, sl), Wins(_, _, _, _, pk), _, _) ->
-      if wio == 0 && dy == 1 { 1 } else { dirty_wins(abv_of(st)) + dirty_wins(blw_of(st)) + dirty_wins(pk) }
+    Ed(_, Doc(_, _, _, _, _, dy, wio, _, _, sl), Wins(_, _, _, _, pk, _), _, _) ->
+      if wio == 0 && dy == 1 { 1 } else { dirty_wins(pane_list0(st)) + dirty_wins(pk) }
   }
 }
 
@@ -2827,15 +3016,17 @@ fn dirty_wins(ws) {
 
 fn is_dirty_file(w) {
   match w {
-    Win(_, _, _, _, io, _, dy, _, _) -> if io == 0 && dy == 1 { 1 } else { 0 }
+    Win(_, _, _, _, _, io, _, dy, _, _) -> if io == 0 && dy == 1 { 1 } else { 0 }
   }
 }
 
-// nfile_of: how many FILE windows the state holds, focus included. `win_close`
-// uses it to refuse parking the last one (see win_close).
+// nfile_of: how many FILE windows the state holds, focus included — two views
+// of one buffer count twice (§4.7.8): the guard protects the last VIEW, not
+// the last buffer. pane_list0 already carries the focus leaf (live values),
+// so no separate focus term. `win_close` uses it to refuse parking the last
+// one.
 fn nfile_of(st) {
-  let f = if isout_of(st) == 0 { 1 } else { 0 }
-  f + file_wins(abv_of(st)) + file_wins(blw_of(st))
+  file_wins(pane_list0(st))
 }
 
 fn file_wins(ws) {
@@ -2847,7 +3038,7 @@ fn file_wins(ws) {
 
 fn is_file_win(w) {
   match w {
-    Win(_, _, _, _, io, _, _, _, _) -> if io == 0 { 1 } else { 0 }
+    Win(_, _, _, _, _, io, _, _, _, _) -> if io == 0 { 1 } else { 0 }
   }
 }
 
@@ -2859,17 +3050,19 @@ fn mode_of(st) {
   }
 }
 
-// ---- M1-T1a accessors: the window triple and the focus' non-file identity ---
+// ---- M1-T1a accessors: the window tree and the focus' non-file identity ----
 
-fn abv_of(st) {
+// the window tree (Wins field 1)
+fn tree_of(st) {
   match st {
-    Ed(_, _, Wins(wab, _, _, _, _), _, _) -> wab
+    Ed(_, _, Wins(tr, _, _, _, _, _), _, _) -> tr
   }
 }
 
-fn blw_of(st) {
+// the focus window's id (Wins field 2)
+fn focus_of(st) {
   match st {
-    Ed(_, _, Wins(_, wbl, _, _, _), _, _) -> wbl
+    Ed(_, _, Wins(_, fw, _, _, _, _), _, _) -> fw
   }
 }
 
@@ -2892,17 +3085,24 @@ fn isout_of(st) {
 // how many windows the state holds; app/win.ta owns the arithmetic and the
 // layout, the editor never counts windows itself (spec §2.3(1))
 fn nwin_of(st) {
-  win.nwin(abv_of(st), blw_of(st))
+  win.nleaves(tree_of(st))
 }
 
-// the focus pane's index in layout order (= which pane owns the caret)
+// the focus pane's index in DFS layout order (= which pane owns the caret;
+// the same order screen.geo numbers the rectangles in)
 fn idx_of(st) {
-  win.idx(abv_of(st))
+  win.idx(tree_of(st), focus_of(st))
 }
 
 fn rows_of(st) {
   match st {
-    Ed(_, _, Wins(_, _, rw, _, _), _, _) -> rw
+    Ed(_, _, Wins(_, _, rw, _, _, _), _, _) -> rw
+  }
+}
+
+fn cols_of(st) {
+  match st {
+    Ed(_, _, Wins(_, _, _, cc, _, _), _, _) -> cc
   }
 }
 

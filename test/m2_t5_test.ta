@@ -1,0 +1,825 @@
+// test/m2_t5_test.ta — task M2-T5 acceptance (the window is a TREE: splits,
+// geometric focus moves, close; design §4.7.8), assertion level.
+//
+// Discrimination discipline (the B4 lesson): every check is written so that
+// breaking the one place it is about turns THAT check red. The three groups
+// follow the T5a proposal §7.1 checklist (resize is T5c and intentionally
+// absent):
+//
+//   S. split (≥8): `SPC w s/v` — focus keeps its pane, DFS read order is the
+//      layout order, the share equations hold node by node (visible as the
+//      gutter column and the separator row positions), MIN refusals are loud
+//      one-frame no-ops, `+output` cannot be split, twin views stay in sync,
+//      a split never dirties the buffer, `SPC w =` is a defined re-frame.
+//   F. focus (≥8): `SPC w h/j/k/l` are GEOMETRIC (the discrimination check is
+//      `w l` from the top-left pane landing on the right pane [3/3], not the
+//      DFS-next [2/3]), `SPC w w` walks the DFS ring with tail wrap, the caret
+//      lands inside the new leaf's rectangle, the selection travels with the
+//      window, a pending `g` does NOT survive a switch, tops are per-pane.
+//   C. close (≥8): sibling takes the parent's place, a subtree sibling hands
+//      the focus to its DFS-first leaf, the root leaf cannot close, the last
+//      FILE window refuses while `+output` closes to park and re-shows with
+//      its accumulated bytes, same-buffer twin views close independently,
+//      `[k/n]` renumbers continuously, the shrunk tree still tiles, the dirty
+//      bit follows across views (`:q` refused from the twin view).
+//
+// HANDLE EXCLUSIVITY: all buffer access via BufMsg; `+output` is fed by the
+// EdOutput injection interface (spec §2.6) — no exec actor is linked here.
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/view"
+import "tinyactor:lib/file"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+// ---- sink actor: records latest Screen dump, frame count, exit count ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('dump, from) -> {
+      send(from, last)
+      sink(last, ex, cnt)
+    }
+    cons('count, from) -> {
+      send(from, cnt)
+      sink(last, ex, cnt)
+    }
+    cons('exit, from) -> {
+      send(from, ex)
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sdump(snk) {
+  send(snk, cons('dump, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn sexit(snk) {
+  send(snk, cons('exit, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+// frame count stable across an idle window
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+// ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// ---- pairs: (buf, ed, snk) as nested cons ----
+
+fn mkp(n, path, rows, cols) {
+  let buf = buffer.start()
+  seed(buf, fx(n))
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, rows, cols)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn mk(n) { mkp(n, "f.txt", 12, 40) }
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// the internal injection interface (spec §2.6): append to `+output`
+fn inj(ed, txt) { send(ed, EdOutput(txt)) }
+
+// esc disambiguation window (input.ESC_TIMEOUT_MS = 40)
+fn wait_esc() { recv_after(250) }
+
+fn ctrl(c) { str.chr(c) }
+
+// ---- fixtures ----
+
+fn pad2(i) { if i < 10 { str.concat("0", str.from_int(i)) } else { str.from_int(i) } }
+
+fn fline(i) { str.concat("f", pad2(i)) }
+
+// fx(k): "f00".."f(k-1)", "\n"-joined
+fn fx(k) {
+  if k <= 0 { "" } else {
+    if k == 1 { fline(0) } else { str.concat(fx(k - 1), str.concat("\n", fline(k - 1))) }
+  }
+}
+
+fn repeat(s, n) { if n <= 0 { "" } else { str.concat(s, repeat(s, n - 1)) } }
+
+// 8 CJK chars = 24 BYTES but only 16 DISPLAY columns: wider than a 19-column
+// pane in bytes, narrower in columns — exactly the T5b-FIX2 discriminator.
+fn cjk_line() { repeat("漢", 8) }
+fn cjk_fx() { str.concat(repeat(str.concat(cjk_line(), "\n"), 29), cjk_line()) }
+
+fn mkp_text(txt, path, rows, cols) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, rows, cols)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+// ---- dump parsing ----
+
+fn is_rowline(h) {
+  if str.length(h) < 5 { false } else { str.eq(str.substr(h, 0, 5), "row \"") }
+}
+
+fn rowtxt(h) { str.substr(h, 5, lastq(h, str.length(h) - 1) - 5) }
+
+fn lastq(h, i) {
+  if i <= 0 { 0 } else {
+    if str.char_at(h, i) == 34 { i } else { lastq(h, i - 1) }
+  }
+}
+
+fn rows_walk(ls, acc) {
+  match ls {
+    nil -> list.reverse(acc)
+    cons(h, t) -> if is_rowline(h) { rows_walk(t, cons(rowtxt(h), acc)) } else { rows_walk(t, acc) }
+  }
+}
+
+fn vrows(snk) { rows_walk(str.split(sdump(snk), "\n"), nil) }
+
+fn vrow(snk, i) { list.nth(vrows(snk), i) }
+
+fn same(snk, d) { if str.eq(sdump(snk), d) { 1 } else { 0 } }
+
+fn starts_with(h, key) {
+  if str.length(h) < str.length(key) { false } else {
+    str.eq(str.substr(h, 0, str.length(key)), key)
+  }
+}
+
+// field_text(dump, "header ") -> the text of that dump line
+fn field_text(dump, key) { fwalk(str.split(dump, "\n"), key) }
+
+fn fwalk(ls, key) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) -> if starts_with(h, key) { qtxt(h, str.length(key)) } else { fwalk(t, key) }
+  }
+}
+
+fn qtxt(h, from) { str.substr(h, from + 1, lastq(h, str.length(h) - 1) - from - 1) }
+
+fn hdr(snk) { field_text(sdump(snk), "header ") }
+fn msgtext(snk) { field_text(sdump(snk), "message ") }
+
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 {
+        cur_walk(t)
+      } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else {
+          cur_walk(t)
+        }
+      }
+  }
+}
+
+fn cur_row(snk) { car(cur_of(sdump(snk))) }
+fn cur_col(snk) { car(cdr(cur_of(sdump(snk)))) }
+
+fn contains(txt, sub) { contains_at(txt, sub, 0) }
+
+fn contains_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// first index of `sub` in `txt`, or -1
+fn idxt(txt, sub) { idxt_at(txt, sub, 0) }
+
+fn idxt_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { i } else {
+    if i + ls > lt { 0 - 1 } else {
+      if str.eq(str.substr(txt, i, ls), sub) { i } else { idxt_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+fn has(txt, sub) { if contains(txt, sub) { 1 } else { 0 } }
+
+// display column just before / after a byte needle in a dump row. The needle
+// is found with byte slicing; the COUNT is view.width (UTF-8 decoder + wide
+// chars), never str.length — counting bytes is the bug this case pins.
+fn dcol_before(r, needle) {
+  let i = idxt(r, needle)
+  if i < 0 { -1 } else { view.width(str.substr(r, 0, i)) }
+}
+
+fn dcol_after(r, needle) {
+  let i = idxt(r, needle)
+  if i < 0 { -1 } else { view.width(str.substr(r, 0, i + str.length(needle))) }
+}
+
+// ---- check helpers (pure; the verdict sums the results) ----
+
+fn check_true(label, v) {
+  if v {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat("FAIL - ", label))
+    0
+  }
+}
+
+fn check_str(label, got, want) {
+  if str.eq(got, want) {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(got, str.concat(" want ", want))))))
+    0
+  }
+}
+
+fn check_int(label, got, want) {
+  if got == want {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    0
+  }
+}
+
+fn main() {
+  // ================= S. split =================
+
+  // S1: `SPC w s` — the focus KEEPS the top pane; the new window below shows
+  // the same buffer. Geometry at rows=12: top 4 rows (body 0..3), separator
+  // row (body 4), bottom 4 rows (body 5..8).
+  let p1 = mk(30)
+  let e1 = p_ed(p1)
+  let s1 = p_snk(p1)
+  let z1 = quiesce(s1, 200)
+  keys(e1, " ws")
+  let z2 = quiesce(s1, 250)
+  let s1a = check_str("S1 focus keeps the top pane ([1/2])", hdr(s1), "NORMAL f.txt [1/2]")
+  let s1b = check_int("S1 ... and the caret stays in the top pane (row 1)", cur_row(s1), 1)
+  let s1c = check_int("S1 ... exactly ONE frame for the split", z2 - z1, 1)
+  let s1d = check_str("S1 the separator row sits at body row 4 with the [k/n] tag",
+    vrow(s1, 4), str.concat("--- [win 2/2] f.txt", dashes(21)))
+  let s1e = check_str("S1 the bottom pane shows the SAME buffer (its first row is f00)",
+    vrow(s1, 5), "f00")
+
+  // S2: nested split — needs a taller frame (rows=24: 13 + 1 + 7; the top
+  // pane's 13 rows can give both sides >= MIN_ROWS): three leaves, DFS order
+  // reachable through `SPC w w`.
+  let p2 = mkp(30, "f.txt", 24, 40)
+  let e2 = p_ed(p2)
+  let s2 = p_snk(p2)
+  quiesce(s2, 200)
+  keys(e2, " ws")
+  quiesce(s2, 250)
+  keys(e2, " ws")
+  quiesce(s2, 250)
+  let s2a = check_str("S2 nested split: the header counts 3, focus keeps its leaf ([1/3])",
+    hdr(s2), "NORMAL f.txt [1/3]")
+  keys(e2, " ww")
+  quiesce(s2, 250)
+  keys(e2, " ww")
+  quiesce(s2, 250)
+  let s2b = check_str("S2 ... and [3/3] is reachable by two `SPC w w` (DFS read order)",
+    hdr(s2), "NORMAL f.txt [3/3]")
+
+  // S3: `SPC w v` — the vertical gutter column: left takes the even share's
+  // remainder (20), one `|` column, right 19: w_a + 1 + w_b == 40.
+  let p3 = mk(30)
+  let e3 = p_ed(p3)
+  let s3 = p_snk(p3)
+  quiesce(s3, 200)
+  keys(e3, " wv")
+  quiesce(s3, 250)
+  let s3a = check_str("S3 `SPC w v` keeps the focus on the left ([1/2])", hdr(s3), "NORMAL f.txt [1/2]")
+  let s3b = check_int("S3 the gutter `|` sits at column 20 (w_a=20, w_b=19, +1 col)",
+    idxt(vrow(s3, 0), "|"), 20)
+  keys(e3, " wl")
+  quiesce(s3, 250)
+  let s3c = check_int("S3 ... the right pane starts at column 21 (the caret lands there)",
+    cur_col(s3), 21)
+  // T5b-FIX1 (a, .ta level): the vertical gutter carries ZERO SGR — with no
+  // horizontal separator and no selection this dump must not contain a single
+  // `inv` run (the old code hung StyleRun(0,1,inv) on the gutter when it
+  // bordered the focus; native cursor draws no run, so 0 is exact).
+    let s3d = check_int("S3 ... the gutter adds no SGR: the dump has no inverse run at all",
+    has(sdump(s3), "inv"), 0)
+
+  // T5b-FIX2 (.ta level): 8 CJK chars are 24 BYTES but only 16 DISPLAY
+  // columns. At cols=40 the vertical split gives w_a=19; the old
+  // `cx + str.length(ctext)` advance put the gutter at display column 16 and
+  // the right pane at 17. Both positions below are counted with view.width.
+  let p3c = mkp_text(cjk_fx(), "f.txt", 12, 40)
+  let e3c = p_ed(p3c)
+  let snk3c = p_snk(p3c)
+  quiesce(snk3c, 200)
+  keys(e3c, " wv")
+  quiesce(snk3c, 250)
+  let r3c = vrow(snk3c, 0)
+  let s3e = check_int("S3 CJK: the gutter sits at DISPLAY column 20, not byte column 24",
+    dcol_before(r3c, "|"), 20)
+  let s3f = check_int("S3 CJK: the right pane's first cell starts at DISPLAY column 21",
+    dcol_after(r3c, "|"), 21)
+  let s3g = check_str("S3 CJK: that first right-pane cell is the CJK char itself",
+    str.substr(r3c, idxt(r3c, "|") + 1, str.length("漢")), "漢")
+  // Run columns are row-absolute AND display-based: selecting two right-pane
+  // chars (3 bytes / 2 columns each) from rx=21 must read 21:4:inv.
+  keys(e3c, " wl")
+  quiesce(snk3c, 250)
+  keys(e3c, "v")
+  quiesce(snk3c, 250)
+    keys(e3c, "l")
+  quiesce(snk3c, 250)
+  let s3h = check_int("S3 CJK: a selection run in the right pane is row-absolute (21:4:inv)",
+    has(sdump(snk3c), "21:4:inv"), 1)
+  // Nested layout: split the right column horizontally; the vertical gutter
+  // must still be at column 20 on the nested separator row (whose left cell
+  // is CJK), and the nested tag's inverse run starts at the right pane's x=21.
+  keys(e3c, " ws")
+  quiesce(snk3c, 250)
+  keys(e3c, " wj")
+  quiesce(snk3c, 250)
+  let s3i = check_int("S3 CJK nested: the gutter stays at display column 20 on the separator row",
+    dcol_before(vrow(snk3c, 4), "|"), 20)
+  let s3j = check_int("S3 CJK nested: the separator's inverse run is row-absolute (21:19:inv)",
+    has(sdump(snk3c), "21:19:inv"), 1)
+
+
+  // S4: nested MIXED split (s inside v) — the equations must hold node by
+  // node: the left column's own separator row spans only the left pane's
+  // width, then the gutter, then the right pane's untouched viewport.
+  let p4 = mk(30)
+  let e4 = p_ed(p4)
+  let s4 = p_snk(p4)
+  quiesce(s4, 200)
+  keys(e4, " wv")
+  quiesce(s4, 250)
+  keys(e4, " ws")
+  quiesce(s4, 250)
+  let s4a = check_str("S4 mixed split: focus keeps top-left ([1/3])", hdr(s4), "NORMAL f.txt [1/3]")
+  let s4b = check_true("S4 ... the left column's separator row is at body row 4", starts_with(vrow(s4, 4), "--- [win"))
+  let s4c = check_int("S4 ... the gutter is still at column 20 on that very row",
+    idxt(vrow(s4, 4), "|"), 20)
+  let s4d = check_true("S4 ... the right pane's viewport is untouched on that row (f04)",
+    contains(vrow(s4, 4), "|f04"))
+
+  // S4 (T5b-FIX1 b/c): the NESTED separator must mark the tag text itself at
+  // its own x — cells emit ROW-ABSOLUTE run columns (the one coordinate rule):
+  // focus moves into the right column and splits it, so the right subtree's
+  // separator row (sx=21, sw=19) is inverse; its run must read `21:19:inv` in
+  // the dump, and the pre-fix signature `0:19:inv` (run parked at column 0
+  // because compose_row never shifted separator cells) must be absent.
+  let p4b = mk(30)
+  let e4b = p_ed(p4b)
+  let s4b2 = p_snk(p4b)
+  quiesce(s4b2, 200)
+  keys(e4b, " wv")
+  quiesce(s4b2, 250)
+    keys(e4b, " wl")
+  quiesce(s4b2, 250)
+  keys(e4b, " ws")
+  quiesce(s4b2, 250)
+  // ` ws` keeps the focus on the original (top-right) leaf — step down so the
+  // new separator marks its focus.
+  keys(e4b, " wj")
+  quiesce(s4b2, 250)
+  let s4e = check_str("S4 nested inverse: focus lands below in the right column ([3/3])",
+    hdr(s4b2), "NORMAL f.txt [3/3]")
+  let s4f = check_int("S4 ... the nested separator's run is row-absolute (21:19:inv in the dump)",
+    has(sdump(s4b2), "21:19:inv"), 1)
+  let s4g = check_int("S4 ... and the pre-fix signature (a 0-anchored run) is absent",
+    has(sdump(s4b2), "0:19:inv"), 0)
+  // ... and the same one-rule applies to LEAF runs: a selection in the nested
+  // pane (rx=21) must read `21:3:inv`, not `0:3:inv` at column 1.
+  keys(e4b, "v")
+  quiesce(s4b2, 250)
+  keys(e4b, "ll")
+  quiesce(s4b2, 250)
+  let s4h = check_int("S4 ... a selection in the nested pane is row-absolute too (21:3:inv)",
+    has(sdump(s4b2), "21:3:inv"), 1)
+
+  // S5: MIN refusal — rows=6 gives body_h=3 < 2*3+1: the split is a loud
+  // no-op: message, tree unchanged, exactly one frame.
+  let p5 = mkp(30, "f.txt", 6, 40)
+  let e5 = p_ed(p5)
+  let s5 = p_snk(p5)
+  let z6 = quiesce(s5, 200)
+  keys(e5, " ws")
+  let z7 = quiesce(s5, 250)
+  let s5a = check_str("S5 a split that does not fit is refused: `Not enough room`",
+    msgtext(s5), "Not enough room")
+  let s5b = check_str("S5 ... the tree is unchanged (the plain single-window header)", hdr(s5), "NORMAL f.txt")
+  let s5c = check_int("S5 ... and it still draws exactly one frame", z7 - z6, 1)
+  keys(e5, " wv")
+  let z8 = quiesce(s5, 250)
+  keys(e5, " wv")
+  let z8b = quiesce(s5, 250)
+  let s5d = check_str("S5 the vertical split at cols=40 fits ([2/2])", hdr(s5), "NORMAL f.txt [1/2]")
+
+  // S6: `+output` cannot be split (its append patches the one focused mirror).
+  let p6 = mk(30)
+  let e6 = p_ed(p6)
+  let s6 = p_snk(p6)
+  quiesce(s6, 200)
+  inj(e6, "o1\n")
+  quiesce(s6, 250)
+  keys(e6, " wj")
+  quiesce(s6, 250)
+  keys(e6, " ws")
+  quiesce(s6, 250)
+  let s6a = check_str("S6 splitting `+output` is refused", msgtext(s6), "Cannot split the output window")
+  let s6b = check_str("S6 ... the tree is unchanged ([2/2], focus stays on +output)",
+    hdr(s6), "NORMAL +output [2/2]")
+
+    // S7: twin views stay in sync: edit in the left view, the right view's next
+  // frame shows the edited bytes (sync_twin_tree — the doc-side path).
+  let p7 = mk(30)
+  let e7 = p_ed(p7)
+  let s7 = p_snk(p7)
+  quiesce(s7, 200)
+  keys(e7, " wv")
+  quiesce(s7, 250)
+  keys(e7, "x")
+  quiesce(s7, 250)
+  // S7b is the discriminating check: the edit happened in the LEFT pane and
+  // focus never moved — the right (unfocused) twin pane must already show the
+  // edited buffer in this frame (pane_list syncs twins from the doc; without
+  // it the right pane would still render the pre-edit mirror).
+  let s7b = check_true("S7 the UNFOCUSED twin pane is synced in the same frame (row = `00|00`)",
+    contains(vrow(s7, 0), "|00"))
+  keys(e7, " wl")
+  quiesce(s7, 250)
+  let s7a = check_true("S7 a twin view shows the edit (row = `00|00`, right pane synced)",
+    contains(vrow(s7, 0), "|00"))
+
+  // S8: a split never dirties: no star, and `:q` quits directly.
+  let p8 = mk(30)
+  let e8 = p_ed(p8)
+  let s8 = p_snk(p8)
+  quiesce(s8, 200)
+  keys(e8, " ws")
+  quiesce(s8, 250)
+  let s8a = check_int("S8 a split does not dirty the buffer (no star in the header)",
+    has(hdr(s8), "*"), 0)
+  keys(e8, ":q\r")
+  let z9 = quiesce(s8, 250)
+  let s8b = check_int("S8 ... and `:q` still quits directly", sexit(s8), 1)
+
+  // S9: `SPC w =` is a defined re-frame: one frame, byte-identical (the
+  // shares are solver-derived, nothing stored to un-skew).
+  let p9 = mk(30)
+  let e9 = p_ed(p9)
+  let s9 = p_snk(p9)
+  quiesce(s9, 200)
+  keys(e9, " wv")
+  quiesce(s9, 250)
+  let d9 = sdump(s9)
+  let z10 = quiesce(s9, 250)
+  keys(e9, " w=")
+  let z11 = quiesce(s9, 250)
+  let s9a = check_int("S9 `SPC w =` draws exactly one frame", z11 - z10, 1)
+  let s9b = check_int("S9 ... and the frame is byte-identical (shares are solver-derived)",
+    same(s9, d9), 1)
+
+  // ================= F. focus =================
+
+  // F1/F2/F3: h/l are geometric and defined at the edges.
+  let pf = mk(30)
+  let ef = p_ed(pf)
+  let sf = p_snk(pf)
+  quiesce(sf, 200)
+  keys(ef, " wv")
+  quiesce(sf, 250)
+  keys(ef, " wl")
+  quiesce(sf, 250)
+  let f1 = check_str("F1 `SPC w l` moves right ([1/2] -> [2/2])", hdr(sf), "NORMAL f.txt [2/2]")
+  keys(ef, " wh")
+  quiesce(sf, 250)
+  let f2 = check_str("F2 `SPC w h` moves back left", hdr(sf), "NORMAL f.txt [1/2]")
+  let dF = sdump(sf)
+  let zF1 = quiesce(sf, 250)
+  keys(ef, " wh")
+  let zF2 = quiesce(sf, 250)
+  let f3 = check_int("F3 `SPC w h` at the left edge is a no-op that still draws ONE frame",
+    zF2 - zF1, 1)
+  let f4 = check_int("F3 ... and the frame is unchanged", same(sf, dF), 1)
+  keys(ef, " wl")
+  let zF3 = quiesce(sf, 250)
+  keys(ef, " wl")
+  let zF4 = quiesce(sf, 250)
+  let f5 = check_int("F4 `SPC w l` at the right edge is a no-op + one frame", zF4 - zF3, 1)
+  let f6 = check_str("F4 ... the focus is unchanged", hdr(sf), "NORMAL f.txt [2/2]")
+
+  // F5/F6: geometric vs DFS discrimination — from the top-left pane of a
+  // mixed layout, `SPC w l` lands on the RIGHT pane ([3/3]); the DFS-next
+  // would be the pane below ([2/3]). `SPC w j` DOES take the pane below.
+  let pg = mk(30)
+  let eg = p_ed(pg)
+  let sg = p_snk(pg)
+  quiesce(sg, 200)
+  keys(eg, " wv")
+  quiesce(sg, 250)
+  keys(eg, " ws")
+  quiesce(sg, 250)
+  keys(eg, " wl")
+  quiesce(sg, 250)
+  let f7 = check_str("F5 geometric `l` from top-left takes the right pane ([3/3], not the DFS-next [2/3])",
+    hdr(sg), "NORMAL f.txt [3/3]")
+  keys(eg, " wh")
+  quiesce(sg, 250)
+  keys(eg, " wj")
+  quiesce(sg, 250)
+  let f8 = check_str("F6 geometric `j` from top-left takes the pane directly BELOW ([2/3])",
+    hdr(sg), "NORMAL f.txt [2/3]")
+
+  // F7: the caret lands inside the new leaf's rectangle (bot = the pane's
+  // first screen row, col clamped to the pane's [x, x+w-1]).
+  keys(eg, " ww")
+  quiesce(sg, 250)
+  let f9 = check_str("F7 the caret is inside the right pane's rect (row 1, col 21)",
+    str.concat(str.from_int(cur_row(sg)), str.concat(",", str.from_int(cur_col(sg)))), "1,21")
+
+  // F8: `SPC w w` walks the DFS ring with tail wrap.
+  keys(eg, " ww")
+  quiesce(sg, 250)
+  let f10 = check_str("F8 `SPC w w` from the last leaf wraps to the DFS-first", hdr(sg), "NORMAL f.txt [1/3]")
+
+  // F9: the selection travels with the window (away = no inverse anywhere,
+  // back = the run is on the screen again).
+  let ps = mk(30)
+  let es = p_ed(ps)
+  let ss = p_snk(ps)
+  quiesce(ss, 200)
+  keys(es, " wv")
+  quiesce(ss, 250)
+  keys(es, "v")
+  quiesce(ss, 250)
+  keys(es, "ll")
+  quiesce(ss, 250)
+  // the discriminator is the SELECTION's own span (0:3:inv = 3 cells on the
+  // first body row); the bare caret cell is always drawn, so plain "inv"
+  // cannot discriminate
+  let sel_on = has(sdump(ss), "0:3:inv")
+  keys(es, " ww")
+  quiesce(ss, 250)
+  let sel_gone = has(sdump(ss), "0:3:inv")
+  keys(es, " ww")
+  quiesce(ss, 250)
+  let sel_back = has(sdump(ss), "0:3:inv")
+  let f11 = check_int("F9 the selection is drawn while its window is focused (0:3:inv)", sel_on, 1)
+  let f12 = check_int("F9 ... invisible while another window is focused", sel_gone, 0)
+  let f13 = check_int("F9 ... restored when the window comes back", sel_back, 1)
+
+  // F10: a pending `g` does NOT travel across a focus switch: after the
+  // switch a single `g` is a fresh pending (caret does not move); the second
+  // `g` completes gg (row 1). If pd survived the switch, the FIRST g would
+  // already jump.
+  keys(es, "3j")
+  quiesce(ss, 250)
+  keys(es, "g")
+  quiesce(ss, 250)
+  keys(es, " ww")
+  quiesce(ss, 250)
+  keys(es, " ww")
+  quiesce(ss, 250)
+  let r10 = cur_row(ss)
+  keys(es, "g")
+  quiesce(ss, 250)
+  let f14 = check_int("F10 a pending `g` is cleared by the switch (one g does not jump)", cur_row(ss), r10)
+  keys(es, "g")
+  quiesce(ss, 250)
+  let f15 = check_int("F10 ... and a fresh gg still jumps to the first line (row 1)", cur_row(ss), 1)
+
+  // F11: tops are per-pane: scroll the top pane, leave, come back — its
+  // viewport is what it was.
+  let pt = mk(30)
+  let et = p_ed(pt)
+  let st = p_snk(pt)
+  quiesce(st, 200)
+  keys(et, " ws")
+  quiesce(st, 250)
+  keys(et, ctrl(4))
+  quiesce(st, 250)
+  keys(et, " wj")
+  quiesce(st, 250)
+  keys(et, " wk")
+  quiesce(st, 250)
+  let f16 = check_str("F11 the top pane's viewport (scrolled by half a pane) survives a switch away and back",
+    vrow(st, 0), "f02")
+
+  // ================= C. close =================
+
+  // C1: close the focus leaf — the sibling takes the parent's place.
+  let pc = mk(30)
+  let ec = p_ed(pc)
+  let sc = p_snk(pc)
+  quiesce(sc, 200)
+  keys(ec, " ws")
+  quiesce(sc, 250)
+  keys(ec, " wc")
+  quiesce(sc, 250)
+  let c1 = check_str("C1 close: the sibling takes over (single window again)", hdr(sc), "NORMAL f.txt")
+  let c2 = check_str("C1 ... the caret is in the taking-over leaf (row 1)", str.from_int(cur_row(sc)), "1")
+
+  // C2: a subtree sibling hands the focus to ITS DFS-first leaf.
+  let pd2 = mk(30)
+  let ed2 = p_ed(pd2)
+  let sd2 = p_snk(pd2)
+  quiesce(sd2, 200)
+  keys(ed2, " wv")
+  quiesce(sd2, 250)
+  keys(ed2, " ws")
+  quiesce(sd2, 250)
+  keys(ed2, " wl")
+  quiesce(sd2, 250)
+  keys(ed2, " wc")
+  quiesce(sd2, 250)
+  let c3 = check_str("C2 closing a leaf whose sibling is a SUBTREE lands on the subtree's DFS-first leaf ([1/2])",
+    hdr(sd2), "NORMAL f.txt [1/2]")
+  let c4 = check_str("C2 ... the caret is in that leaf (top-left, row 1)", str.from_int(cur_row(sd2)), "1")
+
+  // C3: the root leaf is nothing to close.
+  let pr = mkp(30, "f.txt", 12, 40)
+  let er = p_ed(pr)
+  let sr = p_snk(pr)
+  let zR = quiesce(sr, 200)
+  keys(er, " wc")
+  let zR2 = quiesce(sr, 250)
+  let c5 = check_str("C3 closing the only window says `Only one window`", msgtext(sr), "Only one window")
+  let c6 = check_int("C3 ... one frame, tree unchanged", zR2 - zR, 1)
+
+  // C4: the last FILE window refuses; `+output` closes (to park).
+  let po = mk(30)
+  let eo = p_ed(po)
+  let so = p_snk(po)
+  quiesce(so, 200)
+  inj(eo, "o1\n")
+  quiesce(so, 250)
+  keys(eo, " wc")
+  quiesce(so, 250)
+  let c7 = check_str("C4 the last FILE window refuses to close",
+    msgtext(so), "Last file window (:q to quit)")
+  let c8 = check_str("C4 ... the tree is unchanged (the focus never moved: [1/2])", hdr(so), "NORMAL f.txt [1/2]")
+
+  // C5: close `+output` — it parks; the next append re-shows the SAME buffer
+  // with everything it already collected.
+  keys(eo, " wj")
+  quiesce(so, 250)
+  keys(eo, " wc")
+  quiesce(so, 250)
+  let c9 = check_str("C5 `+output` closes (single window again)", hdr(so), "NORMAL f.txt")
+  inj(eo, "o2\n")
+  quiesce(so, 250)
+  let c10 = check_str("C5 ... the next append re-shows it with the ACCUMULATED bytes (o1 AND o2)",
+    str.concat(str.from_int(has(vjoin(so), "o1")), str.from_int(has(vjoin(so), "o2"))), "11")
+
+  // C6: two views of one buffer close independently; the survivor still saves.
+  let pv = mkp(3, "/tmp/adme-m2t5-c6.txt", 12, 40)
+  let ev = p_ed(pv)
+  let sv = p_snk(pv)
+  quiesce(sv, 200)
+  keys(ev, " wv")
+  quiesce(sv, 250)
+  keys(ev, "x")
+  quiesce(sv, 250)
+  keys(ev, " wc")
+  quiesce(sv, 250)
+  keys(ev, ":w\r")
+  quiesce(sv, 250)
+  let c11 = check_str("C6 after closing one twin view the survivor saves the edited bytes",
+    file.read("/tmp/adme-m2t5-c6.txt"), "00\nf01\nf02")
+  let rm6 = file.remove("/tmp/adme-m2t5-c6.txt")
+
+  // C7: `[k/n]` renumbers continuously after a close.
+  let pn = mk(30)
+  let en = p_ed(pn)
+  let sn = p_snk(pn)
+  quiesce(sn, 200)
+  keys(en, " wv")
+  quiesce(sn, 250)
+  keys(en, " ws")
+  quiesce(sn, 250)
+  keys(en, " wj")
+  quiesce(sn, 250)
+  keys(en, " wc")
+  quiesce(sn, 250)
+  let c12 = check_str("C7 closing the middle leaf renumbers ([1/2])", hdr(sn), "NORMAL f.txt [1/2]")
+  keys(en, " ww")
+  quiesce(sn, 250)
+  let c13 = check_str("C7 ... and the remaining ring is continuous ([2/2])", hdr(sn), "NORMAL f.txt [2/2]")
+
+  // C8: the shrunk tree still tiles: the gutter is where the equation puts it.
+  let c14 = check_int("C8 the shrunk tree's equation holds (gutter still at column 20)",
+    idxt(vrow(sn, 0), "|"), 20)
+
+  // C9: closing the half that CONTAINS the focus lands the caret in the
+  // taking-over leaf.
+  let ph = mk(30)
+  let eh = p_ed(ph)
+  let sh = p_snk(ph)
+  quiesce(sh, 200)
+  keys(eh, " ws")
+  quiesce(sh, 250)
+  keys(eh, " wj")
+  quiesce(sh, 250)
+  keys(eh, " wc")
+  quiesce(sh, 250)
+  let c15 = check_str("C9 close the focused bottom leaf: the top takes over, caret at its first row",
+    str.concat(str.from_int(cur_row(sh)), str.concat(" ", hdr(sh))), "1 NORMAL f.txt")
+
+  // C10: the dirty bit follows across views (the twin's leaf is broadcast):
+  // edit in the left view, switch right, `:q` must be REFUSED.
+  let pw = mkp(30, "f.txt", 12, 40)
+  let ew = p_ed(pw)
+  let sw = p_snk(pw)
+  quiesce(sw, 200)
+  keys(ew, " wv")
+  quiesce(sw, 250)
+  keys(ew, "x")
+  quiesce(sw, 250)
+  keys(ew, " wl")
+  quiesce(sw, 250)
+  keys(ew, ":q\r")
+  quiesce(sw, 250)
+  let c16 = check_str("C10 the dirty bit follows across twin views (`:q` refused from the twin)",
+    msgtext(sw), "No write since last change (:q!)")
+  let c17 = check_int("C10 ... the editor did not exit", sexit(sw), 0)
+
+  // ================= verdict =================
+  let total = s1a + s1b + s1c + s1d + s1e + s2a + s2b + s3a + s3b + s3c + s3d +
+    s3e + s3f + s3g + s3h + s3i + s3j +
+    s4a + s4b + s4c + s4d + s4e + s4f + s4g + s4h + s5a + s5b + s5c + s5d + s6a + s6b + s7b + s7a + s8a + s8b + s9a + s9b +
+    f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 +
+    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 + c14 + c15 + c16 + c17
+  print(str.concat("checks: ", str.from_int(total)))
+  if total == 70 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL (", str.concat(str.from_int(70 - total), " of 70 failed)")))
+    os.exit(1)
+  }
+}
+
+fn dashes(k) { if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) } }
+
+fn vjoin(snk) { join_nl(vrows(snk)) }
+
+fn join_nl(ls) {
+  match ls {
+    nil -> ""
+    cons(h, t) -> if t == nil { h } else { str.concat(h, str.concat("\n", join_nl(t))) }
+  }
+}

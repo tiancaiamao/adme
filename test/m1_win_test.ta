@@ -318,38 +318,89 @@ fn dashes(k) { if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) } }
 
 // ---- window model helpers (group G) ----
 
-// M1-T2 note: the Win record gained its 9th field (`sel`, the window's own dot
-// selection). This helper is the ONLY thing in this file that learned about it;
-// every one of the 130 checks below is unchanged.
-fn wof(nm2) { Win(self(), cons(nm2, nil), 0, 0, 0, nm2, 0, 0, SelNone) }
+// M2-T5: the Win record gained wid as its FIRST field (the tree identity,
+// design §4.7.8) and lives inside LLeaf/LSplit. This helper is the ONLY thing
+// in this file that learned about it; every one of the 130 checks below is
+// unchanged in spirit.
+fn wof(id, nm2) { Win(id, self(), cons(nm2, nil), 0, 0, 0, nm2, 0, 0, SelNone) }
 
-fn nm_of(w) { match w { Win(_, _, _, _, _, nm, _, _, _) -> nm } }
+// the lazy `+output` record (io=1) — the out_h share path of the solver
+fn wout() { Win(9, self(), cons("+output", nil), 0, 0, 1, "+output", 0, 0, SelNone) }
 
-fn njoin(ws) { str.join(list.map(nm_of, ws), "/") }
+fn nm_of(w) { match w { Win(_, _, _, _, _, _, nm, _, _, _) -> nm } }
 
-fn f_abv(f) { match f { Focus(a, _, _) -> a } }
-fn f_cw(f) { match f { Focus(_, c, _) -> c } }
-fn f_blw(f) { match f { Focus(_, _, b) -> b } }
+// DFS read order of the tree's leaves (= the M1 layout order: what the frame
+// draws, top/left first; the order `[k/n]` counts)
+fn njoin(t) { str.join(list.map(nm_of, win.flatten(t)), "/") }
 
-// the layout order of a triple = what the frame draws, top row first
-fn lay(f) { njoin(win.layout(f_abv(f), f_cw(f), f_blw(f))) }
-
-fn fname(f) { nm_of(f_cw(f)) }
-
-// ---- geometry sweep: the pane heights must reconstruct the body region ----
-
-// the largest |sum(pane_hs) + separators - body_h| over rows 0..40 for n panes
-fn sweep(rows, n, worst) {
-  if rows > 40 { worst } else {
-    let s = pane_sum(rows, n, 0) + screen.sep_n(rows, n) - screen.body_h(rows)
-    let a = if s < 0 { 0 - s } else { s }
-    let w = if a > worst { a } else { worst }
-    sweep(rows + 1, n, w)
+fn is_nil(x) {
+  match x {
+    nil -> 1
+    _ -> 0
   }
 }
 
-fn pane_sum(rows, n, i) {
-  if i >= n { 0 } else { screen.pane_h(rows, n, i) + pane_sum(rows, n, i + 1) }
+// the old layout "B over C over A" as a tree: B on top, then the C/A split
+fn gtree() { LSplit(0, LLeaf(wof(2, "B")), LSplit(0, LLeaf(wof(3, "C")), LLeaf(wof(1, "A")))) }
+
+// ---- geometry sweep: the solved rectangles must reconstruct the body ------
+
+// M2-T5 (§4.7.8): the solver's rectangles TILE the body region exactly — no
+// gap, no overlap, every leaf inside the body. tile() walks the tree with each
+// node's claimed rect (mirroring the share arithmetic through the pub
+// screen.out_h) and consumes screen.geo's rects in DFS order; sweep() returns
+// the worst violation count over rows 0..40. n=1 pins the legacy path
+// byte-for-byte; the split shapes pin the 2D solver.
+fn sweep(t, cols, rows, worst) {
+  if rows > 40 { worst } else {
+    let bad = car(tile(t, 1, 0, screen.body_h(rows), cols, screen.geo(rows, cols, t)))
+    let w = if bad > worst { bad } else { worst }
+    sweep(t, cols, rows + 1, w)
+  }
+}
+
+// claims vs rects: cons(violations, remaining rects)
+fn tile(t, y, x, h, w, rects) {
+  match t {
+    LLeaf(_) ->
+      match rects {
+        cons(Geo(y2, x2, h2, w2), rt) ->
+          if y2 == y && x2 == x && h2 == h && w2 == w { cons(0, rt) } else { cons(1, rt) }
+        nil -> cons(1, nil)
+      }
+    LSplit(d, a, b) ->
+      if d == 0 {
+        let sep = if h >= 3 { 1 } else { 0 }
+        let avail = h - sep
+        let sb = b_share(b, avail)
+        let sa = avail - sb
+        let r1 = tile(a, y, x, sa, w, rects)
+        match tile(b, y + sa + sep, x, sb, w, cdr(r1)) {
+          cons(bad2, rt2) -> cons(car(r1) + bad2, rt2)
+          nil -> cons(car(r1) + 1, nil)
+        }
+      } else {
+        let avail = w - 1
+        let sb = avail / 2
+        let sa = avail - sb
+        let r1 = tile(a, y, x, h, sa, rects)
+        match tile(b, y, x + sa + 1, h, sb, cdr(r1)) {
+          cons(bad2, rt2) -> cons(car(r1) + bad2, rt2)
+          nil -> cons(car(r1) + 1, nil)
+        }
+      }
+  }
+}
+
+fn b_share(b, avail) {
+  match b {
+    LLeaf(w) ->
+      match w {
+        Win(_, _, _, _, _, io, _, _, _, _) ->
+          if io == 1 { screen.out_h(avail) } else { avail / 2 }
+      }
+    LSplit(_, _, _) -> avail / 2
+  }
 }
 
 // ---- check helpers ----
@@ -619,10 +670,12 @@ fn main() {
   let t56 = check_str("C5 ... and gets out_h(20) = 7 rows (o3 on its third)", vrow(sC, 16), "o3")
   let t57 = check_str("C6 ... its 7th row is o7, so o8 is clipped by the height", vrow(sC, 20), "o7")
 
-  let t58 = check_int("C7 pane heights + separators reconstruct the body for all rows (n=1)",
-    sweep(0, 1, 0), 0)
-  let t59 = check_int("C8 ... (n=2, layout A)", sweep(0, 2, 0), 0)
-  let t60 = check_int("C9 ... (n=3: the model is not a two-window special case)", sweep(0, 3, 0), 0)
+  let t58 = check_int("C7 solved rects tile the body for all rows (n=1, legacy path)",
+    sweep(LLeaf(wof(1, "A")), 40, 0, 0), 0)
+  let t59 = check_int("C8 ... (n=2, layout A: file over lazy +output pins the out_h share)",
+    sweep(LSplit(0, LLeaf(wof(1, "A")), LLeaf(wout())), 40, 0, 0), 0)
+  let t60 = check_int("C9 ... (n=3: vertical + horizontal splits, the model is not a two-window special case)",
+    sweep(LSplit(1, LLeaf(wof(2, "B")), LSplit(0, LLeaf(wof(3, "C")), LLeaf(wof(1, "A")))), 40, 0, 0), 0)
 
   let pC2 = mk(30, 9, 40)
   let eC2 = p_ed(pC2)
@@ -863,34 +916,28 @@ fn main() {
   let zR5 = quiesce(sR, 250)
   let t116 = check_int("F7 `:q!` still quits", sexit(sR), 1)
 
-  // ================= G. the model is a LIST (N = 3) =================
+  // ================= G. the model is a TREE (N = 3) =================
 
-  let gA = wof("A")
-  let gB = wof("B")
-  let gC = wof("C")
-  let fs = Focus(cons(gB, nil), gC, cons(gA, nil))
-  let t117 = check_str("G1 layout order = above, focus, below", lay(fs), "B/C/A")
-  let t118 = check_int("G2 nwin counts the whole list", win.nwin(cons(gB, nil), cons(gA, nil)), 3)
-  let t119 = check_int("G3 idx of the focus is its layout position", win.idx(cons(gB, nil)), 1)
-  let up = win.focus_up(cons(gB, nil), gC, cons(gA, nil))
-  let t120 = check_str("G4 focus_up moves the focus without moving the layout", lay(up), "B/C/A")
-  let t121 = check_str("G5 ... and the focus is the window that was above", fname(up), "B")
-  let dn = win.focus_down(cons(gB, nil), gC, cons(gA, nil))
-  let t122 = check_str("G6 focus_down moves it down, the layout is untouched",
-    str.concat(lay(dn), str.concat("/", fname(dn))), "B/C/A/A")
-  let nx = win.next(cons(gB, nil), gC, cons(gA, nil))
-  let t123 = check_str("G7 next from the middle goes to the window below", fname(nx), "A")
-  let wr = win.next(cons(gB, cons(gC, nil)), gA, nil)
-  let t124 = check_str("G8 next at the end of the ring wraps to the top", fname(wr), "C")
-  let t125 = check_str("G9 ... with the layout still in list order", lay(wr), "C/B/A")
-  let top0 = win.focus_up(nil, gC, cons(gA, cons(gB, nil)))
-  let t126 = check_str("G10 focus_up at the top is a no-op", fname(top0), "C")
-  let t127 = check_str("G11 ... the layout is unchanged too", lay(top0), "C/A/B")
-  let bot0 = win.focus_down(cons(gB, cons(gC, nil)), gA, nil)
-  let t128 = check_str("G12 focus_down at the bottom is a no-op", fname(bot0), "A")
-  let t129 = check_str("G13 ... the layout is unchanged too", lay(bot0), "C/B/A")
-  let topw = win.focus_top(cons(gB, nil), gC, cons(gA, nil))
-  let t130 = check_str("G14 focus_top moves the focus to layout index 0", fname(topw), "B")
+  let t117 = check_str("G1 DFS read order = the M1 layout order (what the frame draws)", njoin(gtree()), "B/C/A")
+  let t118 = check_int("G2 nleaves counts every leaf", win.nleaves(gtree()), 3)
+  let t119 = check_int("G3 idx of the focus is its DFS position (= the [k/n] the frame shows)", win.idx(gtree(), 3), 1)
+  let t120 = check_str("G4 next_focus walks the ring in DFS order (from C to A)", nm_of(car(win.get(gtree(), win.next_focus(gtree(), 3)))), "A")
+  let t121 = check_str("G5 ... and at the tail it wraps to the DFS-first leaf", nm_of(car(win.get(gtree(), win.next_focus(gtree(), 1)))), "B")
+  let sp = win.split_at(gtree(), 3, 0, wof(4, "D"))
+  let t122 = check_str("G6 split keeps the focus pane first (C over D), the rest untouched", njoin(sp), "B/C/D/A")
+  let t123 = check_int("G7 ... and the focus wid keeps its DFS index", win.idx(sp, 3), 1)
+  let t124 = check_str("G8 close removes the leaf, the SIBLING takes the parent's place",
+    njoin(car(win.close_at(gtree(), 3))), "B/A")
+  let t125 = check_int("G9 ... and the focus lands on the sibling subtree's DFS-first leaf", car(cdr(win.close_at(gtree(), 3))), 1)
+  let sub = LSplit(0, LLeaf(wof(1, "A")), LSplit(1, LLeaf(wof(2, "B")), LLeaf(wof(3, "C"))))
+  let t126 = check_str("G10 close with a subtree sibling hands the focus to ITS DFS-first leaf",
+    str.concat(njoin(car(win.close_at(sub, 1))), str.concat("/", str.from_int(car(cdr(win.close_at(sub, 1)))))), "B/C/2")
+  let t127 = check_int("G11 closing the root leaf is nothing to close (nil -> the caller says Only one window)",
+    is_nil(win.close_at(LLeaf(wof(1, "A")), 1)), 1)
+  let twins = LSplit(0, LLeaf(Win(1, self(), cons("A", nil), 0, 0, 0, "A", 0, 0, SelNone)), LLeaf(Win(2, self(), cons("B", nil), 0, 0, 0, "B", 1, 0, SelNone)))
+  let t128 = check_int("G12 max_dirty_buf sees the twin's fresh dirty bit when leaving wid 1", win.max_dirty_buf(twins, self(), 1), 1)
+  let t129 = check_int("G13 ... and stays clean when the only dirty twin is the exception", win.max_dirty_buf(twins, self(), 2), 0)
+  let t130 = check_str("G14 the tree is the identity: put/get round-trips the record", njoin(win.put(gtree(), 3, wof(3, "C2"))), "B/C2/A")
 
   let total = t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9 + t10 +
     t11 + t12 + t13 + t14 + t15 + t16 + t17 + t18 + t19 + t20 + t21 + t22 +

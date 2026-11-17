@@ -1,33 +1,41 @@
-// app/win.ta — the window model (M1-T1a, design §5.1 "M1 窗口模型 = 布局 A").
+// app/win.ta — the window model (M2-T5, design §4.7.8): a BINARY SPLIT TREE
+// with exactly one focus.
 //
-// A WINDOW LIST WITH EXACTLY ONE FOCUS. The focus window's live state stays in
-// the editor's own fields (body/dot/top/cf/dirty/path/isout — see editor.ta),
-// so this module carries the OTHER windows as a zipper pair around the focus:
+// The focus window's live state stays in the editor's own fields (body/dot/
+// top/cf/dirty/path/isout — see editor.ta), exactly as in M1. What changed is
+// where the OTHER windows live: the M1 zipper pair (abv/blw) is gone, and the
+// records now sit in a binary tree of splits:
 //
-//   abv : the windows ABOVE the focus, nearest first (abv[0] is just above)
-//   blw : the windows BELOW the focus, nearest first (blw[0] is just below)
+//   LLeaf(w)            one window (the record IS the leaf — "the leaf holds
+//                       the last snapshot", §4.7.8)
+//   LSplit(dir, a, b)   dir 0 = a on top, b below (horizontal split, one
+//                       separator ROW); dir 1 = a left, b right (vertical
+//                       split, one separator COLUMN)
 //
-//   layout order = list.reverse(abv) ++ [focus] ++ blw
-//   index of the focus in layout order = list.length(abv)
+// The focus is a `wid` on the Wins group, not a position in the tree: wids are
+// handed out monotonically and never recycled, so a close cannot shift stale
+// identities (the "tree path as identity" shape was rejected in §4.7.8 for
+// exactly that reason). The old layout order survives as the DFS READ ORDER of
+// the leaves (`flatten`) — that is the order the frame draws and the order
+// `[k/n]` counts, so `SPC w w` and the header index stay M1-exact.
 //
-// That is a list + a focus, not a two-window patch: every operation below is
-// written against the list, and M1 merely happens to create a second window
-// (`+output`, appended below). Split (`SPC w s`) / close (`SPC w d`) are
-// backlog (design §5.1): each will insert/remove ONE list entry — no new
-// variable, no new special case.
+// Geometry is NOT in this module and NOT in the records: a window's rectangle
+// is a pure function of (rows, cols, tree), computed by app/screen.ta every
+// frame (§4.7.8: "不把几何存进 Win"). What lives here is the walk over the
+// solved rectangles (`neighbor`), so the geometric focus moves are tree ops
+// and not editor special cases.
 //
-// The ops are PURE: they take the triple and return the new triple (Focus),
-// never mutating. The caller (editor.ta) owns the focus' live fields and
-// applies a result with set_focus(). At the edge of the list the ops return
-// the triple UNCHANGED: `SPC w k` in the top window is a no-op — and, like the
-// B4 viewport keys at the top/bottom of a file, a DEFINED one that still draws
-// one frame (the caller sets cg=1 and requests).
+// The ops are PURE: they take a tree and return a tree (or a wid), never
+// mutating. At the edges they answer no-ops: `neighbor` at a screen edge
+// returns the same wid, and — like the B4 viewport keys — the caller still
+// draws one DEFINED frame.
 //
 // A window OWNS its buffer actor and its whole viewport: `lines` is the
 // editor's mirror of the buffer content (a snapshot line list — the render
-// input, design §4.2 BView), dot/top are its alone. Scrolling one window
-// therefore cannot disturb another (spec §2.3.2); that isolation is a
-// property of the data, not of the key handlers.
+// input, design §4.2 BView), dot/top are its alone. With splits, two windows
+// MAY show one buffer (two views of one actor); the dirty bit is broadcast by
+// the editor at every ack (§4.7.8), so the per-record `dirty` stays a mirror
+// and the buffer actor stays the truth.
 
 import "tinyactor:lib/list"
 
@@ -44,104 +52,301 @@ import "tinyactor:lib/list"
 // The variant IS the granularity marker of §4.2.1 ("进 doc 组"): the editor's doc
 // group stores (dot, sel) side by side, and a window record stores the same pair
 // for a window that is not focused, which is what makes "dot and selection travel
-// with the window" a property of the data (`SPC w w` swaps the pair with the rest).
+// with the window" a property of the data (a focus switch swaps the pair with the
+// rest).
 pub type Sel {
   SelNone
   SelChar(anchor: int)
   SelLine(anchor: int)
 }
 
+// One window. `wid` (first field, M2-T5) is its stable identity; everything
+// else is the M1 record unchanged.
 pub type Win {
-  Win(bufs: Pid, lines: list, dot: int, top: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel)
+  Win(wid: int, bufs: Pid, lines: list, dot: int, top: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel)
 }
 
-
-// the zipper triple: everything above the focus, the focus, everything below
-pub type Focus {
-  Focus(abv: list, cw: Win, blw: list)
+// The split tree. Leaves carry records; splits carry the direction (0 = the
+// first child on TOP, 1 = the first child on the LEFT) and the two subtrees.
+pub type LTree {
+  LLeaf(w: Win)
+  LSplit(dir: int, a: LTree, b: LTree)
 }
 
-// number of windows in the triple (the focus included)
-pub fn nwin(abv, blw) {
-  list.length(abv) + 1 + list.length(blw)
+// One solved rectangle (screen row/col of the pane's top-left corner, then its
+// height/width). Produced by screen.geo — defined here so both the geometry
+// solver and the tree walks over solved rectangles (`neighbor`) can speak
+// about it without a module cycle.
+pub type Geo {
+  Geo(y: int, x: int, h: int, w: int)
 }
 
-// 0-based index of the focus in layout order (= the position the frame shows
-// as "k" of "[k/n]")
-pub fn idx(abv) {
-  list.length(abv)
-}
-
-// every window, in layout (screen) order: top window first
-pub fn layout(abv, cw, blw) {
-  list.append(list.reverse(abv), cons(cw, blw))
-}
-
-// focus the window directly above: the old focus slides below it.
-pub fn focus_up(abv, cw, blw) {
-  match abv {
-    nil -> Focus(abv, cw, blw)
-    cons(h, t) -> Focus(t, h, cons(cw, blw))
+pub fn wid_of(w) {
+  match w {
+    Win(id, _, _, _, _, _, _, _, _, _) -> id
   }
 }
 
-// focus the window directly below.
-pub fn focus_down(abv, cw, blw) {
-  match blw {
-    nil -> Focus(abv, cw, blw)
-    cons(h, t) -> Focus(cons(cw, abv), h, t)
+// every window, in DFS read order (= the M1 layout order: what the frame
+// draws, top/left first; the order `[k/n]` counts)
+pub fn flatten(t) {
+  flat(t, nil)
+}
+
+fn flat(t, acc) {
+  match t {
+    LLeaf(w) -> list.append(acc, cons(w, nil))
+    LSplit(_, a, b) -> flat(b, flat(a, acc))
   }
 }
 
-// focus the first window of the layout (index 0).
-pub fn focus_top(abv, cw, blw) {
-  match abv {
-    nil -> Focus(abv, cw, blw)
-    _ -> Focus(nil, last_of(abv), list.append(list.reverse(but_last(abv)), cons(cw, blw)))
+// number of windows in the tree
+pub fn nwin(t) {
+  list.length(flatten(t))
+}
+
+// 0-based DFS index of `wid` (= the position the frame shows as "k" of
+// "[k/n]"); 0 when the wid is not in the tree (the caller never asks for one
+// that isn't).
+pub fn idx(t, wid) {
+  nth_wid(flatten(t), wid, 0)
+}
+
+fn nth_wid(ws, wid, i) {
+  match ws {
+    nil -> 0
+    cons(h, t) -> if wid_of(h) == wid { i } else { nth_wid(t, wid, i + 1) }
   }
 }
 
-// the window AFTER the focus in layout order, wrapping around the ring
-// (`SPC w w`). Written on the list: "down if there is one below, else back to
-// the top" — with two windows that is the up/down toggle, with N it is the
-// `wincmd w` walk, and neither is spelled "if two windows then ...".
-pub fn next(abv, cw, blw) {
-  match blw {
-    nil -> focus_top(abv, cw, blw)
-    _ -> focus_down(abv, cw, blw)
+// the record for `wid`, or nil
+pub fn get(t, wid) {
+  match t {
+    LLeaf(w) -> if wid_of(w) == wid { cons(w, nil) } else { nil }
+    LSplit(_, a, b) ->
+      match get(a, wid) {
+        nil -> get(b, wid)
+        l -> l
+      }
   }
 }
 
-// close the focus window (M1.1 `SPC w c`, design §4.7.4): the window below it
-// takes the focus; with nothing below, the LAST window above does. The
-// remaining windows keep their order and the closed one is simply gone — it is
-// the caller that parks its record (closing hides, it does not destroy). nil =
-// "there is nothing to close": the focus is the only window, which §4.7.4 keeps
-// (windows may not all be closed; `:q` exits).
-pub fn close(abv, cw, blw) {
-  match blw {
-    cons(h, t) -> Focus(abv, h, t)
-    nil -> match abv {
-      nil -> nil
-      _ -> Focus(but_last(abv), last_of(abv), nil)
+// replace the record for `wid` (the give-back half of a focus switch, and the
+// broadcast patches); a wid that is not in the tree answers the tree unchanged.
+pub fn put(t, wid, w) {
+  match t {
+    LLeaf(old) -> if wid_of(old) == wid { LLeaf(w) } else { t }
+    LSplit(d, a, b) ->
+      if has_wid(a, wid) {
+        LSplit(d, put(a, wid, w), b)
+      } else {
+        LSplit(d, a, put(b, wid, w))
+      }
+  }
+}
+
+pub fn has_wid(t, wid) {
+  match t {
+    LLeaf(w) -> wid_of(w) == wid
+    LSplit(_, a, b) -> has_wid(a, wid) || has_wid(b, wid)
+  }
+}
+
+// number of leaves (used to find DFS indexes of subtree heads)
+pub fn nleaves(t) {
+  match t {
+    LLeaf(_) -> 1
+    LSplit(_, a, b) -> nleaves(a) + nleaves(b)
+  }
+}
+
+// the FIRST leaf in DFS order — where a close that hands the focus to a
+// sibling subtree lands (§4.7.8: "兄弟是子树 ⇒ 落该子树 DFS 首叶")
+pub fn dfs_first(t) {
+  match t {
+    LLeaf(w) -> wid_of(w)
+    LSplit(_, a, _) -> dfs_first(a)
+  }
+}
+
+// split the leaf `wid` in place: it becomes the `a` child (so the focus
+// KEEPS its pane — top for dir 0, left for dir 1) and `w` is the new sibling.
+// The caller has already checked the geometry (screen.min_rows/min_cols) and
+// the +output refusal; structurally a split always succeeds.
+pub fn split_at(t, wid, dir, w) {
+  match t {
+    LLeaf(old) -> if wid_of(old) == wid { LSplit(dir, LLeaf(old), LLeaf(w)) } else { t }
+    LSplit(d, a, b) ->
+      if has_wid(a, wid) {
+        LSplit(d, split_at(a, wid, dir, w), b)
+      } else {
+        LSplit(d, a, split_at(b, wid, dir, w))
+      }
+  }
+}
+
+// close the leaf `wid` (§4.7.8): the SIBLING takes the parent's place; a
+// sibling subtree hands the focus to its DFS-first leaf. Answers
+//   nil                            the focus is the root leaf — nothing to
+//                                  close (the caller says "Only one window")
+//   cons(tree2, cons(fw2, nil))    the new tree and the new focus wid
+pub fn close_at(t, wid) {
+  match t {
+    LLeaf(_) -> nil
+    LSplit(d, a, b) ->
+      if has_wid(a, wid) {
+        match a {
+          LLeaf(_) -> cons(b, cons(dfs_first(b), nil))
+          _ ->
+            match close_at(a, wid) {
+              nil -> nil
+              cons(t2, f2) -> cons(LSplit(d, t2, b), f2)
+            }
+        }
+      } else {
+        match b {
+          LLeaf(_) -> cons(a, cons(dfs_first(a), nil))
+          _ ->
+            match close_at(b, wid) {
+              nil -> nil
+              cons(t2, f2) -> cons(LSplit(d, a, t2), f2)
+            }
+        }
+      }
+  }
+}
+
+// `SPC w w`: the next leaf in DFS read order, wrapping to the first (the M1
+// ring walk, now over the tree's flatten).
+pub fn next_focus(t, wid) {
+  nth_wid_rot(flatten(t), wid, dfs_first(t))
+}
+
+fn nth_wid_rot(ws, wid, first) {
+  match ws {
+    nil -> first
+    cons(h, t) ->
+      if wid_of(h) == wid {
+        match t {
+          nil -> first
+          cons(h2, _) -> wid_of(h2)
+        }
+      } else {
+        nth_wid_rot(t, wid, first)
+      }
+  }
+}
+
+// geometric focus move (§4.7.8 `SPC w h/j/k/l`): among the leaves strictly on
+// the chosen side of the focus rectangle with a positive overlap on the other
+// axis, take the NEAREST; ties keep the earlier (DFS) leaf. dir: 0 = up,
+// 1 = down, 2 = left, 3 = right. No candidate (screen edge / no leaf that
+// way) answers `wid` itself — a DEFINED no-op, the caller still draws a frame.
+// `ws` is flatten(t) and `rects` is screen.geo(rows, cols, t): the two lists
+// are aligned by construction.
+pub fn neighbor(ws, rects, wid, dir) {
+  match find_rect(ws, rects, wid) {
+    nil -> wid
+    r -> best(ws, rects, wid, dir, car(r), car(cdr(r)), car(cdr(cdr(r))), car(cdr(cdr(cdr(r)))), wid, -1)
+  }
+}
+
+// focus rect as a cons list (the Geo type lives one import away; this walk
+// only needs the four ints)
+fn find_rect(ws, rects, wid) {
+  match ws {
+    nil -> nil
+    cons(h, t) ->
+      match rects {
+        cons(Geo(y, x, hh, ww), rt) ->
+          if wid_of(h) == wid {
+            cons(y, cons(x, cons(hh, cons(ww, nil))))
+          } else {
+            find_rect(t, rt, wid)
+          }
+        nil -> nil
+      }
+  }
+}
+
+// scan for the best candidate; `bwid`/`bdist` carry the best so far
+// (bdist < 0 = none yet). DFS order + strict `<` = ties keep the earlier leaf.
+fn best(ws, rects, wid, dir, fy, fx, fh, fwl, bwid, bdist) {
+  match ws {
+    nil -> bwid
+    cons(h, t) ->
+      match rects {
+        cons(Geo(y, x, hh, ww), rt) -> {
+          let w2 = wid_of(h)
+          let d = cand_dist(dir, fy, fx, fh, fwl, y, x, hh, ww)
+          match d {
+            nil -> best(t, rt, wid, dir, fy, fx, fh, fwl, bwid, bdist)
+            cons(dd, _) ->
+              if w2 == wid {
+                best(t, rt, wid, dir, fy, fx, fh, fwl, bwid, bdist)
+              } else {
+                if bdist < 0 || dd < bdist {
+                  best(t, rt, wid, dir, fy, fx, fh, fwl, w2, dd)
+                } else {
+                  best(t, rt, wid, dir, fy, fx, fh, fwl, bwid, bdist)
+                }
+              }
+          }
+        }
+        nil -> bwid
+      }
+  }
+}
+
+// distance to a candidate rect in direction `dir`, or nil when the rect is
+// not strictly on that side or does not overlap on the other axis
+fn cand_dist(dir, fy, fx, fh, fwl, y, x, hh, ww) {
+  if dir == 0 {
+    let ov = overlap(fx, fwl, x, ww)
+    if ov > 0 && y + hh <= fy { cons(fy - (y + hh), nil) } else { nil }
+  } else {
+    if dir == 1 {
+      let ov = overlap(fx, fwl, x, ww)
+      if ov > 0 && y >= fy + fh { cons(y - (fy + fh), nil) } else { nil }
+    } else {
+      if dir == 2 {
+        let ov = overlap(fy, fh, y, hh)
+        if ov > 0 && x + ww <= fx { cons(fx - (x + ww), nil) } else { nil }
+      } else {
+        let ov = overlap(fy, fh, y, hh)
+        if ov > 0 && x >= fx + fwl { cons(x - (fx + fwl), nil) } else { nil }
+      }
     }
   }
 }
 
-// last element of a non-empty list (lib/list.ta has no `last`); the nil arm is
-// unreachable — the ops above only call it on a non-empty list.
-pub fn last_of(xs) {
-  match xs {
-    nil -> nil
-    cons(h, t) -> if null?(t) { h } else { last_of(t) }
-  }
+fn overlap(a0, al, b0, bl) {
+  let e = if a0 + al < b0 + bl { a0 + al } else { b0 + bl }
+  let s = if a0 > b0 { a0 } else { b0 }
+  e - s
 }
 
-// xs without its last element (nil guarded for the same reason)
-fn but_last(xs) {
-  match xs {
-    nil -> nil
-    cons(_, nil) -> nil
-    cons(h, t) -> cons(h, but_last(t))
+// the freshest dirty bit among the OTHER leaves showing `bu` (everything
+// except `except_wid`). The leaf snapshot of a just-left window carries the
+// dy its view last had; the max of record + twins is the best snapshot-domain
+// answer for a focus switch (the acks broadcast, so leaves only disagree in
+// the window between an edit and the next switch — and then the editing side
+// carries 1, which is the truth). §4.7.8 脏位纪律.
+pub fn max_dirty_buf(t, bu, except_wid) {
+  md_walk(flatten(t), bu, except_wid, 0)
+}
+
+fn md_walk(ws, bu, except_wid, acc) {
+  match ws {
+    nil -> acc
+    cons(h, t) ->
+      match h {
+        Win(id, b2, _, _, _, _, _, dy2, _, _) ->
+          if b2 == bu && id != except_wid && dy2 > acc {
+            md_walk(t, bu, except_wid, dy2)
+          } else {
+            md_walk(t, bu, except_wid, acc)
+          }
+      }
   }
 }
