@@ -1,0 +1,223 @@
+/*
+ * src/unixsock.c — 项目侧最小 AF_UNIX 监听原语（M3-T1；design §4.7.9 A1）。
+ *
+ * 只做 socket(AF_UNIX)+bind+listen+O_NONBLOCK + chmod 0600；I/O 交给固定
+ * 工具链的 net.accept/read/write/close（lib/net.c:695-713 对 fd 协议族无假设，
+ * 不复制其 poller）。工具链零改动、ta-pin 不受影响。
+ *
+ * 返回码（与 lib/unixsock.ta 的常量一一对应，必须互不相同）：
+ *   -1 一般错误（socket/bind/listen/chmod/fcntl 失败，errno 见 errno()）
+ *   -2 路径被 live server 占用（connect 探测成功；绝不 unlink）
+ *   -3 路径过长（sun_path 放不下）
+ *   -4 权限/目录问题（ENOENT/ENOTDIR/EACCES/EPERM）
+ *   -5 不可用路径（内嵌 \0 ⇒ EINVAL；与 -1/-2 互不相同）
+ *   >0 监听 fd（O_NONBLOCK）；若接管了残留 socket，takeovers() +1。
+ *
+ * 模块级可变全局只有 last_errno 与 takeover_count：单进程内 dylib 只 dlopen
+ * 一次，二者是给 TA 侧报告/断言用的观测口，不参与 VM 状态所有权。
+ */
+#include "ta.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#define UNIXSOCK_ERR_GENERIC (-1)
+#define UNIXSOCK_ERR_BUSY    (-2)
+#define UNIXSOCK_ERR_PATH    (-3)
+#define UNIXSOCK_ERR_DIR     (-4)
+#define UNIXSOCK_ERR_BADPATH (-5)
+
+static int last_errno = 0;
+static int takeover_count = 0;
+
+static int is_dir_errno(int e) {
+    return e == ENOENT || e == ENOTDIR || e == EACCES || e == EPERM;
+}
+
+static int classify(int e) {
+    return is_dir_errno(e) ? UNIXSOCK_ERR_DIR : UNIXSOCK_ERR_GENERIC;
+}
+
+/* 返回：1=live（connect 成功），2=refused（可能是残留 socket，也可能是别的
+ *      占位物；调用方必须 lstat+S_ISSOCK 才允许 unlink），0=路径不存在，
+ *      -errno=其它错误。无论哪条路都关掉探测 fd，不写对方 socket。 */
+static int probe_path(const char *path) {
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, path, strlen(path) + 1);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -errno;
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        close(fd);
+        return 1;
+    }
+    int e = errno;
+    close(fd);
+    if (e == ECONNREFUSED)
+        return 2;
+    if (e == ENOENT)
+        return 0;
+    return -e;
+}
+
+/* 把 TA 字符串原样复制进 sun_path 缓冲区。内嵌 NUL 会让 strlen/bind 落到
+ * 调用方本意之外的路径，必须拒绝；返回 1=成功，0=内嵌 NUL，
+ * -ENAMETOOLONG=空或超长。 */
+static int copy_path(HeapString *sp, char *out, size_t cap) {
+    if (memchr(sp->data, '\0', (size_t)sp->len) != NULL)
+        return 0;
+    if (sp->len <= 0 || (size_t)sp->len >= cap)
+        return -ENAMETOOLONG;
+    memcpy(out, sp->data, (size_t)sp->len);
+    out[sp->len] = '\0';
+    return 1;
+}
+
+static Val unixsock_listen(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    last_errno = 0;
+    if (nargs != 1 || !val_is_string(args[0]) || !tls_current_proc) {
+        last_errno = EINVAL;
+        return val_int(UNIXSOCK_ERR_GENERIC);
+    }
+
+    HeapString *sp = val_get_string(args[0]);
+    size_t cap = sizeof(((struct sockaddr_un *)0)->sun_path);
+    char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int copied = copy_path(sp, path, cap);
+    if (copied == 0) {
+        last_errno = EINVAL;
+        return val_int(UNIXSOCK_ERR_BADPATH);
+    }
+    if (copied < 0) {
+        last_errno = -copied; /* ENAMETOOLONG，空路径沿用旧类 */
+        return val_int(UNIXSOCK_ERR_PATH);
+    }
+
+    int probed = probe_path(path);
+    if (probed < 0) {
+        last_errno = -probed;
+        return val_int(classify(last_errno));
+    }
+    if (probed == 1) {
+        last_errno = EADDRINUSE;
+        return val_int(UNIXSOCK_ERR_BUSY); /* live 占用：绝不 unlink */
+    }
+    int took_stale = 0;
+    if (probed == 2) {
+        /* ECONNREFUSED 不是文件类型判据（Linux 对普通文件也这么回）：
+         * 只有 lstat 确认是 socket 才允许接管，其它占位物一律不动。 */
+        struct stat st;
+        if (lstat(path, &st) < 0) {
+            last_errno = errno;
+            return val_int(classify(last_errno));
+        }
+        if (!S_ISSOCK(st.st_mode)) {
+            last_errno = ENOTSOCK;
+            return val_int(UNIXSOCK_ERR_GENERIC); /* 保留 -1 语义，绝不 unlink */
+        }
+        if (unlink(path) < 0) {
+            last_errno = errno;
+            return val_int(classify(last_errno));
+        }
+        took_stale = 1;
+    }
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        last_errno = errno;
+        return val_int(classify(last_errno));
+    }
+    if (fd == 0) { /* 契约要求成功 fd > 0 */
+        close(fd);
+        last_errno = EBADF;
+        return val_int(UNIXSOCK_ERR_GENERIC);
+    }
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, path, strlen(path) + 1);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        listen(fd, 16) < 0) {
+        last_errno = errno;
+        close(fd);
+        if (took_stale)
+            unlink(path); /* 绑定失败不留半截 socket */
+        return val_int(classify(last_errno));
+    }
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+        chmod(path, (mode_t)0600) < 0) {
+        last_errno = errno;
+        close(fd);
+        unlink(path);
+        return val_int(classify(last_errno));
+    }
+
+    if (took_stale)
+        takeover_count++;
+    return val_int(fd);
+}
+
+static Val unixsock_unlink(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    last_errno = 0;
+    if (nargs != 1 || !val_is_string(args[0])) {
+        last_errno = EINVAL;
+        return val_int(-1);
+    }
+    HeapString *sp = val_get_string(args[0]);
+    char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int copied = copy_path(sp, path, sizeof(path));
+    if (copied == 0) {
+        last_errno = EINVAL;
+        return val_int(UNIXSOCK_ERR_BADPATH);
+    }
+    if (copied < 0) {
+        last_errno = -copied;
+        return val_int(-1); /* 旧语义：清理失败一律 -1 */
+    }
+    if (unlink(path) < 0) {
+        last_errno = errno;
+        return val_int(-1);
+    }
+    return val_int(1);
+}
+
+static Val unixsock_errno(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    return val_int(last_errno);
+}
+
+static Val unixsock_takeovers(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    return val_int(takeover_count);
+}
+
+TaFunc unixsock_funcs[] = {
+    {"listen", unixsock_listen, 1},
+    {"unlink", unixsock_unlink, 1},
+    {"errno", unixsock_errno, 0},
+    {"takeovers", unixsock_takeovers, 0},
+    {NULL, NULL, 0},
+};
+
+void vm_load_self(VM *vm) {
+    vm_register_module(vm, "unixsock", unixsock_funcs, 4);
+}

@@ -1,0 +1,18 @@
+// lib/unixsock.ta — External declarations for the project-side AF_UNIX
+// listener module (src/unixsock.c). Same reachability rule as lib/text.ta /
+// lib/term.ta: the C module name must stay `unixsock` (externals decide
+// dlopen("lib/unixsock.<ext>")), and the declaration must be linked into the
+// toolchain view via Makefile's TOOLCHAIN_VIEW_LIBS so the verbatim
+// `unixsock.*` spelling resolves (design §4.6, tinyactor issue #433).
+//
+// 只有监听原语；I/O 复用 tinyactor:lib/net 的 accept/read/write/close。
+// listen 的负值错误码互不相同（见 src/unixsock.c 头注释）：
+external fn unixsock.listen(String) -> Int
+external fn unixsock.unlink(String) -> Int
+external fn unixsock.errno() -> Int
+external fn unixsock.takeovers() -> Int
+
+const ERR_GENERIC = -1 // socket/bind/listen/chmod/fcntl 一般失败
+const ERR_BUSY    = -2 // 路径被 live server 占用（绝不 unlink）
+const ERR_PATH    = -3 // sun_path 放不下
+const ERR_DIR     = -4 // 目录/权限问题（ENOENT/ENOTDIR/EACCES/EPERM）

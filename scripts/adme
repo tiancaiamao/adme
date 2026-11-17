@@ -45,7 +45,7 @@ case "$(uname -s)" in
 Darwin) ext=dylib ;;
 *) ext=so ;;
 esac
-mods="text term"
+mods="text term unixsock"
 
 # image_srcs — 打印「生成 app/main.tabc 的源码集合」，每行一个路径。
 # 本文件是这份集合的**唯一定义**：Makefile 用 `--print-image-srcs` 让这里
@@ -84,7 +84,7 @@ if [ "${1:-}" = "--print-image-srcs" ]; then
 fi
 
 # ---- spec L1 pre-flight（保留）：C 模块库**缺失** = 可读错误 + 非零 rc，
-# 绝不让运行期崩。冷启动的正路是 `make`（它现编这两个库，design §4.6）。
+# 绝不让运行期崩。冷启动的正路是 `make`（它现编这些库，design §4.6）。
 missing=
 for m in $mods; do
     [ -e "lib/$m.$ext" ] || missing="$missing lib/$m.$ext"

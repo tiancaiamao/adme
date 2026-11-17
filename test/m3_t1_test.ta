@@ -1,0 +1,331 @@
+// test/m3_t1_test.ta — M3-T1: AF_UNIX listener primitive + build wiring,
+// driven from OUTSIDE the VM by test/m3_t1_client.py (spawned via process.run).
+//
+// 判据（任务卡 §2.4）：连通/逐字节、非阻塞可观测计数、stale 接管（inode 变）、
+// live 占用拒绝且原 socket 仍服务、0600、路径过长不建文件、清理，以及监听器
+// 5 类返回值/errno/takeovers；V6b 占位物类型守卫 + V6c 内嵌 NUL 拒绝。
+// 没有固定 sleep 等就绪：全部走 marker 文件握手。
+// expect: PASS
+import "tinyactor:lib/file"
+import "tinyactor:lib/net"
+import "tinyactor:lib/os"
+import "tinyactor:lib/process"
+import "tinyactor:lib/str"
+import "tinyactor:lib/time"
+import "tinyactor:lib/unixsock"
+
+const NCHECKS = 28
+const ERR_BADPATH = -5 // 内嵌 \0：EINVAL，与 -1/-2/-3/-4 互不相同
+const PAYLOAD_LEN = 9
+const REPLY_LEN = 13
+const PARKED_TARGET = 10
+
+// ---- helpers ------------------------------------------------------------
+fn check_int(label, got, want) {
+  if got == want {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(" want ", str.from_int(want)))))))
+    0
+  }
+}
+
+fn check_ge(label, got, want) {
+  if got >= want {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(" want >= ", str.from_int(want)))))))
+    0
+  }
+}
+
+fn check_str(label, got, want) {
+  if str.eq(got, want) {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '",
+      str.concat(got, str.concat("' want '", str.concat(want, "'")))))))
+    0
+  }
+}
+
+fn wait_until(path, deadline) {
+  if file.exists(path) == 1 {
+    1
+  } else if time.monotonic_ms() >= deadline {
+    0
+  } else {
+    let _w = recv_after(20)
+    wait_until(path, deadline)
+  }
+}
+
+fn wait_file(path, ms) { wait_until(path, time.monotonic_ms() + ms) }
+
+fn rd(path) {
+  if file.exists(path) == 1 { file.read(path) } else { "" }
+}
+
+fn rd_int(path) {
+  let s = rd(path)
+  if str.length(s) == 0 { -999 } else { str.to_int(s) }
+}
+
+fn repeat(ch, n, acc) {
+  if n <= 0 { acc } else { repeat(ch, n - 1, str.concat(acc, ch)) }
+}
+
+fn write_all(fd, s, off) {
+  if off >= str.length(s) {
+    1
+  } else {
+    match net.write(fd, str.substr(s, off, str.length(s) - off)) {
+      nil -> write_all(fd, s, off)
+      -1 -> 0
+      n -> if n <= 0 { 0 } else { write_all(fd, s, off + n) }
+    }
+  }
+}
+
+fn drain(fd, acc) {
+  match net.read(fd, 4096) {
+    'eof -> acc
+    -1 -> str.concat(acc, "<READ_ERR>")
+    d -> if null?(d) { acc } else { drain(fd, str.concat(acc, d)) }
+  }
+}
+
+fn run_capture(prog, args) {
+  match process.run(prog, args) {
+    Ok(p) -> {
+      let out = drain(process.stdout_r(p), "")
+      let code = process.wait(p)
+      if code == 0 { out } else { "" }
+    }
+    Err(e) -> ""
+  }
+}
+
+// ---- tick actor: observable progress while the server is parked --------
+fn tick(path, n) {
+  let _w = file.write(path, str.from_int(n))
+  let _d = recv_after(20)
+  tick(path, n + 1)
+}
+
+// ---- server actor: one probe EOF + two real echoes -----------------------
+fn server(lfd, parked, probe_done, echo_ack, echo2_ack, errpath) {
+  file.write(parked, "1")
+  match net.accept(lfd) {
+    nil -> server(lfd, parked, probe_done, echo_ack, echo2_ack, errpath)
+    -1 -> {
+      let _e = file.write(errpath, "accept=-1")
+      os.exit(1)
+    }
+    cfd -> conn(lfd, cfd, "", parked, probe_done, echo_ack, echo2_ack, errpath)
+  }
+}
+
+fn conn(lfd, cfd, got, parked, probe_done, echo_ack, echo2_ack, errpath) {
+  match net.read(cfd, 64) {
+    nil -> conn(lfd, cfd, got, parked, probe_done, echo_ack, echo2_ack, errpath)
+    'eof -> {
+      // The C listen() live probe connects then closes: this is that EOF.
+      let _c = net.close(cfd)
+      let _m = file.write(probe_done, "1")
+      server(lfd, parked, probe_done, echo_ack, echo2_ack, errpath)
+    }
+    -1 -> {
+      let _e = file.write(errpath, "read=-1")
+      os.exit(1)
+    }
+    s -> {
+      let all = str.concat(got, s)
+      if str.length(all) >= PAYLOAD_LEN {
+        let reply = str.concat("ACK:", all)
+        let w = write_all(cfd, reply, 0)
+        let _c = net.close(cfd)
+        if w == 0 {
+          let _e = file.write(errpath, "write=0")
+          os.exit(1)
+        }
+        if str.length(rd(echo_ack)) == 0 {
+          let _a = file.write(echo_ack, str.concat(str.from_int(str.length(all)),
+            str.concat("/", str.from_int(str.length(reply)))))
+        } else {
+          let _a = file.write(echo2_ack, str.concat(str.from_int(str.length(all)),
+            str.concat("/", str.from_int(str.length(reply)))))
+        }
+        server(lfd, parked, probe_done, echo_ack, echo2_ack, errpath)
+      } else {
+        conn(lfd, cfd, all, parked, probe_done, echo_ack, echo2_ack, errpath)
+      }
+    }
+  }
+}
+
+// ---- main ---------------------------------------------------------------
+fn main() {
+  let base = str.concat("/tmp/adme_t1_", str.from_int(time.now_ms()))
+  let sock = str.concat(base, "/s.sock")
+  let long_path = str.concat("/tmp/", repeat("x", 120, ""))
+  let nodir = str.concat(base, "/no/such/dir.sock")
+  let dir_ready = str.concat(base, "/dir.ready")
+  let stale_ready = str.concat(base, "/stale.ready")
+  let ready = str.concat(base, "/ready")
+  let parked = str.concat(base, "/accept.parked")
+  let ticks_path = str.concat(base, "/ticks")
+  let echo_ack = str.concat(base, "/echo.ack")
+  let echo2_ack = str.concat(base, "/echo2.ack")
+  let busy_ack = str.concat(base, "/busy.ack")
+  let probe_done = str.concat(base, "/probe.done")
+  let cleaned = str.concat(base, "/cleaned")
+  let py_done = str.concat(base, "/py.done")
+  let py_error = str.concat(base, "/py.error")
+  let server_err = str.concat(base, "/server.err")
+  let guard_target = str.concat(base, "/guard-target.sock")
+  let guard_link = str.concat(base, "/guard-link.sock")
+  let nul_prefix = str.concat(base, "/nulpre")
+  let nul_path = str.concat(nul_prefix, str.concat(str.chr(0), "evil"))
+  let sentinel = str.concat(base, "/keepme.txt")
+
+    let run = process.run("/usr/bin/env",
+    ["/usr/bin/env", "python3", "test/m3_t1_client.py", base])
+  let proc = match run {
+    Ok(p) -> p
+    Err(e) -> {
+      print(str.concat("FAIL - spawn external client: ", e))
+      os.exit(1)
+      nil
+    }
+  }
+
+  if wait_file(dir_ready, 20000) == 0 || wait_file(stale_ready, 20000) == 0 {
+    print("FAIL - external client never created dir/stale socket")
+    os.exit(1)
+  }
+
+  let _t0 = file.write(ticks_path, "0")
+  let _tick = spawn(fn { tick(ticks_path, 0) })
+
+  // 1) stale takeover + success fd.
+  let lfd = unixsock.listen(sock)
+  let c1 = check_ge("T1 listen(path) returns fd > 0 (stale taken over)", lfd, 1)
+  let c2 = check_int("T2 stale takeover is observable (takeovers == 1)",
+    unixsock.takeovers(), 1)
+  let _r = file.write(ready, "1")
+  let _srv = spawn(fn { server(lfd, parked, probe_done, echo_ack, echo2_ack, server_err) })
+
+  if wait_file(echo_ack, 20000) == 0 {
+    print(str.concat("FAIL - no first echo; server.err='", str.concat(rd(server_err), "'")))
+    os.exit(1)
+  }
+
+  // 2) live occupancy: must be rejected without unlinking the live socket.
+  let busy = unixsock.listen(sock)
+  let c3 = check_int("T3 second listen on live path -> ERR_BUSY", busy, unixsock.ERR_BUSY)
+  let _b = file.write(busy_ack, "1")
+
+  if wait_file(probe_done, 20000) == 0 {
+    print(str.concat("FAIL - live probe not drained; server.err='", str.concat(rd(server_err), "'")))
+    os.exit(1)
+  }
+
+  // 3) bad paths: distinguishable negatives, no partial file.
+  let too_long = unixsock.listen(long_path)
+  let c4 = check_int("T4 overlong sun_path -> ERR_PATH", too_long, unixsock.ERR_PATH)
+  let c5 = check_ge("T5 ERR_PATH leaves a positive errno for reports", unixsock.errno(), 1)
+  let c6 = check_int("T6 overlong path created no file", file.exists(long_path), 0)
+  let no_dir = unixsock.listen(nodir)
+  let c7 = check_int("T7 missing parent dir -> ERR_DIR", no_dir, unixsock.ERR_DIR)
+  let c8 = check_int("T8 error classes are mutually distinct",
+    if unixsock.ERR_GENERIC != unixsock.ERR_BUSY &&
+       unixsock.ERR_BUSY != unixsock.ERR_PATH &&
+       unixsock.ERR_PATH != unixsock.ERR_DIR &&
+       ERR_BADPATH != unixsock.ERR_GENERIC &&
+       ERR_BADPATH != unixsock.ERR_BUSY &&
+       ERR_BADPATH != unixsock.ERR_PATH &&
+       ERR_BADPATH != unixsock.ERR_DIR { 1 } else { 0 }, 1)
+
+  // 4) second real echo proves the original listener survived the busy probe.
+  if wait_file(echo2_ack, 20000) == 0 {
+    print(str.concat("FAIL - no second echo; server.err='", str.concat(rd(server_err), "'")))
+    os.exit(1)
+  }
+  let u = unixsock.unlink(sock)
+  let c9 = check_int("T9 unlink(path) removes the socket file", u, 1)
+  let _c = file.write(cleaned, "1")
+
+  // 6) V6b/V6c regressions: refuse non-socket placeholders and embedded NUL.
+  let gfd = unixsock.listen(guard_target)
+  let _gclose = net.close(gfd)
+  let _ln = run_capture("/bin/ln", ["-s", guard_target, guard_link])
+  if wait_file(guard_link, 5000) == 0 {
+    print("FAIL - symlink placeholder was not created")
+    os.exit(1)
+  }
+  let gl = unixsock.listen(guard_link)
+  let c22 = check_int("V6b symlink placeholder -> ERR_GENERIC",
+    gl, unixsock.ERR_GENERIC)
+  let rlink = str.trim(run_capture("/usr/bin/readlink", [guard_link]))
+  let c23 = check_str("V6b symlink preserved (no unlink)", rlink, guard_target)
+
+  let nul_ret = unixsock.listen(nul_path)
+  let c24 = check_int("V6c embedded NUL -> ERR_BADPATH",
+    nul_ret, ERR_BADPATH)
+  let c25 = check_int("V6c embedded NUL errno=EINVAL", unixsock.errno(), 22)
+  let c26 = check_int("V6c no socket at truncated prefix",
+    file.exists(nul_prefix), 0)
+
+  let _keep = file.write(sentinel, "KEEPME-DO-NOT-DELETE")
+  let nul_unlink = str.concat(sentinel, str.concat(str.chr(0), "evil"))
+  let c27 = check_int("V6c unlink embedded NUL -> ERR_BADPATH",
+    unixsock.unlink(nul_unlink), ERR_BADPATH)
+  let c28 = check_int("V6c sentinel file preserved", file.exists(sentinel), 1)
+  let _gc1 = unixsock.unlink(guard_link)
+  let _gc2 = unixsock.unlink(guard_target)
+
+  // 5) collect external observations + child exit.
+  if wait_file(py_done, 20000) == 0 {
+    print(str.concat("FAIL - client never finished; py.error='", str.concat(rd(py_error), "'")))
+    os.exit(1)
+  }
+  let pyout = drain(process.stdout_r(proc), "")
+  let code = process.wait(proc)
+  let c10 = check_int("T10 external client exit 0", code, 0)
+
+  let c11 = check_int("E1 external connect succeeded", rd_int(str.concat(base, "/connect")), 1)
+  let c12 = check_int("E2 sent byte count", rd_int(str.concat(base, "/send_len")), PAYLOAD_LEN)
+  let c13 = check_int("E3 received byte count", rd_int(str.concat(base, "/recv_len")), REPLY_LEN)
+  let c14 = check_int("E4 echoed bytes are identical", rd_int(str.concat(base, "/echo_exact")), 1)
+  let c15 = check_ge("E5 ticks advanced while accept was parked",
+    rd_int(str.concat(base, "/ticks_parked")), PARKED_TARGET)
+  let c16 = check_ge("E6 ticks advanced during connect/read/write",
+    rd_int(str.concat(base, "/ticks_io")), 1)
+  let c17 = check_int("E7 stale socket inode was replaced",
+    rd_int(str.concat(base, "/stale_inode_changed")), 1)
+  let c18 = check_str("E8 socket mode is 0600", rd(str.concat(base, "/socket_mode")), "600")
+  let c19 = check_int("E9 original server still echoes after busy rejection",
+    rd_int(str.concat(base, "/busy_old_alive")), 1)
+  let c20 = check_int("E10 socket file gone after unlink",
+    rd_int(str.concat(base, "/cleanup_ok")), 1)
+  let c21 = check_int("E11 external client's own all-checks flag",
+    rd_int(str.concat(base, "/python_ok")), 1)
+
+  let _pyout = file.write(str.concat(base, "/client.out"), pyout)
+  let total = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 +
+    c11 + c12 + c13 + c14 + c15 + c16 + c17 + c18 + c19 + c20 + c21 +
+    c22 + c23 + c24 + c25 + c26 + c27 + c28
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
+      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}

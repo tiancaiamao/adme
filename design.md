@@ -1181,6 +1181,9 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 - 路径：`-9p=<path>` > `ADME_9P_PATH` > `$TMPDIR/adme-<pid>.sock` > `/tmp/adme-<uid>-<pid>.sock`；父目录 `0700`、socket `0600`。
 - **stale 检测 = 先 `connect` 探测**：连上 ⇒ 有 live server，报错退出并**绝不 unlink**；`ECONNREFUSED` ⇒ 旧文件，unlink 后 bind。
   （spike 已实测进程退出后 socket 残留且 connect 得 `ECONNREFUSED`。）不提供 `--9p-clean` 子命令。
+  - **unlink 前必须 `lstat` 验 `S_ISSOCK`**：connect 的 errno 不是可靠的文件类型判据（Linux 对普通文件也回
+    `ECONNREFUSED`，macOS 回 `ENOTSOCK`）—— 不校验就会删掉用户放在该路径的真实文件（M3-T1 验收 V6b 实测）。
+  - 路径里含 `\0` ⇒ 直接报错（`EINVAL`）：禁止 `strlen` 静默截断后 bind 到调用方本意之外的路径（V6c 实测）。
 - 启动成功后向 **stderr** 打印一行 `ADME_9P_PATH=<path>`；**绝不写 stdout**（真 pty 的 stdout 是帧字节流）。
 - 无 `Tauth`：socket 权限是唯一鉴权。第二客户端、世界可读路径都按 A3/A7 拒绝。
 

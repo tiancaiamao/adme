@@ -227,7 +227,7 @@ endef
 
 CFLAGS := -Wall -Wextra -std=c99 -O2 -I$(TA_ROOT)
 
-MODS := text term
+MODS := text term unixsock
 DYLIBS := $(MODS:%=lib/%.$(EXT))
 IMAGE := app/main.tabc
 # 镜像的「源码集合清单」（R2-FIX / BLOCKER-1）：mtime 只能看出“变新”，看不出
@@ -255,19 +255,19 @@ TA_SRCS := $(shell find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name 
 #   github.com/tiancaiamao/adme   .                        # 自指
 #   tinyactor                     .build/tinyactor-view     # 工具链（派生树）
 #
-# 工具链那棵为什么走 `.build/` 下的**派生树**、而不是直接指 $(TA_ROOT)：本仓两个
-# C 模块声明（`external fn text.* / term.*`）必须落在**工具链树名之下**才可用——
+# 工具链那棵为什么走 `.build/` 下的**派生树**、而不是直接指 $(TA_ROOT)：本仓 C
+# 模块声明（`external fn text.* / term.* / unixsock.*`）必须落在**工具链树名之下**才可用——
 # 编译器 `unit_prefix` 只对 SELF_IDENTITY 的 lib/ 免 mangle，别的树名会让引用被
 # 改写成 `text~<hash>.new`，与声明里 verbatim 的 `text.new` 永远对不上 ⇒ typecheck
 # E0004（实测；根因见 tinyactor issue #433）。派生树 = 工具链 `lib/*.ta` **全量**
 # 链过来（str 的传递依赖 dict / strconv / … 不必本仓维护，工具链新增模块自动可
-# 用）+ 本仓 lib/{text,term}.ta 覆盖同名。它随 $(TA_ROOT) 变，所以落在 .build/。
+# 用）+ 本仓 lib/{text,term,unixsock}.ta 覆盖同名。它随 $(TA_ROOT) 变，所以落在 .build/。
 #
 # 树名只能有一个：`tinyactor:lib/str` 与 `github.com/tiancaiamao/tinyactor:lib/str`
 # 指向同一份源码时是两个身份（前缀不同），混用会立刻炸出一堆 E0004 —— 所以全仓
 # 一律写 `tinyactor:…`。
 TOOLCHAIN_VIEW := .build/tinyactor-view
-TOOLCHAIN_VIEW_LIBS := $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta
+TOOLCHAIN_VIEW_LIBS := $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta $(CURDIR)/lib/unixsock.ta
 # 镜像输入 2/2：工具链（tavm / CLI / 编译半程种子）+ 发行版 stdlib 声明
 # （$tree/lib **递归** *.ta，剪 *.dSYM 调试包体 —— 与 image_srcs 同集合）
 TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc $(shell find $(TA_ROOT)/lib \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -print 2>/dev/null | sed 's/ /\\ /g')

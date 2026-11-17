@@ -20,7 +20,7 @@
 # not read back from the implementation's layout dump.
 #
 # This script is invoked by test/tty_m2_t5.sh at the end of that case so the
-# delivery suite still registers 55 cases (M8). It can also be run directly.
+# delivery suite still registers 56 cases (M8 + M3-T1). It can also be run directly.
 #
 # Exit 77 = an UNVERIFIED part of this script could not run (no pty/python3,
 # or the fixture premise is gone); run_all.sh reports 77 as FAIL on purpose.
