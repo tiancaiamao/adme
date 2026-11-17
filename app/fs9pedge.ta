@@ -1,0 +1,369 @@
+// app/fs9pedge.ta — M3-T3 bridge: 9p Provider <-> editor via EdMsg.
+//
+// BOUNDARY (加固 A): one fs9p.step call takes ONE editor snapshot. /index and
+// /ctl metadata come from that snapshot alone. A window's raw bytes are
+// fetched only when a request actually names /<win>/{body,addr,data}, via
+// EdBody -> BView on that window's OWN bufs actor. No whole-tree body scan.
+//
+// The addr register lives in editor state (Doc.ae / Win.ae) as a symbolic
+// expression; this module only reads it and sends EdAddrSet. Computing the
+// interval happens against the text of THIS request, so keyboard edits can
+// never leave the bridge holding a stale byte offset.
+//
+// t2_provider() is TEST-ONLY for the frozen wire goldens and is never called
+// from here: every production request gets the real Provider below.
+
+import "github.com/tiancaiamao/adme:app/addr"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/fs9p"
+import "github.com/tiancaiamao/adme:app/view"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+
+const BODY_LINES = 1000000
+
+fn ask(pid, msg) {
+  let _s = send(pid, msg)
+  recv_after(10000)
+}
+
+// snapshot = (focus, wins, body); win row = (wid,path,dirty,bufs,ae,dot,lines,isout,cf)
+fn snap_focus(s) { car(s) }
+fn snap_wins(s) { car(cdr(s)) }
+fn snap_body(s) { cdr(cdr(s)) }
+
+fn win_wid(w) { car(w) }
+fn win_path(w) { car(cdr(w)) }
+fn win_dirty(w) { car(cdr(cdr(w))) }
+fn win_bufs(w) { car(cdr(cdr(cdr(w)))) }
+fn win_ae(w) { car(cdr(cdr(cdr(cdr(w))))) }
+fn win_dot(w) { car(cdr(cdr(cdr(cdr(cdr(w)))))) }
+fn win_lines(w) { car(cdr(cdr(cdr(cdr(cdr(cdr(w))))))) }
+fn win_isout(w) { car(cdr(cdr(cdr(cdr(cdr(cdr(cdr(w)))))))) }
+fn win_cf(w) { car(cdr(cdr(cdr(cdr(cdr(cdr(cdr(cdr(w))))))))) }
+
+fn info_of(snap, wid) { find_info(snap_wins(snap), wid) }
+
+fn find_info(ws, wid) {
+  match ws {
+    nil -> nil
+    cons(w, t) -> if str.eq(str.from_int(win_wid(w)), wid) { cons(w, nil) } else { find_info(t, wid) }
+    _ -> nil
+  }
+}
+
+// Per-request, per-window: focus body is already in the snapshot; a non-focus
+// body is one EdBody + one BView to that window's bufs actor, never a scan.
+fn body_of(ed, snap, wid) {
+  if str.eq(wid, str.from_int(snap_focus(snap))) { snap_body(snap) } else {
+    match ask(ed, EdBody(str.to_int(wid), self())) {
+      cons("body", cons(txt, _)) -> txt
+      cons("buf", cons(bu, _)) -> {
+        let _s = send(bu, BView(0, BODY_LINES, 991, self()))
+        match recv_after(10000) {
+          BViewOk(lines, _) -> str.join(lines, "\n")
+          _ -> ""
+        }
+      }
+      _ -> ""
+    }
+  }
+}
+
+fn wids_of(snap) { map_wids(snap_wins(snap), nil) }
+
+fn map_wids(ws, acc) {
+  match ws {
+    nil -> list.reverse(acc)
+    cons(w, t) -> map_wids(t, cons(str.from_int(win_wid(w)), acc))
+    _ -> list.reverse(acc)
+  }
+}
+
+fn first_word(s, i) {
+  if i >= str.length(s) { s } else if str.char_at(s, i) == 32 { str.substr(s, 0, i) } else { first_word(s, i + 1) }
+}
+
+fn trim_nl(s) {
+  if str.length(s) > 0 && str.char_at(s, str.length(s) - 1) == 10 {
+    str.substr(s, 0, str.length(s) - 1)
+  } else { s }
+}
+
+fn seg_start(s) { if str.length(s) > 0 && str.char_at(s, 0) == 47 { 1 } else { 0 } }
+
+fn seg_end(s, i) {
+  if i >= str.length(s) { str.length(s) }
+  else if str.char_at(s, i) == 47 { i }
+  else { seg_end(s, i + 1) }
+}
+
+// "/0/data" -> ("0", "data"); "/ctl" -> ("", "ctl").
+fn split_path(p) {
+  let st = seg_start(p)
+  let e = seg_end(p, st)
+  if e >= str.length(p) { cons("", cons(str.substr(p, st, e - st), nil)) }
+  else { cons(str.substr(p, st, e - st), cons(str.substr(p, e + 1, str.length(p) - e - 1), nil)) }
+}
+
+fn win_part(p) { car(split_path(p)) }
+fn leaf_part(p) { car(cdr(split_path(p))) }
+
+fn is_num(s) { if str.length(s) == 0 { false } else { all_digits(s, 0) } }
+fn all_digits(s, i) {
+  if i >= str.length(s) { true } else {
+    let c = str.char_at(s, i)
+    if c >= 48 && c <= 57 { all_digits(s, i + 1) } else { false }
+  }
+}
+
+// /addr exposes the stored expression's canonical form: the default stays
+// literal "1,$"; any explicit expression is reported as its [lo,hi) bytes.
+fn addr_text(expr, body, d) {
+  if str.eq(str.trim(expr), "1,$") { "1,$" } else { addr_interval_text(expr, body, d) }
+}
+
+fn addr_interval_text(expr, body, d) {
+  // "1,$" is the whole buffer by definition (including a trailing newline);
+  // addr.eval's last-line range excludes the newline, so pin the default.
+  if str.eq(str.trim(expr), "1,$") {
+    str.concat("0,", str.from_int(str.length(body)))
+  } else {
+    match addr.parse(expr) {
+      AParsed(a) -> match addr.eval(a, body, d) {
+        AAt(lo, hi, _) -> str.concat(str.from_int(lo), str.concat(",", str.from_int(hi)))
+        AFailed(_) -> "0,0"
+      }
+      ABadAddr(_) -> "0,0"
+    }
+  }
+}
+
+fn addr_range(expr, body, d) {
+  if str.eq(str.trim(expr), "1,$") { cons(0, cons(str.length(body), nil)) }
+  else {
+    match addr.parse(expr) {
+      AParsed(a) -> match addr.eval(a, body, d) {
+        AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
+        AFailed(_) -> cons(0, cons(str.length(body), nil))
+      }
+      ABadAddr(_) -> cons(0, cons(str.length(body), nil))
+    }
+  }
+}
+
+fn range_len(r) { match r { cons(lo, cons(hi, _)) -> hi - lo; _ -> 0 } }
+fn range_text(body, r) {
+  match r { cons(lo, cons(hi, _)) -> str.substr(body, lo, hi - lo); _ -> body }
+}
+
+fn tag_text(w) {
+  str.concat(win_path(w), if win_dirty(w) == 1 { " *" } else { " -" })
+}
+
+fn cat3(a, b, c) { str.concat(str.concat(a, b), c) }
+fn cat4(a, b, c, d) { str.concat(str.concat(str.concat(a, b), c), d) }
+fn cat5(a, b, c, d, e) { str.concat(str.concat(str.concat(str.concat(a, b), c), d), e) }
+
+fn index_text(snap) { idx_acc(snap_wins(snap), snap_focus(snap), "") }
+
+fn idx_acc(ws, fw, acc) {
+  match ws {
+    nil -> acc
+    cons(w, t) -> idx_acc(t, fw, str.concat(acc, cat5(str.from_int(win_wid(w)), " ", win_path(w), " ",
+      cat3(str.from_int(win_dirty(w)), " ",
+        str.concat(str.from_int(if win_wid(w) == fw { 1 } else { 0 }), "\n")))))
+    _ -> acc
+  }
+}
+
+fn ctl_text(snap) {
+  let body = snap_body(snap)
+  match info_of(snap, str.from_int(snap_focus(snap))) {
+    cons(w, _) -> {
+      let d = win_dot(w)
+      cat4("dot ", str.from_int(d), str.concat(" ", str.from_int(d)),
+        cat3("\naddr ", addr_interval_text(win_ae(w), body, d),
+          cat3("\nfocus ", str.from_int(snap_focus(snap)), "\n")))
+    }
+    _ -> ""
+  }
+}
+
+
+fn clip(s, off, n) {
+  if off >= str.length(s) { "" }
+  else if n < 0 { "" }
+  else { str.substr(s, off, if off + n > str.length(s) { str.length(s) - off } else { n }) }
+}
+
+fn readonly(name) { FWriteErr(str.concat("9p: readonly: ", name)) }
+
+fn read_data(ed, snap, path, off, n) {
+  let wid = win_part(path)
+  let leaf = leaf_part(path)
+  if str.eq(path, "/index") { FReadOk(clip(index_text(snap), off, n)) }
+  else if str.eq(path, "/ctl") { FReadOk(clip(ctl_text(snap), off, n)) }
+  else if str.eq(path, "/log") { FReadOk("") }
+  else if is_num(wid) {
+    if str.eq(leaf, "tag") {
+      match info_of(snap, wid) {
+        cons(w, _) -> FReadOk(clip(tag_text(w), off, n))
+        _ -> FReadErr("9p: no such file")
+      }
+    } else if str.eq(leaf, "event") { FReadOk("") }
+    else {
+      let body = body_of(ed, snap, wid)
+      if str.eq(leaf, "addr") {
+        match info_of(snap, wid) {
+          cons(w, _) -> FReadOk(clip(addr_text(win_ae(w), body, win_dot(w)), off, n))
+          _ -> FReadErr("9p: no such file")
+        }
+      } else if str.eq(leaf, "body") { FReadOk(clip(body, off, n)) }
+      else if str.eq(leaf, "data") {
+        match info_of(snap, wid) {
+          cons(w, _) -> FReadOk(clip(range_text(body, addr_range(win_ae(w), body, win_dot(w))), off, n))
+          _ -> FReadErr("9p: no such file")
+        }
+      } else { FReadErr("9p: no such file") }
+    }
+  } else { FReadErr("9p: no such file") }
+}
+
+fn reply_data(ed, msg, okmsg) {
+  match ask(ed, msg) {
+    cons("err", cons(m, _)) -> FWriteErr(m)
+    cons("ok", _) -> FWriteOk(str.length(okmsg))
+    _ -> FWriteErr("9p: bridge: bad reply")
+  }
+}
+
+fn ctl_write(ed, data) {
+  let c = trim_nl(data)
+  if str.eq(c, "put") || str.eq(c, "get") || str.eq(c, "del") || str.eq(c, "dot=addr") {
+    reply_data(ed, EdCtl(c, self()), c)
+  } else {
+    match str.split(c, "=") {
+      cons("addr", cons(expr, _)) -> reply_data(ed, EdCtl(c, self()), expr)
+      _ -> FWriteErr(str.concat("9p: unsupported: ", first_word(c, 0)))
+    }
+  }
+}
+
+// A4.1: validate the proposed file-name part BEFORE any EdTagSet is sent.
+// An invalid write never reaches the editor, so both the tag and the dirty
+// marker (derived from the same Win record) are left byte-identical.
+fn tag_ok(snap, wid, raw) {
+  match info_of(snap, wid) {
+    cons(w, _) -> {
+      if win_isout(w) == 1 { false } else {
+        let name = tag_name(raw)
+                str.length(name) > 0 && str.length(name) <= 255 &&
+                    tag_name_ok(name) && str.index_of(name, "/") < 0 && tag_no_c0(raw, 0) && tag_utf8_ok(name, 0)
+      }
+    }
+    _ -> false
+  }
+}
+
+// Mirror editor.fs_tag_path: first word, with an optional trailing marker.
+fn tag_name(raw) {
+  let sp = str.index_of(raw, " ")
+  if sp < 0 { raw } else {
+    let rest = str.substr(raw, sp, str.length(raw) - sp)
+    if str.eq(rest, " *") || str.eq(rest, " -") { str.substr(raw, 0, sp) } else { "" }
+  }
+}
+
+fn tag_name_ok(name) {
+  if str.eq(name, ".") || str.eq(name, "..") { false } else { true }
+}
+
+fn tag_no_c0(s, i) {
+  if i >= str.length(s) { true } else {
+    let b = str.char_at(s, i)
+    if b < 32 { false } else { tag_no_c0(s, i + 1) }
+  }
+}
+
+// view.step returns U+FFFD with width 1 for every malformed sequence; a real
+// U+FFFD character consumes 3 bytes and is therefore still accepted.
+fn tag_utf8_ok(s, i) {
+  if i >= str.length(s) { true } else {
+    match view.step(s, i) {
+      Cp(65533, 1) -> false
+      Cp(_, n) -> tag_utf8_ok(s, i + n)
+    }
+  }
+}
+
+fn write_data(ed, snap, path, data) {
+  if str.eq(path, "/ctl") { ctl_write(ed, data) }
+  else if str.eq(path, "/log") { readonly("log") }
+  else if str.eq(path, "/index") { readonly("index") }
+  else {
+    let wid = win_part(path)
+    let leaf = leaf_part(path)
+    if is_num(wid) {
+      if str.eq(leaf, "body") || str.eq(leaf, "event") { readonly(leaf) }
+      else if str.eq(leaf, "addr") { reply_data(ed, EdAddrSet(str.to_int(wid), trim_nl(data), self()), data) }
+      else if str.eq(leaf, "data") { reply_data(ed, EdDataSet(str.to_int(wid), data, self()), data) }
+      else if str.eq(leaf, "tag") {
+        if tag_ok(snap, wid, data) { reply_data(ed, EdTagSet(str.to_int(wid), trim_nl(data), self()), data) }
+        else { FWriteErr("9p: bad tag") }
+      }
+      else { FWriteErr("9p: no such file") }
+    } else { FWriteErr("9p: no such file") }
+  }
+}
+
+fn stat_data(ed, snap, path) {
+  if str.eq(path, "/ctl") { str.length(ctl_text(snap)) }
+  else if str.eq(path, "/index") { str.length(index_text(snap)) }
+  else if str.eq(path, "/log") { 0 }
+  else {
+    let wid = win_part(path)
+    let leaf = leaf_part(path)
+    if is_num(wid) {
+      if str.eq(leaf, "tag") {
+        match info_of(snap, wid) { cons(w, _) -> str.length(tag_text(w)); _ -> 0 }
+      } else if str.eq(leaf, "event") { 0 }
+      else {
+        let body = body_of(ed, snap, wid)
+        match info_of(snap, wid) {
+          cons(w, _) ->
+            if str.eq(leaf, "addr") { str.length(addr_text(win_ae(w), body, win_dot(w))) }
+            else if str.eq(leaf, "data") { range_len(addr_range(win_ae(w), body, win_dot(w))) }
+            else if str.eq(leaf, "body") { str.length(body) }
+            else { 0 }
+          _ -> 0
+        }
+      }
+    } else { 0 }
+  }
+}
+
+fn mk_provider(ed, snap) {
+  Provider(
+    fn(path, off, n) { read_data(ed, snap, path, off, n) },
+    fn(path) { stat_data(ed, snap, path) },
+    fn() { wids_of(snap) },
+    fn(path, off, data) { write_data(ed, snap, path, data) })
+}
+
+// Defensive only: ed_step has an explicit arm for EdSnapshot, so the real
+// branch is always taken. Never falls back to the T2 golden stub.
+fn bad_read(path, off, n) { FReadErr("9p: bridge: no snapshot") }
+fn bad_stat(path) { 0 }
+fn bad_wins() { nil }
+fn bad_write(path, off, data) { FWriteErr("9p: bridge: no snapshot") }
+
+pub fn step(ed, fsst, frame) {
+  let snap = ask(ed, EdSnapshot(self()))
+  if null?(snap) {
+    fs9p.step(fsst, frame, Provider(bad_read, bad_stat, bad_wins, bad_write))
+  } else {
+    fs9p.step(fsst, frame, mk_provider(ed, snap))
+  }
+}

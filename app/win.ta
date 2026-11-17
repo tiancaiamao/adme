@@ -64,7 +64,7 @@ pub type Sel {
 // One window. `wid` (first field, M2-T5) is its stable identity; everything
 // else is the M1 record unchanged.
 pub type Win {
-  Win(wid: int, bufs: Pid, lines: list, dot: int, top: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel)
+  Win(wid: int, bufs: Pid, lines: list, dot: int, top: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel, ae: string)
 }
 
 // The split tree. Leaves carry records; splits carry the direction (0 = the
@@ -85,7 +85,7 @@ pub type Geo {
 
 pub fn wid_of(w) {
   match w {
-    Win(id, _, _, _, _, _, _, _, _, _) -> id
+    Win(id, _, _, _, _, _, _, _, _, _, ae) -> id
   }
 }
 
@@ -305,7 +305,7 @@ pub fn split_out(t) {
 
 fn is_out(w) {
   match w {
-    Win(_, _, _, _, _, io, _, _, _, _) -> io
+    Win(_, _, _, _, _, io, _, _, _, _, ae) -> io
   }
 }
 
@@ -434,7 +434,7 @@ fn md_walk(ws, bu, except_wid, acc) {
     nil -> acc
     cons(h, t) ->
       match h {
-        Win(id, b2, _, _, _, _, _, dy2, _, _) ->
+        Win(id, b2, _, _, _, _, _, dy2, _, _, ae) ->
           if b2 == bu && id != except_wid && dy2 > acc {
             md_walk(t, bu, except_wid, dy2)
           } else {

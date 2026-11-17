@@ -1,0 +1,599 @@
+// test/m3_editor_fs_test.ta — M3-T3 acceptance: real 9p Provider <-> editor
+// bridge (E1-E11 + the two hardening rules: /index fetches no body; get uses
+// the existing BLoad reload path and keeps :q's dirty guard honest).
+//
+// Every 9p request is a frame fed through fs9pedge.step; responses are the
+// frozen fs9p bytes. A counting proxy sits between the bridge and the editor
+// so "body fetched for this window only" and "one snapshot per frame" are
+// measured, not asserted from shape alone.
+
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/fileio"
+import "github.com/tiancaiamao/adme:app/fs9p"
+import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "tinyactor:lib/fs"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+
+// ---- tiny harness --------------------------------------------------------
+
+fn check_str(label, got, want) {
+  if str.eq(got, want) {
+    print(str.concat("ok - ", label))
+    1
+    } else {
+    let a = str.concat(": got [", str.concat(got, "] want ["))
+    let b = str.concat(a, str.concat(want, "]"))
+    print(str.concat(str.concat("FAIL - ", label), b))
+    0
+  }
+}
+
+fn check_int(label, got, want) {
+  if got == want {
+    print(str.concat("ok - ", label))
+    1
+    } else {
+    let a = str.concat(": got ", str.from_int(got))
+    let b = str.concat(a, str.concat(", want ", str.from_int(want)))
+    print(str.concat(str.concat("FAIL - ", label), b))
+    0
+  }
+}
+
+// The gate counts FAILURES, never "total == expected". A dropped check cannot
+// turn a red run green, and "checks:" is informational only.
+fn cat2(a, b) { str.concat(a, b) }
+fn cat3(a, b, c) { str.concat(str.concat(a, b), c) }
+fn len_of(xs, n) { match xs { nil -> n; cons(_, t) -> len_of(t, n + 1) } }
+fn fails_of(xs, n) {
+  match xs {
+    nil -> n
+    cons(r, t) -> fails_of(t, if r == 1 { n } else { n + 1 })
+  }
+}
+
+// One case per A4.1 illegal category: the reply must be bad tag AND the tag
+// read-back (which carries the dirty marker) must still be the old value.
+fn check_bad_tag(px, w, bad, old, label) {
+  let r = file_write(px, w, "tag", bad)
+  let t = file_read(px, w, "tag")
+  let now = resp_read(t, 5)
+  if str.eq(r, fs9p.err_bytes(6, "9p: bad tag")) && str.eq(now, old) {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+            let d1 = cat2(str.concat("FAIL - ", label), ": err [")
+    let d2 = cat2(d1, resp_err_msg(r))
+    let d3 = cat2(d2, "] tag [")
+    let d4 = cat2(d3, now)
+    let d5 = cat2(d4, "] want [9p: bad tag] tag [")
+    print(cat2(d5, cat2(old, "]")))
+    0
+  }
+}
+
+fn repeat_bytes(n, s) { if n <= 0 { "" } else { str.concat(s, repeat_bytes(n - 1, s)) } }
+
+fn out_wid(rows) {
+  match str.split(rows, "\n") {
+    nil -> "-1"
+    cons(row, rest) ->
+      if str.index_of(row, "+output") >= 0 { leading_num(row, 0) }
+      else { out_wid(str.join(rest, "\n")) }
+  }
+}
+
+fn leading_num(s, i) {
+  if i >= str.length(s) { str.substr(s, 0, i) } else {
+    let b = str.char_at(s, i)
+    if b >= 48 && b <= 57 { leading_num(s, i + 1) } else { str.substr(s, 0, i) }
+  }
+}
+
+// ---- editor sink (frame counter) ----------------------------------------
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('dump, from) -> { send(from, last); sink(last, ex, cnt) }
+    cons('count, from) -> { send(from, cnt); sink(last, ex, cnt) }
+    cons('exit, from) -> { send(from, ex); sink(last, ex, cnt) }
+    scr -> sink(screen_dump(scr), ex, cnt + 1)
+  }
+}
+
+fn screen_dump(scr) { "frame" }
+
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn sexit(snk) {
+  send(snk, cons('exit, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+// ---- counting proxy ------------------------------------------------------
+
+// Forwards everything unchanged (reply pids are embedded in the messages, so
+// the editor answers the bridge directly). Counts EdSnapshot and EdBody only.
+fn proxy(real, nb, ns) {
+  match recv() {
+    cons('body, fp) -> { send(fp, nb); proxy(real, nb, ns) }
+    cons('snap, fp) -> { send(fp, ns); proxy(real, nb, ns) }
+    EdBody(wid, from) -> { let _s = send(real, EdBody(wid, from)); proxy(real, nb + 1, ns) }
+    EdSnapshot(from) -> { let _s = send(real, EdSnapshot(from)); proxy(real, nb, ns + 1) }
+    m -> { let _s = send(real, m); proxy(real, nb, ns) }
+  }
+}
+
+fn pbody(px) { send(px, cons('body, self())); recv_after(5000) }
+fn psnap(px) { send(px, cons('snap, self())); recv_after(5000) }
+
+// ---- editor setup --------------------------------------------------------
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+fn mk(txt, path) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, 12, 40)
+  let px = spawn(fn { proxy(ed, 0, 0) })
+  cons(buf, cons(snk, cons(ed, cons(px, nil))))
+}
+
+fn pbuf(p) { car(p) }
+fn psnk(p) { car(cdr(p)) }
+fn ped(p) { car(cdr(cdr(p))) }
+fn ppx(p) { car(cdr(cdr(cdr(p)))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// ---- fs9p frame helpers --------------------------------------------------
+
+fn u32(n) {
+  str.concat(str.chr(n % 256), str.concat(str.chr((n / 256) % 256),
+    str.concat(str.chr((n / 65536) % 256), str.chr((n / 16777216) % 256))))
+}
+fn u16(n) { str.concat(str.chr(n % 256), str.chr((n / 256) % 256)) }
+fn u32_at(s, i) {
+  str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216
+}
+fn u64_at(s, i) {
+  str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216
+}
+
+fn resp_type(out) { str.char_at(out, 4) }
+fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
+fn resp_err_msg(out) {
+  let n = u16_at(out, 7)
+  str.substr(out, 9, n)
+}
+fn resp_err(out, tag, msg) { str.eq(out, fs9p.err_bytes(tag, msg)) }
+fn resp_read(out, tag) {
+  if resp_type(out) != 117 { str.concat("<ERR:", resp_err_msg(out)) } else {
+    let n = u32_at(out, 7)
+    str.substr(out, 11, n)
+  }
+}
+fn resp_stat_len(out) { u64_at(out, 42) }
+fn resp_write(out, tag, n) {
+  let want = str.concat(u32(13), str.concat(str.chr(119), str.concat(u16(tag), u32(n))))
+  str.eq(out, want)
+}
+
+fn path_names(p) { names_acc(p, 1, nil) }
+fn names_acc(p, i, acc) {
+  if i >= str.length(p) { list.reverse(acc) }
+  else {
+    let e = name_end(p, i)
+    names_acc(p, e + 1, cons(str.substr(p, i, e - i), acc))
+  }
+}
+fn name_end(p, i) {
+  if i >= str.length(p) { str.length(p) }
+  else if str.char_at(p, i) == 47 { i }
+  else { name_end(p, i + 1) }
+}
+
+fn fs0() { fs9p.fresh(4096) }
+
+fn step(px, st, frame) { fs9pedge.step(px, st, frame) }
+fn st_of(r) { car(r) }
+fn out_of(r) { car(cdr(r)) }
+
+fn fs_attach(px) {
+  let r1 = step(px, fs0(), fs9p.request(1, fs9p.version_req(4096, "9P2000")))
+  step(px, st_of(r1), fs9p.request(2, fs9p.attach_req(1, "", "")))
+}
+
+fn fs_open(px, path, mode) {
+  let a = fs_attach(px)
+  let st1 = st_of(a)
+  let r2 = step(px, st1, fs9p.request(3, fs9p.walk_req(1, 2, path_names(path))))
+  step(px, st_of(r2), fs9p.request(4, fs9p.open_req(2, mode)))
+}
+
+fn fs_read(px, path, off, n) {
+  let o = fs_open(px, path, 0)
+  let r = step(px, st_of(o), fs9p.request(5, fs9p.read_req(2, off, n)))
+  out_of(r)
+}
+
+fn fs_write(px, path, data) {
+  let o = fs_open(px, path, 1)
+  let r = step(px, st_of(o), fs9p.request(6, fs9p.write_req(2, 0, data)))
+  out_of(r)
+}
+
+fn fs_write_open(px, path, mode) {
+  let a = fs_attach(px)
+  let r2 = step(px, st_of(a), fs9p.request(3, fs9p.walk_req(1, 2, path_names(path))))
+  out_of(step(px, st_of(r2), fs9p.request(4, fs9p.open_req(2, mode))))
+}
+
+fn fs_stat(px, path) {
+  let a = fs_attach(px)
+  let r2 = step(px, st_of(a), fs9p.request(3, fs9p.walk_req(1, 2, path_names(path))))
+  out_of(step(px, st_of(r2), fs9p.request(7, fs9p.stat_req(2))))
+}
+
+fn ctl(px, c) { fs_write(px, "/ctl", c) }
+fn file_write(px, w, name, data) { fs_write(px, str.concat(str.concat("/", w), str.concat("/", name)), data) }
+fn file_read(px, w, name) { fs_read(px, str.concat(str.concat("/", w), str.concat("/", name)), 0, 8192) }
+fn file_stat(px, w, name) { fs_stat(px, str.concat(str.concat("/", w), str.concat("/", name))) }
+
+// dot line of /ctl: "dot <lo> <hi>\n..."
+fn ctl_dot(out) {
+  let s = resp_read(out, 5)
+  str.substr(s, 4, dot_len(s, 4))
+}
+fn dot_len(s, i) {
+  if i >= str.length(s) { 0 } else if str.char_at(s, i) == 32 { i - 4 } else { dot_len(s, i + 1) }
+}
+
+fn main() {
+  let body = "alpha\nbeta\ngamma\ndelta\nepsilon\n"
+  let fpath = "/tmp/adme_m3t3_f.txt"
+  let tpath = "/tmp/adme_m3t3_renamed.md"
+  let disk = "/tmp/adme_m3t3_get.txt"
+  let dirtyp = "/tmp/adme_m3t3_dirty.txt"
+  let outp = "/tmp/adme_m3t3_out.txt"
+  let p = mk(body, fpath)
+  let ed = ped(p)
+  let snk = psnk(p)
+  let px = ppx(p)
+  let z0 = quiesce(snk, 200)
+
+  // --- E1: /index from the real tree; focus marker unique -----------------
+  let i1 = fs_read(px, "/index", 0, 8192)
+  let e1a = check_str("E1 /index is one line for the one real window",
+    resp_read(i1, 5), cat2("0 ", str.concat(fpath, " 0 1\n")))
+  keys(ed, " ws")
+  let z1 = quiesce(snk, 250)
+  let i2 = fs_read(px, "/index", 0, 8192)
+  let e1b = check_str("E1 split adds a second real window and keeps focus on 0",
+    resp_read(i2, 5), cat2("0 ", str.concat(fpath, str.concat(" 0 1\n1 ", str.concat(fpath, " 0 0\n")))))
+  let e1c = check_int("E1 split itself is exactly one frame", z1 - z0, 1)
+
+  // --- 加固 A: /index fetches NO body; non-focus body is one BView --------
+  let b0 = pbody(px)
+  let _i3 = fs_read(px, "/index", 0, 8192)
+  let _i4 = fs_stat(px, "/index")
+  let _i5 = fs_read(px, "/ctl", 0, 8192)
+  let b1 = pbody(px)
+  let e1d = check_int("A /index + /ctl stat/read fetched zero window bodies", b1 - b0, 0)
+  let nb0 = pbody(px)
+  let nonfocus = file_read(px, "1", "body")
+  let nb1 = pbody(px)
+  let e1e = check_str("A non-focus body comes from its own bufs actor",
+    resp_read(nonfocus, 5), body)
+  let e1f = check_int("A exactly one body fetch for that one window", nb1 - nb0, 1)
+
+  // --- E2: body bytes / stat length / body write refused ------------------
+  let cjk = "漢字\nabc\n"
+  let pc = mk(cjk, "cjk.txt")
+  let pxc = ppx(pc)
+  let br = file_read(pxc, "0", "body")
+  let bs = file_stat(pxc, "0", "body")
+  let e2a = check_str("E2 body is byte-exact (CJK included)", resp_read(br, 5), cjk)
+  let e2b = check_int("E2 Tstat.length equals actual body bytes", resp_stat_len(bs), str.length(cjk))
+  let e2c = check_str("E2 Topen(OWRITE) refuses body",
+    fs_write_open(pxc, "/0/body", 1), fs9p.err_bytes(4, "9p: readonly: body"))
+  let e2d = check_str("E2 Topen(OTRUNC) refuses body",
+    fs_write_open(pxc, "/0/body", 16), fs9p.err_bytes(4, "9p: readonly: body"))
+  let e2e = check_str("E2 direct Twrite refuses body",
+    file_write(pxc, "0", "body", "x"), fs9p.err_bytes(6, "9p: readonly: body"))
+
+  // --- E3/E4/E9: addr expression, data range, dot after write ------------
+  let a0 = file_read(px, "0", "addr")
+  let e3a = check_str("E3 default addr is 1,$", resp_read(a0, 5), "1,$")
+
+  let z2 = quiesce(snk, 200)
+  let w1 = file_write(px, "0", "addr", "3,4")
+  let z3 = quiesce(snk, 200)
+  let a1 = file_read(px, "0", "addr")
+  let d1 = file_read(px, "0", "data")
+  let e3b = check_int("E3 addr write is a 9p success", resp_type(w1), 119)
+  let e3c = check_str("E3 addr read back is the normalized [lo,hi) interval",
+    resp_read(a1, 5), "11,23")
+  let e4a = check_str("E4 data read is exactly the addr range",
+    resp_read(d1, 5), "gamma\ndelta\n")
+  let e8a = check_int("E8 addr write drew zero frames", z3 - z2, 0)
+
+  // addr written against text is symbolic: a keyboard edit shifts its range.
+  // The edit goes through the editor (not straight into bufs), so Doc.b moves
+  // with the buffer and the re-evaluated range must shift with it.
+  keys(ed, "x")
+  let _ze = quiesce(snk, 250)
+  let after_edit = file_read(px, "0", "addr")
+  let e3d = check_str("E3/加固 addr does NOT keep a stale offset after keyboard edit",
+    resp_read(after_edit, 5), "10,22")
+  // put the buffer back through the editor's own undo so later checks are stable.
+  keys(ed, "u")
+  let _z = quiesce(snk, 250)
+  let _a2 = file_write(px, "0", "addr", "3,4")
+
+  let z3b = quiesce(snk, 200)
+  // E4 dot: addr [11,23) + 13 bytes ("GAMMA!\nEXTRA\n") => 11 + 13 = 24.
+  let dn = file_write(px, "0", "data", "GAMMA!\nEXTRA\n")
+  let z4 = quiesce(snk, 250)
+  let b2 = file_read(px, "0", "body")
+  let ctl2 = fs_read(px, "/ctl", 0, 8192)
+  let e4b = check_str("E4 data write replaced exactly the addr range",
+    resp_read(b2, 5), "alpha\nbeta\nGAMMA!\nEXTRA\nepsilon\n")
+  let e4c = check_str("E4 dot lands after the last written byte",
+    ctl_dot(ctl2), "24")
+  let e8b = check_int("E8 visible data write drew exactly one frame", z4 - z3b, 1)
+
+  let same = file_write(px, "0", "data", "GAMMA!\nEXTRA\n")
+  let z5 = quiesce(snk, 200)
+  let e8c = check_int("E8 identical data write drew zero frames", z5 - z4, 0)
+  let e8c2 = check_int("E8 identical data write still a success", resp_type(same), 119)
+
+  // addr write followed by data read must see the NEW range (E9).
+  let _aw = file_write(px, "0", "addr", "4")
+  let e9b = check_str("E9 addr write then data read sees the new range",
+    resp_read(file_read(px, "0", "data"), 5), "EXTRA\n")
+
+  // --- E5: one Twrite = one undo transaction -----------------------------
+  let pu = mk("one\ntwo\nthree\n", "u.txt")
+  let eu = ped(pu)
+  let su = psnk(pu)
+  let pxu = ppx(pu)
+  let zu = quiesce(su, 200)
+  keys(eu, "x") // a separate, earlier undoable operation
+  let _zu1 = quiesce(su, 250)
+  file_write(pxu, "0", "addr", "2,3")
+  file_write(pxu, "0", "data", "TWO-A\nTWO-B\nTWO-C\n")
+  let _zu2 = quiesce(su, 250)
+  keys(eu, "u")
+  let _zu3 = quiesce(su, 250)
+  let u1 = whole(pbuf(pu))
+  keys(eu, "u")
+  let _zu4 = quiesce(su, 250)
+  let u2 = whole(pbuf(pu))
+  let e5a = check_str("E5 one undo reverts the whole multi-line Twrite",
+    u1, "ne\ntwo\nthree\n")
+  let e5b = check_str("E5 a second undo reverts the earlier keyboard edit",
+    u2, "one\ntwo\nthree\n")
+
+  // --- E6: tag -----------------------------------------------------------
+  let tname = "adme_m3t3_renamed.md"
+  let t0 = file_read(px, "0", "tag")
+  let e6a = check_str("E6 tag contains the file name", resp_read(t0, 5), cat2(fpath, " *"))
+  let tw = file_write(px, "0", "tag", tname)
+  let z6 = quiesce(snk, 200)
+  let t1 = file_read(px, "0", "tag")
+  let e6b = check_int("E6 tag write is a success", resp_type(tw), 119)
+  let e6c = check_str("E6 tag path changed", resp_read(t1, 5), cat2(tname, " *"))
+  let e8d = check_int("E8 tag write drew zero frames", z6 - z5, 0)
+  let bad = file_write(px, "0", "tag", "a b\nc")
+  let t2 = file_read(px, "0", "tag")
+  let e6d = check_str("E6 malformed tag is refused atomically",
+    bad, fs9p.err_bytes(6, "9p: bad tag"))
+  let e6e = check_str("E6 refused tag left the old tag intact", resp_read(t2, 5), cat2(tname, " *"))
+
+  // A4.1: the seven illegal categories, each with an unchanged-tag assertion.
+  let oldtag = cat2(tname, " *")
+  let e6f = check_bad_tag(px, "0", "a/b", oldtag, "E6 bad tag: slash rejected")
+  let e6g = check_bad_tag(px, "0", "", oldtag, "E6 bad tag: empty rejected")
+  let e6h = check_bad_tag(px, "0",
+    str.concat("a", str.concat(str.chr(0), str.concat(str.chr(9), str.concat(str.chr(10), "b")))),
+    oldtag, "E6 bad tag: C0 control rejected")
+  let e6i = check_bad_tag(px, "0", str.concat("bad", str.chr(255)), oldtag,
+    "E6 bad tag: invalid UTF-8 rejected")
+  let e6j = check_bad_tag(px, "0", repeat_bytes(256, "x"), oldtag,
+    "E6 bad tag: 256-byte name rejected")
+  let e6k = check_bad_tag(px, "0", ".", oldtag, "E6 bad tag: dot rejected")
+  let e6l = check_bad_tag(px, "0", "..", oldtag, "E6 bad tag: dotdot rejected")
+  let po = mk("out\n", outp)
+  let pxo = ppx(po)
+  let _oe = send(ped(po), EdOutput("streamed\n"))
+  let _oq = quiesce(psnk(po), 250)
+  let owid = out_wid(resp_read(fs_read(pxo, "/index", 0, 8192), 5))
+  let e6m0 = check_str("E6 +output probe window exists", owid, "1")
+  let e6m = check_bad_tag(pxo, owid, "renamed", "+output -",
+    "E6 bad tag: +output target rejected")
+  let e6n = check_bad_tag(px, "0", "a b", oldtag, "E6 bad tag: space in name rejected")
+
+  // --- E7: ctl -----------------------------------------------------------
+  let _set = file_write(px, "0", "addr", "1,2")
+  let cd = ctl(px, "dot=addr")
+  let ctl3 = fs_read(px, "/ctl", 0, 8192)
+  let e7a = check_int("E7 ctl dot=addr succeeded", resp_type(cd), 119)
+  let e7b = check_str("E7 ctl dot=addr moved dot to addr.lo", ctl_dot(ctl3), "0")
+  let ca = ctl(px, "addr=5")
+  let e7c = check_int("E7 ctl addr= alias succeeded", resp_type(ca), 119)
+  let e7d = check_str("E7 ctl addr= alias set the register",
+    resp_read(file_read(px, "0", "addr"), 5), "24,32")
+
+  let _wg = fileio.save_file(disk, "disk-after-reload\n", 0)
+  // get/put use the editor's own path field, so drive them on an editor whose
+  // path IS the fixture file instead of the E1 editor's fpath.
+  let pgi = mk("stale\n", disk)
+  let pxg = ppx(pgi)
+  let snkg = psnk(pgi)
+  let z7 = quiesce(snkg, 200)
+  let cg = ctl(pxg, "get")
+  let z8 = quiesce(snkg, 250)
+  let e7e = check_str("E7 ctl get reloaded from disk via BLoad",
+    resp_read(file_read(pxg, "0", "body"), 5), "disk-after-reload\n")
+  let e7f = check_int("E7 get is a success", resp_type(cg), 119)
+  let e7g = check_str("E7 get cleared the dirty marker",
+    resp_read(file_read(pxg, "0", "tag"), 5), str.concat(disk, " -"))
+  let e7h = check_int("E7 get redraw is one frame", z8 - z7, 1)
+
+  let _wd = file_write(pxg, "0", "data", "written-by-put\n")
+  let z8a = quiesce(snkg, 200)
+  let cp = ctl(pxg, "put")
+  let z8b = quiesce(snkg, 250)
+  let e7p = check_int("E7 put redraw is one frame", z8b - z8a, 1)
+  let e7i = check_int("E7 ctl put succeeded", resp_type(cp), 119)
+  let e7j = check_str("E7 ctl put used the existing save path",
+    fileio.fd_text(fileio.open_file(disk)), "written-by-put\n")
+
+  let i_before = resp_read(fs_read(px, "/index", 0, 8192), 5)
+  let sp = ctl(px, "spawn")
+  let i_after = resp_read(fs_read(px, "/index", 0, 8192), 5)
+  let e7k = check_str("E7 ctl spawn is unsupported", sp, fs9p.err_bytes(6, "9p: unsupported: spawn"))
+  let e7l = check_str("E7 unsupported command had no side effect", i_after, i_before)
+  let z9 = quiesce(snk, 200)
+  let cd2 = ctl(px, "del")
+  let z10 = quiesce(snk, 250)
+  let i_del = resp_read(fs_read(px, "/index", 0, 8192), 5)
+  let e7m = check_int("E7 ctl del succeeded", resp_type(cd2), 119)
+  let e7n = check_str("E7 ctl del closed the focus window (win_close)", i_del, cat2("1 ", str.concat(fpath, " 1 1\n")))
+  let e7o = check_int("E7 del redraw is one frame", z10 - z9, 1)
+
+  // --- E9 structural: exactly one snapshot per fs9p.step -----------------
+  let n0 = psnap(px)
+  let a = fs_attach(px)
+  let r2 = step(px, st_of(a), fs9p.request(3, fs9p.walk_req(1, 2, path_names("/1/body"))))
+  let r3 = step(px, st_of(r2), fs9p.request(4, fs9p.read_req(2, 0, 8192)))
+  let n1 = psnap(px)
+  let e9c = check_int("E9 one editor snapshot per step across version/attach/walk/read", n1 - n0, 4)
+  let _r3 = r3
+
+  // --- 加固 B: get must not bypass the :q dirty gate ----------------------
+  let pd = mk("dirty\n", dirtyp)
+  let ed2 = ped(pd)
+  let snk2 = psnk(pd)
+  let px2 = ppx(pd)
+  let _zd0 = quiesce(snk2, 200)
+  keys(ed2, "x")
+  let _zd1 = quiesce(snk2, 250)
+  keys(ed2, ":q\n")
+  let _zd2 = quiesce(snk2, 250)
+  let ex1 = sexit(snk2)
+  let ebd1 = check_int("B :q is refused while dirty (no exit)", ex1, 0)
+  let _gd = fileio.save_file(dirtyp, "dirty\n", 0)
+  let cr = ctl(px2, "get")
+  let _zd3 = quiesce(snk2, 250)
+  keys(ed2, ":q\n")
+  let _zd4 = quiesce(snk2, 500)
+  let ex2 = sexit(snk2)
+  let ebd2 = check_int("E7/B after get cleared dirty, :q exits", ex2, 1)
+  let ebd3 = check_int("B ctl get on the dirty editor succeeded", resp_type(cr), 119)
+
+  let rs0 = nil
+  let rs1 = cons(e1a, rs0)
+  let rs2 = cons(e1b, rs1)
+  let rs3 = cons(e1c, rs2)
+  let rs4 = cons(e1d, rs3)
+  let rs5 = cons(e1e, rs4)
+  let rs6 = cons(e1f, rs5)
+  let rs7 = cons(e2a, rs6)
+  let rs8 = cons(e2b, rs7)
+  let rs9 = cons(e2c, rs8)
+  let rs10 = cons(e2d, rs9)
+  let rs11 = cons(e2e, rs10)
+  let rs12 = cons(e3a, rs11)
+  let rs13 = cons(e3b, rs12)
+  let rs14 = cons(e3c, rs13)
+  let rs15 = cons(e3d, rs14)
+  let rs16 = cons(e4a, rs15)
+  let rs17 = cons(e4b, rs16)
+  let rs18 = cons(e4c, rs17)
+  let rs19 = cons(e5a, rs18)
+  let rs5b = cons(e5b, rs19)
+  let rs20 = cons(e6a, rs5b)
+  let rs21 = cons(e6b, rs20)
+  let rs22 = cons(e6c, rs21)
+  let rs23 = cons(e6d, rs22)
+  let rs24 = cons(e6e, rs23)
+  let rs6f = cons(e6f, rs24)
+  let rs6g = cons(e6g, rs6f)
+  let rs6h = cons(e6h, rs6g)
+  let rs6i = cons(e6i, rs6h)
+  let rs6j = cons(e6j, rs6i)
+  let rs6k = cons(e6k, rs6j)
+  let rs6l = cons(e6l, rs6k)
+  let rs6m0 = cons(e6m0, rs6l)
+  let rs6m = cons(e6m, rs6m0)
+  let rs6n = cons(e6n, rs6m)
+  let rs25 = cons(e7a, rs6n)
+  let rs26 = cons(e7b, rs25)
+  let rs27 = cons(e7c, rs26)
+  let rs28 = cons(e7d, rs27)
+  let rs29 = cons(e7e, rs28)
+  let rs30 = cons(e7f, rs29)
+  let rs31 = cons(e7g, rs30)
+  let rs7h = cons(e7h, rs31)
+  let rs7p = cons(e7p, rs7h)
+  let rs32 = cons(e7i, rs7p)
+  let rs33 = cons(e7j, rs32)
+  let rs34 = cons(e7k, rs33)
+  let rs35 = cons(e7l, rs34)
+  let rs36 = cons(e7m, rs35)
+  let rs37 = cons(e7n, rs36)
+  let rs7o = cons(e7o, rs37)
+  let rs38 = cons(e8a, rs7o)
+  let rs39 = cons(e8b, rs38)
+  let rs40 = cons(e8c, rs39)
+  let rs41 = cons(e8c2, rs40)
+  let rs42 = cons(e8d, rs41)
+  let rs43 = cons(e9b, rs42)
+  let rs44 = cons(e9c, rs43)
+  let rs45 = cons(ebd1, rs44)
+  let rs46 = cons(ebd2, rs45)
+  let rsFinal = cons(ebd3, rs46)
+  let total = len_of(rsFinal, 0)
+  let fails = fails_of(rsFinal, 0)
+  let _r1 = fs.remove(fpath)
+  let _r2 = fs.remove(tpath)
+  let _r3 = fs.remove(disk)
+  let _r4 = fs.remove(dirtyp)
+  let _r5 = fs.remove(outp)
+  print(str.concat("checks: ", str.from_int(total)))
+  if fails == 0 { print("PASS") } else {
+    print(cat2("FAIL (", str.concat(str.from_int(fails), cat2(" of ", cat2(str.from_int(total), " failed)")))))
+    os.exit(1)
+  }
+}

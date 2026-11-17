@@ -1,8 +1,10 @@
 // app/fs9p.ta — 9P2000 wire codec + fid table + read-only tree skeleton.
 //
 // Pure values only: bytes in, bytes out. No I/O, no socket, no scheduler.
-// The caller threads an explicit State through step(); all data the next card
-// must supply arrives through the 3-callback Provider (read/stat/win_ids).
+// The caller threads an explicit State through step(); data arrives through
+// the 4-callback Provider (read/stat/win_ids/write). Only the Provider wiring
+// and the frame_node() introspection helper are project-side additions; the
+// wire format, codec, fid table and tree layout are unchanged.
 //
 // Wire: size[4 LE] | type[1] | tag[2] | payload.  string = u16 len + bytes.
 // qid = {type[1], version[4]=0, path[8]}.  msize is min(client, 8192).
@@ -95,7 +97,19 @@ pub type Lookup {
 }
 
 pub type Provider {
-  Provider(read, stat, win_ids)
+  Provider(read, stat, win_ids, write)
+}
+
+// Provider results. Errors are VALUES so the stub provider can keep emitting
+// the exact T2 error strings while the real bridge returns editor data.
+pub type ReadRes {
+  FReadOk(data: string)
+  FReadErr(msg: string)
+}
+
+pub type WriteRes {
+  FWriteOk(count: int)
+  FWriteErr(msg: string)
 }
 
 pub type State {
@@ -599,9 +613,13 @@ fn t2_index(wins, focus, acc) {
 }
 
 fn t2_read(path, off, n) {
-  if str.eq(path, "/ctl") { clip(t2_ctl(), off, n) }
-  else if str.eq(path, "/index") { clip(t2_index(t2_win_ids(), "0", ""), off, n) }
-  else { "" }
+  if str.eq(path, "/ctl") { FReadOk(clip(t2_ctl(), off, n)) }
+  else if str.eq(path, "/index") { FReadOk(clip(t2_index(t2_win_ids(), "0", ""), off, n)) }
+  // The frozen wire goldens pin /log as an empty Rread; window leaves keep the
+  // T2 "unavailable" error now that QRead asks the Provider instead of
+  // hardcoding it. Production paths never use this stub Provider.
+  else if str.eq(path, "/log") { FReadOk("") }
+  else { FReadErr(str.concat("9p: unavailable: ", last_seg(path))) }
 }
 
 fn t2_stat(path) {
@@ -610,8 +628,26 @@ fn t2_stat(path) {
   else { 0 }
 }
 
+// T2 wire-golden stub ONLY — production paths must never reach this provider.
+fn last_slash(s, i) {
+  if i < 0 { -1 } else if str.char_at(s, i) == 47 { i } else { last_slash(s, i - 1) }
+}
+
+fn last_seg(s) {
+  let i = last_slash(s, str.length(s) - 1)
+  str.substr(s, i + 1, str.length(s) - i - 1)
+}
+
+fn t2_write(path, off, data) {
+  if str.eq(path, "/ctl") { FWriteErr("9p: readonly: ctl") }
+  else if str.eq(path, "/log") { FWriteErr("9p: readonly: log") }
+  else if str.eq(path, "/index") { FWriteErr("9p: readonly: index") }
+  else { FWriteErr(str.concat("9p: unavailable: ", last_seg(path))) }
+}
+
+// TEST-ONLY: kept because the T2 wire goldens pin these exact bytes.
 pub fn t2_provider() {
-  Provider(t2_read, t2_stat, t2_win_ids)
+  Provider(t2_read, t2_stat, t2_win_ids, t2_write)
 }
 
 pub fn fresh(msize) {
@@ -653,7 +689,7 @@ fn win_leaf(node) {
 fn handle(tag, req, st, prov) {
   match st {
     FsState(msize, fids, log) -> match prov {
-      Provider(read, stat, wins) -> match req {
+      Provider(read, stat, wins, write) -> match req {
         QVersion(client, ver) -> {
           if client < 7 { err(st, tag, "9p: bad msize") }
           else if str.eq(ver, "9P2000") == false { err(st, tag, "9p: bad version") }
@@ -689,6 +725,10 @@ fn handle(tag, req, st, prov) {
             node -> match node {
               NSys(_, _) -> if write_bits(mode) { err(st, tag, str.concat("9p: readonly: ", sys_name(node))) }
                 else { out(st, POpen(tag, node_qid(node), msize - 11)) }
+              NWinFile(_, name, _) ->
+                if write_bits(mode) && (str.eq(name, "body") || str.eq(name, "event")) {
+                  err(st, tag, str.concat("9p: readonly: ", name))
+                } else { out(st, POpen(tag, node_qid(node), msize - 11)) }
               _ -> out(st, POpen(tag, node_qid(node), msize - 11))
             }
           }
@@ -699,7 +739,14 @@ fn handle(tag, req, st, prov) {
             node -> match node {
               NRoot -> err(st, tag, "9p: not a directory")
               NWinDir(_, _) -> err(st, tag, "9p: not a directory")
-              NWinFile(_, name, _) -> err(st, tag, str.concat("9p: unavailable: ", name))
+              NWinFile(_, _, _) -> {
+                let cap = msize - 11
+                let n2 = if count > cap { cap } else { count }
+                match read(node_path(node), off, n2) {
+                  FReadOk(data) -> out(st, PRead(tag, data))
+                  FReadErr(msg) -> err(st, tag, msg)
+                }
+              }
               NSys("log", _) -> {
                 let cap = msize - 11
                 let n = if count > cap { cap } else { count }
@@ -708,17 +755,26 @@ fn handle(tag, req, st, prov) {
               NSys(_, _) -> {
                 let cap = msize - 11
                 let n = if count > cap { cap } else { count }
-                out(st, PRead(tag, read(node_path(node), off, n)))
+                match read(node_path(node), off, n) {
+                  FReadOk(data) -> out(st, PRead(tag, data))
+                  FReadErr(msg) -> err(st, tag, msg)
+                }
               }
             }
           }
         }
-        QWrite(fid, _, _) -> {
+        QWrite(fid, off, data) -> {
           match fid_get(fids, fid) {
             nil -> err(st, tag, "9p: no such fid")
             node -> match node {
-              NWinFile(_, name, _) -> err(st, tag, str.concat("9p: unavailable: ", name))
-              NSys(_, _) -> err(st, tag, str.concat("9p: readonly: ", sys_name(node)))
+              NWinFile(_, _, _) -> match write(node_path(node), off, data) {
+                FWriteOk(n) -> out(st, PWrite(tag, n))
+                FWriteErr(msg) -> err(st, tag, msg)
+              }
+              NSys(_, _) -> match write(node_path(node), off, data) {
+                FWriteOk(n) -> out(st, PWrite(tag, n))
+                FWriteErr(msg) -> err(st, tag, msg)
+              }
               _ -> err(st, tag, "9p: not a directory")
             }
           }
@@ -752,6 +808,24 @@ pub fn step(st, frame, prov) {
   match decode(frame, state_msize(st)) {
     DBad(tag, msg) -> err(st, tag, msg)
     DReq(tag, req) -> handle(tag, req, st, prov)
+  }
+}
+
+// Read-only introspection for the editor bridge: which node does this frame
+// act on? No wire/codec change — it reuses decode(), fid_get() and the public
+// Node shape. Walk needs no body, so only I/O frames are resolved here.
+pub fn frame_node(st, frame) {
+  match decode(frame, state_msize(st)) {
+    DBad(_, _) -> NRoot
+    DReq(_, req) -> match st {
+      FsState(_, fids, _) -> match req {
+        QOpen(f, _) -> fid_get(fids, f)
+        QRead(f, _, _) -> fid_get(fids, f)
+        QWrite(f, _, _) -> fid_get(fids, f)
+        QStat(f) -> fid_get(fids, f)
+        _ -> NRoot
+      }
+    }
   }
 }
 
