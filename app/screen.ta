@@ -159,17 +159,15 @@ pub fn message_row(rows) {
 // draws with the same solve(). Neither may invent a height constant of its
 // own.
 //
-// Shares: a lazy `+output` pane takes the §2.3.5 out_h share of the available
-// rows — that is what keeps the M1 layout-A frames byte-identical (24 rows →
-// 13+1+7, 9 rows → 3+1+2, 5 rows → 1+1 with the separator dropped, rows<=4 →
-// separator dropped, degenerate heights); every other split is EVEN, top/left
-// taking the remainder. User splits (`SPC w s/v`) that would leave either
-// side under min_rows/min_cols are REFUSED at the editor (an active action
-// may not create an unreadable pane, §4.7.8), so a solved tree from the keys
-// always keeps both sides readable; the lazy output append keeps the M1
-// cramped-terminal behaviour above, which is what the M1 fixtures pin.
-// resize (T5c) may compress panes below the minimum: passive degeneration is
-// defined (0-row panes lay out, no panic), only active splits refuse.
+// Shares: a `+output` pane takes the §2.3.5 out_h share of the available
+// rows — that is what keeps the M1 layout-A frames byte-identical.
+// Every other split uses the T5c per-leaf weights:
+//   A = leaf_count(a)×wa, B = leaf_count(b)×wb,
+//   sb = floor(avail×B/(A+B)), sa = avail − sb  (remainder to a).
+// wa=wb=1 is byte-identical to the old `avail/2`. User splits are born 1:1;
+// only the active resize keys write weights. resize (T5c) may compress panes
+// below the minimum: passive degeneration is defined (0-row panes lay out,
+// no panic), only active splits refuse.
 
 pub fn min_rows() { 3 }
 pub fn min_cols() { 10 }
@@ -194,19 +192,84 @@ pub fn geo(rows, cols, t) {
   solve(t, 1, 0, body_h(rows), cols)
 }
 
+// T5c read-only layout observation surface (NOT screen.dump — the goldens must
+// stay byte-identical): one `layout` header, then preorder `split` lines and
+// DFS-order `leaf` lines. `tops` is the per-leaf top list aligned with
+// win.flatten(t) (missing entries default to 0). split/leaf numbering are
+// separate DFS counters; `a` is the a-side extent, `b = avail - a`. The
+// gutter's 1-based display column is `x(a) + a + 1`.
+pub fn dump_layout(rows, cols, t, tops) {
+  let r = dl(t, 1, 0, body_h(rows), cols, 0, 0, tops)
+  let head = str.concat(str.concat("layout ", str.from_int(rows)), str.concat(" ", str.from_int(cols)))
+  str.join(list.append(cons(head, nil), cdr(cdr(cdr(r)))), "\n")
+}
+
+// cons(split_no, cons(leaf_no, cons(remaining_tops, lines)))
+fn dl(t, y, x, h, w, si, li, tops) {
+  match t {
+    LLeaf(wr) -> {
+      let tp = match tops {
+        cons(v, rt) -> cons(v, rt)
+        nil -> cons(0, nil)
+      }
+      let top = car(tp)
+      let rest = cdr(tp)
+      match wr {
+        Win(id, _, _, _, _, _, _, _, _, _) -> {
+          let s1 = str.concat("leaf ", str.from_int(li))
+          let s2 = str.concat(s1, str.concat(" wid=", str.from_int(id)))
+          let s3 = str.concat(s2, str.concat(" y=", str.from_int(y)))
+          let s4 = str.concat(s3, str.concat(" x=", str.from_int(x)))
+          let s5 = str.concat(s4, str.concat(" h=", str.from_int(h)))
+          let s6 = str.concat(s5, str.concat(" w=", str.from_int(w)))
+          let line = str.concat(s6, str.concat(" top=", str.from_int(top)))
+          cons(si, cons(li + 1, cons(rest, cons(line, nil))))
+        }
+      }
+    }
+    LSplit(d, wa, wb, a, b) -> {
+      let sep = if d == 0 { h_sep(h) } else { 1 }
+      let avail = if d == 0 { h - sep } else { w - 1 }
+      let sb = share_of(a, b, wa, wb, avail, d)
+      let sa = avail - sb
+      let na = win.nleaves(a)
+      let nb = win.nleaves(b)
+      let aa = na * wa
+      let bb = nb * wb
+      let out = if win.split_out(t) == 1 { " mode=out" } else { "" }
+      let s1 = str.concat("split ", str.from_int(si))
+      let s2 = str.concat(s1, str.concat(" dir=", str.from_int(d)))
+      let s3 = str.concat(s2, str.concat(" wt=", str.concat(str.from_int(wa), str.concat(":", str.from_int(wb)))))
+      let s4 = str.concat(s3, str.concat(" cnt=", str.concat(str.from_int(na), str.concat(":", str.from_int(nb)))))
+      let s5 = str.concat(s4, str.concat(" A=", str.from_int(aa)))
+      let s6 = str.concat(s5, str.concat(" B=", str.from_int(bb)))
+      let s7 = str.concat(s6, str.concat(" avail=", str.from_int(avail)))
+      let s8 = str.concat(s7, str.concat(" a=", str.from_int(sa)))
+      let line = str.concat(s8, str.concat(" b=", str.concat(str.from_int(sb), out)))
+      let ra = dl(a, y, x, if d == 0 { sa } else { h }, if d == 0 { w } else { sa }, si + 1, li, tops)
+      let ra_tops = car(cdr(cdr(ra)))
+      let rb = dl(b, if d == 0 { y + sa + sep } else { y }, if d == 0 { x } else { x + sa + 1 },
+        if d == 0 { sb } else { h }, if d == 0 { w } else { sb },
+        car(ra), car(cdr(ra)), ra_tops)
+      let lines = list.append(cons(line, nil), list.append(cdr(cdr(cdr(ra))), cdr(cdr(cdr(rb)))))
+      cons(car(rb), cons(car(cdr(rb)), cons(car(cdr(cdr(rb))), lines)))
+    }
+  }
+}
+
 fn solve(t, y, x, h, w) {
   match t {
     LLeaf(_) -> cons(Geo(y, x, h, w), nil)
-    LSplit(d, a, b) ->
+    LSplit(d, wa, wb, a, b) ->
       if d == 0 {
         let sep = h_sep(h)
         let avail = h - sep
-        let sb = share_of(b, avail, 0)
+        let sb = share_of(a, b, wa, wb, avail, 0)
         let sa = avail - sb
         list.append(solve(a, y, x, sa, w), solve(b, y + sa + sep, x, sb, w))
       } else {
         let avail = w - 1
-        let sb = share_of(b, avail, 1)
+        let sb = share_of(a, b, wa, wb, avail, 1)
         let sa = avail - sb
         list.append(solve(a, y, x, h, sa), solve(b, y, x + sa + 1, h, sb))
       }
@@ -224,21 +287,22 @@ fn h_sep(h) {
   }
 }
 
-// the b side's share: a `+output` leaf takes the out_h share of the available
-// rows (vertical only — `+output` is never split, so a horizontal b side is
-// always a file view); everything else splits evenly
-fn share_of(b, avail, dir) {
+// the b side's share. A dir=0 split with an output LEAF in b keeps the M1
+// out_h rule (weights are stored but shadowed); everything else is the T5c
+// weighted split above. `sa` is the remainder, so dir=1 x(a)=40 at 80 cols
+// and the gutter stays in display column 41.
+fn share_of(a, b, wa, wb, avail, dir) {
+  let aa = win.nleaves(a) * wa
+  let bb = win.nleaves(b) * wb
+  let tot = aa + bb
+  let sb = if tot <= 0 { 0 } else { (avail * bb) / tot }
   match b {
     LLeaf(w) ->
       match w {
         Win(_, _, _, _, _, io, _, _, _, _) ->
-          if dir == 0 && io == 1 {
-            out_h(avail)
-          } else {
-            avail / 2
-          }
+          if dir == 0 && io == 1 { out_h(avail) } else { sb }
       }
-    LSplit(_, _, _) -> avail / 2
+    _ -> sb
   }
 }
 
@@ -299,11 +363,11 @@ pub fn seps(rows, cols, t, fw, panes) {
 fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) {
   match t {
     LLeaf(_) -> cons(ar, cons(ac, cons(cells, nil)))
-    LSplit(d, a, b) ->
+    LSplit(d, wa, wb, a, b) ->
       if d == 0 {
         let sep = h_sep(h)
         let avail = h - sep
-        let sb = share_of(b, avail, 0)
+        let sb = share_of(a, b, wa, wb, avail, 0)
         let sa = avail - sb
         let na = win.nleaves(a)
         let r1 = sep_walk(a, y, x, sa, w, base, fw, panes, n, ar, ac, cells)
@@ -318,7 +382,7 @@ fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) {
         }
       } else {
         let avail = w - 1
-        let sb = share_of(b, avail, 1)
+        let sb = share_of(a, b, wa, wb, avail, 1)
         let sa = avail - sb
         let na = win.nleaves(a)
         let r1 = sep_walk(a, y, x, h, sa, base, fw, panes, n, ar, ac, cells)

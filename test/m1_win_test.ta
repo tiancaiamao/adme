@@ -341,7 +341,7 @@ fn is_nil(x) {
 }
 
 // the old layout "B over C over A" as a tree: B on top, then the C/A split
-fn gtree() { LSplit(0, LLeaf(wof(2, "B")), LSplit(0, LLeaf(wof(3, "C")), LLeaf(wof(1, "A")))) }
+fn gtree() { LSplit(0, 1, 1, LLeaf(wof(2, "B")), LSplit(0, 1, 1, LLeaf(wof(3, "C")), LLeaf(wof(1, "A")))) }
 
 // ---- geometry sweep: the solved rectangles must reconstruct the body ------
 
@@ -368,11 +368,11 @@ fn tile(t, y, x, h, w, rects) {
           if y2 == y && x2 == x && h2 == h && w2 == w { cons(0, rt) } else { cons(1, rt) }
         nil -> cons(1, nil)
       }
-    LSplit(d, a, b) ->
+    LSplit(d, wa, wb, a, b) ->
       if d == 0 {
         let sep = if h >= 3 { 1 } else { 0 }
         let avail = h - sep
-        let sb = b_share(b, avail)
+        let sb = split_share(a, b, wa, wb, avail, 0)
         let sa = avail - sb
         let r1 = tile(a, y, x, sa, w, rects)
         match tile(b, y + sa + sep, x, sb, w, cdr(r1)) {
@@ -381,7 +381,7 @@ fn tile(t, y, x, h, w, rects) {
         }
       } else {
         let avail = w - 1
-        let sb = avail / 2
+        let sb = split_share(a, b, wa, wb, avail, 1)
         let sa = avail - sb
         let r1 = tile(a, y, x, h, sa, rects)
         match tile(b, y, x + sa + 1, h, sb, cdr(r1)) {
@@ -392,14 +392,20 @@ fn tile(t, y, x, h, w, rects) {
   }
 }
 
-fn b_share(b, avail) {
+// T5c: mirror screen.share_of, including the +output override, so this sweep
+// checks the real solver instead of pinning the pre-weight `avail / 2` shape.
+fn split_share(a, b, wa, wb, avail, dir) {
+  let aa = win.nleaves(a) * wa
+  let bb = win.nleaves(b) * wb
+  let tot = aa + bb
+  let sb = if tot <= 0 { 0 } else { (avail * bb) / tot }
   match b {
     LLeaf(w) ->
       match w {
         Win(_, _, _, _, _, io, _, _, _, _) ->
-          if io == 1 { screen.out_h(avail) } else { avail / 2 }
+          if dir == 0 && io == 1 { screen.out_h(avail) } else { sb }
       }
-    LSplit(_, _, _) -> avail / 2
+    _ -> sb
   }
 }
 
@@ -673,9 +679,9 @@ fn main() {
   let t58 = check_int("C7 solved rects tile the body for all rows (n=1, legacy path)",
     sweep(LLeaf(wof(1, "A")), 40, 0, 0), 0)
   let t59 = check_int("C8 ... (n=2, layout A: file over lazy +output pins the out_h share)",
-    sweep(LSplit(0, LLeaf(wof(1, "A")), LLeaf(wout())), 40, 0, 0), 0)
+    sweep(LSplit(0, 1, 1, LLeaf(wof(1, "A")), LLeaf(wout())), 40, 0, 0), 0)
   let t60 = check_int("C9 ... (n=3: vertical + horizontal splits, the model is not a two-window special case)",
-    sweep(LSplit(1, LLeaf(wof(2, "B")), LSplit(0, LLeaf(wof(3, "C")), LLeaf(wof(1, "A")))), 40, 0, 0), 0)
+    sweep(LSplit(1, 1, 1, LLeaf(wof(2, "B")), LSplit(0, 1, 1, LLeaf(wof(3, "C")), LLeaf(wof(1, "A")))), 40, 0, 0), 0)
 
   let pC2 = mk(30, 9, 40)
   let eC2 = p_ed(pC2)
@@ -929,12 +935,12 @@ fn main() {
   let t124 = check_str("G8 close removes the leaf, the SIBLING takes the parent's place",
     njoin(car(win.close_at(gtree(), 3))), "B/A")
   let t125 = check_int("G9 ... and the focus lands on the sibling subtree's DFS-first leaf", car(cdr(win.close_at(gtree(), 3))), 1)
-  let sub = LSplit(0, LLeaf(wof(1, "A")), LSplit(1, LLeaf(wof(2, "B")), LLeaf(wof(3, "C"))))
+  let sub = LSplit(0, 1, 1, LLeaf(wof(1, "A")), LSplit(1, 1, 1, LLeaf(wof(2, "B")), LLeaf(wof(3, "C"))))
   let t126 = check_str("G10 close with a subtree sibling hands the focus to ITS DFS-first leaf",
     str.concat(njoin(car(win.close_at(sub, 1))), str.concat("/", str.from_int(car(cdr(win.close_at(sub, 1)))))), "B/C/2")
   let t127 = check_int("G11 closing the root leaf is nothing to close (nil -> the caller says Only one window)",
     is_nil(win.close_at(LLeaf(wof(1, "A")), 1)), 1)
-  let twins = LSplit(0, LLeaf(Win(1, self(), cons("A", nil), 0, 0, 0, "A", 0, 0, SelNone)), LLeaf(Win(2, self(), cons("B", nil), 0, 0, 0, "B", 1, 0, SelNone)))
+  let twins = LSplit(0, 1, 1, LLeaf(Win(1, self(), cons("A", nil), 0, 0, 0, "A", 0, 0, SelNone)), LLeaf(Win(2, self(), cons("B", nil), 0, 0, 0, "B", 1, 0, SelNone)))
   let t128 = check_int("G12 max_dirty_buf sees the twin's fresh dirty bit when leaving wid 1", win.max_dirty_buf(twins, self(), 1), 1)
   let t129 = check_int("G13 ... and stays clean when the only dirty twin is the exception", win.max_dirty_buf(twins, self(), 2), 0)
   let t130 = check_str("G14 the tree is the identity: put/get round-trips the record", njoin(win.put(gtree(), 3, wof(3, "C2"))), "B/C2/A")

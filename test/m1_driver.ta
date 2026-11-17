@@ -113,6 +113,10 @@ fn open_go(path, rows, cols, inj, xsc) {
 fn go(buf, path, crlf, rows, cols, inj, xsc) {
   let snk = vterm.start("term", nil)
   let ed = editor.start(buf, snk, path, crlf, rows, cols)
+  // T5c: same watcher assembly as app/main.ta's run_term branch. The pty test
+  // needs the REAL signal path (TIOCSWINSZ -> SIGWINCH -> wait_resize -> Resize),
+  // not a synthetic key; virtual/replay drivers deliberately stay fixed-size.
+  let _rw = spawn(fn { resize_watch(ed) })
   // M1-T1b: same assembly as app/main.ta — the ONE exec actor, linked to the
   // editor by message. The pty test's 0x0f byte drives this actor for real.
   let ex = exec.start()
@@ -120,6 +124,22 @@ fn go(buf, path, crlf, rows, cols, inj, xsc) {
   feed(ed, inj, xsc)
   quiesce(ed, snk)
 }
+
+fn resize_watch(ed) {
+  let r = term.wait_resize()
+  if r == 1 {
+    let sz = term.size()
+    if pair?(sz) {
+      let _s = send(ed, Resize(car(sz), cdr(sz)))
+      resize_watch(ed)
+    } else {
+      resize_watch(ed)
+    }
+  } else {
+    nil
+  }
+}
+
 
 // feed: stdin batches -> editor. Same shape as app/main.ta's loop (short-poll
 // with recv_after(5), forced ":q!\n" at 'eof/-1), with the 0x0e split done by

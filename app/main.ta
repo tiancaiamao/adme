@@ -239,6 +239,10 @@ fn open_and_go(path, rows, cols, md, rec) {
 fn go(buf, path, crlf, rows, cols, md, rec) {
   let snk = if null?(rec) { vterm.start(md, nil) } else { vterm.start("replay", rec) }
   let ed = editor.start(buf, snk, path, crlf, rows, cols)
+  // T5c: only the real term branch gets a SIGWINCH watcher. virtual/replay
+  // keep their fixed 24x80 geometry (the vterm contract), and every child is
+  // a pipe with no pty size to propagate.
+  let _rw = if str.eq(md, "term") { spawn(fn { resize_watch(ed) }) } else { nil }
   // M1-T1b: assemble the ONE exec actor (app/exec.ta) and hand its pid to the
   // editor — the editor is spawned first, so the link is a message, not an
   // argument. Nothing here triggers a child: M1-T1b has no user key for it
@@ -257,6 +261,25 @@ fn go(buf, path, crlf, rows, cols, md, rec) {
     let _mr = monitor(rec)
     down_wait(1)
     os.exit(0)
+  }
+}
+
+// T5c SIGWINCH watcher: one actor for the whole session. C's wait_resize()
+// parks until the signal, so there is no poll loop and no timer; each wakeup
+// reads the CURRENT winsize and sends one internal Resize. Duplicate sizes are
+// deduped in the editor (complete early return), not here.
+fn resize_watch(ed) {
+  let r = term.wait_resize()
+  if r == 1 {
+    let sz = term.size()
+    if pair?(sz) {
+      let _s = send(ed, Resize(car(sz), cdr(sz)))
+      resize_watch(ed)
+    } else {
+      resize_watch(ed)
+    }
+  } else {
+    nil
   }
 }
 

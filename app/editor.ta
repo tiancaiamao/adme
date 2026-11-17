@@ -96,6 +96,9 @@ pub type EdMsg {
   // is M1-T3). One script = one `sh -c`; multi-line input is still ONE script
   // (design §4.7.1), never split per line.
   EdExec(script: string)
+  // T5c TEST-ONLY read-only observation: reply with screen.dump_layout(...)
+  // of the CURRENT tree/tops. No state change, no frame, no buffer access.
+  EdLayout(reply: Pid)
 }
 
 // one-shot notice the editor sends to its sink actor on exit
@@ -263,6 +266,14 @@ fn ed_step(st, r) {
         }
       }
       BViewOk(lines, ep2) -> ed_loop(view_ok(st, lines, ep2))
+      // T5c internal resize event from the term watcher (never decoded, so it
+      // does not occupy a §5.1 key). Same dispatch gate as EdOutput: a frame
+      // in flight drains it before applying, never mutating its snapshot.
+      Resize(rr, rc) -> ed_loop(settle(feed(st, cons(Resize(rr, rc), nil))))
+      EdLayout(from) -> {
+        let _s = send(from, layout_dump(st))
+        ed_loop(st)
+      }
       // an internal `+output` append (spec §2.6): it goes through the SAME
       // dispatch gate as input, so while a frame is in flight it is queued and
       // applied in stream order by that frame's drain — the editor never
@@ -323,6 +334,7 @@ fn handle_ev(st, ev) {
     ExecErrMsg(txt) -> output_ev(st, txt)
     ExecExit(code) -> x_exit(st, code)
     ExecErr(why) -> x_err(st, why)
+    Resize(rr, rc) -> resize_ev(st, rr, rc)
     _ -> handle_key(st, ev)
   }
 }
@@ -387,6 +399,61 @@ fn enqueue(st, ev) {
   match st {
     Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
       Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, list.append(q, cons(ev, nil)), xp, xq))
+  }
+}
+
+// T5c read-only observation for tests: the SAME panes-of scan point supplies
+// the focus' live top, so the dump can never disagree with what a frame draws.
+fn layout_dump(st) {
+  match st {
+    Ed(_, Doc(b, _, t, _, _, _, _, _, _, _), Wins(tr, _, rw, cc, _, _), _, _) ->
+      screen.dump_layout(rw, cc, tr, win_tops(pane_list(st, str.split(b, "\n"), t)))
+  }
+}
+
+fn win_tops(ps) {
+  match ps {
+    nil -> nil
+    cons(Win(_, _, _, _, tp, _, _, _, _, _), rest) -> cons(tp, win_tops(rest))
+  }
+}
+
+// T5c resize event: same-size events are a COMPLETE early return (no state
+// write, no chg, no frame). A real size change rewrites only Wins.rows/cols and
+// every leaf's `top`; weights are never touched and `dy` is not re-synced here
+// (pane_list stays the single source of live focus values).
+fn resize_ev(st, rows, cols) {
+  match st {
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      if rows == rw && cols == cc {
+        st
+      } else {
+        let lines = str.split(b, "\n")
+        let lb = lb_of(b, d)
+        let ftop = view.scroll_top(t, car(lb), list.length(lines), screen.leaf_h(rows, cols, tr, fw))
+        let panes = pane_list(st, lines, ftop)
+        let tr2 = clamp_tops(tr, panes, screen.geo(rows, cols, tr))
+        Ed(cmd_st, Doc(b, d, ftop, pa, cf, dy, wio, bufs, an, sl), Wins(tr2, fw, rows, cols, pk, nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+      }
+    }
+  }
+}
+
+// clamp every leaf in DFS order against the newly solved rectangle height —
+// including non-focused twins. The panes list is the single scan point; this
+// only writes `top` back through win.put.
+fn clamp_tops(t, panes, gs) {
+  match panes {
+    nil -> t
+    cons(Win(id, bu, ls, d, tp, io, nm, dy, cf, sl), rest) ->
+      match gs {
+        nil -> t
+        cons(Geo(_, _, h, _), gr) -> {
+          let lb = lb_of(str.join(ls, "\n"), d)
+          let nt = view.scroll_top(tp, car(lb), list.length(ls), h)
+          clamp_tops(win.put(t, id, Win(id, bu, ls, d, nt, io, nm, dy, cf, sl)), rest, gr)
+        }
+      }
   }
 }
 
@@ -1900,20 +1967,26 @@ fn quit_now(st) {
 // depth limit (spec §2.1.6). M1 hangs the `w` window prefix under `space`, and
 // M1.1 adds `SPC w c` (close the focus window) as one more data row. M2-T5
 // (§4.7.8) extends the same table with pure data rows — no new dispatch code:
-// geometric left/right (h/l), splits (s = below, v = right) and `=` (equalize;
-// today a defined re-frame, the T5c resize keys will hang off it).
+// geometric left/right (h/l), splits (s = below, v = right) and the T5c
+// resize keys (`+`/`-` height, `>`/`<` width, `=` equalize this split).
 fn leader_table() {
   cons(LGroup("", "w"),
     cons(LCommand("w", "w", "win_next"),
-      cons(LCommand("w", "k", "win_up"),
-        cons(LCommand("w", "j", "win_down"),
-          cons(LCommand("w", "h", "win_left"),
-            cons(LCommand("w", "l", "win_right"),
-              cons(LCommand("w", "s", "win_split_h"),
-                cons(LCommand("w", "v", "win_split_v"),
-                  cons(LCommand("w", "=", "win_equalize"),
-                    cons(LCommand("w", "c", "win_close"), nil))))))))))
+    cons(LCommand("w", "k", "win_up"),
+      cons(LCommand("w", "j", "win_down"),
+        cons(LCommand("w", "h", "win_left"),
+          cons(LCommand("w", "l", "win_right"),
+            cons(LCommand("w", "s", "win_split_h"),
+              cons(LCommand("w", "v", "win_split_v"),
+                cons(LCommand("w", "+", "win_grow_h"),
+                  cons(LCommand("w", "-", "win_shrink_h"),
+                    cons(LCommand("w", ">", "win_grow_w"),
+                      cons(LCommand("w", "<", "win_shrink_w"),
+                        cons(LCommand("w", "=", "win_equalize"),
+                          cons(LCommand("w", "c", "win_close"),
+                            nil))))))))))))))
 }
+
 
 // name -> handler, same shape (a handler is `fn(st) -> st`; a closure is a value,
 // so the table is plain data). apply_named below walks it.
@@ -1925,8 +1998,13 @@ fn leader_handlers() {
           cons(LHandler("win_right", fn(st) { win_move(st, 4) }),
             cons(LHandler("win_split_h", fn(st) { win_split(st, 0) }),
               cons(LHandler("win_split_v", fn(st) { win_split(st, 1) }),
-                cons(LHandler("win_equalize", fn(st) { win_equalize(st) }),
-                                    cons(LHandler("win_close", fn(st) { win_close(st) }), nil)))))))))
+                cons(LHandler("win_grow_h", fn(st) { win_resize(st, 0, 1, 0) }),
+                  cons(LHandler("win_shrink_h", fn(st) { win_resize(st, 0, -1, 0) }),
+                    cons(LHandler("win_grow_w", fn(st) { win_resize(st, 1, 1, 0) }),
+                      cons(LHandler("win_shrink_w", fn(st) { win_resize(st, 1, -1, 0) }),
+                        cons(LHandler("win_equalize", fn(st) { win_resize(st, -1, 0, 1) }),
+                          cons(LHandler("win_close", fn(st) { win_close(st) }),
+                            nil)))))))))))))
 }
 
 type LHandler {
@@ -2111,15 +2189,58 @@ fn split_out_msg() {
   "Cannot split the output window"
 }
 
-// `SPC w =` (§4.7.8): equalize the split node holding the focus. Shares are
-// solver-derived (even split, out_h for the `+output` side) — there is no
-// stored size to un-skew, so today this is a defined re-frame: one frame, no
-// tree change. It stays table-bound as the anchor the T5c resize keys
-// (`+`/`-`/`>`/`<`) will re-balance against.
-fn win_equalize(st) {
+// `SPC w + | - | > | < | =` (T5c): write ONE weight step on the nearest split
+// of the chosen axis containing the focus (axis -1 = either axis, for `=`).
+// All refusals are loud and leave the tree untouched; every call still asks
+// for one frame. The MIN pre-check solves the CANDIDATE tree and checks every
+// leaf in the target subtree, not just the two side totals (§4.7.8).
+fn win_resize(st, axis, delta, eq) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq)) ->
-      Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq))
+    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq)) -> {
+      match win.split_for(tr, fw, axis) {
+        nil -> Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+        info -> {
+          let target = car(info)
+          if win.split_out(target) == 1 {
+            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg("Cannot resize the output window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+          } else {
+            let cand = if eq == 1 { win.equalize_at(tr, fw, axis) } else { win.adjust_weight(tr, fw, axis, delta) }
+            let start = car(cdr(info))
+            let cnt = car(cdr(cdr(info)))
+            let ax = match target {
+              LSplit(dr, _, _, _, _) -> dr
+              _ -> axis
+            }
+            if fits_range(screen.geo(rw, cc, cand), 0, start, cnt, ax) == 1 {
+              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(cand, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+            } else {
+              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl), Wins(tr, fw, rw, cc, pk, nx), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// every DFS leaf in [start, start+cnt) of the candidate solve must still clear
+// the axis' minimum; leaves outside the target split are untouched by the
+// weight write and are not consulted.
+fn fits_range(gs, i, start, left, axis) {
+  if left <= 0 {
+    1
+  } else {
+    match gs {
+      nil -> 0
+      cons(Geo(_, _, hh, ww), rest) ->
+        if i < start {
+          fits_range(rest, i + 1, start, left, axis)
+        } else {
+          let d = if axis == 0 { hh } else { ww }
+          let mn = if axis == 0 { screen.min_rows() } else { screen.min_cols() }
+          if d < mn { 0 } else { fits_range(rest, i + 1, start, left - 1, axis) }
+        }
+    }
   }
 }
 
@@ -2302,7 +2423,7 @@ fn output_here(st, txt) {
 fn out_push_tree(t, txt) {
   match t {
     LLeaf(w) -> LLeaf(out_push(w, txt))
-    LSplit(d, a, b) -> LSplit(d, out_push_tree(a, txt), out_push_tree(b, txt))
+    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, out_push_tree(a, txt), out_push_tree(b, txt))
   }
 }
 // Append to an output window, leaving file windows alone: the buffer actor gets
@@ -2759,7 +2880,7 @@ fn settle_outs(st) {
 fn settle_outs_tree(t) {
   match t {
     LLeaf(w) -> settle_outs_ws(cons(w, nil))
-    LSplit(_, a, b) -> {
+    LSplit(_, _, _, a, b) -> {
       settle_outs_tree(a)
       settle_outs_tree(b)
     }
@@ -2834,10 +2955,10 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) {
             cons(t, cons(sent, nil))
           }
       }
-    LSplit(d, a, b) -> {
+    LSplit(d, wa, wb, a, b) -> {
       let r1 = repl_walk(a, bu, lo, hi, nacc, sent, dot_at_start)
       let r2 = repl_walk(b, bu, lo, hi, nacc, car(cdr(r1)), dot_at_start)
-      cons(LSplit(d, car(r1), car(r2)), cons(car(cdr(r2)), nil))
+      cons(LSplit(d, wa, wb, car(r1), car(r2)), cons(car(cdr(r2)), nil))
     }
   }
 }
@@ -2858,7 +2979,7 @@ fn sync_twin_tree(t, bu, ls2, dot2, dy2, cf2) {
             t
           }
       }
-    LSplit(d, a, b) -> LSplit(d, sync_twin_tree(a, bu, ls2, dot2, dy2, cf2), sync_twin_tree(b, bu, ls2, dot2, dy2, cf2))
+    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, sync_twin_tree(a, bu, ls2, dot2, dy2, cf2), sync_twin_tree(b, bu, ls2, dot2, dy2, cf2))
   }
 }
 
@@ -2876,7 +2997,7 @@ fn dy_sync_tree(t, bu, dy2) {
             t
           }
       }
-    LSplit(d, a, b) -> LSplit(d, dy_sync_tree(a, bu, dy2), dy_sync_tree(b, bu, dy2))
+    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, dy_sync_tree(a, bu, dy2), dy_sync_tree(b, bu, dy2))
   }
 }
 

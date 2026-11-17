@@ -361,9 +361,11 @@ if run_tty g \
         frame_has g 5 "NORMAL $d/f.txt [2/3]" "g5 nested split: focus keeps the top-right ([2/3])"
         frame_lacks g 5 "${ESC}[7m--- [win 3/3]" "g5 ... its separator is NOT inverse (focus is above it)"
         frame_has g 6 "NORMAL $d/f.txt [3/3]" "g6 focus moves below the nested separator ([3/3])"
-                frame_has g 6 "${ESC}[7m$(printf '%s' "--- [win 3/3] $d/f.txt" | cut -c1-39)" \
-            "g6 T5b-FIX1 (b): the nested separator's inverse run STARTS at the tag column (42), not at column 1"
-                frame_caret g 6 "${ESC}[13;42H" "g6 caret inside the bottom-right leaf (row 13, column 42)"
+        frame_has g 6 "${ESC}[7m$(printf '%s' "--- [win 3/3] $d/f.txt" | cut -c1-39)" \
+            "g6 T5b-FIX1 (b): the nested separator's inverse run STARTS at its tag, not at column 1"
+        # T5c: the nested split lives in the 2-leaf right subtree, so that
+        # subtree now owns 2/3 of 79 columns = 52; it starts at column 29.
+        frame_caret g 6 "${ESC}[13;29H" "g6 caret inside the bottom-right leaf (row 13, column 29 under T5c per-leaf weights)"
     fi
 fi
 
@@ -398,6 +400,16 @@ if run_tty c \
         assert_gutter "$d/c2" 3 41 42 102 \
             "c2 ASCII line in the same frame: the same display columns"
     fi
+fi
+
+# ---- session 4: T5c real SIGWINCH + odd-width CJK truncation (nested case) ----
+# Registered as ONE extra session inside this script so `make test` keeps its
+# 55-case contract (M8); run test/tty_m2_t5c.sh directly for a focused check.
+say "== tty_m2_t5c (nested: real WINCH resize + 79x20漢 truncation)"
+if sh "$PWD/test/tty_m2_t5c.sh"; then
+    ok "tty_m2_t5c nested case passed"
+else
+    bad "tty_m2_t5c nested case failed"
 fi
 
 if [ "$fail" -eq 0 ]; then

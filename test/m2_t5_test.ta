@@ -3,8 +3,9 @@
 //
 // Discrimination discipline (the B4 lesson): every check is written so that
 // breaking the one place it is about turns THAT check red. The three groups
-// follow the T5a proposal §7.1 checklist (resize is T5c and intentionally
-// absent):
+// follow the T5a proposal §7.1 checklist, plus the T5c resize group at the
+// end (T1–T12; `Resize` is an internal event, not a §5.1 key):
+
 //
 //   S. split (≥8): `SPC w s/v` — focus keeps its pane, DFS read order is the
 //      layout order, the share equations hold node by node (visible as the
@@ -251,6 +252,40 @@ fn idxt_at(txt, sub, i) {
 
 fn has(txt, sub) { if contains(txt, sub) { 1 } else { 0 } }
 
+// T5c read-only observation: the editor answers with screen.dump_layout of
+// its CURRENT tree (no frame, no state write), so assertions read geometry
+// instead of guessing ANSI.
+fn layout(ed) {
+  send(ed, EdLayout(self()))
+  let r = recv_after(5000)
+  if null?(r) { "<layout-timeout>" } else { r }
+}
+
+fn dline(dump, prefix) { dlwalk(str.split(dump, "\n"), prefix) }
+
+fn dlwalk(ls, prefix) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) -> if starts_with(h, prefix) { h } else { dlwalk(t, prefix) }
+  }
+}
+
+fn sum(ls) {
+  match ls {
+    nil -> 0
+    cons(h, t) -> h + sum(t)
+  }
+}
+
+fn count(ls) {
+  match ls {
+    nil -> 0
+    cons(_, t) -> 1 + count(t)
+  }
+}
+
+
+
 // display column just before / after a byte needle in a dump row. The needle
 // is found with byte slicing; the COUNT is view.width (UTF-8 decoder + wide
 // chars), never str.length — counting bytes is the bug this case pins.
@@ -392,10 +427,10 @@ fn main() {
   quiesce(snk3c, 250)
   keys(e3c, " wj")
   quiesce(snk3c, 250)
-  let s3i = check_int("S3 CJK nested: the gutter stays at display column 20 on the separator row",
-    dcol_before(vrow(snk3c, 4), "|"), 20)
-  let s3j = check_int("S3 CJK nested: the separator's inverse run is row-absolute (21:19:inv)",
-    has(sdump(snk3c), "21:19:inv"), 1)
+  let s3i = check_int("S3 CJK nested: the root gutter stays at display column 14 (0-based 13) on the separator row",
+    dcol_before(vrow(snk3c, 4), "|"), 13)
+  let s3j = check_int("S3 CJK nested: the separator's inverse run is row-absolute (14:26:inv)",
+    has(sdump(snk3c), "14:26:inv"), 1)
 
 
   // S4: nested MIXED split (s inside v) — the equations must hold node by
@@ -411,15 +446,15 @@ fn main() {
   quiesce(s4, 250)
   let s4a = check_str("S4 mixed split: focus keeps top-left ([1/3])", hdr(s4), "NORMAL f.txt [1/3]")
   let s4b = check_true("S4 ... the left column's separator row is at body row 4", starts_with(vrow(s4, 4), "--- [win"))
-  let s4c = check_int("S4 ... the gutter is still at column 20 on that very row",
-    idxt(vrow(s4, 4), "|"), 20)
+  let s4c = check_int("S4 ... the gutter is at column 27 (0-based 26) on that very row: per-leaf 2:1 share",
+    idxt(vrow(s4, 4), "|"), 26)
   let s4d = check_true("S4 ... the right pane's viewport is untouched on that row (f04)",
     contains(vrow(s4, 4), "|f04"))
 
   // S4 (T5b-FIX1 b/c): the NESTED separator must mark the tag text itself at
   // its own x — cells emit ROW-ABSOLUTE run columns (the one coordinate rule):
   // focus moves into the right column and splits it, so the right subtree's
-  // separator row (sx=21, sw=19) is inverse; its run must read `21:19:inv` in
+  // separator row (sx=14, sw=26) is inverse; its run must read `14:26:inv` in
   // the dump, and the pre-fix signature `0:19:inv` (run parked at column 0
   // because compose_row never shifted separator cells) must be absent.
   let p4b = mk(30)
@@ -438,18 +473,18 @@ fn main() {
   quiesce(s4b2, 250)
   let s4e = check_str("S4 nested inverse: focus lands below in the right column ([3/3])",
     hdr(s4b2), "NORMAL f.txt [3/3]")
-  let s4f = check_int("S4 ... the nested separator's run is row-absolute (21:19:inv in the dump)",
-    has(sdump(s4b2), "21:19:inv"), 1)
+  let s4f = check_int("S4 ... the nested separator's run is row-absolute (14:26:inv in the dump)",
+    has(sdump(s4b2), "14:26:inv"), 1)
   let s4g = check_int("S4 ... and the pre-fix signature (a 0-anchored run) is absent",
     has(sdump(s4b2), "0:19:inv"), 0)
   // ... and the same one-rule applies to LEAF runs: a selection in the nested
-  // pane (rx=21) must read `21:3:inv`, not `0:3:inv` at column 1.
+  // pane (rx=14) must read `14:3:inv`, not `0:3:inv` at column 1.
   keys(e4b, "v")
   quiesce(s4b2, 250)
   keys(e4b, "ll")
   quiesce(s4b2, 250)
-  let s4h = check_int("S4 ... a selection in the nested pane is row-absolute too (21:3:inv)",
-    has(sdump(s4b2), "21:3:inv"), 1)
+  let s4h = check_int("S4 ... a selection in the nested pane is row-absolute too (14:3:inv)",
+    has(sdump(s4b2), "14:3:inv"), 1)
 
   // S5: MIN refusal — rows=6 gives body_h=3 < 2*3+1: the split is a loud
   // no-op: message, tree unchanged, exactly one frame.
@@ -589,8 +624,8 @@ fn main() {
   // first screen row, col clamped to the pane's [x, x+w-1]).
   keys(eg, " ww")
   quiesce(sg, 250)
-  let f9 = check_str("F7 the caret is inside the right pane's rect (row 1, col 21)",
-    str.concat(str.from_int(cur_row(sg)), str.concat(",", str.from_int(cur_col(sg)))), "1,21")
+  let f9 = check_str("F7 the caret is inside the right pane's rect (row 1, col 27)",
+    str.concat(str.from_int(cur_row(sg)), str.concat(",", str.from_int(cur_col(sg)))), "1,27")
 
   // F8: `SPC w w` walks the DFS ring with tail wrap.
   keys(eg, " ww")
@@ -798,17 +833,314 @@ fn main() {
     msgtext(sw), "No write since last change (:q!)")
   let c17 = check_int("C10 ... the editor did not exit", sexit(sw), 0)
 
+    // ================= T. T5c resize (SIGWINCH -> Resize -> weights/top) =================
+  // Every number below is read from the read-only `EdLayout` dump (screen.dump_layout),
+  // never from ANSI. S2/S4/S6 assert the WEIGHT field as well as the resulting
+  // geometry, so a solver that ignores weights / an `=` that skips a node /
+  // a refused resize that still writes cannot make them green.
+
+  let pT1 = mkp(60, "f.txt", 24, 80)
+  let eT1 = p_ed(pT1)
+  let sT1 = p_snk(pT1)
+  quiesce(sT1, 200)
+  let qT0 = quiesce(sT1, 250)
+  // M2: an identical internal event is a COMPLETE early return. In the §4.4
+  // settle loop one request produces exactly one frame, so frames == requests.
+  send(eT1, Resize(24, 80))
+  let qT1 = quiesce(sT1, 250)
+  let t02z = check_int("T2/M2 same-size Resize: request count +0 (frames +0)", qT1 - qT0, 0)
+
+  keys(eT1, " wv")
+  quiesce(sT1, 250)
+  let lT1 = layout(eT1)
+  let t01a = check_str("T1/S1 split: birth weight 1:1, avail 79 -> a=40 b=39",
+    dline(lT1, "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=79 a=40 b=39")
+  let t01b = check_str("T1/S1 left leaf: 40 columns from x=0",
+    dline(lT1, "leaf 0 "), "leaf 0 wid=0 y=1 x=0 h=21 w=40 top=0")
+  let t01c = check_str("T1/S1 right leaf: x=41, 39 columns",
+    dline(lT1, "leaf 1 "), "leaf 1 wid=1 y=1 x=41 h=21 w=39 top=0")
+  let t01d = check_int("T1/S1 the gutter is display column 41 (byte index 40)",
+    idxt(vrow(sT1, 0), "|"), 40)
+
+  keys(eT1, " w>")
+  quiesce(sT1, 250)
+  keys(eT1, " w>")
+  quiesce(sT1, 250)
+  keys(eT1, " w>")
+  quiesce(sT1, 250)
+  let lT2 = layout(eT1)
+  let t02a = check_str("T2/S2 three `SPC w >` write weight 4:1 on the focus split",
+    dline(lT2, "split 0 "), "split 0 dir=1 wt=4:1 cnt=1:1 A=4 B=1 avail=79 a=64 b=15")
+  let t02b = check_str("T2/S2 left leaf is 64 columns",
+    dline(lT2, "leaf 0 "), "leaf 0 wid=0 y=1 x=0 h=21 w=64 top=0")
+  let t02c = check_str("T2/S2 right leaf shrinks to 15 columns",
+    dline(lT2, "leaf 1 "), "leaf 1 wid=1 y=1 x=65 h=21 w=15 top=0")
+  let t02d = check_int("T2/S2 gutter moves to display column 65",
+    idxt(vrow(sT1, 0), "|"), 64)
+
+  keys(eT1, " w=")
+  quiesce(sT1, 250)
+  let lT4 = layout(eT1)
+  let t04a = check_str("T4/S4 `=` resets ONLY this split node to 1:1",
+    dline(lT4, "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=79 a=40 b=39")
+  let t04b = check_int("T4/S4 gutter is back at display column 41",
+    idxt(vrow(sT1, 0), "|"), 40)
+
+  // M1/S5: passive resize is weight-free; 80 -> 60 -> 80 restores the exact dump.
+  send(eT1, Resize(24, 60))
+  quiesce(sT1, 250)
+  let lT60 = layout(eT1)
+  let t05a = check_str("T5/S5 at 60 columns: a=30 / gutter 31 / b=29, weight still 1:1",
+    dline(lT60, "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=59 a=30 b=29")
+  let t05b = check_str("T5/S5 at 60 columns: left leaf is 30 wide",
+    dline(lT60, "leaf 0 "), "leaf 0 wid=0 y=1 x=0 h=21 w=30 top=0")
+  send(eT1, Resize(24, 80))
+  quiesce(sT1, 250)
+  let t05c = check_str("T5/S5 back at 80: layout is byte-identical to the first 80",
+    layout(eT1), lT1)
+
+  // M6/S6: below MIN still draws; the resize KEY refuses, the passive Resize does not.
+  send(eT1, Resize(24, 20))
+  quiesce(sT1, 250)
+  let lT20 = layout(eT1)
+  let t06a = check_str("T6/S6 at 20 columns: 10 / gutter 11 / 9 (below MIN, still drawn)",
+    dline(lT20, "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=19 a=10 b=9")
+  let t06f = check_int("T6/M6 the tiny frame still has a cmdline and a message row",
+    has(sdump(sT1), "cmdline ") + has(sdump(sT1), "message "), 2)
+  let qT6 = quiesce(sT1, 250)
+  keys(eT1, " w>")
+  let qT6b = quiesce(sT1, 250)
+  let t06b = check_str("T6/S6 the active resize is refused below MIN",
+    msgtext(sT1), "Not enough room")
+  let t06c = check_str("T6/S6 ... and the weight is untouched",
+    dline(layout(eT1), "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=19 a=10 b=9")
+  let t06d = check_int("T6/S6 ... a refusal is loud: exactly one frame", qT6b - qT6, 1)
+  send(eT1, Resize(24, 80))
+  quiesce(sT1, 250)
+  let t06e = check_str("T6/S6 back at 80: same dump as before the shrink",
+    layout(eT1), lT1)
+
+  // T3/S3: focus side gets the weight; the caret lands in the grown right pane.
+  let pT3 = mkp(60, "f.txt", 24, 80)
+  let eT3 = p_ed(pT3)
+  let sT3 = p_snk(pT3)
+  quiesce(sT3, 200)
+  keys(eT3, " wv")
+  quiesce(sT3, 250)
+  keys(eT3, " wl")
+  quiesce(sT3, 250)
+  keys(eT3, " w>")
+  quiesce(sT3, 250)
+  let lT3 = layout(eT3)
+  let t03a = check_str("T3/S3 focus on the right: weight becomes 1:2 (focus side grows)",
+    dline(lT3, "split 0 "), "split 0 dir=1 wt=1:2 cnt=1:1 A=1 B=2 avail=79 a=27 b=52")
+  let t03b = check_str("T3/S3 left leaf shrinks to 27",
+    dline(lT3, "leaf 0 "), "leaf 0 wid=0 y=1 x=0 h=21 w=27 top=0")
+  let t03c = check_str("T3/S3 right leaf grows to 52 from x=28",
+    dline(lT3, "leaf 1 "), "leaf 1 wid=1 y=1 x=28 h=21 w=52 top=0")
+  let t03d = check_int("T3/S3 caret sits at display column 29 (0-based 28)",
+    cur_col(sT3), 28)
+
+  // T7/S7: split the left twice, then take the neighbour and split again.
+  // The deepest matching split is the target; ancestors keep their 1:1.
+  let pT7 = mkp(60, "f.txt", 24, 80)
+  let eT7 = p_ed(pT7)
+  let sT7 = p_snk(pT7)
+  quiesce(sT7, 200)
+  keys(eT7, " wv")
+  quiesce(sT7, 250)
+  keys(eT7, " wv")
+  quiesce(sT7, 250)
+  let lT7a = layout(eT7)
+  let t07a = check_str("T7/S7 three leaves: ancestor cnt=2:1, share 53/26",
+    dline(lT7a, "split 0 "), "split 0 dir=1 wt=1:1 cnt=2:1 A=2 B=1 avail=79 a=53 b=26")
+  let t07b = check_str("T7/S7 three leaves: 26 / 26 / 26 (cut-left determinism)",
+    str.concat(dline(lT7a, "leaf 0 "), str.concat(" | ", str.concat(dline(lT7a, "leaf 1 "),
+      str.concat(" | ", dline(lT7a, "leaf 2 "))))),
+    str.concat("leaf 0 wid=0 y=1 x=0 h=21 w=26 top=0 | ",
+      str.concat("leaf 1 wid=2 y=1 x=27 h=21 w=26 top=0 | ",
+        "leaf 2 wid=1 y=1 x=54 h=21 w=26 top=0")))
+  keys(eT7, " wl")
+  quiesce(sT7, 250)
+  keys(eT7, " wv")
+  quiesce(sT7, 250)
+  let lT7b = layout(eT7)
+  let t07c = check_str("T7/S7 four leaves: only the NEW split gets a weight slot",
+    str.concat(dline(lT7b, "split 0 "), str.concat(" | ", str.concat(dline(lT7b, "split 1 "),
+      str.concat(" | ", dline(lT7b, "split 2 "))))),
+    str.concat("split 0 dir=1 wt=1:1 cnt=3:1 A=3 B=1 avail=79 a=60 b=19 | ",
+      str.concat("split 1 dir=1 wt=1:1 cnt=1:2 A=1 B=2 avail=59 a=20 b=39 | ",
+        "split 2 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=38 a=19 b=19")))
+  let t07d = check_str("T7/S7 four leaves: 20 / 19 / 19 / 19",
+    str.concat(dline(lT7b, "leaf 0 "), str.concat(" | ", str.concat(dline(lT7b, "leaf 1 "),
+      str.concat(" | ", str.concat(dline(lT7b, "leaf 2 "), str.concat(" | ", dline(lT7b, "leaf 3 "))))))),
+    str.concat("leaf 0 wid=0 y=1 x=0 h=21 w=20 top=0 | ",
+      str.concat("leaf 1 wid=2 y=1 x=21 h=21 w=19 top=0 | ",
+        str.concat("leaf 2 wid=3 y=1 x=41 h=21 w=19 top=0 | ",
+          "leaf 3 wid=1 y=1 x=61 h=21 w=19 top=0"))))
+  keys(eT7, " w>")
+  quiesce(sT7, 250)
+  let lT7c = layout(eT7)
+  let t07e = check_str("T7/M3 `>` touches the DEEPEST matching split only",
+    dline(lT7c, "split 2 "), "split 2 dir=1 wt=2:1 cnt=1:1 A=2 B=1 avail=38 a=26 b=12")
+  let t07f = check_str("T7/M3 ... the ancestor weight is untouched",
+    dline(lT7c, "split 0 "), "split 0 dir=1 wt=1:1 cnt=3:1 A=3 B=1 avail=79 a=60 b=19")
+
+  // T8/S8: horizontal shares, with the separator at display row 12 / 16.
+  let pT8 = mkp(60, "f.txt", 24, 80)
+  let eT8 = p_ed(pT8)
+  let sT8 = p_snk(pT8)
+  quiesce(sT8, 200)
+  keys(eT8, " ws")
+  quiesce(sT8, 250)
+  let lT8a = layout(eT8)
+  let t08a = check_str("T8/S8 horizontal split: 10 + 1 + 10 at rows 24",
+    str.concat(dline(lT8a, "split 0 "), str.concat(" | ", dline(lT8a, "leaf 1 "))),
+    "split 0 dir=0 wt=1:1 cnt=1:1 A=1 B=1 avail=20 a=10 b=10 | leaf 1 wid=1 y=12 x=0 h=10 w=80 top=0")
+  let t08b = check_int("T8/S8 the separator is display row 12 (body row index 10)",
+    idxt(vrow(sT8, 10), "--- [win"), 0)
+  keys(eT8, " w+")
+  quiesce(sT8, 250)
+  let lT8b = layout(eT8)
+  let t08c = check_str("T8/S8 `SPC w +` writes 2:1 -> 14 / 6",
+    str.concat(dline(lT8b, "split 0 "), str.concat(" | ", dline(lT8b, "leaf 1 "))),
+    "split 0 dir=0 wt=2:1 cnt=1:1 A=2 B=1 avail=20 a=14 b=6 | leaf 1 wid=1 y=16 x=0 h=6 w=80 top=0")
+  let t08d = check_int("T8/S8 the separator moves to display row 16 (body row index 14)",
+    idxt(vrow(sT8, 14), "--- [win"), 0)
+
+  // T9/S9: closing a leaf rebuilds LSplit with the original weights.
+  let pT9 = mkp(60, "f.txt", 24, 80)
+  let eT9 = p_ed(pT9)
+  let sT9 = p_snk(pT9)
+  quiesce(sT9, 200)
+  keys(eT9, " wv")
+  quiesce(sT9, 250)
+  keys(eT9, " wv")
+  quiesce(sT9, 250)
+  keys(eT9, " wl")
+  quiesce(sT9, 250)
+  keys(eT9, " wl")
+  quiesce(sT9, 250)
+  keys(eT9, " wc")
+  quiesce(sT9, 250)
+  let t09a = check_str("T9/S9 close the rightmost leaf: surviving split is 40/39 with NO stale weight",
+    dline(layout(eT9), "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=79 a=40 b=39")
+
+  // T10/S10: +output's split is masked by out_h and rejects active resizes.
+  let pT10 = mkp(60, "f.txt", 24, 50)
+  let eT10 = p_ed(pT10)
+  let sT10 = p_snk(pT10)
+  quiesce(sT10, 200)
+  inj(eT10, "hi\n")
+  quiesce(sT10, 250)
+  let lT10 = layout(eT10)
+  let t10a = check_str("T10/S10 24x50 output split: 13 / 1 / 7 with mode=out",
+    dline(lT10, "split 0 "), "split 0 dir=0 wt=1:1 cnt=1:1 A=1 B=1 avail=20 a=13 b=7 mode=out")
+  let qT10 = quiesce(sT10, 250)
+  keys(eT10, " w+")
+  let qT10b = quiesce(sT10, 250)
+  let t10b = check_str("T10/S10 active resize on that node is refused",
+    msgtext(sT10), "Cannot resize the output window")
+  let t10c = check_str("T10/S10 ... and geometry is byte-identical",
+    layout(eT10), lT10)
+  let t10d = check_int("T10/S10 ... with exactly one frame for the refusal", qT10b - qT10, 1)
+  send(eT10, Resize(30, 50))
+  quiesce(sT10, 250)
+  let lT10b = layout(eT10)
+  let t10e = check_str("T10/M7 passive resize still respects out_h: 17 / 9 at rows 30",
+    str.concat(dline(lT10b, "split 0 "), str.concat(" | ", dline(lT10b, "leaf 1 "))),
+    "split 0 dir=0 wt=1:1 cnt=1:1 A=1 B=1 avail=26 a=17 b=9 mode=out | leaf 1 wid=1 y=19 x=0 h=9 w=50 top=0")
+
+  // T11/M5: clamp EVERY leaf's top, and keep the focus' live dot in one place.
+  let pT11 = mkp(60, "f.txt", 24, 80)
+  let eT11 = p_ed(pT11)
+  let sT11 = p_snk(pT11)
+  quiesce(sT11, 200)
+  keys(eT11, " ws")
+  quiesce(sT11, 250)
+  keys(eT11, " wj")
+  quiesce(sT11, 250)
+  keys(eT11, "G")
+  quiesce(sT11, 250)
+  keys(eT11, " wk")
+  quiesce(sT11, 250)
+  keys(eT11, "G")
+  quiesce(sT11, 250)
+  let lT11a = layout(eT11)
+  let t11a = check_str("T11/M5 before shrink: non-focus leaf is scrolled to top=50",
+    dline(lT11a, "leaf 1 "), "leaf 1 wid=1 y=12 x=0 h=10 w=80 top=50")
+  send(eT11, Resize(12, 80))
+  quiesce(sT11, 250)
+  let lT11b = layout(eT11)
+  let t11b = check_str("T11/M5 rows 24->12: non-focus top clamps to max(0,60-4)=56",
+    dline(lT11b, "leaf 1 "), "leaf 1 wid=1 y=6 x=0 h=4 w=80 top=56")
+    let t11c = check_int("T11/M5 the focus' dy stays the doc live value (caret follows top)",
+    cur_row(sT11), 4)
+
+  // T12/M4: the MIN pre-check is PER LEAF. 81 columns are used on purpose:
+  // at 5:1 the b side's two vertical leaves are 11 / 10 (both legal), and the
+  // NEXT `>` would make them 10 / 9. The first leaf and the SIDE total (20)
+  // still clear MIN_COLS; only the second leaf breaks it. A check that looks
+  // at one leaf / a side total instead of every leaf lets that write through.
+  let pT12 = mkp(60, "f.txt", 24, 81)
+  let eT12 = p_ed(pT12)
+  let sT12 = p_snk(pT12)
+  quiesce(sT12, 200)
+  keys(eT12, " wv")
+  quiesce(sT12, 250)
+  keys(eT12, " wl")
+  quiesce(sT12, 250)
+  keys(eT12, " wv")
+  quiesce(sT12, 250)
+  keys(eT12, " wh")
+  quiesce(sT12, 250)
+  let lT12a = layout(eT12)
+  let t12a = check_str("T12/M4 root owns a 1-leaf vs 2-leaf split before any weight write",
+    dline(lT12a, "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:2 A=1 B=2 avail=80 a=27 b=53")
+  let t12b = check_str("T12/M4 the 2-leaf side is itself a 1:1 vertical split",
+    dline(lT12a, "split 1 "), "split 1 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=52 a=26 b=26")
+  keys(eT12, " w>")
+  quiesce(sT12, 250)
+  keys(eT12, " w>")
+  quiesce(sT12, 250)
+  keys(eT12, " w>")
+  quiesce(sT12, 250)
+  keys(eT12, " w>")
+  quiesce(sT12, 250)
+  let lT12b = layout(eT12)
+  let t12c = check_str("T12/M4 at 5:1 the two leaves on b are 11 / 10 (the last legal step)",
+    str.concat(dline(lT12b, "leaf 1 "), str.concat(" | ", dline(lT12b, "leaf 2 "))),
+    "leaf 1 wid=1 y=1 x=59 h=21 w=11 top=0 | leaf 2 wid=2 y=1 x=71 h=21 w=10 top=0")
+  let qT12 = quiesce(sT12, 250)
+  keys(eT12, " w>")
+  let qT12b = quiesce(sT12, 250)
+  let t12d = check_str("T12/M4 one more step makes the SECOND b leaf 9 (<10) although side total is 20: refused",
+    msgtext(sT12), "Not enough room")
+  let t12e = check_str("T12/M4 ... weight and geometry stay at 5:1 / 58 / 22",
+    str.concat(dline(layout(eT12), "split 0 "), str.concat(" | ", dline(layout(eT12), "split 1 "))),
+    str.concat("split 0 dir=1 wt=5:1 cnt=1:2 A=5 B=2 avail=80 a=58 b=22 | ",
+      "split 1 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=21 a=11 b=10"))
+  let t12f = check_int("T12/M4 ... exactly one frame for the refusal", qT12b - qT12, 1)
+
   // ================= verdict =================
+
+
   let total = s1a + s1b + s1c + s1d + s1e + s2a + s2b + s3a + s3b + s3c + s3d +
     s3e + s3f + s3g + s3h + s3i + s3j +
     s4a + s4b + s4c + s4d + s4e + s4f + s4g + s4h + s5a + s5b + s5c + s5d + s6a + s6b + s7b + s7a + s8a + s8b + s9a + s9b +
     f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 +
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 + c14 + c15 + c16 + c17
+        c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 + c14 + c15 + c16 + c17 +
+    t01a + t01b + t01c + t01d + t02a + t02b + t02c + t02d + t02z + t03a + t03b + t03c + t03d +
+    t04a + t04b + t05a + t05b + t05c + t06a + t06b + t06c + t06d + t06e + t06f +
+    t07a + t07b + t07c + t07d + t07e + t07f + t08a + t08b + t08c + t08d + t09a +
+    t10a + t10b + t10c + t10d + t10e + t11a + t11b + t11c +
+    t12a + t12b + t12c + t12d + t12e + t12f
   print(str.concat("checks: ", str.from_int(total)))
-  if total == 70 {
+  if total == 119 {
     print("PASS")
   } else {
-    print(str.concat("FAIL (", str.concat(str.from_int(70 - total), " of 70 failed)")))
+    print(str.concat("FAIL (", str.concat(str.from_int(119 - total), " of 119 failed)")))
+
     os.exit(1)
   }
 }

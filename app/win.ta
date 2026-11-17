@@ -8,9 +8,10 @@
 //
 //   LLeaf(w)            one window (the record IS the leaf — "the leaf holds
 //                       the last snapshot", §4.7.8)
-//   LSplit(dir, a, b)   dir 0 = a on top, b below (horizontal split, one
-//                       separator ROW); dir 1 = a left, b right (vertical
-//                       split, one separator COLUMN)
+//   LSplit(dir, wa, wb, a, b)  wa/wb = per-leaf weights (birth 1:1); dir 0
+//                       = a on top, b below (horizontal split, one separator
+//                       ROW); dir 1 = a left, b right (vertical split, one
+//                       separator COLUMN)
 //
 // The focus is a `wid` on the Wins group, not a position in the tree: wids are
 // handed out monotonically and never recycled, so a close cannot shift stale
@@ -67,10 +68,11 @@ pub type Win {
 }
 
 // The split tree. Leaves carry records; splits carry the direction (0 = the
-// first child on TOP, 1 = the first child on the LEFT) and the two subtrees.
+// first child on TOP, 1 = the first child on the LEFT), two per-leaf weights
+// (only the active resize keys write them), and the two subtrees.
 pub type LTree {
   LLeaf(w: Win)
-  LSplit(dir: int, a: LTree, b: LTree)
+  LSplit(dir: int, wa: int, wb: int, a: LTree, b: LTree)
 }
 
 // One solved rectangle (screen row/col of the pane's top-left corner, then its
@@ -96,7 +98,7 @@ pub fn flatten(t) {
 fn flat(t, acc) {
   match t {
     LLeaf(w) -> list.append(acc, cons(w, nil))
-    LSplit(_, a, b) -> flat(b, flat(a, acc))
+    LSplit(_, _, _, a, b) -> flat(b, flat(a, acc))
   }
 }
 
@@ -123,7 +125,7 @@ fn nth_wid(ws, wid, i) {
 pub fn get(t, wid) {
   match t {
     LLeaf(w) -> if wid_of(w) == wid { cons(w, nil) } else { nil }
-    LSplit(_, a, b) ->
+    LSplit(_, _, _, a, b) ->
       match get(a, wid) {
         nil -> get(b, wid)
         l -> l
@@ -136,11 +138,11 @@ pub fn get(t, wid) {
 pub fn put(t, wid, w) {
   match t {
     LLeaf(old) -> if wid_of(old) == wid { LLeaf(w) } else { t }
-    LSplit(d, a, b) ->
+    LSplit(d, wa, wb, a, b) ->
       if has_wid(a, wid) {
-        LSplit(d, put(a, wid, w), b)
+        LSplit(d, wa, wb, put(a, wid, w), b)
       } else {
-        LSplit(d, a, put(b, wid, w))
+        LSplit(d, wa, wb, a, put(b, wid, w))
       }
   }
 }
@@ -148,7 +150,7 @@ pub fn put(t, wid, w) {
 pub fn has_wid(t, wid) {
   match t {
     LLeaf(w) -> wid_of(w) == wid
-    LSplit(_, a, b) -> has_wid(a, wid) || has_wid(b, wid)
+    LSplit(_, _, _, a, b) -> has_wid(a, wid) || has_wid(b, wid)
   }
 }
 
@@ -156,7 +158,7 @@ pub fn has_wid(t, wid) {
 pub fn nleaves(t) {
   match t {
     LLeaf(_) -> 1
-    LSplit(_, a, b) -> nleaves(a) + nleaves(b)
+    LSplit(_, _, _, a, b) -> nleaves(a) + nleaves(b)
   }
 }
 
@@ -165,7 +167,7 @@ pub fn nleaves(t) {
 pub fn dfs_first(t) {
   match t {
     LLeaf(w) -> wid_of(w)
-    LSplit(_, a, _) -> dfs_first(a)
+    LSplit(_, _, _, a, _) -> dfs_first(a)
   }
 }
 
@@ -175,12 +177,12 @@ pub fn dfs_first(t) {
 // the +output refusal; structurally a split always succeeds.
 pub fn split_at(t, wid, dir, w) {
   match t {
-    LLeaf(old) -> if wid_of(old) == wid { LSplit(dir, LLeaf(old), LLeaf(w)) } else { t }
-    LSplit(d, a, b) ->
+    LLeaf(old) -> if wid_of(old) == wid { LSplit(dir, 1, 1, LLeaf(old), LLeaf(w)) } else { t }
+    LSplit(d, wa, wb, a, b) ->
       if has_wid(a, wid) {
-        LSplit(d, split_at(a, wid, dir, w), b)
+        LSplit(d, wa, wb, split_at(a, wid, dir, w), b)
       } else {
-        LSplit(d, a, split_at(b, wid, dir, w))
+        LSplit(d, wa, wb, a, split_at(b, wid, dir, w))
       }
   }
 }
@@ -193,14 +195,14 @@ pub fn split_at(t, wid, dir, w) {
 pub fn close_at(t, wid) {
   match t {
     LLeaf(_) -> nil
-    LSplit(d, a, b) ->
+    LSplit(d, wa, wb, a, b) ->
       if has_wid(a, wid) {
         match a {
           LLeaf(_) -> cons(b, cons(dfs_first(b), nil))
           _ ->
             match close_at(a, wid) {
               nil -> nil
-              cons(t2, f2) -> cons(LSplit(d, t2, b), f2)
+              cons(t2, f2) -> cons(LSplit(d, wa, wb, t2, b), f2)
             }
         }
       } else {
@@ -209,10 +211,101 @@ pub fn close_at(t, wid) {
           _ ->
             match close_at(b, wid) {
               nil -> nil
-              cons(t2, f2) -> cons(LSplit(d, a, t2), f2)
+              cons(t2, f2) -> cons(LSplit(d, wa, wb, a, t2), f2)
             }
         }
       }
+  }
+}
+
+// T5c: the nearest split on the focus path with the requested axis (0=height,
+// 1=width, -1 = either axis for `SPC w =`), plus the DFS leaf range its
+// subtree owns. Answers nil when the
+// focus is not under any split of that axis — the caller turns that into a
+// loud "Not enough room" no-op. Recursing FIRST makes "nearest" mean the
+// DEEPEST matching node, not the outermost one.
+pub fn split_for(t, wid, axis) {
+  split_for0(t, wid, axis, 0)
+}
+
+fn split_for0(t, wid, axis, base) {
+  match t {
+    LLeaf(_) -> nil
+    LSplit(d, _, _, a, b) -> {
+      let na = nleaves(a)
+      let deeper = if has_wid(a, wid) {
+        split_for0(a, wid, axis, base)
+      } else {
+        split_for0(b, wid, axis, base + na)
+      }
+      match deeper {
+        nil -> if (axis < 0 || d == axis) && has_wid(t, wid) {
+          cons(t, cons(base, cons(na + nleaves(b), nil)))
+        } else {
+          nil
+        }
+        _ -> deeper
+      }
+    }
+  }
+}
+
+// T5c: write ONE weight step (delta on the focus side, clamped at 1) or reset
+// the target node to 1:1 (eq=1). Only the deepest matching split is touched;
+// every ancestor/other node is returned byte-for-byte. The caller pre-checks
+// the MIN sizes on a candidate tree before keeping the result.
+pub fn adjust_weight(t, wid, axis, delta) {
+  cdr(weight_op0(t, wid, axis, delta, 0))
+}
+
+pub fn equalize_at(t, wid, axis) {
+  cdr(weight_op0(t, wid, axis, 0, 1))
+}
+
+// cons(changed, tree) — a child's write wins; only if no child changed does
+// this node get to be the target.
+fn weight_op0(t, wid, axis, delta, eq) {
+  match t {
+    LLeaf(_) -> cons(0, t)
+    LSplit(d, wa, wb, a, b) -> {
+      let down = if has_wid(a, wid) {
+        weight_op0(a, wid, axis, delta, eq)
+      } else {
+        weight_op0(b, wid, axis, delta, eq)
+      }
+      if car(down) == 1 {
+        if has_wid(a, wid) {
+          cons(1, LSplit(d, wa, wb, cdr(down), b))
+        } else {
+          cons(1, LSplit(d, wa, wb, a, cdr(down)))
+        }
+      } else {
+        if d == axis || axis < 0 {
+          let nwa = if eq == 1 { 1 } else { if has_wid(a, wid) { pos(wa + delta) } else { wa } }
+          let nwb = if eq == 1 { 1 } else { if has_wid(b, wid) { pos(wb + delta) } else { wb } }
+          cons(1, LSplit(d, nwa, nwb, a, b))
+        } else {
+          cons(0, t)
+        }
+      }
+    }
+  }
+}
+
+fn pos(n) { if n < 1 { 1 } else { n } }
+
+// the +output share override lives on a split whose b child is an output leaf;
+// the active resize keys refuse that node (weights stay but never take effect).
+pub fn split_out(t) {
+  match t {
+    LSplit(0, _, _, _, LLeaf(w)) -> is_out(w)
+    _ -> 0
+  }
+}
+
+fn is_out(w) {
+  match w {
+    Win(_, _, _, _, _, io, _, _, _, _) -> io
   }
 }
 

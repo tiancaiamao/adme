@@ -45,6 +45,7 @@
 #                         空串忽略（调用方可以无条件传，如「无按键」用例）
 #   --sleep S             等待 S 秒（用于保持「逐块按键」的节奏）
 #   --wait STR            等到输出里出现 STR（**比 sleep 更确定的同步点**），超时即失败
+#   --resize ROWS COLS     改 pty 的 winsize 给从端发 SIGWINCH（T5c 真 resize）
 #
 # 退出码：
 #   子进程自己的退出码（`sh -c CMD` 的 rc；脚本另有用 ADME-RC 文件核对 editor 的 rc）
@@ -155,6 +156,17 @@ def parse_args(argv):
             payload = unescape(v)
             if payload:
                 steps.append(["send", payload, None])
+        elif a == "--resize":
+            # T5c: 一条步骤改两维；下面驱动里 ioctl + SIGWINCH，不引入新状态机。
+            if i + 2 >= len(argv):
+                die("missing cols for %s" % a)
+            try:
+                rr = int(v)
+                cc = int(argv[i + 2])
+            except ValueError:
+                die("bad integers for %s: %r %r" % (a, v, argv[i + 2]))
+            steps.append(["resize", (rr, cc), None])
+            i += 1
         elif a == "--sleep":
             try:
                 steps.append(["sleep", float(v), None])
@@ -398,6 +410,15 @@ def drive(opt, steps, attempt, budget_end):
                         cur[2] = now + cur[1]
                 if cur[0] == "send":
                     os.write(s.mfd, cur[1])
+                    steps.pop(0)
+                    continue
+                if cur[0] == "resize":
+                    rr, cc = cur[1]
+                    set_winsize(s.sfd, rr, cc)
+                    try:
+                        os.killpg(os.getpgid(s.pid), signal.SIGWINCH)
+                    except OSError:
+                        pass
                     steps.pop(0)
                     continue
                 if cur[0] == "sleep":
