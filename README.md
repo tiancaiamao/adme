@@ -158,7 +158,39 @@
 清单之外的控制键（NORMAL 下的 `^C`、`ctrl+g`、`ctrl+a` 等）**静默忽略**：不画帧、
 不改状态。
 
+## 9p 控制面（`-9p`）
+
+`adme -9p` / `adme -9p=<path>` 在启动时监听一个 AF_UNIX 9P2000 子集 socket；
+**9p 是 opt-in**：不传 `-9p`/`--9p` 且 `ADME_9P_PATH` 为空时完全不监听、不打印
+任何路径行，行为与 M2 逐字节相同。成功时 **stderr** 打印一行 `ADME_9P_PATH=<path>`，stdout 不因此多一个字节。
+
+路径优先级：`-9p=<path>` > `ADME_9P_PATH` > `$TMPDIR/adme-<pid>.sock` >
+`/tmp/adme-<uid>-<pid>.sock`。裸 `-9p` 不吞后面的文件名。父目录 `0700`、
+socket `0600`；路径被 live server 占用或非 socket 占位时启动失败（非零退出、
+stderr 含路径与原因），不会静默降级，也不会删掉别人的 socket。进程退出
+（正常退出或 SIGINT/SIGTERM）由 atexit 按监听时记下的 inode unlink 自己 bind
+的路径，不会误删已经接管同一路径的后继者。
+
+
+v1 只服务**一个**客户端：第二个连接 accept 后立即关闭，`/log` 写一行
+`9p: single client only`；第一个连接随后照常读写。断连会丢弃该连接的全部
+fid 与挂起读，重连是全新 fid 表。
+
+可见路径：`/ctl`、`/log`、`/index`，以及 `/<win>/{body,addr,data,tag,event}`。
+`body` 和 `event` 只读；`addr` / `data` / `tag` 写都经 editor 的既有 `EdMsg`
+单门。`/ctl` 可写 5 条命令：`dot=addr`、`addr=<expr>`、`get`、`put`、
+`del`（关焦点窗，走既有 `win_close`，**不是** `:kill`）；其余命令一律
+`9p: unsupported: <cmd>`，包括永不实现的 `spawn`。
+
+`/<win>/event` 每次 `Tread` 阻塞一条事件，载荷是
+`execute <kind> <srcwin> <destwin> <len>\n<len 字节>\n`（`kind` 为 `body` 或
+`scratch`）。只有该窗**当前有挂起读**时，`@` / `|` / `<` 才交给外部客户端；
+外部写回 `addr` + `data` 后正文才变。客户端掉线后挂起读清零，键位立刻回到
+内置路径。`--virtual` / `--headless` 可与 `-9p` 同用；`--replay` / `--record` /
+`--bench` 组合显式报错退出。
+
 ## 测试
+
 
 - `make test`：全套（单元 + golden + 真 pty + replay + bench）。
 - `make test_m1`：M1 竖切一条命令 = 7 个 `test/m1_*_test.ta` +

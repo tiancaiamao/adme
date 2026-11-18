@@ -99,6 +99,9 @@ pub type ExecMsg {
   // bytes are NOT shell-quoted into `cmd` — they travel as their own field,
   // byte for byte, and are written to the child's stdin pipe verbatim.
   ExecReqIn(cmd, input, dest, who)
+  // M3-T5 narrow addition: an optional rules actor that receives a COPY of
+  // every ExecOut chunk. Nil in every pre-T5 test; no wire/UI change.
+  ExecRulesLink(rl: Pid)
 }
 
 // What the caller gets back. ExecOut is a raw chunk, not a line: the caller
@@ -173,12 +176,12 @@ pub fn start() {
       Err(_) -> 0
       Ok(p) -> {
         let fd = process.stdout_r(p)
-        let _n = drain(fd, self())
+        let _n = drain(fd, self(), nil)
         let _c = process.wait(p)
         0
       }
     }
-    exec_loop(fp)
+    exec_loop(fp, nil)
   }), fp)
 }
 
@@ -186,27 +189,28 @@ pub fn start() {
 // a child is running waits in the mailbox (no concurrent spawn, ever). `fp` is
 // this VM's kill-flag path: it rides along as an ARGUMENT, never as state read
 // back from a file.
-fn exec_loop(fp) {
+fn exec_loop(fp, rl) {
   let m = recv()
   match m {
+    ExecRulesLink(newrl) -> exec_loop(fp, newrl)
     ExecReq(script, dest, who) -> {
-      run_req(fp, script, dest, who)
-      exec_loop(fp)
+      run_req(fp, script, dest, who, rl)
+      exec_loop(fp, rl)
     }
     ExecReqIn(cmd, input, dest, who) -> {
-      run_req_in(fp, cmd, input, dest, who)
-      exec_loop(fp)
+      run_req_in(fp, cmd, input, dest, who, rl)
+      exec_loop(fp, rl)
     }
-    _ -> exec_loop(fp)
+    _ -> exec_loop(fp, rl)
   }
 }
 
 // run_req: check the destination before touching the process table. An
 // unsupported request answers ExecErr — answering nothing would be
 // indistinguishable from a child that produced no output.
-fn run_req(fp, script, dest, who) {
+fn run_req(fp, script, dest, who, rl) {
   match dest {
-    XAppend -> spawn_sh(fp, script, who)
+    XAppend -> spawn_sh(fp, script, who, rl)
     // T4: the three new dests all carry stdin, so on THIS path (none
     // attached) they are protocol errors — x_emit routes them to run_req_in.
     XReplace -> send(who, ExecErr("exec: XReplace carries its stdin (M1-T4: use ExecReqIn)"))
@@ -217,7 +221,7 @@ fn run_req(fp, script, dest, who) {
 }
 
 // run_req_in: same dispatch, for the request that carries stdin bytes.
-fn run_req_in(fp, cmd, input, dest, who) {
+fn run_req_in(fp, cmd, input, dest, who, rl) {
   match dest {
     // `<`/`>` (and M1's `|`) take spawn_pipe: 10s watchdog, children-first
     // kill, private stderr file. FIX1 NOTE: the XArgv arm below is DEAD via
@@ -225,10 +229,10 @@ fn run_req_in(fp, cmd, input, dest, who) {
     // no watchdog) because spawn_pipe scrambles stdout chunk order into
     // +output; see the XArgv decl above. It stays for protocol symmetry: it
     // is reachable only if a future caller posts ExecReqIn(XArgv) directly.
-    XReplace -> spawn_pipe(fp, cmd, input, who)
-    XDiscard -> spawn_pipe(fp, cmd, input, who)
-    XInsert -> spawn_pipe(fp, cmd, input, who)
-    XArgv -> spawn_pipe(fp, cmd, input, who)
+    XReplace -> spawn_pipe(fp, cmd, input, who, rl)
+    XDiscard -> spawn_pipe(fp, cmd, input, who, rl)
+    XInsert -> spawn_pipe(fp, cmd, input, who, rl)
+    XArgv -> spawn_pipe(fp, cmd, input, who, rl)
     XAppend -> send(who, ExecErr("exec: XAppend carries no stdin (M1-T4: use ExecReq)"))
   }
 }
@@ -341,7 +345,7 @@ fn tree_kill(trigger) {
 // `exec 2>/dev/null` (exactly what `|` does at spawn_pipe) drops the wrapper's
 // own noise, and the child's stderr still reaches `+output` through its own
 // `exec 2>&1` — the two gates are one line apart and do different jobs.
-fn spawn_sh(fp, script, who) {
+fn spawn_sh(fp, script, who, rl) {
   let _rm = file.remove(fp)
   // FIX2: the child's stdin must be a controlled fd, never the editor's tty —
   // a zero-arg stdin reader (`:|wc`, `:|cat`) would otherwise steal the user's
@@ -352,7 +356,7 @@ fn spawn_sh(fp, script, who) {
     Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
     Ok(p) -> {
       let fd = process.stdout_r(p)
-      let _n = drain(fd, who)
+      let _n = drain(fd, who, rl)
       // 'eof ⇒ the child closed its stdout, i.e. it has exited or is about to:
       // wait() reaps it and returns immediately instead of blocking the worker.
       let code = process.wait(p)
@@ -368,14 +372,17 @@ fn spawn_sh(fp, script, who) {
 // nil = nothing ready ⇒ ask again (the fd poller makes that a yield, not a
 // spin); -1 = hard read error ⇒ stop and let wait report the child's fate.
 // Returns the number of bytes forwarded (informational).
-fn drain(fd, who) {
+fn drain(fd, who, rl) {
   match net.read(fd, 4096) {
-    nil -> drain(fd, who)
+    nil -> drain(fd, who, rl)
     -1 -> -1
     'eof -> 0
     s -> {
       send(who, ExecOut(s))
-      str.length(s) + drain(fd, who)
+      // M3-T5: same existing ExecOut note, copied to the rules actor when one
+      // is linked. The caller's stream semantics are untouched.
+      if null?(rl) { nil } else { send(rl, ExecOut(s)) }
+      str.length(s) + drain(fd, who, rl)
     }
   }
 }
@@ -390,7 +397,7 @@ fn drain(fd, who) {
 //            ExecErrMsg (the +output route), never merged into stdout.
 // The same drain->wait order as spawn_sh (spike §2.6/Q6): wait only after
 // stdout reached 'eof, or output is lost and the code is poisoned.
-fn spawn_pipe(fp, cmd, input, who) {
+fn spawn_pipe(fp, cmd, input, who, rl) {
   let errp = err_path()
   // The command runs under an internal POSIX-sh watchdog: `( cmd ) &` with a
   // sibling subshell that SIGTERMs it after 10s (see the bounded-wedge
@@ -445,7 +452,7 @@ fn spawn_pipe(fp, cmd, input, who) {
       } else {
         0
       }
-      let _n2 = drain(fd, who)
+      let _n2 = drain(fd, who, rl)
       // 'eof ⇒ the child closed its stdout: wait() reaps immediately.
       let code = process.wait(p)
       let errs = file.read(errp)

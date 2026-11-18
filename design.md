@@ -1216,7 +1216,13 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
   与"队列满丢弃"这套状态；A9 的上限只管**挂起读**条数（超限 `9p: busy`）。
 
 **A7 生命周期与安全（硬要求，不是洁癖）**
-- 路径：`-9p=<path>` > `ADME_9P_PATH` > `$TMPDIR/adme-<pid>.sock` > `/tmp/adme-<uid>-<pid>.sock`；父目录 `0700`、socket `0600`。
+- **开关（M3-T5 裁决：opt-in，不是默认常开）**：只有**显式请求**才监听 —— `-9p` / `--9p`（裸形式或 `=<path>`）
+  出现，或环境变量 `ADME_9P_PATH` 非空。两者都没有 ⇒ **不建 socket、不打印 `ADME_9P_PATH=` 行、不 attach 任何
+  listener actor**，进程行为与 M2 逐字节相同。
+  理由：编辑器不该因为"没传参数"就开监听口（安全默认）；且 `--record`/`--replay`/`--bench` 这些开发模式
+  自带另一套主循环，若 9p 默认常开就必须在那三条路径里**静默关掉** 9p —— 而本设计的口径是「失败必须响、
+  绝不静默降级」。opt-in 让组合语义只剩一条：显式请求 + 那三种模式 ⇒ 明确报错退出（见下）。
+- 路径（**仅在已请求时**求值）：`-9p=<path>` > `ADME_9P_PATH` > `$TMPDIR/adme-<pid>.sock` > `/tmp/adme-<uid>-<pid>.sock`；父目录 `0700`、socket `0600`。
 - **stale 检测 = 先 `connect` 探测**：连上 ⇒ 有 live server，报错退出并**绝不 unlink**；`ECONNREFUSED` ⇒ 旧文件，unlink 后 bind。
   （spike 已实测进程退出后 socket 残留且 connect 得 `ECONNREFUSED`。）不提供 `--9p-clean` 子命令。
   - **unlink 前必须 `lstat` 验 `S_ISSOCK`**：connect 的 errno 不是可靠的文件类型判据（Linux 对普通文件也回

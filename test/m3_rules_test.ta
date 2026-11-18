@@ -1,0 +1,230 @@
+// test/m3_rules_test.ta — M3-T5: the compile-time rule actor, with NO socket.
+//
+// The trigger is an existing output-side event (ExecOut), so the rule fires for
+// an ordinary command with no 9p client. A fake exec actor counts ExecReq and
+// can echo the action's own output back at the rules actor to prove the depth
+// guard stops a second request.
+//
+// 11 checks:
+//   1 hit -> exactly one ExecReq; script/dest/who are the hardcoded action
+//   two identical hits -> two requests (no dedup)
+//   a non-matching chunk -> zero extra requests
+//   the action output echoed back -> echo observed, but still one request
+//   real exec + real rules (main's link_pid wiring): exec output triggers the
+//     rule, the action lands in +output exactly once, and never self-triggers
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/rules"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+
+const HIT = "M3RULE ping\n"
+const ACTION = "echo m3rule-hit"
+const NCHECKS = 11
+
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok { print(str.concat("ok - ", label)) } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(got, str.concat(", want ", want))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_int(label, got, want) {
+  let ok = got == want
+  if ok { print(str.concat("ok - ", label)) } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+// Fake exec: records ExecReq count / last script / last dest / last who.
+// ['echo_to, rl] makes each request also post the action's output back to rl.
+fn fx_loop(n, script, dest, who, echo_to, echoes) {
+  match recv() {
+    ExecReq(s, d, w) -> {
+      let ne = if null?(echo_to) { echoes } else {
+        let _x = send(echo_to, ExecOut("m3rule-hit\n"))
+        echoes + 1
+      }
+      fx_loop(n + 1, s, d, w, echo_to, ne)
+    }
+    cons('count, from) -> { send(from, n); fx_loop(n, script, dest, who, echo_to, echoes) }
+    cons('script, from) -> { send(from, script); fx_loop(n, script, dest, who, echo_to, echoes) }
+    cons('dest, from) -> { send(from, dest); fx_loop(n, script, dest, who, echo_to, echoes) }
+    cons('who, from) -> { send(from, who); fx_loop(n, script, dest, who, echo_to, echoes) }
+    cons('echo_count, from) -> { send(from, echoes); fx_loop(n, script, dest, who, echo_to, echoes) }
+    cons('echo_to, rl) -> fx_loop(n, script, dest, who, rl, echoes)
+    _ -> fx_loop(n, script, dest, who, echo_to, echoes)
+  }
+}
+
+fn ask(p, m) {
+  let _s = send(p, m)
+  recv_after(5000)
+}
+
+fn get_int(p, tag) {
+  ask(p, cons(tag, self()))
+}
+
+fn wait_count(fx, want) {
+  wait_count_n(fx, want, 0)
+}
+
+fn wait_count_n(fx, want, n) {
+  if n > 200 { -1 } else {
+    let c = get_int(fx, 'count)
+    if c == want { c } else {
+      let _t = recv_after(10)
+      wait_count_n(fx, want, n + 1)
+    }
+  }
+}
+
+fn main() {
+  let me = self()
+  let fx = spawn(fn { fx_loop(0, "", -1, me, nil, 0) })
+  let rl = rules.start(me, fx)
+
+  let _h = send(rl, ExecOut(HIT))
+  let c1 = wait_count(fx, 1)
+  let s1 = get_int(fx, 'script)
+  let d1 = get_int(fx, 'dest)
+  let w1 = get_int(fx, 'who)
+  let e1 = check_int("hit -> exactly one ExecReq", c1, 1)
+  let e2 = check_str("action script is the hardcoded lowercase echo", get_str(fx), ACTION)
+  let e3 = check_int("action dest is XAppend", if d1 == XAppend { 1 } else { 0 }, 1)
+  let e4 = check_int("action replies to the editor that supplied the event", if w1 == me { 1 } else { 0 }, 1)
+
+  let _h2 = send(rl, ExecOut(HIT))
+  let c2 = wait_count(fx, 2)
+  let e5 = check_int("two identical events -> two requests (no dedup)", c2, 2)
+
+  let _m = send(rl, ExecOut("ordinary output\n"))
+  let _t = recv_after(50)
+  let c3 = get_int(fx, 'count)
+  let e6 = check_int("non-matching event -> zero extra requests", c3, 2)
+
+  // Isolated depth-guard case: the action's own output is echoed back to the
+  // rules actor. It must be observed (echoes=1) but must NOT re-trigger (n=1).
+  let fx2 = spawn(fn { fx_loop(0, "", -1, me, nil, 0) })
+  let rl2 = rules.start(me, fx2)
+  let _bind = send(fx2, cons('echo_to, rl2))
+  let _h3 = send(rl2, ExecOut(HIT))
+  let c4 = wait_count(fx2, 1)
+  let _t2 = recv_after(80)
+  let ec = get_int(fx2, 'echo_count)
+  let c5 = get_int(fx2, 'count)
+    let e7 = check_int("depth guard: the action output really came back", ec, 1)
+  let e8 = check_int("depth guard: it did NOT trigger a second ExecReq", c5, 1)
+
+  // Real exec + real rules, wired exactly like app/main.ta. The first child's
+  // ExecOut is the only trigger; the rule's own action must land once and its
+  // lowercase output must not feed the rule again. No 9p client is involved.
+  let rbuf = buffer.start()
+  let rsnk = spawn(fn { rsink("", 0) })
+  let red = editor.start(rbuf, rsnk, "", 0, 12, 40)
+  let exl = exec.start()
+  let xp = exec.link_pid(exl)
+  let rrl = rules.start(red, xp)
+  let _link = send(xp, ExecRulesLink(rrl))
+  let _wire = send(red, EdExecLink(exl))
+  let _run = send(xp, ExecReq("echo M3RULE ping", XAppend, red))
+  let e9 = check_int("real exec: trigger line reached +output", wait_dump(rsnk, "M3RULE ping", 400), 1)
+  let e10 = check_int("real exec: rule action reached +output", wait_dump(rsnk, "m3rule-hit", 400), 1)
+  let _qr = quiesce(rsnk, 100)
+  let e11 = check_int("real exec: rule fired exactly once (no self-trigger)",
+    count_of(out_text(red), "m3rule-hit"), 1)
+
+  let total = e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + e10 + e11
+
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
+      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}
+
+fn get_str(fx) {
+  ask(fx, cons('script, self()))
+}
+
+// ---- real exec + real rules, wired exactly like app/main.ta -------------
+// The fake-actor cases above prove the counting logic; this case proves the
+// asm wiring: exec.start() returns an ExecLink, main hands exec.link_pid(ex)
+// to rules and sends ExecRulesLink to that SAME pid. No socket is involved.
+fn rsink(log, cnt) {
+  match recv() {
+    cons('log, from) -> { send(from, log); rsink(log, cnt) }
+    cons('count, from) -> { send(from, cnt); rsink(log, cnt) }
+    scr -> rsink(str.concat(log, screen.dump(scr)), cnt + 1)
+  }
+}
+
+fn rask(p, m) {
+  let _s = send(p, m)
+  recv_after(5000)
+}
+
+fn rlog(snk) { rask(snk, cons('log, self())) }
+
+fn wait_dump(snk, needle, n) {
+  if str.index_of(rlog(snk), needle) >= 0 { 1 } else {
+    if n <= 0 { 0 } else {
+      let _t = recv_after(50)
+      wait_dump(snk, needle, n - 1)
+    }
+  }
+}
+
+fn quiesce(snk, idle) {
+  let c1 = rask(snk, cons('count, self()))
+  let _t = recv_after(idle)
+  let c2 = rask(snk, cons('count, self()))
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+fn count_of(s, needle) {
+  let i = str.index_of(s, needle)
+  if i < 0 { 0 } else {
+    let rest = str.substr(s, i + str.length(needle), str.length(s) - i - str.length(needle))
+    1 + count_of(rest, needle)
+  }
+}
+
+fn find_out_wid(ws) {
+  match ws {
+    nil -> -1
+    cons(w, t) -> if str.eq(car(cdr(w)), "+output") { car(w) } else { find_out_wid(t) }
+    _ -> -1
+  }
+}
+
+fn out_text(ed) {
+  let snap = rask(ed, EdSnapshot(self()))
+  if null?(snap) { "" } else {
+    let wid = find_out_wid(car(cdr(snap)))
+    if wid < 0 { "" } else {
+      match rask(ed, EdBody(wid, self())) {
+        cons("body", cons(txt, _)) -> txt
+        cons("buf", cons(bu, _)) -> {
+          let _s = send(bu, BView(0, 1000000, 991, self()))
+          match recv_after(5000) {
+            BViewOk(lines, _) -> str.join(lines, "\n")
+            _ -> ""
+          }
+        }
+        _ -> ""
+      }
+    }
+  }
+}

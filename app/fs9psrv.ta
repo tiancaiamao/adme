@@ -1,0 +1,154 @@
+// app/fs9psrv.ta — M3-T5 process-lifecycle wiring for the 9p service.
+//
+// T1-T4 own the socket primitive, codec, state machine and watch mirror. This
+// module only owns: accept loop, single-client admission, frame pump, and
+// disconnect teardown. The listener and connection actors park in net.accept /
+// net.read; the fs actor and registry only park in recv, so neither the frame
+// path nor the editor ever waits on a client.
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/fs9p"
+import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "tinyactor:lib/net"
+import "tinyactor:lib/str"
+
+pub type FsMsg {
+  FsFrame(frame: string, fd: int, reply: Pid)
+  FsLogLine(line: string)
+  FsDrop(reply: Pid)
+}
+
+type RegMsg {
+  RegIsActive(reply: Pid)
+  RegTake
+  RegRelease
+}
+
+fn ask(pid, msg) {
+  let _s = send(pid, msg)
+  recv_after(10000)
+}
+
+pub fn start(ed, lfd) {
+  let fs = spawn(fn { fs_loop(ed, fs9p.fresh(8192), -1) })
+  let reg = spawn(fn { reg_loop(0) })
+  let _l = spawn(fn { listen_loop(lfd, fs, reg) })
+  nil
+}
+
+// fs actor: one mailbox serializes frames, log lines and teardown. It is the
+// ONLY owner of the connection's fid/pend state; a reconnect always begins
+// from fs9p.fresh() via drop_client(), never from an old fid table.
+fn fs_loop(ed, st, curfd) {
+  match recv() {
+    FsFrame(frame, fd, who) -> {
+      let out = fs9pedge.step(ed, st, frame)
+      // The fs actor owns the reply bytes: normal frame replies and the
+      // event reply below cannot interleave on the one client socket.
+      let n = write_all(fd, car(cdr(out)), 0)
+      send(who, n)
+      fs_loop(ed, car(out), fd)
+    }
+    EdEventPush(wid, payload) -> {
+      let out = fs9pedge.push_event(ed, st, str.from_int(wid), payload)
+      let _n = if curfd < 0 { 1 } else { write_all(curfd, car(cdr(out)), 0) }
+      fs_loop(ed, car(out), curfd)
+    }
+    FsLogLine(line) -> fs_loop(ed, fs9p.log_append(st, line), curfd)
+    FsDrop(who) -> {
+      let st2 = fs9pedge.disconnect(ed, st)
+      send(who, 1)
+      fs_loop(ed, st2, -1)
+    }
+    _ -> fs_loop(ed, st, curfd)
+  }
+}
+
+// Registry answers the listener's question without ever blocking it on a
+// mailbox while net.accept is parked. Exactly one actor can hold the slot.
+fn reg_loop(active) {
+  match recv() {
+    RegIsActive(who) -> { send(who, active); reg_loop(active) }
+    RegTake -> reg_loop(1)
+    RegRelease -> reg_loop(0)
+    _ -> reg_loop(active)
+  }
+}
+
+fn listen_loop(lfd, fs, reg) {
+  match net.accept(lfd) {
+    nil -> listen_loop(lfd, fs, reg)
+    -1 -> listen_loop(lfd, fs, reg)
+    cfd -> {
+      if ask(reg, RegIsActive(self())) == 1 {
+        // A3: reject before any 9p frame; the first client keeps its state.
+        let _c = net.close(cfd)
+        send(fs, FsLogLine("9p: single client only"))
+        listen_loop(lfd, fs, reg)
+      } else {
+        send(reg, RegTake)
+        let _p = spawn(fn { conn_loop(cfd, fs, reg, "") })
+        listen_loop(lfd, fs, reg)
+      }
+    }
+  }
+}
+
+fn conn_loop(cfd, fs, reg, pending) {
+  match net.read(cfd, 8192) {
+    nil -> conn_loop(cfd, fs, reg, pending)
+    'eof -> finish(cfd, fs, reg, pending)
+    -1 -> finish(cfd, fs, reg, pending)
+    chunk -> pump(cfd, fs, reg, str.concat(pending, chunk))
+  }
+}
+
+// A9: net.read is a bare read(2), so the connection layer owns the residual
+// bytes. Append every chunk to pending, then cut as many complete frames as
+// it holds; a short tail waits for the next read. Never drop a byte silently.
+fn pump(cfd, fs, reg, pending) {
+  if str.length(pending) < 4 {
+    conn_loop(cfd, fs, reg, pending)
+  } else {
+    let n = fs9p.frame_size(pending)
+    if n < 7 {
+      // No resync point: leave a log trace instead of dropping the stream.
+      let _l = send(fs, FsLogLine("9p: bad frame header"))
+      conn_loop(cfd, fs, reg, "")
+    } else if str.length(pending) < n {
+      conn_loop(cfd, fs, reg, pending)
+    } else {
+      if send_one(cfd, fs, fs9p.frame1(pending)) == 0 {
+        finish(cfd, fs, reg, "")
+      } else {
+        pump(cfd, fs, reg, fs9p.frame_rest(pending))
+      }
+    }
+  }
+}
+
+fn send_one(cfd, fs, frame) {
+  ask(fs, FsFrame(frame, cfd, self()))
+}
+
+// Close only AFTER fs9pedge.disconnect's editor-mailbox barrier: a client that
+// half-closes and reads to EOF therefore knows the watch counts are already
+// zero. No reply is ever written on the dead fd by drop_client().
+fn finish(cfd, fs, reg, pending) {
+  let _pending = pending // dropping the residual buffer is explicit here
+  let _d = ask(fs, FsDrop(self()))
+  send(reg, RegRelease)
+  let _c = net.close(cfd)
+  nil
+}
+
+fn write_all(fd, s, off) {
+  if str.length(s) <= off {
+    1
+  } else {
+    match net.write(fd, str.substr(s, off, str.length(s) - off)) {
+      -1 -> 0
+      0 -> 0
+      n -> write_all(fd, s, off + n)
+    }
+  }
+}

@@ -1,0 +1,106 @@
+// test/m3_a9_test.ta — M3-T5 A9: byte-stream -> frame reassembly in the
+// PRODUCTION socket path (app/fs9psrv.ta conn_loop), not the pure codec.
+//
+// A real AF_UNIX listener is started with fs9psrv.start(); the external client
+// test/m3_a9_client.py sends (A) three frames in one write, (B) one frame split
+// across two writes, (C) a frame larger than msize. No fixed-sleep sync: the TA
+// side waits on the client's result marker with a deadline.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/fs9psrv"
+import "tinyactor:lib/file"
+import "tinyactor:lib/os"
+import "tinyactor:lib/process"
+
+import "tinyactor:lib/str"
+import "tinyactor:lib/time"
+import "tinyactor:lib/unixsock"
+
+const NCHECKS = 3
+
+fn sink(n) {
+  match recv() {
+    EdExit -> sink(n)
+    scr -> sink(n + 1)
+  }
+}
+
+fn rd(path) {
+  if file.exists(path) == 1 { file.read(path) } else { "" }
+}
+
+fn wait_file(path, ms) { wait_until(path, time.monotonic_ms() + ms) }
+
+fn wait_until(path, deadline) {
+  if file.exists(path) == 1 { 1 }
+  else if time.monotonic_ms() >= deadline { 0 }
+  else { wait_until(path, deadline) }
+}
+
+fn nth_line(s, i) {
+  match str.split(s, "\n") {
+    nil -> ""
+    cons(h, t) -> if i == 0 { h } else { nth_line(str.join(t, "\n"), i - 1) }
+  }
+}
+
+fn check_line(label, got, want) {
+  if str.eq(got, want) {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got [",
+      str.concat(got, str.concat("] want [", str.concat(want, "]")))))))
+    0
+  }
+}
+
+fn main() {
+  let base = str.concat("/tmp/adme_a9_", str.from_int(time.now_ms()))
+  let dir_ready = file.mkdir_p(base)
+  let sock = str.concat(base, "/s.sock")
+  let result = str.concat(base, "/client.result")
+
+  let snk = spawn(fn { sink(0) })
+  let ed = editor.start(buffer.start(), snk, "", 0, 24, 80)
+  let lfd = unixsock.listen(sock)
+  if lfd < 1 {
+    print("FAIL - A9 listen failed")
+    os.exit(1)
+  }
+  let _srv = fs9psrv.start(ed, lfd)
+
+  let run = process.run("/usr/bin/env",
+    ["/usr/bin/env", "python3", "test/m3_a9_client.py", sock, result])
+  let proc = match run {
+    Ok(p) -> p
+    Err(e) -> {
+      print(str.concat("FAIL - spawn a9 client: ", e))
+      os.exit(1)
+      nil
+    }
+  }
+
+  if wait_file(result, 30000) == 0 {
+    print(str.concat("FAIL - a9 client never wrote a result: ", rd(result)))
+    os.exit(1)
+  }
+  let out = rd(result)
+  let c1 = check_line("A9-B: one frame split across two writes is answered",
+    nth_line(out, 0), "B=PASS tag=1 type=101")
+  let c2 = check_line("A9-A: three frames in one write all answered",
+    nth_line(out, 1), "A=PASS tags=2,3,4 types=105,105,105")
+  let c3 = check_line("A9-C: frame > msize -> Rerror on the real socket",
+    nth_line(out, 2), "C=PASS tag=5 type=107 msg=9p: msize exceeded")
+
+  let _code = process.wait(proc)
+  let total = c1 + c2 + c3
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total),
+      str.concat("/", str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}

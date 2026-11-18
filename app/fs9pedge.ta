@@ -348,7 +348,8 @@ fn mk_provider(ed, snap, logtext) {
     fn(path, off, n) { read_data(ed, snap, logtext, path, off, n) },
     fn(path) { stat_data(ed, snap, path) },
     fn() { wids_of(snap) },
-    fn(path, off, data) { write_data(ed, snap, path, data) })
+    fn(path, off, data) { write_data(ed, snap, path, data) },
+    1)
 }
 
 // Defensive only: ed_step has an explicit arm for EdSnapshot, so the real
@@ -395,14 +396,31 @@ fn sync_watch(ed, oldst, newst) {
   nil
 }
 
+// M3-T5: connection loss drops the whole 9p state and drives every affected
+// watch count to zero. The ack is an EDITOR-MAILBOX BARRIER: ed_step handles it
+// only after the EdEventListen messages above, so when a client observes the
+// socket EOF (server closes only after this returns), the next key already
+// sees count=0 and takes the built-in path — no stale watch window.
+pub fn disconnect(ed, fsst) {
+  let newst = fs9p.drop_client(fsst)
+  let _s = sync_watch(ed, fsst, newst)
+  let _a = ask(ed, EdWatchSync(self()))
+  newst
+}
+
 pub fn step(ed, fsst, frame) {
   let snap = ask(ed, EdSnapshot(self()))
   let logtext = fs9p.log_read(fsst, 0, 65536)
   let out = if null?(snap) {
-    fs9p.step(fsst, frame, Provider(bad_read, bad_stat, bad_wins, bad_write))
+        fs9p.step(fsst, frame, Provider(bad_read, bad_stat, bad_wins, bad_write, 1))
   } else {
     fs9p.step(fsst, frame, mk_provider(ed, snap, logtext))
   }
   let _s = sync_watch(ed, fsst, car(out))
+  // Editor-mailbox barrier: the client's next reply byte is emitted only after
+  // the watch count above is visible to ed_step, so an input key that follows
+  // that reply cannot take the built-in fallback by racing the EdEventListen.
+  let _a = ask(ed, EdWatchSync(self()))
   out
 }
+

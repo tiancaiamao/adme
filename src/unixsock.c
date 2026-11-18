@@ -15,12 +15,17 @@
  *
  * 模块级可变全局只有 last_errno 与 takeover_count：单进程内 dylib 只 dlopen
  * 一次，二者是给 TA 侧报告/断言用的观测口，不参与 VM 状态所有权。
+ *
+ * M3-T5 加法：pid()/uid() 只回读自身进程信息（A7 默认路径需要），无状态、
+ * 不改上面四个导出的语义与错误码；atexit 清理只按监听成功时记下的 inode
+ * 删除自己的 socket，不碰后继者。
  */
 #include "ta.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -35,6 +40,22 @@
 
 static int last_errno = 0;
 static int takeover_count = 0;
+
+/* M3-T5: the socket this process actually bound. Only this (dev,ino) pair is
+ * ours to unlink at process exit — a successor may already own the path. */
+static char bound_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+static dev_t bound_dev;
+static ino_t bound_ino;
+static int bound_registered = 0;
+
+static void cleanup_bound_socket(void) {
+    struct stat st;
+    if (bound_path[0] == '\0' || lstat(bound_path, &st) < 0)
+        return;
+    if (S_ISSOCK(st.st_mode) && st.st_dev == bound_dev && st.st_ino == bound_ino)
+        unlink(bound_path);
+    bound_path[0] = '\0';
+}
 
 static int is_dir_errno(int e) {
     return e == ENOENT || e == ENOTDIR || e == EACCES || e == EPERM;
@@ -168,6 +189,18 @@ static Val unixsock_listen(VM *vm, Val *args, int nargs) {
 
     if (took_stale)
         takeover_count++;
+
+    /* Record the bound inode only after the socket is fully installed. The
+     * atexit handler covers normal return, os.exit and the VM's existing
+     * SIGINT/SIGTERM stop path; no new signal handler is installed. */
+    struct stat bst;
+    if (lstat(path, &bst) == 0 && S_ISSOCK(bst.st_mode)) {
+        memcpy(bound_path, path, strlen(path) + 1);
+        bound_dev = bst.st_dev;
+        bound_ino = bst.st_ino;
+        if (!bound_registered && atexit(cleanup_bound_socket) == 0)
+            bound_registered = 1;
+    }
     return val_int(fd);
 }
 
@@ -210,14 +243,32 @@ static Val unixsock_takeovers(VM *vm, Val *args, int nargs) {
     return val_int(takeover_count);
 }
 
+/* Read-only process facts for A7's default socket path. No state, no errors,
+ * no interaction with the four original exports. */
+static Val unixsock_pid(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    return val_int((long)getpid());
+}
+
+static Val unixsock_uid(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    (void)args;
+    (void)nargs;
+    return val_int((long)getuid());
+}
+
 TaFunc unixsock_funcs[] = {
     {"listen", unixsock_listen, 1},
     {"unlink", unixsock_unlink, 1},
     {"errno", unixsock_errno, 0},
     {"takeovers", unixsock_takeovers, 0},
+    {"pid", unixsock_pid, 0},
+    {"uid", unixsock_uid, 0},
     {NULL, NULL, 0},
 };
 
 void vm_load_self(VM *vm) {
-    vm_register_module(vm, "unixsock", unixsock_funcs, 4);
+    vm_register_module(vm, "unixsock", unixsock_funcs, 6);
 }

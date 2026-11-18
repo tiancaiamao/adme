@@ -114,6 +114,10 @@ pub type EdMsg {
   EdEventListen(wid: int, from: Pid, on: int)
   // The reverse direction: editor -> bridge, no 9p frame involved.
   EdEventPush(wid: int, payload: string)
+  // M3-T5: editor-mailbox barrier used by the bridge on connection loss.
+  // No frame, no state change: its only job is to be handled AFTER the
+  // EdEventListen(count=0) messages sent just before it.
+  EdWatchSync(reply: Pid)
 }
 
 // M3-T3 replies are plain lists (the module boundary cannot pattern-match
@@ -350,6 +354,7 @@ fn ed_step(st, r) {
       // M3-T4: watch mirror is state-only — no frame, no dispatch-event feed,
       // no buffer mutation. It lands before the next key from the same sender.
       EdEventListen(wid, from, count) -> ed_loop(watch_set(st, wid, from, count))
+      EdWatchSync(from) -> { let _s = send(from, 1); ed_loop(st) }
 
       // an internal `+output` append (spec §2.6): it goes through the SAME
       // dispatch gate as input, so while a frame is in flight it is queued and

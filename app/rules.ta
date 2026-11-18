@@ -1,0 +1,44 @@
+// app/rules.ta — M3-T5: the v1 plumb-style rule actor.
+//
+// One rule, compiled in: an ExecOut chunk whose line starts with PREFIX
+// produces exactly ONE ExecReq through the exec actor's existing request path.
+// No config, no 9p face, no new key/window, and no process spawn of our own.
+//
+// DEPTH GUARD / NON-RECURSION: the action output is `m3rule-hit` (lowercase,
+// no `M3RULE ` prefix), so when exec echoes that output back through the
+// ExecRulesLink copy, has_hit() is false and no second ExecReq is made. The
+// ExecReq itself is sent straight to exec, never back into this mailbox from
+// us, so one hit = one request; two identical hits are two independent
+// deliveries and therefore two requests (no dedup state by design).
+import "github.com/tiancaiamao/adme:app/exec"
+import "tinyactor:lib/str"
+
+const PREFIX = "M3RULE "
+const ACTION = "echo m3rule-hit"
+
+pub fn start(ed, ex) {
+  spawn(fn { loop(ed, ex) })
+}
+
+fn loop(ed, ex) {
+  match recv() {
+    ExecOut(txt) -> {
+      if has_hit(str.split(txt, "\n"), str.length(PREFIX)) == 1 {
+        let _s = send(ex, ExecReq(ACTION, XAppend, ed))
+        nil
+      } else {
+        nil
+      }
+      loop(ed, ex)
+    }
+    _ -> loop(ed, ex)
+  }
+}
+
+fn has_hit(lines, n) {
+  match lines {
+    nil -> 0
+    cons(line, rest) ->
+      if str.eq(str.substr(line, 0, n), PREFIX) { 1 } else { has_hit(rest, n) }
+  }
+}

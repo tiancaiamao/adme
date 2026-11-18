@@ -51,26 +51,37 @@ import "tinyactor:lib/bool"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/fs9psrv"
 import "tinyactor:lib/file"
 import "github.com/tiancaiamao/adme:app/fileio"
 import "tinyactor:lib/os"
 import "github.com/tiancaiamao/adme:app/replay"
+import "github.com/tiancaiamao/adme:app/rules"
 import "tinyactor:lib/str"
 import "tinyactor:lib/term"
 import "tinyactor:lib/text"
 import "github.com/tiancaiamao/adme:app/vterm"
+import "tinyactor:lib/unixsock"
 
-const USAGE = "usage: adme [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
+const USAGE = "usage: adme [-9p[=<path>]] [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
 
 fn main() {
-  let spec = [Flag("virtual", "bool", false, "VirtualTerm: no real tty"),
+  let spec = [Flag("9p", "string", "", "listen 9p on PATH (bare form uses the default path)"),
+              Flag("virtual", "bool", false, "VirtualTerm: no real tty"),
               Flag("headless", "bool", false, "no tty at all (implies --virtual)"),
               Flag("replay", "string", "", "replay an event fixture (T9)"),
               Flag("record", "string", "", "record session events to a fixture (T9)"),
               Flag("bench", "bool", false, "print latency stats (T9, with --replay)")]
-  match arg.parse(spec) {
+  let raw = match os.args() {
+    nil -> nil
+    cons(_, rest) -> rest
+  }
+  match arg.parse_args(spec, norm9p(raw)) {
     Err(m) -> fail(str.concat(str.concat("adme: ", m), str.concat("\n", USAGE)), 2)
     Ok(p) -> {
+      let want9p = has_9p_token(raw)
+      let np = np_path(p, want9p)
+      check_np_combo(p, np)
       let e1 = selfcheck()
       let pos = arg.positionals(p)
       let path = if null?(pos) { "" } else { car(pos) }
@@ -79,12 +90,100 @@ fn main() {
       // `adme` / `adme --virtual --replay f` still reaches start().
       let more = if null?(pos) { nil } else { cdr(pos) }
       if null?(more) {
-        start(p, path)
+        start(p, path, np)
       } else {
         fail(str.concat("adme: unexpected arguments after file\n", USAGE), 2)
       }
     }
   }
+}
+
+// Bare `-9p` must not eat the following positional (`adme -9p foo.ta` opens
+// foo.ta and uses the DEFAULT socket path). arg.parse gives a string flag its
+// value from the next token, so normalize only the exact bare token first.
+fn norm9p(ts) {
+  match ts {
+    nil -> nil
+    cons(h, t) -> cons(
+      if str.eq(h, "-9p") { "-9p=" } else { if str.eq(h, "--9p") { "--9p=" } else { h } },
+      norm9p(t))
+  }
+}
+
+fn has_9p_token(ts) -> int {
+  match ts {
+    nil -> 0
+    cons(h, t) ->
+      if str.eq(h, "--") {
+        0 // after the terminator these are positionals, not flags
+      } else if str.eq(h, "-9p") || str.eq(h, "--9p") || ninep_eq(h) {
+        1
+      } else {
+        has_9p_token(t)
+      }
+  }
+}
+
+fn ninep_eq(s) {
+  (str.length(s) >= 4 && str.eq(str.substr(s, 0, 4), "-9p=")) ||
+  (str.length(s) >= 5 && str.eq(str.substr(s, 0, 5), "--9p="))
+}
+
+// A7 opt-in: 9p exists ONLY when the user asks for it (a `-9p`/`--9p`
+// token, or a non-empty ADME_9P_PATH). With neither, np is "" and the
+// session is byte-for-byte the M2 path: no socket, no stderr line, no actor.
+// When requested, priority is -9p=<path> > ADME_9P_PATH > TMPDIR > /tmp.
+fn np_path(p, want9p) {
+  let cli = flag_str(p, "9p")
+  let envp = match os.getenv("ADME_9P_PATH") {
+    Some(v) -> v
+    None -> ""
+  }
+  if want9p == 0 {
+    envp
+  } else if str.length(cli) > 0 {
+    cli
+  } else if str.length(envp) > 0 {
+    envp
+  } else {
+    np_default()
+  }
+}
+
+
+fn np_default() {
+  match os.getenv("TMPDIR") {
+    Some(t) -> if str.length(t) > 0 {
+      str.concat(trim_slash(t), str.concat("/adme-", str.concat(str.from_int(unixsock.pid()), ".sock")))
+    } else { np_fallback() }
+    None -> np_fallback()
+  }
+}
+
+fn np_fallback() {
+  str.concat("/tmp/adme-", str.concat(str.from_int(unixsock.uid()), str.concat("-", str.concat(str.from_int(unixsock.pid()), ".sock"))))
+}
+
+fn trim_slash(s) {
+  if str.eq(s, "/") { "/" } else {
+    if str.eq(str.substr(s, str.length(s) - 1, 1), "/") { str.substr(s, 0, str.length(s) - 1) } else { s }
+  }
+}
+
+// Explicitly reject (never silently ignore) the modes whose main loop does
+// not own the editor/sink lifecycle that socket cleanup hangs off.
+fn check_np_combo(p, np) {
+  if str.length(np) == 0 { nil } else {
+    let rpl = flag_str(p, "replay")
+    let rec = flag_str(p, "record")
+    if str.length(rpl) > 0 || str.length(rec) > 0 || flag_bool(p, "bench") {
+      fail("adme: -9p is incompatible with --replay/--record/--bench", 2)
+    } else { nil }
+  }
+}
+
+fn np_fail(path, code) {
+  str.concat("adme: cannot listen 9p at ", str.concat(path, str.concat(": code=", str.concat(str.from_int(code), str.concat(" errno=", str.from_int(unixsock.errno()))))))
 }
 
 // C-module self-check (design D3): both modules probed at startup, before
@@ -112,7 +211,7 @@ fn selfcheck() {
 // (+ term.read on pipe fd0); the term branch touches the real tty.
 // --replay / --record are T9 paths (both always virtual: fixtures are
 // piped/scripted, never interactive).
-fn start(p, path) {
+fn start(p, path, np) {
   let rpl = flag_str(p, "replay")
   let rec = flag_str(p, "record")
   let bench = flag_bool(p, "bench")
@@ -133,9 +232,9 @@ fn start(p, path) {
           run_record(rec, path)
         } else {
           if flag_bool(p, "virtual") || flag_bool(p, "headless") {
-            run_virt(path)
+            run_virt(path, np)
           } else {
-            run_term(path)
+            run_term(path, np)
           }
         }
       }
@@ -162,7 +261,7 @@ fn run_record(out, path) {
   let te = vterm.enter()
   if te == 1 {
     let rec = replay.rec_start(out)
-    open_and_go(path, 24, 80, "collect", rec)
+    open_and_go(path, 24, 80, "collect", rec, "")
   } else {
     fail("adme: virtual terminal init failed", 1)
   }
@@ -170,11 +269,11 @@ fn run_record(out, path) {
 
 // run_virt: fixed 24x80 geometry (design §4.9 baseline; no TIOCGWINSZ
 // without a tty), collect-mode sink.
-fn run_virt(path) {
+fn run_virt(path, np) {
   let _ti = vterm.init()
   let te = vterm.enter()
   if te == 1 {
-    open_and_go(path, 24, 80, "collect", nil)
+    open_and_go(path, 24, 80, "collect", nil, np)
   } else {
     fail("adme: virtual terminal init failed", 1)
   }
@@ -182,7 +281,7 @@ fn run_virt(path) {
 
 // run_term: init + enter + TIOCGWINSZ; rows<3 is an error (§4.9), and a
 // -1 size (stdin not a tty) points the user at --virtual.
-fn run_term(path) {
+fn run_term(path, np) {
   let ti = term.init()
   let te = term.enter()
   if null?(ti) {
@@ -198,7 +297,7 @@ fn run_term(path) {
         if rows < 3 {
           fail("adme: terminal too short (rows<3)", 1)
         } else {
-          open_and_go(path, rows, cols, "term", nil)
+          open_and_go(path, rows, cols, "term", nil, np)
         }
       } else {
         fail("adme: not a terminal (stdin is not a tty; use --virtual)", 1)
@@ -212,17 +311,17 @@ fn run_term(path) {
 // edit: `u` straight after open must not undo the file away, §5.1 R3),
 // then assemble §4.1 and feed.
 // rec = recorder actor pid (T9 --record) or nil.
-fn open_and_go(path, rows, cols, md, rec) {
+fn open_and_go(path, rows, cols, md, rec, np) {
   let buf = buffer.start()
   if str.eq(path, "") {
-    go(buf, "", 0, rows, cols, md, rec)
+    go(buf, "", 0, rows, cols, md, rec, np)
   } else {
     let fd = fileio.open_file(path)
     let e = fileio.fd_err(fd)
     if str.eq(e, "") {
       let txt = fileio.fd_text(fd)
       send(buf, BLoad(txt))
-      go(buf, path, fileio.fd_crlf(fd), rows, cols, md, rec)
+      go(buf, path, fileio.fd_crlf(fd), rows, cols, md, rec, np)
     } else {
       fail(str.concat("adme: ", e), 1)
     }
@@ -236,7 +335,18 @@ fn open_and_go(path, rows, cols, md, rec) {
 // sink is vterm "replay" (forward frames to the recorder, never render)
 // and, after the session quiesces, the recorder is told to write the
 // jsonl and waited out before main returns (VM teardown would kill it).
-fn go(buf, path, crlf, rows, cols, md, rec) {
+fn go(buf, path, crlf, rows, cols, md, rec, np) {
+  // Bind BEFORE the first frame so a listen failure is loud and leaves no
+  // half-started session. The listener actor is attached after the editor.
+  let bound = if str.length(np) == 0 { 0 } else {
+    let fd = unixsock.listen(np)
+    if fd <= 0 {
+      fail(np_fail(np, fd), 1)
+    } else {
+      let _w = file.write("/dev/stderr", str.concat("ADME_9P_PATH=", str.concat(np, "\n")))
+      fd
+    }
+  }
   let snk = if null?(rec) { vterm.start(md, nil) } else { vterm.start("replay", rec) }
   let ed = editor.start(buf, snk, path, crlf, rows, cols)
   // T5c: only the real term branch gets a SIGWINCH watcher. virtual/replay
@@ -252,8 +362,17 @@ fn go(buf, path, crlf, rows, cols, md, rec) {
   // sink only).
   let ex = exec.start()
   let _x = send(ed, EdExecLink(ex))
+  // M3-T5: the compile-time rule actor listens to exec's existing ExecOut
+  // notes. It is always attached — the rule must fire with no 9p client.
+  let rl = rules.start(ed, exec.link_pid(ex))
+  let _r = send(exec.link_pid(ex), ExecRulesLink(rl))
+  if bound > 0 { let _s = fs9psrv.start(ed, bound) } else { nil }
   feed(ed, rec)
   quiesce(ed, snk)
+      // The C listener module owns this path: at process exit it unlinks only the
+  // inode bound by THIS listen() (atexit covers return, os.exit and the VM's
+  // existing SIGINT/SIGTERM stop path). A late cleanup cannot delete a
+  // successor that took over the same path name.
   if null?(rec) {
     nil
   } else {

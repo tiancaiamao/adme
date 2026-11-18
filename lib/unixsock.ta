@@ -11,6 +11,9 @@ external fn unixsock.listen(String) -> Int
 external fn unixsock.unlink(String) -> Int
 external fn unixsock.errno() -> Int
 external fn unixsock.takeovers() -> Int
+// M3-T5: read-only process facts for A7's default path. No state, no errors.
+external fn unixsock.pid() -> Int
+external fn unixsock.uid() -> Int
 
 const ERR_GENERIC = -1 // socket/bind/listen/chmod/fcntl 一般失败
 const ERR_BUSY    = -2 // 路径被 live server 占用（绝不 unlink）

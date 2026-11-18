@@ -98,7 +98,7 @@ pub type Lookup {
 }
 
 pub type Provider {
-  Provider(read, stat, win_ids, write)
+  Provider(read, stat, win_ids, write, ctl_write_ok)
 }
 
 // Provider results. Errors are VALUES so the stub provider can keep emitting
@@ -383,6 +383,23 @@ pub fn request(tag, req) {
   frame(req_type(req), tag, req_payload(req))
 }
 
+// M3-T5: one socket read can carry two 9p frames (e.g. a suspended Tread
+// plus the next request). These two non-recursive helpers split the first
+// frame without a generic String -> List(String) inference blowup.
+pub fn frame_size(s) {
+  if str.length(s) < 4 { -1 } else { u32_at(s, 0) }
+}
+
+pub fn frame1(s) {
+  let n = frame_size(s)
+  if n < 7 || str.length(s) < n { "" } else { str.substr(s, 0, n) }
+}
+
+pub fn frame_rest(s) {
+  let n = frame_size(s)
+  if n < 7 || str.length(s) < n { "" } else { str.substr(s, n, str.length(s) - n) }
+}
+
 // Public builders: type constructors stay module-private, so fake clients use
 // these instead of reaching into the algebraic data types.
 pub fn version_req(m, v) { QVersion(m, v) }
@@ -653,11 +670,21 @@ fn t2_write(path, off, data) {
 
 // TEST-ONLY: kept because the T2 wire goldens pin these exact bytes.
 pub fn t2_provider() {
-  Provider(t2_read, t2_stat, t2_win_ids, t2_write)
+  Provider(t2_read, t2_stat, t2_win_ids, t2_write, 0)
 }
 
 pub fn fresh(msize) {
   FsState(msize, cons(Fid(0, NRoot), nil), "", nil)
+}
+
+// M3-T5 narrow addition: a dropped connection forfeits every fid and every
+// parked read. Pure state change — it emits NO reply, so no byte can be
+// written to a dead socket, and a later event cannot resurrect a dead pend.
+// The root fid is restored so a reconnect starts from a genuinely fresh table.
+pub fn drop_client(st) {
+  match st {
+    FsState(m, _, log, _) -> FsState(m, cons(Fid(0, NRoot), nil), log, nil)
+  }
 }
 
 // ---- step ---------------------------------------------------------------
@@ -818,7 +845,7 @@ fn win_leaf(node) {
 fn handle(tag, req, st, prov) {
   match st {
     FsState(msize, fids, log, pend) -> match prov {
-      Provider(read, stat, wins, write) -> match req {
+      Provider(read, stat, wins, write, ctl_write_ok) -> match req {
         QVersion(client, ver) -> {
           if client < 7 { err(st, tag, "9p: bad msize") }
           else if str.eq(ver, "9P2000") == false { err(st, tag, "9p: bad version") }
@@ -852,8 +879,11 @@ fn handle(tag, req, st, prov) {
           match fid_get(fids, fid) {
             nil -> err(st, tag, "9p: no such fid")
             node -> match node {
-              NSys(_, _) -> if write_bits(mode) { err(st, tag, str.concat("9p: readonly: ", sys_name(node))) }
+              NSys(name, _) -> {
+                let ctl_ok = if str.eq(name, "ctl") { ctl_write_ok } else { 0 }
+                if write_bits(mode) && ctl_ok == 0 { err(st, tag, str.concat("9p: readonly: ", sys_name(node))) }
                 else { out(st, POpen(tag, node_qid(node), msize - 11)) }
+              }
               NWinFile(_, name, _) ->
                 if write_bits(mode) && (str.eq(name, "body") || str.eq(name, "event")) {
                   err(st, tag, str.concat("9p: readonly: ", name))
