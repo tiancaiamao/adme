@@ -1,0 +1,525 @@
+// test/m3_event_test.ta — M3-T4 acceptance: /<win>/event external execution
+// (E1–E12, including the `<` sigil and the pend-count watch). No socket: the
+// editor pushes A6 payloads straight into this test actor, which drives
+// fs9p/fs9pedge with fake client frames. The PASS/FAIL gate counts FAILURES,
+// never a fixed total.
+//
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/fs9p"
+import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "tinyactor:lib/fs"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+fn b2i(b) { if b { 1 } else { 0 } }
+
+fn check_str(label, got, want) {
+  if str.eq(got, want) {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat(str.concat("FAIL - ", label), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
+    0
+  }
+}
+
+fn check_int(label, got, want) {
+  if got == want {
+    print(str.concat("ok - ", label))
+    1
+  } else {
+    print(str.concat(str.concat("FAIL - ", label), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
+    0
+  }
+}
+
+fn len_of(xs, n) { match xs { nil -> n; cons(_, t) -> len_of(t, n + 1) } }
+fn fails_of(xs, n) {
+  match xs {
+    nil -> n
+    cons(r, t) -> fails_of(t, if r == 1 { n } else { n + 1 })
+  }
+}
+
+fn nth(xs, i) {
+  match xs {
+    nil -> ""
+    cons(h, t) -> if i <= 0 { h } else { nth(t, i - 1) }
+  }
+}
+
+// ---- editor + frame-counting sink ---------------------------------------
+
+fn sink(cnt) {
+  match recv() {
+    EdExit -> sink(cnt)
+    cons('count, from) -> { send(from, cnt); sink(cnt) }
+    scr -> sink(cnt + 1)
+  }
+}
+
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+fn no_event() {
+  match recv_after(150) {
+    EdEventPush(_, _) -> 0
+    _ -> 1
+  }
+}
+
+// Fake exec actor: record ONLY ExecReqIn arrivals. A listener-owned |/<
+// must send none, so a delta of 0 catches the "silently fell back" mutant.
+fn fxexec(n) {
+  match recv() {
+    cons('fxcount, from) -> { send(from, n); fxexec(n) }
+    ExecReqIn(_, _, _, _) -> fxexec(n + 1)
+    _ -> fxexec(n)
+  }
+}
+
+fn fxcount(fx) {
+  send(fx, cons('fxcount, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+
+fn body_now(ed, tag, fid) {
+  resp_read(out_of(fs_read(ed, st_of(attach(ed)), "/0/body", tag, fid)), tag)
+}
+
+fn body_after(ed, snk, tag, fid) {
+  let _s = quiesce(snk, 250)
+  body_now(ed, tag, fid)
+}
+
+fn seed(buf, txt) {
+  send(buf, BInsert(0, txt))
+  send(buf, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn mk(txt, path) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink(0) })
+  let ed = editor.start(buf, snk, path, 0, 12, 40)
+  cons(buf, cons(snk, cons(ed, nil)))
+}
+
+fn psnk(p) { car(cdr(p)) }
+fn ped(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// V toggles; Esc-then-V makes a linewise selection regardless of what the
+// previous (possibly external) command left behind.
+fn reselect(ed, snk) {
+  keys(ed, "\x1b")
+  let _s = quiesce(snk, 120)
+  keys(ed, "V")
+  let _s2 = quiesce(snk, 120)
+  nil
+}
+
+// ---- fake client frames --------------------------------------------------
+
+
+fn u32(n) {
+  str.concat(str.chr(n % 256), str.concat(str.chr((n / 256) % 256),
+    str.concat(str.chr((n / 65536) % 256), str.chr((n / 16777216) % 256))))
+}
+fn u16(n) { str.concat(str.chr(n % 256), str.chr((n / 256) % 256)) }
+fn u32_at(s, i) {
+  str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216
+}
+fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
+fn resp_type(out) { if str.length(out) < 5 { -1 } else { str.char_at(out, 4) } }
+fn resp_read(out, tag) {
+  if resp_type(out) != 117 { str.concat("<ERR:", str.substr(out, 9, u16_at(out, 7))) } else {
+    let n = u32_at(out, 7)
+    str.substr(out, 11, n)
+  }
+}
+
+fn path_names(p) { names_acc(p, 1, nil) }
+fn names_acc(p, i, acc) {
+  if i >= str.length(p) { acc } else {
+    let e = name_end(p, i)
+    names_acc(p, e + 1, list.append(acc, cons(str.substr(p, i, e - i), nil)))
+  }
+}
+fn name_end(p, i) {
+  if i >= str.length(p) { str.length(p) }
+  else if str.char_at(p, i) == 47 { i }
+  else { name_end(p, i + 1) }
+}
+
+fn step(ed, st, frame) { fs9pedge.step(ed, st, frame) }
+fn st_of(r) { car(r) }
+fn out_of(r) { car(cdr(r)) }
+fn no_reply(r) { match out_of(r) { nil -> 1; _ -> 0 } }
+
+fn fs0() { fs9p.fresh(4096) }
+
+fn attach(ed) {
+  let v = step(ed, fs0(), fs9p.request(1, fs9p.version_req(4096, "9P2000")))
+  step(ed, st_of(v), fs9p.request(2, fs9p.attach_req(1, "", "")))
+}
+
+fn fs_read(ed, st, path, tag, fid) {
+  let w = step(ed, st, fs9p.request(tag + 1, fs9p.walk_req(1, fid, path_names(path))))
+  let o = step(ed, st_of(w), fs9p.request(tag + 2, fs9p.open_req(fid, 0)))
+  step(ed, st_of(o), fs9p.request(tag, fs9p.read_req(fid, 0, 8192)))
+}
+
+fn fs_write(ed, st, path, data, tag, fid) {
+  let w = step(ed, st, fs9p.request(tag + 1, fs9p.walk_req(1, fid, path_names(path))))
+  let o = step(ed, st_of(w), fs9p.request(tag + 2, fs9p.open_req(fid, 1)))
+  step(ed, st_of(o), fs9p.request(tag, fs9p.write_req(fid, 0, data)))
+}
+
+fn open_event(ed, st, fid, tag) {
+  let ns = cons("0", cons("event", nil))
+  let w = step(ed, st, fs9p.request(tag, fs9p.walk_req(1, fid, ns)))
+  step(ed, st_of(w), fs9p.request(tag + 1, fs9p.open_req(fid, 0)))
+}
+
+fn index_wid(out) {
+  match str.split(out, "\n") {
+    nil -> "-1"
+    cons(row, rest) ->
+      if str.index_of(row, "+output") >= 0 { leading_num(row, 0) }
+      else { index_wid(str.join(rest, "\n")) }
+  }
+}
+
+fn leading_num(s, i) {
+  if i >= str.length(s) { str.substr(s, 0, i) } else {
+    let b = str.char_at(s, i)
+    if b >= 48 && b <= 57 { leading_num(s, i + 1) } else { str.substr(s, 0, i) }
+  }
+}
+
+// ---- A6 payload helpers --------------------------------------------------
+
+fn expected_payload(kind, src, dst, data) {
+  let h1 = str.concat("execute ", kind)
+  let h2 = str.concat(h1, str.concat(" ", src))
+  let h3 = str.concat(h2, str.concat(" ", dst))
+  let h4 = str.concat(h3, str.concat(" ", str.from_int(str.length(data))))
+  str.concat(h4, str.concat("\n", str.concat(data, "\n")))
+}
+
+fn ev_header(p) { car(str.split(p, "\n")) }
+fn ev_field(p, i) { nth(str.split(ev_header(p), " "), i) }
+fn ev_data(p) { str.substr(p, str.length(ev_header(p)) + 1, str.to_int(ev_field(p, 4))) }
+fn ev_kind(p) { ev_field(p, 1) }
+fn ev_len(p) { ev_field(p, 4) }
+fn ev_wid(p) { ev_field(p, 2) }
+fn ev_dst(p) { ev_field(p, 3) }
+
+fn pushed(m) {
+  match m {
+    EdEventPush(w, p) -> p
+    _ -> ""
+  }
+}
+
+fn delivered(wid, kind, len) {
+  str.concat("9p: event delivered ", str.concat(wid, str.concat(" ", str.concat(kind, str.concat(" ", len)))))
+}
+
+fn log_has(st, line) {
+  str.index_of(fs9p.log_read(st, 0, 8192), line) >= 0
+}
+
+// E6/E10 read the observable /log file through the bridge, not the raw state.
+fn log_has9p(ed, st, line, tag, fid) {
+  str.index_of(resp_read(out_of(fs_read(ed, st, "/log", tag, fid)), tag), line) >= 0
+}
+
+fn upper(s) { upper_at(s, 0, "") }
+fn upper_at(s, i, acc) {
+  if i >= str.length(s) { acc } else {
+    let c = str.char_at(s, i)
+    let u = if c >= 97 && c <= 122 { str.chr(c - 32) } else { str.chr(c) }
+    upper_at(s, i + 1, str.concat(acc, u))
+  }
+}
+
+fn main() {
+  let line1 = "你好世界 alpha\n"
+  let line2 = "second line\n"
+  let body = str.concat(line1, line2)
+  let fpath = "/tmp/adme_m3t4_event.txt"
+  let p = mk(body, fpath)
+  let ed = ped(p)
+  let snk = psnk(p)
+  let z0 = quiesce(snk, 200)
+
+  // The +output window is lazy; create it before an external @ needs destwin.
+  send(ed, EdOutput("seed\n"))
+  let z1 = quiesce(snk, 200)
+  let a0 = st_of(attach(ed))
+  let ix = fs_read(ed, a0, "/index", 20, 11)
+  let ow = index_wid(resp_read(out_of(ix), 20))
+
+  // ---- E4 (first, while no watcher exists): builtin fallback -------------
+  keys(ed, "V@")
+  let e4a_push = recv_after(120)
+  keys(ed, "V|tr a-z A-Z\r")
+  let e4b_push = recv_after(120)
+  let z2 = quiesce(snk, 200)
+  let c4 = check_int("E4 no listener => @ sends no event", match e4a_push { EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  let c5 = check_int("E4 no listener => | sends no event", match e4b_push { EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+
+  // ---- E1/E2: @ event is a blocking Tread + exact A6 bytes ---------------
+  let a1 = st_of(attach(ed))
+  keys(ed, "V")
+  let z3 = quiesce(snk, 200)
+  let data1 = line1
+  let op11 = open_event(ed, a1, 3, 40)
+  let st11 = st_of(op11)
+  let rd1 = step(ed, st11, fs9p.request(10, fs9p.read_req(3, 0, 8192)))
+  let wait50 = recv_after(50)
+  let c6 = check_int("E2 Tread with no event does not reply", no_reply(rd1), 1)
+  let c7 = check_int("E2 no reply after 50ms (no polling)", match wait50 { nil -> 1; _ -> 0 }, 1)
+  let c8 = check_int("E2 waiting Tread draws no frame", quiesce(snk, 120), z3)
+  let f0 = quiesce(snk, 120)
+  keys(ed, "@")
+  let raw1 = recv_after(5000)
+  let ev1 = pushed(raw1)
+  let f1 = quiesce(snk, 120)
+  let want1 = expected_payload("scratch", "0", ow, data1)
+  let c9 = check_str("E1 @ A6 payload byte-for-byte", ev1, want1)
+  let c10 = check_str("E1 len counts UTF-8 bytes", ev_len(ev1), str.from_int(str.length(data1)))
+  let c11 = check_int("E1 external @ draws no frame", f1, f0)
+    let dl1 = fs9pedge.push_event(ed, st_of(rd1), "0", ev1)
+
+  let c12 = check_str("E2 event completes the suspended Tread", resp_read(out_of(dl1), 10), ev1)
+    let c13 = check_int("E10 delivered log one line", b2i(log_has9p(ed, st_of(dl1), delivered("0", ev_kind(ev1), ev_len(ev1)), 300, 30)), 1)
+
+  // (a) A fake exec actor makes "listener but silently ran builtin" observable.
+  let fx = spawn(fn { fxexec(0) })
+  let _lfx = send(ed, EdExecLink(fx))
+  let fx_before = fxcount(fx)
+
+  // ---- E10/E8/E12①: | with a listener => no builtin replace, no ExecReqIn --
+  let z4 = quiesce(snk, 200)
+  let a2 = st_of(attach(ed))
+  let st12 = st_of(open_event(ed, a2, 4, 120))
+  let rd2 = step(ed, st12, fs9p.request(11, fs9p.read_req(4, 0, 8192)))
+  keys(ed, "|tr a-z A-Z\r")
+  let raw2 = recv_after(5000)
+  let ev2 = pushed(raw2)
+  let want2 = expected_payload("scratch", "0", "0", line1)
+  let c14 = check_str("E1 | A6 payload byte-for-byte", ev2, want2)
+  let fx_after = fxcount(fx)
+  let c15 = check_int("E10 listener | sends zero ExecReqIn", fx_after - fx_before, 0)
+  let bbefore = resp_read(out_of(fs_read(ed, a2, "/0/body", 130, 12)), 130)
+  let c16 = check_str("E10 client owes the result: body unchanged", bbefore, body)
+  let dl2 = fs9pedge.push_event(ed, st_of(rd2), "0", ev2)
+
+  let c17 = check_int("E10 | delivery logged (kind/len)", b2i(log_has9p(ed, st_of(dl2), delivered("0", ev_kind(ev2), ev_len(ev2)), 301, 31)), 1)
+
+  // E8: fake client writes addr + data back; one undo restores the body.
+  let w1 = fs_write(ed, st_of(dl2), "/0/addr", "1", 140, 15)
+  let stw1 = st_of(w1)
+  let w2 = fs_write(ed, stw1, "/0/data", upper(ev_data(ev2)), 150, 16)
+  let stw2 = st_of(w2)
+  let c18 = check_str("E8 client write replaces dot", resp_read(out_of(fs_read(ed, stw2, "/0/body", 160, 13)), 160),
+    str.concat(upper(line1), line2))
+  keys(ed, "u")
+  let z5 = quiesce(snk, 250)
+  let c19 = check_str("E8 one undo restores body", resp_read(out_of(fs_read(ed, st_of(attach(ed)), "/0/body", 170, 14)), 170), body)
+
+    // ---- E3: flush cancels the pending read, old tag never answers ----------
+  let a3 = st_of(attach(ed))
+  let st13 = st_of(open_event(ed, a3, 5, 180))
+  let rd3 = step(ed, st13, fs9p.request(60, fs9p.read_req(5, 0, 8192)))
+  let fl = step(ed, st_of(rd3), fs9p.request(61, fs9p.flush_req(60)))
+  let c20 = check_int("E3 Rflush shape", resp_type(out_of(fl)), 109)
+  let dl3 = fs9pedge.push_event(ed, st_of(fl), "0", ev1)
+  let c21 = check_int("E3 flushed tag never replies again", no_reply(dl3), 1)
+  // No in-flight queue: a post-flush event with no pend is a no-op, not a
+  // replacement for the cancelled read.
+  let rd3b = step(ed, st_of(dl3), fs9p.request(62, fs9p.read_req(5, 0, 8192)))
+  let c22 = check_int("E3 no queued event after flush", no_reply(rd3b), 1)
+  let dl3b = fs9pedge.push_event(ed, st_of(rd3b), "0", ev1)
+  let c22b = check_str("E3 new read + new event answers only new tag", resp_read(out_of(dl3b), 62), ev1)
+
+  // ---- E5: five suspended event reads => 5th is 9p: busy -----------------
+  let a4 = st_of(attach(ed))
+  let st14 = st_of(open_event(ed, a4, 6, 190))
+  let r50 = step(ed, st14, fs9p.request(50, fs9p.read_req(6, 0, 8192)))
+  let r51 = step(ed, st_of(r50), fs9p.request(51, fs9p.read_req(6, 0, 8192)))
+  let r52 = step(ed, st_of(r51), fs9p.request(52, fs9p.read_req(6, 0, 8192)))
+  let r53 = step(ed, st_of(r52), fs9p.request(53, fs9p.read_req(6, 0, 8192)))
+  let r54 = step(ed, st_of(r53), fs9p.request(54, fs9p.read_req(6, 0, 8192)))
+  let c23 = check_int("E5 first four reads suspend", no_reply(r50) + no_reply(r51) + no_reply(r52) + no_reply(r53), 4)
+  let c24 = check_str("E5 fifth read => 9p: busy", out_of(r54), fs9p.err_bytes(54, "9p: busy"))
+  // Clear the watch before any builtin-fallback case below.
+  let cl6 = step(ed, st_of(r53), fs9p.request(55, fs9p.clunk_req(6)))
+  let c24b = check_int("E5 clunk clears all four reads", fs9p.pend_count(st_of(cl6), "0"), 0)
+
+  // ---- E6/E10(3): every delivery leaves a /log line; no drop line exists --
+  let c25 = check_int("E6 no event-dropped line (queue removed)", b2i(log_has(st_of(dl1), "9p: event dropped") == false), 1)
+  let c26 = check_int("E10 lazy client still leaves /log line", b2i(log_has9p(ed, st_of(dl1), delivered("0", ev_kind(ev1), ev_len(ev1)), 304, 32)), 1)
+
+  // ---- E7: clunk a suspended fid => Rclunk, no orphan reply -------------
+  let a5 = st_of(attach(ed))
+  let st15 = st_of(open_event(ed, a5, 7, 200))
+  let rd7 = step(ed, st15, fs9p.request(70, fs9p.read_req(7, 0, 8192)))
+  let cl7 = step(ed, st_of(rd7), fs9p.request(71, fs9p.clunk_req(7)))
+  let dl7 = fs9pedge.push_event(ed, st_of(cl7), "0", ev1)
+  let c28 = check_int("E7 clunk replies Rclunk", resp_type(out_of(cl7)), 121)
+  let c29 = check_int("E7 no reply for clunked fid's tag", no_reply(dl7), 1)
+
+
+    // ---- E12② / E11②: no pend after delivery => real builtin still runs ----
+  let ex = exec.start()
+  let _lex = send(ed, EdExecLink(ex))
+  let want_up = str.concat(upper(line1), line2)
+  let b0 = body_now(ed, 180, 18)
+  let e_none = recv_after(150)
+  let c30 = check_int("E12 delivery cleared the watch", match e_none { EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  let _sr = reselect(ed, snk)
+  keys(ed, "|tr a-z A-Z\r")
+  let e_none2 = recv_after(150)
+  let b1 = body_after(ed, snk, 181, 19)
+  let c31 = check_str("E12 no pend => builtin | really replaces body", b1, want_up)
+  let c32 = check_int("E12 no pend => no event from |", match e_none2 { EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  keys(ed, "u")
+  let z7 = quiesce(snk, 250)
+  let c32b = check_str("E12 undo restores body", body_now(ed, 182, 20), body)
+
+  // ---- E11①: `<` is a sigil; a listener gets the WHOLE body --------------
+  let a6 = st_of(attach(ed))
+  let st16 = st_of(open_event(ed, a6, 8, 210))
+  let rdL = step(ed, st16, fs9p.request(80, fs9p.read_req(8, 0, 8192)))
+  let _sl = reselect(ed, snk)
+  keys(ed, ":<cat\r")
+  let rawL = recv_after(5000)
+  let evL = pushed(rawL)
+  let wantL = expected_payload("body", "0", "0", body)
+  let c33 = check_str("E11 < A6 payload is whole body", evL, wantL)
+  let c34 = check_str("E11 listener < does not mutate body", body_now(ed, 183, 21), body)
+  let dlL = fs9pedge.push_event(ed, st_of(rdL), "0", evL)
+  let c35 = check_str("E11 event completes the suspended Tread", resp_read(out_of(dlL), 80), evL)
+
+  // ---- E11②: no pend => original addr_lt insert path, byte for byte ------
+  keys(ed, ":1,2<echo XY\r")
+  let eLnone = recv_after(150)
+  let bL1 = body_after(ed, snk, 184, 22)
+  let c36 = check_str("E11 no pend => builtin < inserts output", bL1, str.concat("XY\n", body))
+  let c37 = check_int("E11 no pend => no event from <", match eLnone { EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  keys(ed, "u")
+  let z8 = quiesce(snk, 250)
+  let c38 = check_str("E11 undo restores body", body_now(ed, 185, 23), body)
+
+  // ---- E12③: two reads on one wid, flush one => still someone listening -
+  let a7 = st_of(attach(ed))
+  let st17 = st_of(open_event(ed, a7, 9, 220))
+  let r81 = step(ed, st17, fs9p.request(81, fs9p.read_req(9, 0, 8192)))
+  let r82 = step(ed, st_of(r81), fs9p.request(82, fs9p.read_req(9, 0, 8192)))
+  let fl81 = step(ed, st_of(r82), fs9p.request(83, fs9p.flush_req(81)))
+  let c39 = check_int("E12 two reads, one flush => pend count 1", fs9p.pend_count(st_of(fl81), "0"), 1)
+  let _st = reselect(ed, snk)
+  keys(ed, "|tr a-z A-Z\r")
+  let rawT = recv_after(5000)
+  let evT = pushed(rawT)
+  let c40 = check_str("E12 surviving pend still takes | external", evT, expected_payload("scratch", "0", "0", line1))
+  let c41 = check_str("E12 body unchanged while listener owes result", body_now(ed, 186, 24), body)
+  let dlT = fs9pedge.push_event(ed, st_of(fl81), "0", evT)
+  let c42 = check_str("E12 event goes to the surviving tag", resp_read(out_of(dlT), 82), evT)
+  let c43 = check_int("E12 delivery clears the last pend", fs9p.pend_count(st_of(dlT), "0"), 0)
+
+  // ---- E12④: clunk the last fid => immediate fallback ------------------
+  let a8 = st_of(attach(ed))
+  let st18 = st_of(open_event(ed, a8, 10, 240))
+  let r84 = step(ed, st18, fs9p.request(84, fs9p.read_req(10, 0, 8192)))
+  let cl10 = step(ed, st_of(r84), fs9p.request(85, fs9p.clunk_req(10)))
+  let c44 = check_int("E12 clunk => pend count 0", fs9p.pend_count(st_of(cl10), "0"), 0)
+  let _sc = reselect(ed, snk)
+  keys(ed, "|tr a-z A-Z\r")
+  let eCnone = recv_after(150)
+  let bC1 = body_after(ed, snk, 187, 25)
+  let c45 = check_str("E12 clunk => builtin | really replaces body", bC1, want_up)
+  let c46 = check_int("E12 clunk => no event", match eCnone { EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+
+  // ---- keep the watcher quiet for the rest of the session ---------------
+  let off = send(ed, EdEventListen(0, self(), 0))
+  let z6 = quiesce(snk, 200)
+  let r1 = fs.remove(fpath)
+  let rs = cons(c4,
+    cons(c5,
+    cons(c6,
+    cons(c7,
+    cons(c8,
+    cons(c9,
+    cons(c10,
+    cons(c11,
+    cons(c12,
+    cons(c13,
+    cons(c14,
+    cons(c15,
+    cons(c16,
+    cons(c17,
+    cons(c18,
+    cons(c19,
+    cons(c20,
+    cons(c21,
+    cons(c22,
+    cons(c22b,
+    cons(c23,
+    cons(c24,
+    cons(c24b,
+    cons(c25,
+    cons(c26,
+    cons(c28,
+    cons(c29,
+    cons(c30,
+    cons(c31,
+    cons(c32,
+    cons(c32b,
+    cons(c33,
+    cons(c34,
+    cons(c35,
+    cons(c36,
+    cons(c37,
+    cons(c38,
+    cons(c39,
+    cons(c40,
+    cons(c41,
+    cons(c42,
+    cons(c43,
+    cons(c44,
+    cons(c45,
+        cons(c46, nil)))))))))))))))))))))))))))))))))))))))))))))
+
+  let total = len_of(rs, 0)
+  let fails = fails_of(rs, 0)
+  print(str.concat("checks: ", str.from_int(total)))
+  print(str.concat(str.concat("E1 data bytes ", str.from_int(str.length(data1))), str.concat(" / payload bytes ", str.from_int(str.length(want1)))))
+  print(str.concat("E2 quiet ms ", "50"))
+  print(str.concat("E5 pending cap ", "4"))
+  print(str.concat("E11 body payload bytes ", str.from_int(str.length(wantL))))
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL (", str.concat(str.from_int(fails), str.concat(" of ", str.concat(str.from_int(total), " failed)")))))
+    os.exit(1)
+  }
+}

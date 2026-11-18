@@ -147,8 +147,13 @@ fn leaf_checks(st, prov, win, tag, fid, leaves, acc) {
       let r = bytes_of(act(s1, prov, tag + 200, fs9p.read_req(fid, 0, 16)))
       let wr = bytes_of(act(s1, prov, tag + 300, fs9p.write_req(fid, 0, "x")))
       let want = fs9p.err_bytes(tag + 200, str.concat("9p: unavailable: ", name))
+      // /event now suspends with no reply when no read is pending (M3-T4),
+      // unlike the other stubs which answer Rerror "9p: unavailable: <name>".
+
+      let read_ok = if str.eq(name, "event") { if null?(r) { 1 } else { 0 } } else { same(r, want) }
       let n = (if walk2_ok(bytes_of(w)) { 1 } else { 0 }) + (if open_ok(o) { 1 } else { 0 }) +
-        same(r, want) + same(wr, fs9p.err_bytes(tag + 300, str.concat("9p: unavailable: ", name)))
+        read_ok + same(wr, fs9p.err_bytes(tag + 300, str.concat("9p: unavailable: ", name)))
+
       leaf_checks(s1, prov, win, tag + 1, fid + 1, t, acc + n)
     }
   }

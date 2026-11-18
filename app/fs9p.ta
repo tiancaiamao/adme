@@ -18,6 +18,7 @@ const NOTAG = 65535
 const NOFID = 4294967295
 const MAXFIDS = 64
 const LOGCAP = 65536
+const MAXPEND = 4
 const QTDIR = 128
 const QTFILE = 0
 
@@ -113,11 +114,16 @@ pub type WriteRes {
 }
 
 pub type State {
-  FsState(msize, fids, log)
+  FsState(msize, fids, log, pending)
 }
 
 type Fid {
   Fid(fid, node)
+}
+
+// M3-T4: a suspended Tread; `wid` binds it to one /<win>/event stream.
+type Pend {
+  Pend(tag, fid, wid)
 }
 
 type StrRes {
@@ -578,12 +584,12 @@ fn trim_log(log, need) {
 
 pub fn log_append(st, line) {
   match st {
-    FsState(m, fids, log) -> {
+    FsState(m, fids, log, pend) -> {
       let nl = if str.length(line) == 0 || ends_nl(line) { line } else { str.concat(line, "\n") }
-      if str.length(nl) > LOGCAP { FsState(m, fids, log) } else {
+      if str.length(nl) > LOGCAP { FsState(m, fids, log, pend) } else {
         let need = str.length(log) + str.length(nl) - LOGCAP
         let kept = if need > 0 { trim_log(log, need) } else { log }
-        FsState(m, fids, str.concat(kept, nl))
+        FsState(m, fids, str.concat(kept, nl), pend)
       }
     }
   }
@@ -591,7 +597,7 @@ pub fn log_append(st, line) {
 
 pub fn log_read(st, off, n) {
   match st {
-    FsState(_, _, log) -> clip(log, off, n)
+    FsState(_, _, log, _) -> clip(log, off, n)
   }
 }
 
@@ -651,7 +657,7 @@ pub fn t2_provider() {
 }
 
 pub fn fresh(msize) {
-  FsState(msize, cons(Fid(0, NRoot), nil), "")
+  FsState(msize, cons(Fid(0, NRoot), nil), "", nil)
 }
 
 // ---- step ---------------------------------------------------------------
@@ -663,6 +669,129 @@ fn out(st, resp) {
 fn err(st, tag, msg) {
   out(st, PErr(tag, msg))
 }
+
+// M3-T4: a suspended Tread returns a state and NO reply byte. The caller
+// (socket actor in T5) simply skips the write when the second cell is nil.
+fn no_reply(st) {
+  cons(st, cons(nil, nil))
+}
+
+fn pend_len(xs, n) {
+  match xs {
+    nil -> n
+    cons(_, t) -> pend_len(t, n + 1)
+  }
+}
+
+fn pend_drop_tag(xs, oldtag) {
+  match xs {
+    nil -> nil
+    cons(Pend(t, f, w), rest) ->
+      if t == oldtag { pend_drop_tag(rest, oldtag) }
+      else { cons(Pend(t, f, w), pend_drop_tag(rest, oldtag)) }
+  }
+}
+
+fn pend_drop_fid(xs, fid) {
+  match xs {
+    nil -> nil
+    cons(Pend(t, f, w), rest) ->
+      if f == fid { pend_drop_fid(rest, fid) }
+      else { cons(Pend(t, f, w), pend_drop_fid(rest, fid)) }
+  }
+}
+
+// The bridge mirrors the CURRENT pending-read set into the editor with these
+// two helpers. There is deliberately no in-flight event queue: an event exists
+// only while a read is parked, so delivery and wakeup are one pairing.
+fn pend_count_wid(xs, wid, n) {
+  match xs {
+    nil -> n
+    cons(Pend(_, _, w), rest) -> pend_count_wid(rest, wid, if str.eq(w, wid) { n + 1 } else { n })
+  }
+}
+
+pub fn pend_count(st, wid) {
+  match st {
+    FsState(_, _, _, pend) -> pend_count_wid(pend, wid, 0)
+  }
+}
+
+fn str_in(xs, s) {
+  match xs {
+    nil -> 0
+    cons(h, t) -> if str.eq(h, s) { 1 } else { str_in(t, s) }
+  }
+}
+
+fn pend_wids_acc(xs, acc) {
+  match xs {
+    nil -> acc
+    cons(Pend(_, _, w), rest) ->
+      if str_in(acc, w) == 1 { pend_wids_acc(rest, acc) }
+      else { pend_wids_acc(rest, cons(w, acc)) }
+  }
+}
+
+pub fn pend_wids(st) {
+  match st {
+    FsState(_, _, _, pend) -> pend_wids_acc(pend, nil)
+  }
+}
+
+// Take the oldest suspended read for one window; every other Pend survives
+// in its original order. The returned pair is (tag, remaining pendings).
+fn pend_take_wid(xs, wid) {
+  match xs {
+    nil -> nil
+    cons(Pend(t, f, w), rest) ->
+      if str.eq(w, wid) { cons(t, rest) } else {
+        match pend_take_wid(rest, wid) {
+          nil -> nil
+          cons(tag, rest2) -> cons(tag, cons(Pend(t, f, w), rest2))
+        }
+      }
+  }
+}
+
+// One Tread = one event. With no parked event it just suspends; A9 caps the
+// number of suspended reads per connection.
+fn read_event(st, tag, fid, wid) {
+  match st {
+    FsState(m, f, l, pend) ->
+      if pend_len(pend, 0) >= MAXPEND { err(st, tag, "9p: busy") }
+      else { cons(FsState(m, f, l, cons(Pend(tag, fid, wid), pend)), cons(nil, nil)) }
+  }
+}
+
+// Editor -> fs wakeup (no frame required): complete the oldest suspended read
+// for this window. With no read there is no delivery and no log line — the
+// editor only calls this when pend_count() > 0. Every delivery leaves
+// `9p: event delivered <wid> <kind> <len>` in /log (M3-T4 E10).
+fn nth(xs, i) {
+  match xs {
+    nil -> ""
+    cons(h, t) -> if i <= 0 { h } else { nth(t, i - 1) }
+  }
+}
+
+fn delivered_line(wid, payload) {
+  let hdr = nth(str.split(payload, "\n"), 0)
+  let kind = nth(str.split(hdr, " "), 1)
+  let len = nth(str.split(hdr, " "), 4)
+  str.concat("9p: event delivered ", str.concat(wid, str.concat(" ", str.concat(kind, str.concat(" ", len)))))
+}
+
+pub fn push_event(st, wid, payload) {
+  match st {
+    FsState(m, f, l, pend) -> match pend_take_wid(pend, wid) {
+      cons(tag, pend2) ->
+        out(log_append(FsState(m, f, l, pend2), delivered_line(wid, payload)), PRead(tag, payload))
+      nil -> no_reply(st)
+    }
+  }
+}
+
 
 fn bit_set(n, b) {
   (n / b) % 2 == 1
@@ -688,20 +817,20 @@ fn win_leaf(node) {
 
 fn handle(tag, req, st, prov) {
   match st {
-    FsState(msize, fids, log) -> match prov {
+    FsState(msize, fids, log, pend) -> match prov {
       Provider(read, stat, wins, write) -> match req {
         QVersion(client, ver) -> {
           if client < 7 { err(st, tag, "9p: bad msize") }
           else if str.eq(ver, "9P2000") == false { err(st, tag, "9p: bad version") }
           else {
             let m = if client > MMAX { MMAX } else { client }
-            out(FsState(m, cons(Fid(0, NRoot), nil), log), PVersion(tag, m, "9P2000"))
+            out(FsState(m, cons(Fid(0, NRoot), nil), log, nil), PVersion(tag, m, "9P2000"))
           }
         }
         QAttach(fid, _, _) -> {
           if null?(fid_get(fids, fid)) == false { err(st, tag, "9p: fid in use") }
           else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
-          else { out(FsState(msize, fid_put(fids, fid, NRoot), log), PAttach(tag, node_qid(NRoot))) }
+          else { out(FsState(msize, fid_put(fids, fid, NRoot), log, pend), PAttach(tag, node_qid(NRoot))) }
         }
         QWalk(fid, newfid, names) -> {
           match fid_get(fids, fid) {
@@ -713,7 +842,7 @@ fn handle(tag, req, st, prov) {
               else {
                 match walk_from(node, names, wins()) {
                   LErr(msg) -> err(st, tag, msg)
-                  LNode(final, qs) -> out(FsState(msize, fid_put(fids, newfid, final), log), PWalk(tag, qs))
+                  LNode(final, qs) -> out(FsState(msize, fid_put(fids, newfid, final), log, pend), PWalk(tag, qs))
                 }
               }
             }
@@ -739,6 +868,8 @@ fn handle(tag, req, st, prov) {
             node -> match node {
               NRoot -> err(st, tag, "9p: not a directory")
               NWinDir(_, _) -> err(st, tag, "9p: not a directory")
+              NWinFile(win, "event", _) ->
+                read_event(FsState(msize, fids, log, pend), tag, fid, win)
               NWinFile(_, _, _) -> {
                 let cap = msize - 11
                 let n2 = if count > cap { cap } else { count }
@@ -782,7 +913,9 @@ fn handle(tag, req, st, prov) {
         QClunk(fid) -> {
           match fid_del(fids, fid) {
             DDelNone -> err(st, tag, "9p: no such fid")
-            DDelOk(rest) -> out(FsState(msize, rest, log), PClunk(tag))
+            // A clunk cancels every suspended read on this fid: no reply can
+            // ever be emitted for a fid the client has already forgotten.
+            DDelOk(rest) -> out(FsState(msize, rest, log, pend_drop_fid(pend, fid)), PClunk(tag))
           }
         }
         QStat(fid) -> {
@@ -792,7 +925,8 @@ fn handle(tag, req, st, prov) {
               qpath_of(node_qid(node)), stat(node_path(node)))))
           }
         }
-        QFlush(_) -> out(st, PFlush(tag))
+        QFlush(oldtag) ->
+          out(FsState(msize, fids, log, pend_drop_tag(pend, oldtag)), PFlush(tag))
       }
     }
   }
@@ -818,7 +952,7 @@ pub fn frame_node(st, frame) {
   match decode(frame, state_msize(st)) {
     DBad(_, _) -> NRoot
     DReq(_, req) -> match st {
-      FsState(_, fids, _) -> match req {
+      FsState(_, fids, _, _) -> match req {
         QOpen(f, _) -> fid_get(fids, f)
         QRead(f, _, _) -> fid_get(fids, f)
         QWrite(f, _, _) -> fid_get(fids, f)
@@ -831,6 +965,6 @@ pub fn frame_node(st, frame) {
 
 fn state_msize(st) {
   match st {
-    FsState(m, _, _) -> m
+    FsState(m, _, _, _) -> m
   }
 }

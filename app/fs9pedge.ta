@@ -200,20 +200,19 @@ fn clip(s, off, n) {
 
 fn readonly(name) { FWriteErr(str.concat("9p: readonly: ", name)) }
 
-fn read_data(ed, snap, path, off, n) {
+fn read_data(ed, snap, logtext, path, off, n) {
   let wid = win_part(path)
   let leaf = leaf_part(path)
   if str.eq(path, "/index") { FReadOk(clip(index_text(snap), off, n)) }
   else if str.eq(path, "/ctl") { FReadOk(clip(ctl_text(snap), off, n)) }
-  else if str.eq(path, "/log") { FReadOk("") }
+  else if str.eq(path, "/log") { FReadOk(clip(logtext, off, n)) }
   else if is_num(wid) {
     if str.eq(leaf, "tag") {
       match info_of(snap, wid) {
         cons(w, _) -> FReadOk(clip(tag_text(w), off, n))
         _ -> FReadErr("9p: no such file")
       }
-    } else if str.eq(leaf, "event") { FReadOk("") }
-    else {
+    } else {
       let body = body_of(ed, snap, wid)
       if str.eq(leaf, "addr") {
         match info_of(snap, wid) {
@@ -344,9 +343,9 @@ fn stat_data(ed, snap, path) {
   }
 }
 
-fn mk_provider(ed, snap) {
+fn mk_provider(ed, snap, logtext) {
   Provider(
-    fn(path, off, n) { read_data(ed, snap, path, off, n) },
+    fn(path, off, n) { read_data(ed, snap, logtext, path, off, n) },
     fn(path) { stat_data(ed, snap, path) },
     fn() { wids_of(snap) },
     fn(path, off, data) { write_data(ed, snap, path, data) })
@@ -359,11 +358,51 @@ fn bad_stat(path) { 0 }
 fn bad_wins() { nil }
 fn bad_write(path, off, data) { FWriteErr("9p: bridge: no snapshot") }
 
+// M3-T4: editor -> fs wakeup with NO 9p frame. Unlike step(), this is called
+// only after the editor has observed a positive pend count, so a call with no
+// matching read is a no-op (no reply, no log, no in-flight event queue).
+// The result keeps the same (state, reply-or-nil) shape as step().
+pub fn push_event(ed, fsst, wid, payload) {
+  let out = fs9p.push_event(fsst, wid, payload)
+  let _s = sync_watch(ed, fsst, car(out))
+  out
+}
+
+fn wid_seen(xs, w) {
+  match xs {
+    nil -> 0
+    cons(h, t) -> if str.eq(h, w) { 1 } else { wid_seen(t, w) }
+  }
+}
+
+fn sync_watch_acc(ed, wids, seen, newst) {
+  match wids {
+    nil -> seen
+    cons(w, t) ->
+      if wid_seen(seen, w) == 1 { sync_watch_acc(ed, t, seen, newst) } else {
+        let _s = send(ed, EdEventListen(str.to_int(w), self(), fs9p.pend_count(newst, w)))
+        sync_watch_acc(ed, t, cons(w, seen), newst)
+      }
+  }
+}
+
+// Send the CURRENT pend count per wid to the editor after every state change.
+// The union keeps wids that just lost their last read (count becomes 0), so a
+// clunk/flush/delivery immediately restores the built-in fallback.
+fn sync_watch(ed, oldst, newst) {
+  let seen = sync_watch_acc(ed, fs9p.pend_wids(oldst), nil, newst)
+  let _s = sync_watch_acc(ed, fs9p.pend_wids(newst), seen, newst)
+  nil
+}
+
 pub fn step(ed, fsst, frame) {
   let snap = ask(ed, EdSnapshot(self()))
-  if null?(snap) {
+  let logtext = fs9p.log_read(fsst, 0, 65536)
+  let out = if null?(snap) {
     fs9p.step(fsst, frame, Provider(bad_read, bad_stat, bad_wins, bad_write))
   } else {
-    fs9p.step(fsst, frame, mk_provider(ed, snap))
+    fs9p.step(fsst, frame, mk_provider(ed, snap, logtext))
   }
+  let _s = sync_watch(ed, fsst, car(out))
+  out
 }
