@@ -63,6 +63,37 @@ pub fn scroll_top(top, cur, nlines, height) {
   }
 }
 
+// M3.5: minimal horizontal viewport shift that keeps display column `col`
+// inside [lft, lft+width). `0` is a normal offset (the caller resets it).
+pub fn scroll_lft(lft, col, width) {
+  if width <= 0 {
+    lft
+  } else {
+    let lo = if col < lft { col } else { lft }
+    let hi = if col >= lo + width { col - width + 1 } else { lo }
+    if hi < 0 { 0 } else { hi }
+  }
+}
+
+// Byte offset at (or just past) display column `col`; inverse of col_of_byte
+// for the column slicing the gutter/scroll path needs.
+pub fn byte_of_col(line, col) {
+  if col <= 0 { 0 } else { byte_walk(line, 0, 0, col) }
+}
+
+fn byte_walk(s, i, c, col) {
+  if i >= str.length(s) || c >= col {
+    i
+  } else {
+    match step(s, i) {
+      Cp(cp, k) -> {
+        let w = advw(cp, c)
+        if c + w > col { i } else { byte_walk(s, i + k, c + w, col) }
+      }
+    }
+  }
+}
+
 // The `height` lines starting at absolute index `top`, clamped at both ends
 // (never errors, never infinite-recurses for negative heights/indices).
 pub fn visible(lines, top, height) {

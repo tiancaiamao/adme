@@ -1,0 +1,136 @@
+// test/m35_e_test.ta — M3.5-A A1: NORMAL `e` (word end, design §5.1 R3).
+// Pure cursor move via the closed key table; no buffer mutation, no undo.
+// Uses the editor's Screen dump as the oracle (cursor row/col = display col).
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+const NCHECKS = 12
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump_disp(scr), ex, cnt + 1)
+  }
+}
+
+fn query(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+fn dump(snk) { car(query(snk)) }
+fn frames(snk) { car(cdr(query(snk))) }
+
+fn quiesce(snk) {
+  let c1 = frames(snk)
+  let w = recv_after(180)
+  let c2 = frames(snk)
+  if c2 == c1 { c2 } else { quiesce(snk) }
+}
+
+fn pair(txt) {
+  let buf = buffer.start()
+  send(buf, BLoad(txt))
+  send(buf, BSlice(0, 0, self()))
+  recv_after(5000)
+  let snk = spawn(fn { sink("", 0, 0) })
+  cons(buf, cons(editor.start(buf, snk, "f.txt", 0, 8, 40), cons(snk, nil)))
+}
+
+fn ed(p) { car(cdr(p)) }
+fn psnk(p) { car(cdr(cdr(p))) }
+
+fn press(p, s) { send(ed(p), Bytes(s)) }
+
+fn cur(d) { cur_walk(str.split(d, "\n")) }
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) >= 7 && str.eq(str.substr(h, 0, 7), "cursor ") {
+        let q = str.split(h, " ")
+        cons(str.to_int(car(cdr(q))), cons(str.to_int(car(cdr(cdr(q)))), nil))
+      } else { cur_walk(t) }
+  }
+}
+fn crow(d) { car(cur(d)) }
+fn ccol(d) { car(cdr(cur(d))) }
+
+fn txns(buf) {
+  send(buf, BUndoLog(self()))
+  match recv_after(5000) { nil -> 0; t -> txlen(t) }
+}
+fn txlen(t) { match t { nil -> 0; cons(_, x) -> 1 + txlen(x) } }
+
+fn cell(txt, before, after, row, col) {
+  let p = pair(txt)
+  press(p, before)
+  quiesce(psnk(p))
+  let a = dump(psnk(p))
+  press(p, after)
+  quiesce(psnk(p))
+  let b = dump(psnk(p))
+  let got = cons(crow(b), cons(ccol(b), nil))
+  // M3.5 gutter: digits(total lines) + 1 = 2 columns in every fixture here
+  let want = cons(row, cons(col + 2, nil))
+  if str.eq(str.from_int(car(got)), str.from_int(row)) &&
+     str.eq(str.from_int(car(cdr(got))), str.from_int(car(cdr(want)))) {
+    1
+  } else {
+    print(str.concat(str.concat(str.concat("FAIL - ", after), ": row/col "),
+      str.concat(str.concat(str.from_int(car(got)), str.concat(",", str.from_int(car(cdr(got))))),
+        str.concat(str.concat(" want ", str.from_int(row)), str.concat(",", str.from_int(col))))))
+    0
+  }
+}
+
+fn main() {
+  // start of "alpha" -> last byte of alpha (byte 4)
+  let ok1 = cell("alpha beta", "", "e", 1, 4)
+  // already at a word end -> next word's end (byte 9)
+  let ok2 = cell("alpha beta", "e", "e", 1, 9)
+  // no next word -> buffer's last byte (trailing blank at byte 10)
+  let ok3 = cell("alpha beta ", "ee", "e", 1, 10)
+  // beginning of a 1-byte word: e lands on that byte, not the next word
+  let ok4 = cell("a b", "0", "e", 1, 2)
+  // spaces and punctuation are not word chars: skip to next word end
+  let ok5 = cell("  + one", "0", "e", 1, 6)
+  // cross a newline: first word end, then the next line's word end
+  let ok6 = cell("one\ntwo", "0", "e", 1, 2)
+  let ok7 = cell("one\ntwo", "e", "e", 2, 2)
+  // e from the implicit trailing empty line: last word end of the buffer
+  let ok8 = cell("a b", "G", "e", 1, 2)
+
+  // pure move: no undo entry, no dirty marker, exactly one new frame.
+  let p = pair("alpha beta")
+  quiesce(psnk(p))
+  let f0 = frames(psnk(p))
+  let t0 = txns(car(p))
+  press(p, "e")
+  quiesce(psnk(p))
+  let d = dump(psnk(p))
+  let ok9 = if txns(car(p)) == t0 { 1 } else { print("FAIL - undo entry added"); 0 }
+  let ok10 = if frames(psnk(p)) == f0 + 1 { 1 } else { print(str.concat(str.concat("FAIL - frame count ", str.from_int(f0)), str.concat(" -> ", str.from_int(frames(psnk(p)))))); 0 }
+  let ok11 = if str.index_of(d, "NORMAL f.txt") >= 0 { 1 } else { print("FAIL - dirty marker"); 0 }
+  // empty buffer: no-op, still one frame
+  let q = pair("")
+  quiesce(psnk(q))
+  let f1 = frames(psnk(q))
+  press(q, "e")
+  quiesce(psnk(q))
+  let ok12 = if frames(psnk(q)) == f1 + 1 { 1 } else { print(str.concat(str.concat("FAIL - empty buffer e ", str.from_int(f1)), str.concat(" -> ", str.from_int(frames(psnk(q)))))); 0 }
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 + ok11 + ok12
+  if total == NCHECKS { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/", str.from_int(NCHECKS)))))
+    os.exit(1)
+  }
+}

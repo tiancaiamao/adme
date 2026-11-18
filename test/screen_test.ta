@@ -333,7 +333,7 @@ fn strip(s) {
 // miscompile hazard — keep every match single-arm here)
 fn cur_of(s) {
   match s {
-    Screen(_, _, _, _, c, _, _, _) -> c
+    Screen(_, _, _, _, c, _, _, _, _) -> c
   }
 }
 
@@ -438,7 +438,7 @@ fn wfram(mode) {
 // frames must be identical apart from those shape bytes.
 fn sameshape(mode) {
   Screen(4, 10, cons(Row("hello", nil), nil), "", Cursor(1, 0),
-    Row("X", nil), Row("", nil), mode)
+    Row("X", nil), Row("", nil), mode, Disp(nil, Cursor(1, 0)))
 }
 
 fn main() {

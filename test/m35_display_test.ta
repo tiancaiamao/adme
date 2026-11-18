@@ -1,0 +1,105 @@
+// test/m35_display_test.ta — M3.5-A A2/A3: gutter + per-window horizontal
+// viewport, driven through the editor's real Screen (no pty). expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+const NCHECKS = 11
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump_disp(scr), ex, cnt + 1)
+  }
+}
+fn query(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+fn dump(snk) { car(query(snk)) }
+fn frames(snk) { car(cdr(query(snk))) }
+fn quiesce(snk) {
+  let c1 = frames(snk)
+  let w = recv_after(180)
+  let c2 = frames(snk)
+  if c2 == c1 { c2 } else { quiesce(snk) }
+}
+
+fn pair(txt) {
+  let buf = buffer.start()
+  send(buf, BLoad(txt))
+  send(buf, BSlice(0, 0, self()))
+  recv_after(5000)
+  let snk = spawn(fn { sink("", 0, 0) })
+  cons(buf, cons(editor.start(buf, snk, "f.txt", 0, 8, 40), cons(snk, nil)))
+}
+fn ed(p) { car(cdr(p)) }
+fn psnk(p) { car(cdr(cdr(p))) }
+fn press(p, s) { send(ed(p), Bytes(s)) }
+fn step(p, s) { press(p, s); quiesce(psnk(p)); dump(psnk(p)) }
+
+fn ck(name, got, want) {
+  if got == want { 1 } else {
+    print(str.concat(str.concat(str.concat("FAIL ", name), str.concat(": got ", str.from_int(got))), str.concat(" want ", str.from_int(want))))
+    0
+  }
+}
+fn cks(name, got, want) {
+  if str.eq(got, want) { 1 } else {
+    print(str.concat(str.concat(str.concat("FAIL ", name), str.concat(": got [", got)), str.concat("] want [", str.concat(want, "]"))))
+    0
+  }
+}
+fn has(d, needle) {
+  if str.index_of(d, needle) >= 0 { 1 } else { 0 }
+}
+fn row1(d) {
+  match list.filter(row_start, str.split(d, "\n")) {
+    cons(h, _) -> h
+    nil -> ""
+  }
+}
+fn row_start(s) { str.eq(str.substr(s, 0, 5), "row \"") }
+
+fn main() {
+  let ok1 = ck("gutter width 1", screen.gutter_width(1, 40), 2)
+  let ok2 = ck("gutter width 10", screen.gutter_width(10, 40), 3)
+  let ok3 = ck("gutter hidden", screen.gutter_width(1, 2), 0)
+  let ok3b = ck("gutter width follows 7-digit total", screen.gutter_width(1000000, 80), 8)
+  let blines = cons("hello world", cons("second", nil))
+  let legacy = screen.dump(screen.build(6, 20, "f.txt", blines, 0, 0, 8, "", "", 0, nil, "normal"))
+  let ok4 = cks("legacy golden API unchanged", row1(legacy), "row \"hello world\" -")
+
+  let p = pair("0123456789012345678901234567890123456789012345678901234567890123TAIL\nsecond")
+  quiesce(psnk(p))
+  let d0 = dump(psnk(p))
+  let ok5 = cks("gutter row", row1(d0), "row \"1 01234567890123456789012345678901234567\" -")
+
+  let d1 = step(p, "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll")
+  let ok6 = ck("l scrolls the viewport", if str.eq(row1(d1), row1(d0)) { 0 } else { 1 }, 1)
+  let ok7 = ck("left text scrolled away", has(row1(d1), "row \"1 789"), 1)
+
+  let d2 = step(p, "0")
+  let ok8 = cks("0 resets lft", row1(d2), row1(d0))
+
+  // split inherits the parent's lft; closing leaves a single window again
+  let d3 = step(p, "$")
+  let ok9 = ck("tail visible at line end", has(d3, "TAIL"), 1)
+  let d4 = step(p, " wv")
+  let d5 = step(p, " ww")
+  let ok10 = ck("split inherits lft", has(d5, "TAIL"), 1)
+
+  let total = ok1 + ok2 + ok3 + ok3b + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10
+  if total == NCHECKS { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/", str.from_int(NCHECKS)))))
+    os.exit(1)
+  }
+}

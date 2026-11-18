@@ -1,8 +1,10 @@
 #!/bin/sh
 # test/tty_tab_frame.sh — task B2 acceptance (real pty): a tab-bearing file
 # must reach the terminal with every tab EXPANDED to the next 8-column stop,
-# and the caret CUP column must be 1 + the expanded display width of the
-# bytes before the caret. Both sinks (real tty and --virtual/collect) must
+# and the caret CUP column must be 1 + gutter width + the expanded display
+# width of the bytes before the caret (M3.5: the line-number gutter shifts the
+# caret right by its width — 2 for the 3-line fixture, 4 for the 660-line
+# Makefile). Both sinks (real tty and --virtual/collect) must
 # agree byte for byte, because both are produced by the same renderer and a
 # tab is a DISPLAY-layer thing (design §4.4) — the buffer keeps its `\t`.
 #
@@ -17,11 +19,11 @@
 #      col 0 (CUP 1), rows expanded, zero raw tab bytes in the payload;
 #   2. same fixture, 6 x `l`               -> caret one char PAST the tab:
 #      "alpha"(5) + tab -> stop 8, so the expanded prefix is 8 columns and
-#      the caret CUP is `ESC[2;9H` (row 2 = body row 1);
+#      the caret CUP is `ESC[2;11H` (row 2 = body row 1, gutter width 2);
 #   3. the repo's real Makefile             -> `<n-1> x j` + 3 x `l` puts the
 #      caret on the `\t@echo "  CC    $@"` recipe line (found by content, not by
 #      number), byte 3 = past the leading tab + "@e": 8 + 2 = 10 expanded
-#      columns, so the caret CUP is `ESC[22;11H` (body row 21 -> screen row 22
+#      columns, so the caret CUP is `ESC[22;15H` (gutter width 4; body row 21 -> screen row 22
 #      after the minimal scroll for a 24x80 window with a 21-row body).
 # Each case also asserts collect == tty (frame bytes) and that the row the
 # terminal was handed is the expanded text, not the raw-tab text.
@@ -180,7 +182,7 @@ if common "tabs.txt" "$d/tabs.txt" ""; then
     # 中 takes 2 columns, so this tab starts at col 9 and runs to stop 16.
     has_row "tabs.txt" 'wide : 中       x'
     no_row "tabs.txt" "wide : 中${TAB}x"
-    caret "tabs.txt" "${ESC}[2;1H"
+    caret "tabs.txt" "${ESC}[2;3H"
 fi
 
 # ---- case 2: same fixture, caret past the tab -----------------------------
@@ -189,7 +191,7 @@ fi
 say "-- case 2: tabs.txt, 6 x l (caret past the tab: col 8 -> CUP 9)"
 if common "tabs.txt+6l" "$d/tabs.txt" "llllll"; then
     has_row "tabs.txt+6l" 'alpha   beta'
-    caret "tabs.txt+6l" "${ESC}[2;9H"
+    caret "tabs.txt+6l" "${ESC}[2;11H"
 fi
 
 # ---- case 3: the repo's own Makefile, a tab-indented recipe line -----------
@@ -219,7 +221,7 @@ else
         has_row "Makefile+$n" '        @echo "  CC    $@"'
         no_row "Makefile+$n" "${TAB}@echo \"  CC    \$@\""
         if [ "$n" -gt 21 ]; then cup_row=22; else cup_row=$((n + 1)); fi
-        caret "Makefile+$n" "${ESC}[$cup_row;11H"
+        caret "Makefile+$n" "${ESC}[$cup_row;15H"
     fi
 fi
 

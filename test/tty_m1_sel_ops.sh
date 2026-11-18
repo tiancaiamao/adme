@@ -297,13 +297,13 @@ if run_tty; then
         frame_lacks 1 "$INV" "f1 nothing is selected"
         frame_lacks 1 "+output" "f1 +output does not exist yet"
 
-        frame_caret 2 "${ESC}[2;2H" "f2 'l' moved the caret (a motion alone selects nothing)"
+        frame_caret 2 "${ESC}[2;4H" "f2 'l' moved the caret (a motion alone selects nothing)"
         frame_lacks 2 "$INV" "f2 ... no inverse run"
 
         frame_has 3 "hllo world" "f3 'd' deleted exactly one character"
         frame_lacks 3 "hello world" "f3 ... and only that one (the rest of the line is intact)"
         frame_lacks 3 "$INV" "f3 ... no inverse run survives the operation"
-        frame_caret 3 "${ESC}[2;2H" "f3 ... the caret stays at the deletion point"
+        frame_caret 3 "${ESC}[2;4H" "f3 ... the caret stays at the deletion point"
 
         frame_has 4 "hello world" "f4 'u' put the character back"
         frame_same 3 5 "f5 'x' is an ALIAS: it draws the same bytes as 'd'"
@@ -332,7 +332,7 @@ if run_tty; then
         frame_has 17 "lo world" "f17 'd' deleted exactly the three selected characters"
         frame_lacks 17 "hello world" "f17 ... and the screen line got shorter"
         frame_lacks 17 "$INV" "f17 ... with the inverse run gone"
-        frame_caret 17 "${ESC}[2;1H" "f17 ... and the caret at the deletion start"
+        frame_caret 17 "${ESC}[2;3H" "f17 ... and the caret at the deletion start"
         frame_has 18 "hello world" "f18 ONE 'u' put all three characters back"
         frame_lacks 18 "$INV" "f18 ... with no selection left"
 

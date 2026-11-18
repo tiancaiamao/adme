@@ -1,0 +1,109 @@
+// test/m35_resize_ntot_test.ta — M3.5-A review fix W1/W2: a resize must keep
+// each leaf's line-count (`ntot`) independent of its clamped top. The same-file
+// twin is masked by sync_twin_tree (it rewrites ntot every frame), so the
+// observable path is a SECOND BUFFER pane (+output): its ntot survives from the
+// tree into the renderer. 30-line file + `+output`, then a real Resize.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/exec"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+const NCHECKS = 2
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump_disp(scr), ex, cnt + 1)
+  }
+}
+fn query(snk) { send(snk, cons('get, self())); recv_after(5000) }
+fn dump(snk) { car(query(snk)) }
+fn wait_has(snk, needle, ms) {
+  let d = dump(snk)
+  if str.index_of(d, needle) >= 0 { d } else {
+    if ms <= 0 { d } else { let _t = recv_after(100) wait_has(snk, needle, ms - 100) }
+  }
+}
+fn pad2(n) { if n < 10 { str.concat("0", str.from_int(n)) } else { str.from_int(n) } }
+fn mktext(i, acc) {
+  if i >= 30 { acc } else {
+    // 30 lines -> gutter width 3. Line 0 is a real command so `@` creates a
+    // `+output` pane holding another buffer (12 lines -> gutter width 3 too).
+    let line = if i == 0 { "seq 1 12" } else { str.concat("f", pad2(i)) }
+    if i == 0 { mktext(i + 1, line) } else { mktext(i + 1, str.concat(acc, str.concat("\n", line))) }
+  }
+}
+fn first_row(ls) {
+  match ls {
+    cons(h, t) -> if str.eq(str.substr(h, 0, 5), "row \"") { h } else { first_row(t) }
+    nil -> ""
+  }
+}
+fn first_row_after_sep(ls, seen) {
+  match ls {
+    cons(h, t) -> {
+      if seen {
+        if str.eq(str.substr(h, 0, 5), "row \"") { h } else { first_row_after_sep(t, true) }
+      } else {
+        if str.index_of(h, "[win 2/2] +output") >= 0 { first_row_after_sep(t, true) } else { first_row_after_sep(t, false) }
+      }
+    }
+    nil -> ""
+  }
+}
+fn cks(name, got, want) {
+  if str.eq(got, want) { 1 } else {
+    print(str.concat(str.concat(str.concat("FAIL ", name), str.concat(": got [", got)), str.concat("] want [", str.concat(want, "]"))))
+    0
+  }
+}
+fn starts(s, p) { str.eq(str.substr(s, 0, str.length(p)), p) }
+fn gutter3(s) { if starts(s, "row \" 1 ") { 1 } else { 0 } }
+
+fn main() {
+  let buf = buffer.start()
+  send(buf, BLoad(mktext(0, "")))
+  send(buf, BSlice(0, 0, self()))
+  recv_after(5000)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "f.txt", 0, 24, 80)
+  let ex = exec.start()
+  let _l = send(ed, EdExecLink(ex))
+  let _ready = wait_has(snk, "header \"NORMAL f.txt\"", 5000)
+  send(ed, Bytes("V@"))
+  let _out = wait_has(snk, "exec: exit 0", 8000)
+  let _t = recv_after(300)
+
+  // The real WINCH path: Resize -> resize_ev -> clamp_tops.
+  send(ed, Resize(20, 80))
+  let _t2 = recv_after(600)
+  let d = dump(snk)
+  let rows = str.split(d, "\n")
+  let r1 = first_row(rows)
+  let r2 = first_row_after_sep(rows, false)
+
+  // ONLY pin the gutter width: a 30-line / 12-line pane both need width 3,
+  // i.e. `row "` + one pad space + `1` + one separator space.
+  let ok1 = ck3("file pane gutter width survives resize", gutter3(r1), 1)
+  let ok2 = ck3("twin buffer pane gutter width survives resize", gutter3(r2), 1)
+  let total = ok1 + ok2
+  if total == NCHECKS { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/", str.from_int(NCHECKS)))))
+    os.exit(1)
+  }
+}
+
+fn ck3(name, got, want) {
+  if got == want { 1 } else {
+    print(str.concat(str.concat(str.concat("FAIL ", name), str.concat(": got ", str.from_int(got))), str.concat(" want ", str.from_int(want))))
+    0
+  }
+}

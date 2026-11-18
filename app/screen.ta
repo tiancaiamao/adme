@@ -59,7 +59,14 @@ pub type Cursor {
 // design §4.2 five fields verbatim + header/message extras (see header) +
 // `mode` (P2-T1: the editor's mode string, editor.ta mode_of).
 pub type Screen {
-  Screen(rows: int, cols: int, body: list, cmdline: string, cursor: Cursor, header: Row, message: Row, mode: string)
+  Screen(rows: int, cols: int, body: list, cmdline: string, cursor: Cursor, header: Row, message: Row, mode: string, disp: Disp)
+}
+
+// M3.5: the gutter/lft view is built at construction time but kept beside the
+// legacy `body`/`cursor` so screen.dump() (goldens, replay, unit tests) keeps
+// the pre-M3.5 structure. Only renderer.render() consumes `disp`.
+pub type Disp {
+  Disp(rows: list, cursor: Cursor)
 }
 
 // ---- mode indicator + native-cursor shape (A1-R1', user ruling Q1) ----
@@ -215,7 +222,7 @@ fn dl(t, y, x, h, w, si, li, tops) {
       let top = car(tp)
       let rest = cdr(tp)
       match wr {
-        Win(id, _, _, _, _, _, _, _, _, _, ae) -> {
+        Win(id, _, _, _, _, _, _, _, _, _, _, ae, _) -> {
           let s1 = str.concat("leaf ", str.from_int(li))
           let s2 = str.concat(s1, str.concat(" wid=", str.from_int(id)))
           let s3 = str.concat(s2, str.concat(" y=", str.from_int(y)))
@@ -299,7 +306,7 @@ fn share_of(a, b, wa, wb, avail, dir) {
   match b {
     LLeaf(w) ->
       match w {
-        Win(_, _, _, _, _, io, _, _, _, _, ae) ->
+        Win(_, _, _, _, _, _, io, _, _, _, _, ae, _) ->
           if dir == 0 && io == 1 { out_h(avail) } else { sb }
       }
     _ -> sb
@@ -598,7 +605,7 @@ fn place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, l
 // cols; nothing panics for any rows/cols (rows<=0 yields the empty
 // body/no drawn rows screen).
 pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, message, msg_err, hits, mode) {
-  build1(rows, cols, header, cons(Pane(lines, top, "", 0), nil),
+  build1(rows, cols, header, cons(Pane(lines, top, "", 0, 0, list.length(lines)), nil),
     cur_line, cur_byte, cmdline, message, msg_err, hits, mode, nil)
 }
 
@@ -608,7 +615,7 @@ pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, messag
 // editor.any_file_dirty). Lines/top come from the window (design §4.2 BView
 // snapshot); `wname` is the file path or the non-file buffer name (`+output`).
 pub type Pane {
-  Pane(lines: list, top: int, wname: string, dirty: int)
+  Pane(lines: list, top: int, wname: string, dirty: int, lft: int, ntot: int)
 }
 
 // build_panes_sel(rows, cols, header, panes, t, fw, cur_line, cur_byte,
@@ -631,7 +638,7 @@ pub type Pane {
 // `sel = nil` is byte for byte the pre-T2 frame.
 pub fn build_panes_sel(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel) {
   match t {
-    LLeaf(_) -> build1(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel)
+    LLeaf(_) -> build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel)
     _ -> build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel)
   }
 }
@@ -652,7 +659,135 @@ fn build1(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_e
     nil
   }
   let cur = place_cursor(rows, cols, 0, cols, bh, 1, pt, cur_line, cur_byte, cmd, plines)
-  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, cur, hdr, Row(mtxt, mruns), mode)
+  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, cur, hdr, Row(mtxt, mruns), mode, Disp(nil, cur))
+}
+
+// ---- M3.5 line-number gutter + horizontal viewport (editor render path) ----
+//
+// `build()` (the golden/replay entry point) deliberately keeps the old
+// byte-for-byte single-window frame. The editor's live path goes through
+// build_panes_sel -> build1g, which adds the per-pane gutter and applies the
+// pane's own `lft`. All column math happens HERE, in row construction; the
+// renderer and compose_row never translate columns (design §6).
+
+pub fn gutter_width(total, cols) {
+  let w = gutter_digits(total) + 1
+  if cols <= w { 0 } else { w }
+}
+
+fn gutter_digits(n) {
+  if n < 10 { 1 } else { 1 + gutter_digits(n / 10) }
+}
+
+// right-aligned line number + one space, exactly `gw` display columns
+fn num_prefix(abs, gw) {
+  if gw <= 0 { "" } else {
+    let num = str.from_int(abs)
+    let pad = (gw - 1) - str.length(num)
+    str.concat(view.spaces(pad), str.concat(num, " "))
+  }
+}
+
+fn lft_of_pane(p) {
+  match p {
+    Pane(_, _, _, _, lf, _) -> if lf < 0 { 0 } else { lf }
+  }
+}
+
+// total lines of this pane's snapshot, captured when the snapshot was built
+fn pane_ntot(p) {
+  match p {
+    Pane(_, _, _, _, _, n) -> n
+  }
+}
+
+// text visible after a horizontal scroll: drop `lf` display columns, then
+// truncate to the space remaining after the gutter
+fn slice_cols(line, lf, width) {
+  if width <= 0 {
+    ""
+  } else {
+    truncate(str.substr(line, view.byte_of_col(line, lf), str.length(line)), width)
+  }
+}
+
+fn clip_run(r, lo, hi) {
+  match r {
+    StyleRun(c, l, st) -> {
+      let c2 = if c < lo { lo } else { c }
+      let e2 = if c + l > hi { hi } else { c + l }
+      if e2 <= c2 { nil } else { cons(StyleRun(c2, e2 - c2, st), nil) }
+    }
+  }
+}
+
+fn clip_runs(rs, lo, hi) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> list.append(clip_run(r, lo, hi), clip_runs(t, lo, hi))
+  }
+}
+
+fn make_body_g(bl, abs, cols, gw, lf, hits, sel) {
+  match bl {
+    nil -> nil
+    cons(h, t) -> {
+      let w = cols - gw
+      let rs = clip_runs(shift_runs(runs_of(hits, sel, abs, h, w + lf), gw - lf), gw, gw + w)
+      cons(Row(str.concat(num_prefix(abs + 1, gw), slice_cols(h, lf, w)), rs),
+        make_body_g(t, abs + 1, cols, gw, lf, hits, sel))
+    }
+  }
+}
+
+fn pane_rows_g(panes, bh, cols, hits, sel, acc) {
+  match panes {
+    nil -> acc
+    cons(p, t) -> {
+      let ls = pane_lines(p)
+      let gw = gutter_width(pane_ntot(p), cols)
+      let lf = lft_of_pane(p)
+      list.append(acc, make_body_g(view.visible(ls, top_of(p), bh), top_of(p), cols, gw, lf, hits, sel))
+    }
+  }
+}
+
+// same clamp as place_cursor, plus the gutter/left-offset translation
+fn place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines, gw, lf) {
+  let maxrow = if rows > 0 { rows - 1 } else { 0 }
+  let maxcol = fx + fw - 1
+  if str.length(cmdline) > 0 {
+    place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines)
+  } else {
+    if bh > 0 {
+      let idx = view.clamp(cur_line - top, 0, bh - 1)
+      let ln = nth_line(lines, top + idx)
+      let c = view.col_of_byte(ln, cur_byte) - lf + gw
+      Cursor(bot + idx, view.clamp(c, fx + gw, maxcol))
+    } else {
+      place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines)
+    }
+  }
+}
+
+fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel) {
+  let bh = body_h(rows)
+  let p0 = pane_idx(panes, 0)
+  let plines = pane_lines(p0)
+  let gw = gutter_width(pane_ntot(p0), cols)
+  let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
+  let cmd = truncate(cmdline, cols)
+  let mtxt = truncate(message, cols)
+  let mw = view.width(mtxt)
+  let mruns = if msg_err == 1 && mw > 0 {
+    cons(StyleRun(0, mw, StErr), nil)
+  } else {
+    nil
+  }
+  let gcur = place_cursor_g(rows, cols, 0, cols, bh, 1, top_of(p0), cur_line, cur_byte, cmd, plines, gw, lft_of_pane(p0))
+  let lcur = place_cursor(rows, cols, 0, cols, bh, 1, top_of(p0), cur_line, cur_byte, cmd, plines)
+  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, lcur, hdr, Row(mtxt, mruns), mode,
+    Disp(pane_rows_g(panes, bh, cols, hits, sel, nil), gcur))
 }
 
 // the 2D path (design §4.7.8): solve, collect separator cells, compose one
@@ -665,7 +800,9 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   let scls = car(cdr(sp))
   let fi = win.idx(t, fw)
   let vis = vis_all(panes, rects)
-  let body = rows2(1, body_h(rows), rects, vis, srws, scls, fi, hits, sel, nil)
+  let vis0 = vis_strip_all(vis)
+  let body = rows2(1, body_h(rows), rects, vis0, srws, scls, fi, hits, sel, nil)
+  let dbody = rows2_g(1, body_h(rows), rects, vis, srws, scls, fi, hits, sel, nil)
   let fp = pane_idx(panes, fi)
   let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
   let cmd = truncate(cmdline, cols)
@@ -676,19 +813,51 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   } else {
     nil
   }
-    let cur = place_cursor(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
+    let fv = nth_vis(vis, fi)
+    let gcur = place_cursor_g(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
     nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
-    top_of(fp), cur_line, cur_byte, cmd, fv_lines(vis, fi))
-  Screen(rows, cols, body, cmd, cur, hdr, Row(mtxt, mruns), mode)
+    top_of(fp), cur_line, cur_byte, cmd, fv_lines(vis, fi), vis_gw(fv), vis_lft(fv))
+    let lcur = place_cursor(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
+    nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
+    top_of(fp), cur_line, cur_byte, cmd, fv_lines0(vis0, fi))
+  Screen(rows, cols, body, cmd, lcur, hdr, Row(mtxt, mruns), mode, Disp(dbody, gcur))
 }
 
 // the focus leaf's visible slice (lines only — the top rides along in the
 // pair but the cursor wants the slice)
-fn fv_lines(vis, fi) {
+fn vis_strip(v) {
+  match v {
+    cons(_, cons(tp, cons(_, ls))) -> cons(tp, ls)
+    _ -> nil
+  }
+}
+
+fn vis_strip_all(vs) {
+  match vs {
+    nil -> nil
+    cons(v, t) -> cons(vis_strip(v), vis_strip_all(t))
+  }
+}
+
+fn fv_lines0(vis, fi) {
   match nth_vis(vis, fi) {
     cons(_, ls) -> ls
-    nil -> nil
+    _ -> nil
   }
+}
+
+fn fv_lines(vis, fi) {
+  match nth_vis(vis, fi) {
+    cons(_, cons(_, cons(_, ls))) -> ls
+    _ -> nil
+  }
+}
+
+fn vis_gw(v) {
+  match v { cons(gw, _) -> gw; _ -> 0 }
+}
+fn vis_lft(v) {
+  match v { cons(_, cons(_, cons(lf, _))) -> lf; _ -> 0 }
 }
 
 // each leaf's visible slice paired with its viewport top (the top rides along
@@ -698,8 +867,9 @@ fn vis_all(panes, rects) {
     nil -> nil
     cons(p, t) ->
       match rects {
-        cons(Geo(_, _, hh, _), rt) ->
-          cons(cons(top_of(p), view.visible(pane_lines(p), top_of(p), hh)), vis_all(t, rt))
+        cons(Geo(_, _, hh, rw2), rt) ->
+          cons(cons(gutter_width(pane_ntot(p), rw2),
+                cons(top_of(p), cons(lft_of_pane(p), view.visible(pane_lines(p), top_of(p), hh)))), vis_all(t, rt))
         nil -> nil
       }
   }
@@ -725,6 +895,21 @@ fn rows2(y, bh, rects, vis, srws, scls, fi, hits, sel, acc) {
   }
 }
 
+// The gutter/lft counterpart of rows2 (display-only; never dumped).
+fn rows2_g(y, bh, rects, vis, srws, scls, fi, hits, sel, acc) {
+  if y > bh {
+    list.reverse(acc)
+  } else {
+    let cells = sort_cells(list.append(
+      leaf_cells_g(y, rects, vis, fi, hits, sel, nil),
+      sep_cells_at(y, srws, scls, nil)))
+    match cells {
+      nil -> rows2_g(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, acc)
+            _ -> rows2_g(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, cons(compose_row(cells, 0, "", nil), acc))
+    }
+  }
+}
+
 
 fn nth_vis(vs, i) {
   match vs {
@@ -733,13 +918,7 @@ fn nth_vis(vs, i) {
   }
 }
 
-// the leaf slices covering screen row `y`: one cell per leaf whose rect
-// covers y AND still has a line there. A cell is
-//   cons(x, cons(w, cons(text, cons(runs, nil))))
-// with the text truncated to the pane's own width. RUN COORDS — the one rule
-// (T5b-FIX1): every cell emits its style runs in ROW-ABSOLUTE columns at
-// CONSTRUCTION time (leaf: shift_runs(..., rx) here; separators: they already
-// know their x). compose_row only concatenates — it never translates a run.
+// Pre-M3.5 leaf cell construction: the legacy `body` captured by screen.dump.
 fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
   match rects {
     nil -> acc
@@ -750,8 +929,8 @@ fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
           let lines = cdr(v)
           let oy = y - ry
           if oy >= 0 && oy < rh {
-                        match nth_line_p(lines, oy) {
-                            nil -> leaf_cells(y, rt, vt, fi - 1, hits, sel, acc)
+            match nth_line_p(lines, oy) {
+              nil -> leaf_cells(y, rt, vt, fi - 1, hits, sel, acc)
               cons(ln, _) -> {
                 let runs = if fi == 0 {
                   shift_runs(runs_of(hits, sel, tp + oy, ln, rw2), rx)
@@ -769,6 +948,47 @@ fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
         nil -> acc
       }
     nil -> acc
+  }
+}
+
+// the leaf slices covering screen row `y`: one cell per leaf whose rect
+// covers y AND still has a line there. A cell is
+//   cons(x, cons(w, cons(text, cons(runs, nil))))
+// with the text truncated to the pane's own width. RUN COORDS — the one rule
+// (T5b-FIX1): every cell emits its style runs in ROW-ABSOLUTE columns at
+// CONSTRUCTION time (leaf: shift_runs(..., rx) here; separators: they already
+// know their x). compose_row only concatenates — it never translates a run.
+fn leaf_cells_g(y, rects, vis, fi, hits, sel, acc) {
+  match rects {
+    nil -> acc
+    cons(Geo(ry, rx, rh, rw2), rt) ->
+      match vis {
+        nil -> acc
+        cons(v, vt) -> {
+          let gw = vis_gw(v)
+          let tp = car(cdr(v))
+          let lf = vis_lft(v)
+          let lines = cdr(cdr(cdr(v)))
+          let oy = y - ry
+          if oy >= 0 && oy < rh {
+            match nth_line_p(lines, oy) {
+              nil -> leaf_cells_g(y, rt, vt, fi - 1, hits, sel, acc)
+              cons(ln, _) -> {
+                let tw = rw2 - gw
+                let runs = if fi == 0 {
+                  clip_runs(shift_runs(runs_of(hits, sel, tp + oy, ln, tw + lf), rx + gw - lf), rx + gw, rx + rw2)
+                } else {
+                  nil
+                }
+                leaf_cells_g(y, rt, vt, fi - 1, hits, sel,
+                  cons(cons(rx, cons(rw2, cons(str.concat(num_prefix(tp + oy + 1, gw), slice_cols(ln, lf, tw)), cons(runs, nil)))), acc))
+              }
+            }
+          } else {
+            leaf_cells_g(y, rt, vt, fi - 1, hits, sel, acc)
+          }
+        }
+      }
   }
 }
 
@@ -915,7 +1135,7 @@ fn pane_rows(panes, bh, sep, cols, fi, hits, sel, acc) {
 // the i-th pane of the list (0-based; out of range -> the empty pane)
 fn pane_idx(panes, i) {
   match panes {
-    nil -> Pane(nil, 0, "", 0)
+    nil -> Pane(nil, 0, "", 0, 0, 0)
     cons(h, t) -> if i <= 0 { h } else { pane_idx(t, i - 1) }
   }
 }
@@ -929,25 +1149,25 @@ fn top_of(p) {
 
 fn pane_lines(p) {
   match p {
-    Pane(ls, _, _, _) -> ls
+    Pane(ls, _, _, _, _, _) -> ls
   }
 }
 
 fn pane_top(p) {
   match p {
-    Pane(_, tp, _, _) -> tp
+    Pane(_, tp, _, _, _, _) -> tp
   }
 }
 
 fn pane_name(p) {
   match p {
-    Pane(_, _, nm, _) -> nm
+    Pane(_, _, nm, _, _, _) -> nm
   }
 }
 
 fn pane_dirty(p) {
   match p {
-    Pane(_, _, _, dy) -> dy
+    Pane(_, _, _, dy, _, _) -> dy
   }
 }
 
@@ -1029,7 +1249,7 @@ fn dump_cursor(cur) {
 
 pub fn dump(s) {
   match s {
-    Screen(rows, cols, body, cmd, cur, hdr, msg, _) -> {
+    Screen(rows, cols, body, cmd, cur, hdr, msg, _, _) -> {
       let head = str.concat("screen ",
         str.concat(str.from_int(rows), str.concat(" ", str.from_int(cols))))
       let bl = str.concat("body ", str.from_int(list.length(body)))
@@ -1037,6 +1257,31 @@ pub fn dump(s) {
       let lines = cons(head, cons(dump_row("header", hdr),
         cons(bl, list.append(dump_body(body),
           cons(cd, cons(dump_cursor(cur), cons(dump_row("message", msg), nil)))))))
+      str.concat(str.join(lines, "\n"), "\n")
+    }
+  }
+}
+// Accessors for the M3.5 display view (renderer + tests).
+pub fn disp_rows(s) {
+  match s { Screen(_, _, _, _, _, _, _, _, Disp(rs, _)) -> rs }
+}
+
+pub fn disp_cursor(s) {
+  match s { Screen(_, _, _, _, _, _, _, _, Disp(_, c)) -> c }
+}
+
+pub fn dump_disp(s) {
+  match s {
+    Screen(rows, cols, body, cmd, _cur, hdr, msg, _, _) -> {
+      let drs = disp_rows(s)
+      let dcur = disp_cursor(s)
+      let head = str.concat("screen ",
+        str.concat(str.from_int(rows), str.concat(" ", str.from_int(cols))))
+      let bl = str.concat("body ", str.from_int(list.length(body)))
+      let cd = str.concat("cmdline \"", str.concat(cmd, "\""))
+      let lines = cons(head, cons(dump_row("header", hdr),
+        cons(bl, list.append(dump_body(drs),
+          cons(cd, cons(dump_cursor(dcur), cons(dump_row("message", msg), nil)))))))
       str.concat(str.join(lines, "\n"), "\n")
     }
   }

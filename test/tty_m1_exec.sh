@@ -255,8 +255,8 @@ if run_tty; then
                 check_count "$k" 'b' 1 "fk ... and the child was still alive when that key was drawn"
 
                 # fk2: one more key, one more visible change, still mid-run
-                if k2=$(first_frame_with "${ESC}[17;1H" $((k + 1))); then
-                    frame_caret "$k2" "${ESC}[17;1H" "fk2 'j' moved the caret down a row in the output pane"
+                if k2=$(first_frame_with "${ESC}[17;3H" $((k + 1))); then
+                    frame_caret "$k2" "${ESC}[17;3H" "fk2 'j' moved the caret down a row in the output pane"
                     frame_differs "$k2" "$k" "fk2 ... the two frames differ (the key reached the screen)"
                     check_count "$k2" 'b' 1 "fk2 ... still before the 2nd chunk: the editor never blocked"
                 else

@@ -10,11 +10,12 @@
 #   2. the caret CUP of each leaf after splits / geometric moves / closes —
 #      the caret must sit inside the focus leaf's solved rectangle;
 #   3. the vertical split's ASCII gutter column (plain `|`, no SGR) with the
-#      right pane starting at column 42 (w_a=40, one gutter column, w_b=39).
+#      right pane's own line-number column at 43 and its first text cell at 45
+#      (w_a=40, one separator column, w_b=39; M3.5 adds a 3-wide gutter).
 #
 # T5b-FIX2 adds session 3: a CJK first line (15 `漢` = 30 display columns but
 # 45 bytes). The gutter must still be at DISPLAY column 41 and the right pane
-# at 42; the assertion decodes UTF-8 and counts wide chars as 2 columns, so a
+# at 45 after the right pane's own line-number column; the assertion decodes UTF-8 and counts wide chars as 2 columns, so a
 # byte-counting frame cannot make it green.
 #
 # The pty runs test/m1_driver.ta (the TEST-ONLY program, spec §2.6); no
@@ -24,14 +25,14 @@
 # `SPC w s` the two FILE panes split the body EVENLY (10 + 1 + 10 — the out_h
 # share belongs to `+output` only): top rows 2..11 (f00..f09), separator row
 # 12, bottom rows 13..22 (f00..f09); fixture = 30 lines "f00".."f29"):
-#   f1  initial, one window       header "NORMAL <path>", caret [2;1H
+#   f1  initial, one window       header "NORMAL <path>", caret [2;4H
 #   f2  ' ws'  split below        header [1/2], separator row drawn NOT inverse,
 #                                 caret stays [2;1H, top pane clipped to f09
 #   f3  ' wj'  focus below        header [2/2], separator row fully INVERSE,
-#                                 caret [13;1H
-#   f4  ' wk'  focus above        separator drawn but not inverse, caret [2;1H
+#                                 caret [13;4H
+#   f4  ' wk'  focus above        separator drawn but not inverse, caret [2;4H
 #   f5  ' wv'  vertical split     header [1/3], gutter `|` column, right pane
-#                                 starts at column 42, caret [2;1H
+#                                 numbers from 43, text from 45, caret [2;4H
 #   f6  ' wl'  geometric right    header [2/3] (the right-top leaf), caret
 #                                 [2;42H — inside that leaf's rectangle
 #   f7  ' wc'  close the leaf     sibling subtree takes over, focus lands on its
@@ -221,7 +222,11 @@ gc = g[0]
 right = [c for c in sorted(cells) if c > gc and cells[c][0] != ' ']
 if not right:
     sys.exit('frame_cols: no right-pane text on row %d' % want)
-rc = right[0]
+# M3.5: the right pane has its OWN line-number gutter. The first token after
+# the ASCII separator is that number; the second is the pane's first text cell.
+if len(right) < 2 or not cells[right[0]][0].isdigit():
+    sys.exit('frame_cols: right pane has no line-number cell on row %d' % want)
+rc = right[1]
 print('%d %d %d %d' % (gc + 1, rc + 1, 1 if cells[gc][1] else 0, ord(cells[rc][0])))
 PY
 }
@@ -267,7 +272,7 @@ if run_tty t \
         fi
 
         # f1: one window — the pre-M1 frame, byte for byte
-        frame_caret f 1 "${ESC}[2;1H" "f1 first draw"
+        frame_caret f 1 "${ESC}[2;4H" "f1 first draw"
         frame_has f 1 "NORMAL $d/f.txt" "f1 first draw (header names the file)"
         frame_lacks f 1 "--- [win" "f1 no separator before any split"
         frame_lacks f 1 "[1/2]" "f1 no focus marker with one window"
@@ -278,42 +283,42 @@ if run_tty t \
         frame_lacks f 2 "${ESC}[7m$SEP_TAG" "f2 ... NOT inverse (the focus is above it)"
         frame_has f 2 "f09" "f2 the top pane keeps 10 rows (f09 is its last)"
         frame_lacks f 2 "f10" "f2 ... so f10 is off both panes"
-        frame_caret f 2 "${ESC}[2;1H" "f2 the caret did not move"
+        frame_caret f 2 "${ESC}[2;4H" "f2 the caret did not move"
 
         # f3: `SPC w j` — geometric down into the new pane
         frame_has f 3 "NORMAL $d/f.txt [2/2]" "f3 SPC w j focuses the pane below"
         frame_has f 3 "$SEP_INV" "f3 separator row fully inverse (focus marker)"
-        frame_caret f 3 "${ESC}[13;1H" "f3 caret moved into the bottom pane (row 13)"
+        frame_caret f 3 "${ESC}[13;4H" "f3 caret moved into the bottom pane (row 13)"
 
         # f4: `SPC w k` — back up
         frame_has f 4 "NORMAL $d/f.txt [1/2]" "f4 SPC w k focuses the pane above"
         frame_has f 4 "$SEP_TAG" "f4 the separator row is still drawn"
         frame_lacks f 4 "${ESC}[7m$SEP_TAG" "f4 ... but no longer inverse"
-        frame_caret f 4 "${ESC}[2;1H" "f4 caret back in the top pane"
+        frame_caret f 4 "${ESC}[2;4H" "f4 caret back in the top pane"
 
         # f5: `SPC w v` — vertical split: ASCII gutter, no SGR. The old
         # `frame_lacks ESC[7m|` needle was green even on the byte-shifted
         # frame; the display-grid check below pins its real column, plainness
         # and the right pane's start column instead.
         frame_has f 5 "NORMAL $d/f.txt [1/3]" "f5 vertical split: focus keeps the left ([1/3])"
-        assert_gutter "$d/f5" 2 41 42 102 \
-            "f5 the ASCII gutter is a plain '|' at display column 41"
-        frame_caret f 5 "${ESC}[2;1H" "f5 the caret stays in the left leaf"
+        assert_gutter "$d/f5" 2 41 45 102 \
+            "f5 the ASCII gutter is a plain '|' at display column 41; right text at 45"
+        frame_caret f 5 "${ESC}[2;4H" "f5 the caret stays in the left leaf"
 
         # f6: `SPC w l` — geometric right: caret INSIDE the right leaf's rect
         frame_has f 6 "NORMAL $d/f.txt [2/3]" "f6 SPC w l focuses the right leaf ([2/3] at column 42)"
-        frame_caret f 6 "${ESC}[2;42H" "f6 caret at column 42 (the right leaf starts there)"
+        frame_caret f 6 "${ESC}[2;45H" "f6 caret at column 45 (the right leaf's text starts there)"
 
         # f7: `SPC w c` — the sibling SUBTREE takes over, focus = its DFS-first
         frame_has f 7 "NORMAL $d/f.txt [1/2]" "f7 close: sibling subtree takes over ([1/2])"
-        frame_caret f 7 "${ESC}[2;1H" "f7 caret lands on the subtree's DFS-first leaf (row 2)"
+        frame_caret f 7 "${ESC}[2;4H" "f7 caret lands on the subtree's DFS-first leaf (row 2)"
 
         # f8: `SPC w c` again — one window, the pre-M1 frame is back
         frame_has f 8 "NORMAL $d/f.txt" "f8 close: one window (plain header)"
         frame_lacks f 8 "--- [win" "f8 no separator with one window"
         frame_has f 8 "f20" "f8 the whole 21-row body is back (f20 drawn)"
         frame_lacks f 8 "f21" "f8 ... and f21 is clipped again"
-                frame_caret f 8 "${ESC}[2;1H" "f8 caret at the first body row"
+                frame_caret f 8 "${ESC}[2;4H" "f8 caret at the first body row"
     fi
 fi
 
@@ -326,7 +331,7 @@ fi
 #   g2  ' wv'  vertical split    header [1/2]; the WHOLE frame contains ZERO
 #                                ESC[7m (gutter = plain ASCII, no horizontal
 #                                separator, no selection, native cursor)
-#   g3  ' wl'  focus right       header [2/2], caret [2;42H
+#   g3  ' wl'  focus right       header [2/2], caret [2;45H
 #   g4  ' wj'  edge no-op        header still [2/2], but a frame IS drawn
 #   g5  ' ws'  split the right   header [2/3]; the nested separator row starts
 #                 leaf (focus      at column 42 and is NOT inverse (focus is
@@ -356,7 +361,7 @@ if run_tty g \
             bad "g2 T5b-FIX1 (a): the vertical-split frame carries $n7 ESC[7m — the gutter must be plain ASCII"
         fi
         frame_has g 2 "NORMAL $d/f.txt [1/2]" "g2 vertical split ([1/2])"
-        frame_caret g 3 "${ESC}[2;42H" "g3 focus right: caret at column 42"
+        frame_caret g 3 "${ESC}[2;45H" "g3 focus right: caret at column 45"
         frame_has g 4 "NORMAL $d/f.txt [2/2]" "g4 edge SPC-w-j is a no-op (header unchanged)"
         frame_has g 5 "NORMAL $d/f.txt [2/3]" "g5 nested split: focus keeps the top-right ([2/3])"
         frame_lacks g 5 "${ESC}[7m--- [win 3/3]" "g5 ... its separator is NOT inverse (focus is above it)"
@@ -365,13 +370,14 @@ if run_tty g \
             "g6 T5b-FIX1 (b): the nested separator's inverse run STARTS at its tag, not at column 1"
         # T5c: the nested split lives in the 2-leaf right subtree, so that
         # subtree now owns 2/3 of 79 columns = 52; it starts at column 29.
-        frame_caret g 6 "${ESC}[13;29H" "g6 caret inside the bottom-right leaf (row 13, column 29 under T5c per-leaf weights)"
+        frame_caret g 6 "${ESC}[13;32H" "g6 caret inside the bottom-right leaf (row 13, column 32 = leaf start 29 + M3.5 gutter 3)"
     fi
 fi
 
 # ---- session 3: CJK content must not shift the vertical gutter (T5b-FIX2) ----
 # line 1 = 15 * 漢: 30 display columns, 45 bytes. ` SPC w v` gives w_a=40,
-# a gutter at display column 41 and right-pane text from column 42. The old
+# a gutter at display column 41 and right-pane text from column 45 (the
+# right pane has its own 3-wide line-number column). The old
 # byte-based advance put the gutter at 31; no byte-needle assertion can see
 # that, so this session asserts on a decoded display grid.
 cjk=''
@@ -394,10 +400,10 @@ if run_tty c \
     else
         frame_has c 2 "NORMAL $d/cjk.txt [1/2]" "c2 CJK fixture: vertical split keeps the left pane"
         # 28450 = U+6F22 (漢): the right pane's first cell must be that char.
-        assert_gutter "$d/c2" 2 41 42 28450 \
-            "c2 CJK line: gutter at DISPLAY column 41, right pane from 42"
+        assert_gutter "$d/c2" 2 41 45 28450 \
+            "c2 CJK line: gutter at column 41, right text at 45 (wide char decoded)"
         # Same frame, ASCII line: identical geometry (only the bytes differ).
-        assert_gutter "$d/c2" 3 41 42 102 \
+        assert_gutter "$d/c2" 3 41 45 102 \
             "c2 ASCII line in the same frame: the same display columns"
     fi
 fi

@@ -322,12 +322,12 @@ fn dashes(k) { if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) } }
 // design §4.7.8) and lives inside LLeaf/LSplit. This helper is the ONLY thing
 // in this file that learned about it; every one of the 130 checks below is
 // unchanged in spirit.
-fn wof(id, nm2) { Win(id, self(), cons(nm2, nil), 0, 0, 0, nm2, 0, 0, SelNone, "1,$") }
+fn wof(id, nm2) { win.win_new(id, self(), cons(nm2, nil), 0, 0,0, 0, nm2, 0, 0, SelNone, "1,$") }
 
 // the lazy `+output` record (io=1) — the out_h share path of the solver
-fn wout() { Win(9, self(), cons("+output", nil), 0, 0, 1, "+output", 0, 0, SelNone, "1,$") }
+fn wout() { win.win_new(9, self(), cons("+output", nil), 0, 0,0, 1, "+output", 0, 0, SelNone, "1,$") }
 
-fn nm_of(w) { match w { Win(_, _, _, _, _, _, nm, _, _, _, ae) -> nm } }
+fn nm_of(w) { match w { Win(_, _, _, _, _, _, _, nm, _, _, _, ae, _) -> nm } }
 
 // DFS read order of the tree's leaves (= the M1 layout order: what the frame
 // draws, top/left first; the order `[k/n]` counts)
@@ -402,7 +402,7 @@ fn split_share(a, b, wa, wb, avail, dir) {
   match b {
     LLeaf(w) ->
       match w {
-        Win(_, _, _, _, _, io, _, _, _, _, ae) ->
+        Win(_, _, _, _, _, _, io, _, _, _, _, ae, _) ->
           if dir == 0 && io == 1 { screen.out_h(avail) } else { sb }
       }
     _ -> sb
@@ -940,7 +940,7 @@ fn main() {
     str.concat(njoin(car(win.close_at(sub, 1))), str.concat("/", str.from_int(car(cdr(win.close_at(sub, 1)))))), "B/C/2")
   let t127 = check_int("G11 closing the root leaf is nothing to close (nil -> the caller says Only one window)",
     is_nil(win.close_at(LLeaf(wof(1, "A")), 1)), 1)
-  let twins = LSplit(0, 1, 1, LLeaf(Win(1, self(), cons("A", nil), 0, 0, 0, "A", 0, 0, SelNone, "1,$")), LLeaf(Win(2, self(), cons("B", nil), 0, 0, 0, "B", 1, 0, SelNone, "1,$")))
+  let twins = LSplit(0, 1, 1, LLeaf(win.win_new(1, self(), cons("A", nil), 0, 0,0, 0, "A", 0, 0, SelNone, "1,$")), LLeaf(win.win_new(2, self(), cons("B", nil), 0, 0,0, 0, "B", 1, 0, SelNone, "1,$")))
   let t128 = check_int("G12 max_dirty_buf sees the twin's fresh dirty bit when leaving wid 1", win.max_dirty_buf(twins, self(), 1), 1)
   let t129 = check_int("G13 ... and stays clean when the only dirty twin is the exception", win.max_dirty_buf(twins, self(), 2), 0)
   let t130 = check_str("G14 the tree is the identity: put/get round-trips the record", njoin(win.put(gtree(), 3, wof(3, "C2"))), "B/C2/A")

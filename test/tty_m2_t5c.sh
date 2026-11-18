@@ -9,14 +9,15 @@
 #   session r: 24x80 `SPC w v` -> gutter 41; --resize 24 60 -> 31;
 #              --resize 24 80 -> 41 again (PASSIVE resize writes no weight).
 #   session w: 24x79 + 20 `漢` (40 display columns, 60 bytes) in a 39-column
-#              pane -> gutter 40, 19 whole glyphs + one blank, no partial glyph
-#              and no byte-count drift. This is the odd-width truncation case
-#              that T5b's acceptance left as a one-off probe.
+#              pane -> gutter 40, 18 whole glyphs in the 36-column text area
+#              left after the M3.5 line-number column, no partial glyph and no
+#              byte-count drift. Same odd-width truncation case as before.
 #
 # The T5b grid parser had three known holes (bare ESC[H, combined SGR, ESC[K).
 # frame_grid() below handles all three and prints a hand-computed cross-check:
 # the gutter is ceil(cols/2)+1 because sa = ceil((cols-1)/2) and the gutter is
-# the next display column. That expectation is computed in SHELL ARITHMETIC,
+# the next display column. The right pane's text starts 4 columns later (one
+# separator + a 3-wide line-number column). Both are computed in SHELL ARITHMETIC,
 # not read back from the implementation's layout dump.
 #
 # This script is invoked by test/tty_m2_t5.sh at the end of that case so the
@@ -169,10 +170,17 @@ gc = g[0]
 right = [c for c in sorted(cells) if c > gc and cells[c][0] != ' ']
 if not right:
     sys.exit('frame_grid: no right-pane text on row %d' % want)
-rc = right[0]
+# M3.5: the first token right of the separator is the right pane's line-number
+# digit; the next one is its first text cell (which is what these assertions
+# have always been about).
+if len(right) < 2 or not cells[right[0]][0].isdigit():
+    sys.exit('frame_grid: right pane has no line-number cell on row %d' % want)
+rc = right[1]
 ng = sum(1 for c, (ch, _) in cells.items() if c < gc and ch == '\u6f22')
-last = ord(cells[gc - 1][0]) if gc > 0 else -1
-# gutter(1-based), right(1-based), inverse, right cp, #漢 before gutter, last cp
+prev = cells.get(gc - 1) if gc > 0 else None
+last = ord(prev[0]) if prev is not None else -1
+# gutter(1-based), right text(1-based), inverse, right cp, #漢 before gutter,
+# cp of the cell just left of the separator (-1 when the pane ends in blank)
 print('%d %d %d %d %d %d' % (gc + 1, rc + 1, 1 if cells[gc][1] else 0,
                              ord(cells[rc][0]), ng, last))
 PY
@@ -187,12 +195,12 @@ assert_grid() { # $1 frame, $2 row, $3 cols, $4 right cp, $5 #漢, $6 last cp, $
         return
     fi
     set -- $ag_got
-    ag_want_right=$((ag_cols + 1))
+    ag_want_right=$((ag_cols + 4))
     if [ "$1" = "$ag_cols" ] && [ "$2" = "$ag_want_right" ] && [ "$3" = "0" ] &&
        [ "$4" = "$ag_cp" ] && [ "$5" = "$ag_ng" ] && [ "$6" = "$ag_last" ]; then
-        ok "$ag_label (gutter=$1, right=$2, no SGR, cp=$4, 漢=$5, last=$6)"
+        ok "$ag_label (gutter=$1, right text=$2, no SGR, cp=$4, 漢=$5, last=$6)"
     else
-        bad "$ag_label — got gutter=$1 right=$2 inv=$3 cp=$4 漢=$5 last=$6; want $ag_cols $ag_want_right 0 $ag_cp $ag_ng $ag_last"
+        bad "$ag_label — got gutter=$1 right text=$2 inv=$3 cp=$4 漢=$5 last=$6; want $ag_cols $ag_want_right 0 $ag_cp $ag_ng $ag_last"
     fi
 }
 
@@ -229,7 +237,7 @@ if run_tty r "$COLS" \
                 bad "$rlabel: no [1/2] focus marker in the frame"
             fi
             assert_grid "$d/r$rf" 2 "$eg" 102 0 32 \
-                "$rlabel: hand-computed gutter=$eg, right pane $((eg + 1))"
+                "$rlabel: hand-computed gutter=$eg, right text $((eg + 4))"
         done
         # 60 and 80 frames must be byte-identical: they used to be before the
         # shrink, so a passive resize that wrote a weight would show up here.
@@ -263,15 +271,15 @@ else
         else
             # 20 漢 = 60 bytes = 40 display columns; a 39-column pane must show
             # 19 whole glyphs (38 cols) + one blank (col 39), then the gutter at
-            # display col 40. A byte-counting renderer put it at col 61.
+            # display col 40 (its text area is 39-3=36 columns, i.e. 18 glyphs). A byte-counting renderer put it at col 61.
             egw=$((WC / 2 + 1))
             if grep -qF -- "[1/2]" "$d/w2"; then
                 ok "W1: 79-column vertical split reports [1/2]"
             else
                 bad "W1: no [1/2] focus marker in the 79-column frame"
             fi
-            assert_grid "$d/w2" 2 "$egw" 28450 19 32 \
-                "W2: 20 漢 truncates to 19 glyphs + blank; gutter=$egw (no byte drift)"
+            assert_grid "$d/w2" 2 "$egw" 28450 18 -1 \
+                "W2: 20 漢 truncates to 18 whole glyphs in the 36-column text area; gutter=$egw (no byte drift)"
             assert_grid "$d/w2" 3 "$egw" 102 0 32 \
                 "W3: the ASCII line in the same frame has the same gutter=$egw"
         fi
@@ -279,6 +287,6 @@ else
 fi
 
 if [ "$fail" -eq 0 ]; then
-    say "PASS tty_m2_t5c (real WINCH 80->60->80 gutter 41/31/41; 79x20漢 truncates at 19 glyphs)"
+    say "PASS tty_m2_t5c (real WINCH 80->60->80 gutter 41/31/41; 79x20漢 truncates at 18 glyphs after the M3.5 gutter)"
 fi
 exit "$fail"

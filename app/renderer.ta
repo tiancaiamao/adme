@@ -51,10 +51,27 @@ const ESC = "\x1b"
 // row, park the native cursor on the caret cell, then show it.
 pub fn render(s) {
   match s {
-    Screen(rows, cols, body, cmdline, cursor, header, message, mode) ->
+    Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) -> {
+      let cur = eff_cursor(cursor, disp)
       str.concat(str.concat(str.concat(ESC, "[?25l"), shape(mode)),
-        str.concat(str.concat(draw(s, 0), cup(rows, cols, cursor)),
+        str.concat(str.concat(draw(s, 0), cup(rows, cols, cur)),
           str.concat(ESC, "[?25h")))
+    }
+  }
+}
+
+// M3.5: the gutter/lft view is prepared at Screen construction time; the
+// renderer only selects it. Legacy Screens carry Disp(nil, _) and are drawn
+// from body/cursor verbatim.
+fn eff_rows(body, disp) {
+  match disp {
+    Disp(rs, _) -> if null?(rs) { body } else { rs }
+  }
+}
+
+fn eff_cursor(cursor, disp) {
+  match disp {
+    Disp(rs, c) -> if null?(rs) { cursor } else { c }
   }
 }
 
@@ -68,7 +85,7 @@ fn shape(mode) {
 // a well-formed frame: hide + shape + caret + show).
 fn draw(s, r) {
   match s {
-    Screen(rows, cols, body, cmdline, cursor, header, message, mode) ->
+    Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) ->
       if r >= rows {
         ""
       } else {
@@ -82,7 +99,7 @@ fn draw(s, r) {
 // What screen row r shows — geometry shared with layout via screen.*_row.
 fn row_at(s, r) {
   match s {
-    Screen(rows, cols, body, cmdline, cursor, header, message, mode) ->
+    Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) ->
       if r == screen.cmdline_row(rows) {
         Row(cmdline, nil)
       } else {
@@ -92,7 +109,7 @@ fn row_at(s, r) {
           if r == screen.header_row(rows) {
             header
           } else {
-            nth_row(body, r - 1)
+            nth_row(eff_rows(body, disp), r - 1)
           }
         }
       }

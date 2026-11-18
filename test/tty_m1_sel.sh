@@ -23,12 +23,12 @@
 #     src/exec.ta:12 x
 #
 # Expected sequence (24x80; body = rows-3 = 21 rows, body starts at screen row 2):
-#   f1  first draw     header "NORMAL <path>", NO ESC[7m anywhere, caret [2;1H
+#   f1  first draw     header "NORMAL <path>", NO ESC[7m anywhere, caret [2;3H
 #   f2  'V'            line 1 fully inverse: ESC[7mecho hi ESC[0m
 #   f3  'j'            lines 1 and 2 inverse (linewise both ends)
 #   f4  'k'            back to line 1 only — line 2's run is gone
 #   f5  ESC            no run at all, and the frame is BYTE-IDENTICAL to f1
-#   f6  'll'           caret [2;3H, no run (a motion alone selects nothing)
+#   f6  'll'           caret [2;5H, no run (a motion alone selects nothing)
 #   f7  '0vll'         charwise from column 0: exactly 3 columns — ESC[7mech ESC[0m
 #   f8  '*'            already a Range => no-op, byte-identical to f7
 #   f9  ESC            back to Cur, byte-identical to f6 (same caret, no run)
@@ -206,11 +206,11 @@ if run_tty; then
         frame_has 1 "NORMAL $d/s.txt" "f1 first draw (header names the file)"
         frame_has 1 "echo hi" "f1 first draw"
         frame_lacks 1 "$INV" "f1 no selection => not one ESC[7m in the frame"
-        frame_caret 1 "${ESC}[2;1H" "f1 first draw"
+        frame_caret 1 "${ESC}[2;3H" "f1 first draw"
 
         # f2: `V` — the whole line, inside ONE inverse run
         frame_has 2 "${INV}echo hi${RST}" "f2 V inverts exactly the whole line"
-        frame_caret 2 "${ESC}[2;1H" "f2 the cursor stayed on the line"
+        frame_caret 2 "${ESC}[2;3H" "f2 the cursor stayed on the line"
 
         # f3: `j` — linewise both ends, so line 2 joins the selection
         frame_has 3 "${INV}echo hi${RST}" "f3 V+j keeps line 1 inverse"
@@ -225,14 +225,14 @@ if run_tty; then
         frame_lacks 5 "$INV" "f5 no ESC[7m at all"
 
         # f6: two motions, no selection — control for f7/f9
-        frame_caret 6 "${ESC}[2;3H" "f6 ll moved the caret"
+        frame_caret 6 "${ESC}[2;5H" "f6 ll moved the caret"
         frame_lacks 6 "$INV" "f6 ... and a motion alone selects nothing"
 
         # f7: the charwise proof — 3 COLUMNS, not the line
         frame_has 7 "${INV}ech${RST}" "f7 vll inverts exactly 3 columns (0:3)"
         frame_lacks 7 "${INV}echo${RST}" "f7 ... not 4 columns (an off-by-one would show echo)"
         frame_lacks 7 "${INV}echo hi${RST}" "f7 ... and not the whole line"
-        frame_caret 7 "${ESC}[2;3H" "f7 the moving end is the caret"
+        frame_caret 7 "${ESC}[2;5H" "f7 the moving end is the caret"
 
         # f8: `*` on an existing Range changes nothing — not a single byte
         frame_same 8 7 "f8 * on an existing Range is a no-op"
@@ -247,7 +247,7 @@ if run_tty; then
 
         # f11: ESC on that range — the row is plain again, caret where it was
         frame_lacks 11 "$INV" "f11 ESC leaves the selection (no ESC[7m)"
-        frame_caret 11 "${ESC}[3;11H" "f11 ... the caret stays on the object's last char (col 10)"
+        frame_caret 11 "${ESC}[3;13H" "f11 ... the caret stays on the object's last char (display col 12)"
 
         # f12: `*` on the path — the :address stays inside the selection
         frame_has 12 "${INV}src/exec.ta:12${RST}" "f12 * inverts the path WITH its :address"

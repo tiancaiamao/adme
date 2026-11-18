@@ -64,7 +64,7 @@ pub type Sel {
 // One window. `wid` (first field, M2-T5) is its stable identity; everything
 // else is the M1 record unchanged.
 pub type Win {
-  Win(wid: int, bufs: Pid, lines: list, dot: int, top: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel, ae: string)
+  Win(wid: int, bufs: Pid, lines: list, dot: int, top: int, lft: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel, ae: string, ntot: int)
 }
 
 // The split tree. Leaves carry records; splits carry the direction (0 = the
@@ -85,7 +85,51 @@ pub type Geo {
 
 pub fn wid_of(w) {
   match w {
-    Win(id, _, _, _, _, _, _, _, _, _, ae) -> id
+    Win(id, _, _, _, _, _, _, _, _, _, _, ae, _) -> id
+  }
+}
+
+// M3.5: `lft` is viewport state (the horizontal sibling of `top`). It lives
+// on the window record and is never derived from dot or shared between trees.
+pub fn lft_of(w) {
+  match w {
+    Win(_, _, _, _, _, lf, _, _, _, _, _, _, _) -> lf
+  }
+}
+
+// M3.5: total line count of the window's `lines` snapshot, computed ONCE when
+// that snapshot is built. The render path reads it in O(1) — never scans the
+// whole buffer to size the line-number gutter.
+pub fn ntot_of(w) {
+  match w {
+    Win(_, _, _, _, _, _, _, _, _, _, _, _, n) -> n
+  }
+}
+
+// Constructor used where a fresh `lines` snapshot is built: fold the line
+// count into the record at that point (the only O(n) pass for that snapshot).
+pub fn win_new(wid, bufs, lines, dot, top, lft, isout, wname, dirty, cf, sel, ae) {
+  Win(wid, bufs, lines, dot, top, lft, isout, wname, dirty, cf, sel, ae, list.length(lines))
+}
+
+pub fn with_lft(w, lf) {
+  match w {
+    Win(id, bu, ls, d, tp, _, io, nm, dy, cf, sl, ae, nt) ->
+      Win(id, bu, ls, d, tp, lf, io, nm, dy, cf, sl, ae, nt)
+  }
+}
+
+pub fn tree_lft(t, wid) {
+  match get(t, wid) {
+    cons(w, _) -> lft_of(w)
+    nil -> 0
+  }
+}
+
+pub fn put_lft(t, wid, lf) {
+  match get(t, wid) {
+    cons(w, _) -> put(t, wid, with_lft(w, lf))
+    nil -> t
   }
 }
 
@@ -305,7 +349,7 @@ pub fn split_out(t) {
 
 fn is_out(w) {
   match w {
-    Win(_, _, _, _, _, io, _, _, _, _, ae) -> io
+    Win(_, _, _, _, _, _, io, _, _, _, _, ae, _) -> io
   }
 }
 
@@ -434,7 +478,7 @@ fn md_walk(ws, bu, except_wid, acc) {
     nil -> acc
     cons(h, t) ->
       match h {
-        Win(id, b2, _, _, _, _, _, dy2, _, _, ae) ->
+        Win(id, b2, _, _, _, _, _, _, dy2, _, _, ae, _) ->
           if b2 == bu && id != except_wid && dy2 > acc {
             md_walk(t, bu, except_wid, dy2)
           } else {

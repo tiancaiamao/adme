@@ -28,7 +28,7 @@
 # gets edit_h(20) = 13 rows (screen rows 2..14), the separator is screen row 15,
 # the output window gets out_h(20) = 7 rows (screen rows 16..22); the fixture is
 # 30 lines "f00".."f29" and the injection text is "o1\no2\no3"):
-#   f1  initial, one window      header "NORMAL <path>", NO separator, caret [2;1H
+#   f1  initial, one window      header "NORMAL <path>", NO separator, caret [2;4H
 #   f2  ' '   leader pending     header + " [SPC]" (the pending sequence is on
 #                                screen), still one window, caret unmoved, f00 intact
 #   f3  ESC   cancel+absorb      byte-identical to f1 (no side effect at all)
@@ -39,10 +39,10 @@
 #                                take the focus (M1.5 U2 B): header stays
 #                                "NORMAL <path> [1/2]", the separator row is drawn
 #                                but NOT inverse, "o1" drawn, caret stays [2;1H
-#   f7  ' wj' focus -> output    header "+output [2/2]", inverse separator, caret [16;1H
+#   f7  ' wj' focus -> output    header "+output [2/2]", inverse separator, caret [16;3H
 #   f8  ' wj' at the bottom      no-op BUT still one frame: byte-identical to f7
 #   f9  ' wk' focus -> edit      header "<path> [1/2]", the separator row no
-#                                longer inverse (its TEXT is still there), caret [2;1H
+#                                longer inverse (its TEXT is still there), caret [2;4H
 #   f10 0x0e  append unfocused   "o3o1" (appended at the END), focus still [1/2]
 #
 # Exit 77 = an UNVERIFIED part of this script could not run (no pty/python3, or
@@ -211,7 +211,7 @@ if run_tty; then
         fi
 
         # f1: one window — the pre-M1 frame, byte for byte (laziness §2.3(3))
-        frame_caret 1 "${ESC}[2;1H" "f1 first draw"
+        frame_caret 1 "${ESC}[2;4H" "f1 first draw"
         frame_has 1 "NORMAL $d/f.txt" "f1 first draw (header names the file)"
         frame_has 1 "f00" "f1 first draw"
         frame_has 1 "f20" "f1 first draw (one window = the whole 21-row body)"
@@ -229,7 +229,7 @@ if run_tty; then
         frame_has 2 " [SPC]" "f2 space: pending sequence in the header"
         frame_lacks 2 "--- [win" "f2 space: no window was created"
         frame_has 2 "f00" "f2 space: no text was inserted"
-        frame_caret 2 "${ESC}[2;1H" "f2 space did not move the caret"
+        frame_caret 2 "${ESC}[2;4H" "f2 space did not move the caret"
 
         # f3: Esc cancels and is absorbed — the frame is back to f1 exactly
         if cmp -s "$d/f1" "$d/f3"; then
@@ -249,7 +249,7 @@ if run_tty; then
             cmp "$d/f2" "$d/f4" 2>&1 | head -2
         fi
         frame_has 5 "NORMAL $d/f.txt" "f5 SPC then an unknown key: pending is gone"
-        frame_caret 5 "${ESC}[2;1H" "f5 SPC then l: the cursor did not move"
+        frame_caret 5 "${ESC}[2;4H" "f5 SPC then l: the cursor did not move"
         if cmp -s "$d/f1" "$d/f5"; then
             ok "f5 SPC then l: the unknown key was ABSORBED (frame == f1)"
         else
@@ -266,12 +266,12 @@ if run_tty; then
         frame_has 6 "o1" "f6 appended text drawn in the output pane"
         frame_has 6 "f12" "f6 the edit window shrank to edit_h = 13 rows"
         frame_lacks 6 "f13" "f6 ... so f13 is off the edit pane"
-        frame_caret 6 "${ESC}[2;1H" "f6 the caret did not move into the output pane"
+        frame_caret 6 "${ESC}[2;4H" "f6 the caret did not move into the output pane"
 
         # f7: `SPC w j` moves the focus DOWN into the output window
         frame_has 7 "NORMAL +output [2/2]" "f7 SPC w j focuses the output window"
         frame_has 7 "$SEP_INV" "f7 separator row fully inverse (focus marker)"
-        frame_caret 7 "${ESC}[16;1H" "f7 caret moved into the output pane"
+        frame_caret 7 "${ESC}[16;3H" "f7 caret moved into the output pane"
 
         # f8: `SPC w j` at the BOTTOM = no-op, but one frame was still drawn
         if cmp -s "$d/f7" "$d/f8"; then
@@ -285,12 +285,12 @@ if run_tty; then
         frame_has 9 "$d/f.txt [1/2]" "f9 SPC w k from the bottom focuses the top window"
         frame_has 9 "$SEP_TAG" "f9 the separator row is still drawn"
         frame_lacks 9 "${ESC}[7m$SEP_TAG" "f9 ... but no longer inverse (not the focus)"
-        frame_caret 9 "${ESC}[2;1H" "f9 caret back in the edit pane"
+        frame_caret 9 "${ESC}[2;4H" "f9 caret back in the edit pane"
 
         # f10: append while the focus is on the EDIT window
         frame_has 10 "o3o1" "f10 append went to the END of +output (o3o1)"
         frame_has 10 "$d/f.txt [1/2]" "f10 ... and did not steal the focus"
-        frame_caret 10 "${ESC}[2;1H" "f10 caret stayed in the edit pane"
+        frame_caret 10 "${ESC}[2;4H" "f10 caret stayed in the edit pane"
     fi
 fi
 
