@@ -16,7 +16,7 @@
 **Non-Goals**
 - 不是 acme 的 1:1 复刻：三键 chording 不是核心（用户键盘优先）；无 GUI（不做 devdraw 类图形层）
 - 不追求 acme(4) 完整兼容（edwood 已做这件事）
-- 早期不做 LSP / tree-sitter（ad 已覆盖该需求，将来需要再加）
+- 早期不做 LSP（**语法高亮不是 non-goal**：M4 直连 tree-sitter，路线见 §4.7.10；**不自写 tokenizer** —— 用户 2026-11-18 裁定）
 - 不改 tinyactor 的语言语法来迁就编辑器；语言层问题走 tinyactor 的 PR 流程
 
 ---
@@ -149,7 +149,7 @@ re      ::= { 任意字节 }                           // 只认类外的 '/' �
 
 - NORMAL / INSERT 两档起步（ad 成熟模型），命令行 `:` 与 `/` 是 minibuffer 式覆盖层
 - **`@` = ExecuteDot**（ad 的既有绑定，`src/mode/normal.rs:235`；用户日常肌肉记忆优先）。vim 里 `@` 是宏寄存器，但宏使用频率低，冲突可接受
-- `K` 保留给 look/plumb 光标下词（M4）——恰好对应 vim `K` 的"查词"原生语义，与 `@`（执行）形成干净分工
+- `K` 保留给 look/plumb 光标下词（plumb 那期才做；用户 2026-11-18 定：plumb 不急）——恰好对应 vim `K` 的"查词"原生语义，与 `@`（执行）形成干净分工
 
 ---
 
@@ -669,7 +669,9 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 | **M1.5 vim 长尾（插入式，非里程碑）** | ~~redo~~（**U1 已落**：`ctrl+r` + 脏标记 txn-id 判据，§4.3）；`? N` `yy A`；命令行扩充；yank→系统剪贴板（OSC 52 / pbcopy 兜底，审查 M8） | 用户日常**先用到谁就先做谁**（2026-10-18 定调：按键绑定不是关键） |
 | **M2 可组合与结构化编辑** | `s///`；**sam 地址文法 + `a/i/d/p`**（地址 + 动词，dot 选区是其特例；「结构化编辑的基础」，用户 2026-10-18 同意后挪）；`\|`/`<`/`>` 三向补齐（acme §4.7.1）；tag 行；多窗/列完善（任意分列、resize） | 结构化编辑成立：地址 + 动词驱动文本；tag 行可点/可执行 |
 | **M3 可编程（9p）** | fs actor（unix socket 9p：ctl/body/addr/data/event/rdsel/wrsel 子集）；`adme -9p` CLI；**把 M1 的 exec 协议按 `ExecuteBody`/`ExecuteScratch` 形状暴露到 9p**（§4.7.1「执行协议与 9p 同形」）；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器（含：**外部客户端替编辑器执行 dot**）+ 9p golden 测试全绿 |
-| **M4 润色** | 语法高亮（tokenizer 风格）；`K` look/plumb；SGR 鼠标（选择/滚动）；session dump；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题） | 对标 ad 日常全功能 |
+| **M3.5 基础打磨**（用户 2026-11-18 定优先级：先把手感与「buffer 里跑命令」打磨到能用，plumb/9p 后续） | ①**行号列**（每窗左侧一列，宽度随总行数而定，默认开；列宽在**行构造时**进绝对列换算，与 §6 的样式 run 同一套）②**水平滚动**（仍不软换行；视口多一个左偏移 `lft`，光标越界即跟随，`0` 归零；§4.8）③**`e` 词尾**（§5.1 R3；与 `w`/`b` 共用同一份字符分类）④`$`/`l` 在超宽行的落点与视口跟随（§4.8）⑤两个执行链路 bug：**同一 buffer 第二次 `*`+`@` 无输出**、**新窗出现后 `v` 选区/光标与真实位置偏移** ⑥`+output` 保持只读（用户 2026-11-18 裁定 A，§4.7.1）+ 新增 **`:w <path>` 导出**（只读窗/无名字 buffer 唯一写出路径） | 真 pty：80 列终端打开 200 字符单行，一路 `l` 到行尾每帧新内容都可见（不是停在屏幕右缘）；行号列与文本首列对齐（含 CJK 宽行）；同一 buffer 连续两次 `ls` + `*` + `@` **两次都出结果**；新窗出现后 `v` 的反显区间 = 实际选区字节区间；`+output` 上 `:w /tmp/x` 能落盘且 buffer 仍 `dirty=false`；`make test` 全绿 + `e`/行号/水平滚动新增 case |
+| **M3.6 工具链迁移（独立成期）** | **M3.5 一绿就开工**（用户 2026-11-18 裁定：先打磨完再做迁移）。把 `toolchain.pin` 从 `64d1a4e` 升到当时的 `origin/main`。度量已做（`.pge/gen-ta-canary-report.md`）：pin 之后**紧邻第一个** 提交就构建红（bisect `first bad = 22e7924`）⇒ 没有中间安全点；`4c7ad5f` 全量 **564 条 E 错误**（E0004 401 / E0001 128 / E0005 32 / 其它 3，命中 14 模块 ~11k 行）。四类工作：A 裸构造名加模块前缀（机械、可脚本）；B 类型语义收紧（逐函数）；C 穷尽性 match（逐处）；D/E `external fn` 类型收紧、DOWN 改 `lib/down.ta` 声明 ADT、`.kl` 点对删除 + named records。**迁移只能走 `make ta-pin`**（手改 `toolchain.pin` = 伪造证据）；不允许改测试口径去凑绿 | 迁移后：`toolchain.pin` 由 `make ta-pin` 写入且 `make ta-check` PASS；`make test` 案数与迁移前**逐项对照**（新红 0、`known_red.txt` 内容不动）；金标 13/13 逐字节不变（语言迁移不得改变显示行为）；`test/tty_*` 真 pty 全绿；`make test_bench` 数字不劣于迁移前（不含既有 over-budget 项） |
+| **M4 语法高亮（tree-sitter）** | **直连 libtree-sitter**（`external fn` 到 `ts_parser_*`/`ts_query_*`/`ts_node_*`/`ts_tree_*` 子集）+ 按扩展名加载 `tree_sitter_<lang>` 动态库 + `highlights.scm` 查询 ⇒ 颜色 run；查询/grammar 缺失或 dlopen 失败 ⇒ 退化到 regex 规则表（与 ad `src/syntax/ts.rs` + `src/syntax/re.rs` 同构两层，§4.7.10）；**不做**自写 tokenizer；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题）。**mouse 非目标**、`K` look/plumb 与 session dump 挪出本期 | 打开 `.ta`/`.rs`/`.md` 三种文件，颜色 run 与对应 `highlights.scm` 命中一致；删掉某语言的 grammar 只降级为 regex 高亮、不崩；`make test` 全绿且 `--bench` 按键延迟无回归 |
 
 ### 4.7.1 「执行」在 acme / ad 里的参照语义（M1 的直接依据）
 
@@ -728,6 +730,16 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 undo 片段」（`settle_outs`）在 UI 上**唯一**可达的路径（一次长跑之后能退回上一段输出）。
 只读化同时拔掉了「可编辑但不计 `dirty`」这条丢字路径（`+output` 从不进 `any_file_dirty`，
 `:w` 早已拒绝），因此 `dirty` / 退出路径的判据一个字都不用改。
+
+**2026-11-18 复核（用户提问「为什么 `+output` 是只读暂存窗？别的编辑器也这样吗？」→ 裁定 A：保持只读）**：
+
+- 对比参照：**acme** 的 `+Errors` 类窗口其实**可写** —— 因为 acme 每个窗口都有名字、tag 里有 `Put`，
+  「可写」不会产生「改了却存不了」的状态；**ad** 无 shell，不适用。本仓没有「每窗皆有名字」的前置，
+  可写就会重新掉进那个丢字坑。
+- 只读带来一个真缺口：**想要输出内容就没路可走**（不可能 `p` 到别处再存）。
+  对策（本裁定新增）：**`:w <path>` 导出** —— 把焦点 buffer 的字节写到任意路径（只读/无名字 buffer
+  唯一的写出路径），一次性、**不改 buffer 的单据状态**（`dirty`/`path` 不变，`+output` 仍是 `+output`），
+  写失败（权限/目录不存在）一律**报错且零副作用**（同 §4.8 `:w` 的口径）。关窗仍走既有 `SPC w c`。
 
 **tinyactor 现状约束（M1-T0 spike 实测，2026-10-18；证据 `.pge/m1-t0-spike.md`，独立复核 `.pge/eval-m1-t0.md`；工具链 `~/project/tinyactor@8ac759e`）**：
 
@@ -878,15 +890,17 @@ M1.5 U1 先把线性栈补全：`ctrl+r` redo（`und` 栈 + ack 回带 dirty，�
 | mtime 冲突 | `:w` 时比对磁盘 mtime，不一致要求 `:w!`（M1） |
 | 脏缓冲保护 | `:q` 有未保存修改 → 状态行提示不退出；`:q!` 强退（M0） |
 | `/` 语义 | M0 字面量子串匹配；**M2-T1 起是正则**（regexp pkg，审查 L8）：`/` 与 `n` 走同一求值器（`app/addr.ta`）。引擎口径：`.` 吃 `\n`（无多行模式）、`^` 锚在**搜索起点**、`$` 在文本末、**没有 `\\` 转义**（匹配 `/` 写 `[/]`、匹配字面 `.` 写 `[.]`）；空模式报 `No search pattern`（与 `n` 同词） |
-| 长行 | 截断显示，不做软换行；极小窗口 view 层 clamp 不 panic（审查 L7） |
+| 长行 | **不软换行**；M3.5 起**水平滚动**：视口有左偏移 `lft`（屏幕列），光标越界（`l`、`$`、搜索落点、`e`）即跟随，`0` 把 `lft` 归零；行未到末尾时右端不伪装成行尾；极小窗口 view 层 clamp 不 panic（审查 L7） |
+| 行号 | M3.5 起每窗左侧**行号列**，默认开（`:` 命令切换留到 config 期）；宽度 = 最后一行行号位数（至少 1）+ 1 空格；行号对应**显示行**（本设计无软换行 ⇒ 逻辑行 = 显示行）；宽度不足时整列隐藏而不是截断数字 |
 
 ### 4.9 终端支持矩阵与模式启用清单（审查 M10）
 
 - **启用**：alt-screen(`?1049`)、光标隐藏(`?25l`)、光标显示(`?25h`——帧尾恢复可见)、
   bracketed paste(`?2004`——Event 有 Paste 就必须启用)、**光标形状 DECSCUSR**
-  (`ESC[2 q` 块 / `ESC[6 q` 竖杠，A1-R1' 本轮新启用；退出时 `ESC[0 q` 复位)；
-  M4 才加 SGR mouse(`?1002;?1006`)
-- **明确不启用**：kitty CSI-u、modifyOtherKeys——键编码变化会使解码表复杂化，键盘优先不需要
+    (`ESC[2 q` 块 / `ESC[6 q` 竖杠，A1-R1' 本轮新启用；退出时 `ESC[0 q` 复位)
+- **明确不启用**：kitty CSI-u、modifyOtherKeys——键编码变化会使解码表复杂化，键盘优先不需要；
+  **SGR mouse(`?1002`/`?1006`)——鼠标非目标**（用户 2026-11-18 定：不需要；`Event.Mouse` 仍留在类型里，
+  但编辑器不发，收到鼠标上报按未知转义序列丢弃）
 - **基线**：xterm / iTerm2 / Terminal.app / kitty / tmux；启动时 cols<80 或 rows<24 仍可用（clamp），rows<3 报错退出
 - input.ta 解码表以 ad `src/key.rs` 的转义序列表为准（实现时照抄全表，锚点见附录 A）
 
@@ -1256,6 +1270,30 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
    解析器按行读到 `len` 满为止（acme 的 event 行同理，省一个编码器）。
 5. **`ctl` 只做 5 条（`dot=addr`/`addr=`/`get`/`put`/`del`）**，`spawn` 永不实现：外部要执行就走 `event`，进程只由 exec actor 起。
 
+### 4.7.10 语法高亮的实现路线：直连 tree-sitter（用户 2026-11-18 定）
+
+用户裁定：**不自写 tokenizer，直接把 tree-sitter 支持进来**。参照物 `ad`（`~/project/ad`）就是这条路，
+两层结构（`src/syntax/ts.rs` = tree-sitter，`src/syntax/re.rs` = 正则兜底），本仓照抄结构、换实现语言：
+
+| 层 | ad 的做法 | 本仓做法 |
+|---|---|---|
+| 解析 + 查询 | `tree-sitter` crate（0.25.x）+ 每语言一个 `tree-sitter-<lang>` crate；`highlights.scm` 查询，capture 名 ⇒ 颜色，重叠取**最后一条**（同 neovim 优先级），不支持 `#lua-match?` 之类自定义谓词，不支持 indent/injection/locals/fold | TA 侧 `external fn` 直连 libtree-sitter 的 **C API**（`ts_parser_new`/`ts_parser_set_language`/`ts_parser_parse`、`ts_query_new`/`ts_query_cursor_exec`/`ts_query_cursor_next_capture`、`ts_node_*`、`ts_tree_edit`）。**查询引擎不重写**：`highlights.scm` 由 tree-sitter 自己编译执行，我们只做 capture→颜色映射 |
+| 兜底 | 无 grammar 时用内置正则规则表（ad 的 `re.rs`） | 同构：grammar 缺失/`dlopen` 失败/查询编译失败 ⇒ regex 规则表；两者都没有 ⇒ 无高亮（不崩、不影响编辑、不改脏标记） |
+
+工程口径（M4 的约束，不是现在的实现步骤）：
+
+- **grammar 是动态库**：每语言一个 `.dylib/.so`，导出 `tree_sitter_<lang>()` 返回 `TSLanguage*`；
+  加载走 `dlopen`（`external fn` 到 libc，`RTLD_NOW|RTLD_LOCAL`），扩展名 → 库名映射可由 config 覆盖。
+  找不到就降级——**降级路径必须是唯一允许的失败模式**（不许 panic、不许整屏不刷新）。
+- **增量解析**：编辑后按 buffer 的 txn 调 `ts_tree_edit` 再重解析**可见区**（不做全文件重解析）；
+  `TSTree` 生命周期归**唯一**的语法 owner（actor 独占，不跨 actor 传指针）。
+- **结果 → Screen 是 style-run，不是 cell 网格**：颜色按 §6 的性能结论在**行构造时**换算成屏幕列，
+  与 CJK/tab 的列换算共用 `view.advw`（宽字符不被劈开）。
+- **性能闸**：高亮不得让按键延迟超 §8 L2-12 的预算；超阈值（大文件/单帧超 budget）**先降级为无高亮**，
+  再谈优化 —— 与 ad 的取舍一致（ad 也不做无界增量重解析）。
+- **依赖是 C 的**：libtree-sitter 进 dylib 构建（与 `lib/text.ta` 的 C 声明同一条路线，§4.6），
+  **不引入 Rust 工具链**，也不进工具链树（工具链仍只有 tinyactor 一个 C 依赖面）。
+
 ## 5. 验收场景（P0）
 
 ### 5.1 M0 键位清单（审查 M6；R3 起：**清单是权威，spec 是它的可执行化**）
@@ -1265,18 +1303,20 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 实现里出现本节没有的键位即违约。新增/删除键位时必须同步修正受影响的条文（§4.7 里程碑表、
 下面各 Feature 段、本节的"清单外"名单），保持文档自洽。
 
-- **NORMAL**：`h j k l` 移动；`w b` 词移动；`0 $` 行首尾；**`^`** 行内首个非空白；`gg G` 文件首尾；**`d`** 删光标处一个字符（`x` 是它的别名）；
+- **NORMAL**：`h j k l` 移动；`w b e` 词移动（`w` 下一个词首 / `b` 上一个词首 / **`e` 词尾**，M3.5 新增，语义见下）；`0 $` 行首尾；**`^`** 行内首个非空白；`gg G` 文件首尾；**`d`** 删光标处一个字符（`x` 是它的别名）；
   **`space`** 前缀键（leader；**M1 新增**，语义见下）；
   `i a` 进 INSERT；`u` undo；**`ctrl+r`** redo（**M1.5 U1 新增**，G2：重放被 `u` 掉的事务，见 §4.3）；`n` 下一匹配；`:` `/` 进命令行/搜索；**行删除走 `V` `d`**（先选行再删；`dd` 已退役，理由见 §4.7.4）；
   **`p`** 粘贴最近一次删除；**`o`** 在光标行下方开新行并进 INSERT；**`ctrl+e` `ctrl+y`** 视口下/上滚一行、
   **`ctrl+d` `ctrl+u`** 视口下/上翻半屏、**`ctrl+f` `ctrl+b`** 视口下/上翻一屏（B4 新增，语义见下）；
     **`@`** 执行 dot（**M1 新增**，语义见下与 §4.7.1）；**`|`** dot 喂 stdin + stdout 替换 dot（**M1 新增**，§4.7.2）；
   **`v`**（charwise 选择）/ **`V`**（linewise 选择，即**选行**）/ **`*`**（ExpandDot）（**M1 新增**，§4.7.3）；
+  行号列与水平滚动是**显示层**行为，不新增键位（`0` 兼做 `lft` 归零，§4.8）；
     **`d`** / **`c`** / **`x`** 在**非空选区**下 = 删除 / 删除并进 INSERT / 删除（`x` 是 `d` 的别名）（**M1.1 新增**，§4.7.4；空选区下 `d` 删一个字符、`c` 改一个字符（= vim 的 `s`，**不单设** `s` 键））；**`SPC w c`** 关闭焦点窗（**M1.1 新增**，见下）
 - **INSERT**：可打印字符（含 `d` `p` `o`——模式决定语义，INSERT 里它们永远是普通字符）、
   Enter、Backspace、Esc、**`^C`**（退出 INSERT：与 Esc **同一条退出路径**，连 undo settle 一起等价，
   M1.5 U2 新增）、**Tab**（插入一个 `\t` 字节；B4 新增，语义见下）
-- **命令行**：`:` 后接 `w` `q` `q!` `wq` `kill`；`/` 后接模式 Enter 跳转、Esc 取消
+- **命令行**：`:` 后接 `w` `w <path>`（**M3.5 新增**：导出到任意路径，只读/无名字 buffer 唯一的
+  写出路径，一次性且不改 buffer 的 `path`/`dirty`，§4.7.1）`q` `q!` `wq` `kill`；`/` 后接模式 Enter 跳转、Esc 取消
   （`kill` = 杀掉当前正在跑的子进程，**M1.1 新增**，语义见 §4.7.4）
 - 清单外一律 backlog（B4 后仍未做：`yy`、`A`、多 buffer、`? N`、OSC 52 剪贴板、
   `ctrl+o`/`ctrl+i` 跳转表与 `zz` 系列、`}`/`{` 段移动；**M1 后仍未做**：窗口菜单其余项
@@ -1304,6 +1344,12 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
   后续输入与这个 `\n` 是同方向连续插入，按 §4.2 合并成**一个事务**，所以**单次 `u`** 撤销
   "开行 + 该行全部输入"（Esc/光标移动切事务——§4.2）。空文件 `o` ⇒ 造出第一行（`"\n"`）；
   末行 `o`（文件无结尾换行）⇒ 补 `\n` 得到空行。
+- **`e`（词尾；M3.5 新增，用户 2026-11-18 点名要）**：把光标移到**当前词最后一个字节**；已经在当前词最后一个字节上时，移到**下一个词的最后一个字节**。
+  「词」的判据与 `w`/`b` **同一份**（`[A-Za-z0-9_]`，跨行不断词，换行算边界）——三个键共用一套字符分类，绝不各写一份。
+  与 `w` 的差别只有落点：`w` 落**词首**、`e` 落**词尾**（落点字节上就是该词最后一个字符，不是它后面那个空白）。
+  边界：当前词后没有下一个词 ⇒ **停在缓冲末尾最后一个字节**（不越界、不报错）；空缓冲 ⇒ no-op；
+  行尾是词尾时 `e` 停在行末字符上（不是下一行行首）；能跨行（`w` 本来就跨行，`e` 与它同族）。
+  纯光标移动：不压 undo、不动寄存器、不改 `dirty`；每次按键画一帧（与其它移动键一致）。
 - **`d` 没有 pending 了（M1.1 改）**：`d` 是**立即动作**（非空选区 = 删选区、空选区 = 删一个字符），
   所以「`d` 之后跟一个不相干键」这种半截状态**不存在**。仍带 pending 的前缀只剩 `g` 与 `space`
   （`gg` / leader）；`g` 之后不是 `g` ⇒ 取消 pending、吸收该键、只重绘一帧（无未定义行为、不崩）。
@@ -1332,8 +1378,9 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 
 **B4 新增键位语义**（用户可见行为，逐条可测；实现在 `app/editor.ta`）
 
-- **视口平移族（`ctrl+e/y/d/u/f/b`）——竖直滚动只有一个状态：视口顶行 `top`**：M0 无水平滚动
-  （§4.8 截断显示），`top` 是**唯一**的竖直滚动状态。`app/view.ta` 的 `scroll_top` 早已是它的最小
+- **视口平移族（`ctrl+e/y/d/u/f/b`）——竖直滚动只有一个状态：视口顶行 `top`**：水平方向 M1-M3
+  只有截断显示、无滚动；M3.5 起视口多一个左偏移 `lft`（§4.8，**自动跟随光标、不新增键位**），
+  `top` 仍是**唯一**的竖直滚动状态。`app/view.ta` 的 `scroll_top` 早已是它的最小
   滚动算子，但 B4 之前它**只被光标移动被动推动**（每帧由"让光标可见"重算）；B4 让键位能**主动**推它。
   六个键都是"把 `top` 平移 N 行，再让光标跟着新窗口走"：`ctrl+e`=`+1`、`ctrl+y`=`−1`、
   `ctrl+d`=`+⌈h/2⌉`、`ctrl+u`=`−⌈h/2⌉`、`ctrl+f`=`+h`、`ctrl+b`=`−h`，其中 `h` = body 高
@@ -1443,9 +1490,9 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 | per-window files（addr/body/ctl/data/event/rdsel/wrsel/tag/xdata） | 🔀 merged → M3 提供 body/addr/tag/event；rdsel/wrsel 由 exec actor 管道替代（不需要 9p 往返） |
 | Button command table（Cut/Put/Get/…） | 🔀 merged → vim 键位 + `:` 命令行承载同一命令集 |
 | Sam 命令集 | ⏸️ 地址文法+`a/i/d/p` M1；`s///` M2；`x/g/v` 模板推迟（用户反馈驱动） |
-| 3-button chording | ⏸️ deferred——用户明确键盘优先；M4 SGR 鼠标做选择/滚动，chord 若要则做成 drag-argument 形式 |
-| 500ms tag commit timer / Dump/Load | ⏸️ M4 session dump |
-| Plumber | 🔀 merged → M3 进程内规则引擎（actor 消息，ad plumb.rs 同路线） |
+| 3-button chording | ⏸️ non-goal——用户明确键盘优先，且 2026-11-18 再次确认**不要鼠标**；chord 若要则做成 drag-argument 形式 |
+| 500ms tag commit timer / Dump/Load | ⏸️ 推迟（随 plumb/tag 那期；M4 只做语法高亮） |
+| Plumber | ⏸️ 推迟到 plumb 那期（用户 2026-11-18：不急）——届时做成进程内规则引擎（actor 消息，ad plumb.rs 同路线） |
 | zerox clones / 全局 seq undo | ⏸️ 单 buffer actor 天然无 clone；多 view 共享一 buffer 在 M2 |
 
 ### ad（模块清单）
@@ -1458,7 +1505,7 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 | fsys/（9p） | ✅ M3 fs actor |
 | mode/（NORMAL/INSERT + trie keymap） | ✅ editor actor 内键表（TA 侧用 dict/match 而非 trie，规模小） |
 | regex/（3.4k 自研引擎） | 🔀 merged → tinyactor-pkgs `regexp`（不重写引擎） |
-| syntax/（tree-sitter+fallback） | ⏸️ M4 自写 tokenizer 风格（lib/bootstrap/tokenizer.ta 为模板）；tree-sitter 明确 non-goal |
+| syntax/（tree-sitter+fallback） | 🚧 M4 —— **直连 tree-sitter**（`external fn` 到 C API + 按扩展名加载 grammar 动态库 + `highlights.scm`），无 grammar 时 regex 兜底；**不自写 tokenizer**（§4.7.10） |
 | ui/（layout+renderer） | ✅ screen.ta + renderer.ta |
 | lsp/ | ⏸️ non-goal until 需要时 |
 | plumb.rs | ✅ M3 规则 actor |
