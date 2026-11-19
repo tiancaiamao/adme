@@ -1,0 +1,226 @@
+// test/ux_output_follow_keys_test.ta — S2: motion keys stay effective while
+// `+output` is tail-following a live stream. A followed append moves `top`
+// but must not move `dot` (M3.5-C); without re-anchoring `top` at key time the
+// next append follows again and clamps every motion to the pane edge.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+const NCHECKS = 21
+
+fn sink(last, cnt, exits) {
+  match recv() {
+    EdExit -> sink(last, cnt, exits + 1)
+    cons('get, from) -> { send(from, cons(last, cons(cnt, cons(exits, nil)))); sink(last, cnt, exits) }
+    scr -> sink(screen.dump_disp(scr), cnt + 1, exits)
+  }
+}
+fn disp(snk) { send(snk, cons('get, self())); car(recv_after(5000)) }
+fn waits(snk, needle, ms) {
+  let d = disp(snk)
+  if str.index_of(d, needle) >= 0 { d } else {
+    if ms <= 0 { d } else { let _t = recv_after(100) waits(snk, needle, ms - 100) }
+  }
+}
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  let _r = recv_after(5000)
+  0
+}
+fn layout(ed) { send(ed, EdLayout(self())); recv_after(5000) }
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn lines(s) { str.split(s, "\n") }
+fn nth(xs, i) {
+  if i <= 0 { car(xs) } else { nth(cdr(xs), i - 1) }
+}
+fn field(s, key) {
+  let i = str.index_of(s, key)
+  if i < 0 { -1 } else {
+    let rest = str.substr(s, i + str.length(key), str.length(s) - i)
+    let j = str.index_of(rest, " ")
+    str.to_int(if j < 0 { rest } else { str.substr(rest, 0, j) })
+  }
+}
+fn snap_rows(s) { car(cdr(s)) }
+
+// The pty path draws Disp's gutter-aware caret (screen.dump_disp), not just
+// the editor's dot/top fields. Read the caret back from the recorded frame so
+// a display-layer clamp cannot hide behind a green state-invariant check.
+fn cursor_line(s) { find_cursor_line(str.split(s, "\n")) }
+fn find_cursor_line(ls) {
+  match ls {
+    nil -> ""
+    cons(h, t) -> if str.index_of(h, "cursor ") >= 0 { h } else { find_cursor_line(t) }
+  }
+}
+fn after_space(s) {
+  let i = str.index_of(s, " ")
+  if i < 0 { "-1" } else { str.substr(s, i + 1, str.length(s) - i - 1) }
+}
+fn cur_row(s) { field(cursor_line(s), "cursor ") }
+fn cur_col(s) { str.to_int(after_space(after_space(cursor_line(s)))) }
+fn scr_rows(s) { field(s, "screen ") }
+fn out_row(ed) {
+  find_out(snap_rows(snap(ed)))
+}
+fn find_out(rs) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if str.eq(nth(r, 1), "+output") { r } else { find_out(t) }
+  }
+}
+fn out_wid(ed) { car(out_row(ed)) }
+fn out_dot(ed) { nth(out_row(ed), 5) }
+fn out_lines(ed) { list.length(nth(out_row(ed), 6)) }
+fn dot_line(ed) { dot_line_walk(nth(out_row(ed), 6), out_dot(ed), 0) }
+fn dot_line_walk(ls, off, i) {
+  match ls {
+    nil -> i
+    cons(h, t) ->
+      if off <= str.length(h) { i } else { dot_line_walk(t, off - str.length(h) - 1, i + 1) }
+  }
+}
+fn out_leaf(ed, wid) {
+  let key = str.concat("wid=", str.concat(str.from_int(wid), " "))
+  find_leaf(lines(layout(ed)), key)
+}
+fn find_leaf(ls, key) {
+  match ls {
+    nil -> ""
+    cons(h, t) -> if str.index_of(h, key) >= 0 { h } else { find_leaf(t, key) }
+  }
+}
+fn out_top(ed) { field(out_leaf(ed, out_wid(ed)), "top=") }
+fn out_h(ed) { field(out_leaf(ed, out_wid(ed)), "h=") }
+
+// trailing "\n" => split() has one trailing empty line, like the tail-follow
+// test's orange() chunks; each line has several words for `w` to move onto.
+fn chunk(a, b) {
+  if a > b { "" } else {
+    let s = str.concat(str.from_int(a), " ww alpha beta gamma\n")
+    str.concat(s, chunk(a + 1, b))
+  }
+}
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)) } else { print(str.concat("FAIL ", name)) }
+  if ok { 1 } else { 0 }
+}
+
+fn main() {
+  let b = buffer.start()
+  let _s = seed(b, "f00\nf01\nf02\nf03\nf04")
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(b, snk, "f.txt", 0, 30, 100)
+  let _r0 = recv_after(300)
+  let _o0 = send(ed, ExecOut(chunk(1, 3)))
+  let _r0o = waits(snk, "w3", 5000)
+  let _f = send(ed, Bytes(" wj"))
+  let _w = recv_after(200)
+  let _o1 = send(ed, ExecOut(chunk(4, 30)))
+  let _r1 = waits(snk, "w30", 5000)
+  let top0 = out_top(ed)
+  let h = out_h(ed)
+  let n0 = out_lines(ed)
+  let d0 = out_dot(ed)
+  let n = 0 + ck("focused output starts in follow state", top0 + h >= n0)
+  let n = n + ck("follow does not move dot", out_dot(ed) == d0)
+
+  // G puts dot on the tail line. While it stays there, an append advances
+  // top but not dot — exactly the geometry that used to clamp every key.
+  let _kg = send(ed, Bytes("G"))
+  let _wg = recv_after(200)
+  let dlG = dot_line(ed)
+  let n = n + ck("G moves dot to the tail line", dlG >= n0 - 2)
+  let o2 = send(ed, ExecOut(chunk(31, 32)))
+  let _r2 = waits(snk, "w32", 5000)
+  let top2 = out_top(ed)
+  let n2 = out_lines(ed)
+  let n = n + ck("tail dot still follows the stream", top2 + h >= n2)
+  let n = n + ck("follow keeps the tail dot line stable", dot_line(ed) == dlG)
+
+  // A relative motion while tail-following must detach. The invariant is
+  // strict: after the next append top+h MUST be < ntot (M3.5-C follow test
+  // is top+h >= ntot0). On the old code top simply followed again.
+  let _k0 = send(ed, Bytes("0"))
+  let _w0 = recv_after(200)
+  let fr0 = disp(snk)
+  let cr0 = cur_row(fr0)
+  let cc0 = cur_col(fr0)
+  let dl3 = dot_line(ed)
+  let dot3 = out_dot(ed)
+  let t3 = out_top(ed)
+  let n = n + ck("motion during follow keeps dot on screen", t3 <= dl3 && dl3 < t3 + h)
+  let n = n + ck("caret is drawn inside the body", cr0 > 0 && cr0 < scr_rows(fr0) - 1)
+  let n = n + ck("caret is not clamped to the first output row", cr0 > 1)
+  let _o3 = send(ed, ExecOut(chunk(33, 34)))
+  let _r3 = waits(snk, "w34", 5000)
+  let n3 = out_lines(ed)
+  let t4 = out_top(ed)
+  let dl4 = dot_line(ed)
+  let n = n + ck("relative motion detaches from tail-follow", t4 + h < n3)
+  let n = n + ck("detached append keeps dot on screen", t4 <= dl4 && dl4 < t4 + h)
+  let n = n + ck("detached append keeps dot", out_dot(ed) == dot3)
+  let fra = disp(snk)
+  let n = n + ck("detached append does not move the drawn caret", cur_row(fra) == cr0 && cur_col(fra) == cc0)
+
+  // Every motion key must show up in the DRAW caret, not only in dot. This is
+  // the check the state-only version missed: build2 used a visible slice AND
+  // an absolute line index, so every scrolled row drew column 0 (S2 reopen).
+  let _kl = send(ed, Bytes("l"))
+  let _wl = recv_after(200)
+  let frl = disp(snk)
+  let ccl = cur_col(frl)
+  let n = n + ck("l moves the drawn caret right", ccl > cc0 && cur_row(frl) == cr0)
+
+  let _kd = send(ed, Bytes("$"))
+  let _wd = recv_after(200)
+  let frd = disp(snk)
+  let ccd = cur_col(frd)
+  let n = n + ck("$ moves the drawn caret to end of line", ccd > ccl && cur_row(frd) == cr0)
+
+  let _kz = send(ed, Bytes("0"))
+  let _wz = recv_after(200)
+  let frz = disp(snk)
+  let ccz = cur_col(frz)
+  let n = n + ck("0 returns the drawn caret to column 0", ccz < ccd && cur_row(frz) == cr0)
+
+  // The caret must still respond while output streams.
+  let d3 = out_dot(ed)
+  let _kw = send(ed, Bytes("w"))
+  let _ww = recv_after(200)
+  let d4 = out_dot(ed)
+  let frw = disp(snk)
+  let ccw = cur_col(frw)
+  let n = n + ck("w moves dot during streaming output", d4 != d3)
+  let n = n + ck("w moves the drawn caret right", ccw > ccz && cur_row(frw) == cr0)
+
+  let _kj = send(ed, Bytes("j"))
+  let _wj = recv_after(200)
+  let frj = disp(snk)
+  let crj = cur_row(frj)
+  let n = n + ck("j moves the drawn caret down", crj > cr0)
+
+  let _kk = send(ed, Bytes("k"))
+  let _wk = recv_after(200)
+  let n = n + ck("k moves the drawn caret back up", cur_row(disp(snk)) < crj)
+
+  // G re-attaches; subsequent chunks follow again.
+  let _kg2 = send(ed, Bytes("G"))
+  let _wg2 = recv_after(200)
+  let t5 = out_top(ed)
+  let n5 = out_lines(ed)
+  let n = n + ck("G re-attaches to the tail", t5 + h >= n5)
+  let _o4 = send(ed, ExecOut(chunk(35, 36)))
+  let _r4 = waits(snk, "w36", 5000)
+  let n = n + ck("re-attached stream keeps following", out_top(ed) > t5)
+
+  if n == NCHECKS { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(n), str.concat("/", str.from_int(NCHECKS)))))
+    os.exit(1)
+  }
+}

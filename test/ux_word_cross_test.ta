@@ -1,0 +1,99 @@
+// test/ux_word_cross_test.ta — S3: NORMAL w/b must cross line boundaries.
+// `w` treats a newline as whitespace; `b` walks back over newlines and blank
+// lines to the previous word start. `e` already crossed lines (m35_e_test).
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+const NCHECKS = 10
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> { send(from, cons(last, cons(cnt, cons(ex, nil)))); sink(last, ex, cnt) }
+    scr -> sink(screen.dump_disp(scr), ex, cnt + 1)
+  }
+}
+fn query(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+fn dump(snk) { car(query(snk)) }
+fn frames(snk) { car(cdr(query(snk))) }
+fn quiesce(snk) {
+  let c1 = frames(snk)
+  let _w = recv_after(180)
+  let c2 = frames(snk)
+  if c2 == c1 { c2 } else { quiesce(snk) }
+}
+fn pair(txt) {
+  let buf = buffer.start()
+  send(buf, BLoad(txt))
+  send(buf, BSlice(0, 0, self()))
+  recv_after(5000)
+  let snk = spawn(fn { sink("", 0, 0) })
+  cons(buf, cons(editor.start(buf, snk, "f.txt", 0, 8, 40), cons(snk, nil)))
+}
+fn ed(p) { car(cdr(p)) }
+fn psnk(p) { car(cdr(cdr(p))) }
+fn press(p, s) { send(ed(p), Bytes(s)) }
+
+fn cur(d) { cur_walk(str.split(d, "\n")) }
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) >= 7 && str.eq(str.substr(h, 0, 7), "cursor ") {
+        let q = str.split(h, " ")
+        cons(str.to_int(car(cdr(q))), cons(str.to_int(car(cdr(cdr(q)))), nil))
+      } else { cur_walk(t) }
+  }
+}
+fn crow(d) { car(cur(d)) }
+fn ccol(d) { car(cdr(cur(d))) }
+
+fn cell(txt, before, after, row, col) {
+  let p = pair(txt)
+  press(p, before)
+  quiesce(psnk(p))
+  press(p, after)
+  quiesce(psnk(p))
+  let d = dump(psnk(p))
+  // gutter width = digits(total lines) + 1 = 2 for every fixture here
+  let got = cons(crow(d), cons(ccol(d) - 2, nil))
+  if car(got) == row && car(cdr(got)) == col {
+    1
+  } else {
+    print(str.concat(str.concat("FAIL - ", after), str.concat(" in ", txt)))
+    print(str.concat(str.concat(str.from_int(car(got)), str.concat(",", str.from_int(car(cdr(got))))),
+      str.concat(str.concat(" want ", str.from_int(row)), str.concat(",", str.from_int(col)))))
+    0
+  }
+}
+
+fn main() {
+  let three = "aa bb\ncc dd\nee ff"
+  let ok1 = cell(three, "", "w", 1, 3)
+  let ok2 = cell(three, "w", "w", 2, 0)
+  let ok3 = cell(three, "ww", "w", 2, 3)
+  let ok4 = cell(three, "www", "w", 3, 0)
+  let ok5 = cell(three, "ww", "b", 1, 3)
+  let ok6 = cell(three, "w", "b", 1, 0)
+  // blank line and leading spaces are whitespace for w; b skips both back
+  let blank = "aa\n\n  bb\ncc"
+  let ok7 = cell(blank, "", "w", 3, 2)
+  let ok8 = cell(blank, "w", "b", 1, 0)
+  // boundaries: w past the last word stays at EOF, b at byte 0 is a no-op
+  let ok9 = cell("aa bb", "w", "w", 1, 5)
+  let ok10 = cell("aa bb", "", "b", 1, 0)
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10
+  if total == NCHECKS { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/", str.from_int(NCHECKS)))))
+    os.exit(1)
+  }
+}

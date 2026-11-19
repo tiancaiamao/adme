@@ -684,7 +684,68 @@ fn redone_ev(st, ops, pos, dr) {
 // ---- NORMAL mode (§5.1 closed list: h j k l w b 0 $ ^ g g x i a u n
 // + dd p o + ctrl+e/y/d/u/f/b) --------------------------------------------
 
+// Every NORMAL key that changes the display also re-anchors a followed
+// `+output` viewport to its dot. M3.5-C's tail criterion is purely geometric
+// (`top + h >= ntot0`): while a stream appends, `top` keeps jumping to the new
+// tail but `dot` stays where the user (or the focus switch) left it, so the
+// caret is clamped off-screen and EVERY motion looks dead (S2). Re-anchoring
+// `top` here means the next append sees a non-tail top and stops following —
+// the same "user scrolled away ⇒ don't disturb" branch M3.5-C already has.
+// No new flag, no dot/selection write: `top` is the one follow state.
 fn normal_ev(st, ev) {
+  snap_output_top(normal_ev0(st, ev), ev)
+}
+
+fn snap_output_top(st, ev) {
+  match st {
+    Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), ms, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+      if wio == 1 && cg == 1 && snap_key(ev) {
+        let l = car(lb_of(b, d))
+        let nt = match win.get(tr, fw) {
+          cons(w, _) -> win.ntot_of(w)
+          nil -> nlines(b)
+        }
+        let h = screen.leaf_h(rw, cc, tr, fw)
+        let tdot = view.scroll_top(t, l, nt, h)
+        // `G` is the explicit "re-attach to tail" key: leave top on the dot.
+        // Any other motion is a user scroll — park top strictly ABOVE the
+        // follow window (`top + h >= ntot0`) so the next append cannot snap it
+        // back to the tail and clamp the caret off-screen again (S2).
+        let reattach = match ev {
+          KeyCh(ch) -> str.eq(ch, "G")
+          _ -> false
+        }
+        // First user motion centers the caret line (not glued to the pane's
+        // top edge) and parks top strictly below the follow window. Later
+        // motions keep that top while dot stays inside the viewport, so j/k
+        // visibly move the caret row; only an off-screen dot re-centers.
+        let tcenter = ma(0, l - h / 2)
+        let already = t + h < nt && t <= l && l < t + h
+        let tbase = if already { t } else { tcenter }
+        let t2 = if reattach || h <= 0 || nt <= h { tdot } else { mi(tbase, nt - h - 1) }
+        Ed(cm, Doc(b, d, t2, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), ms, Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
+      } else {
+        st
+      }
+  }
+}
+
+// Only caret/viewport keys are "user scrolled away". Leader prefixes, mode
+// switches and menu keys also pass through normal_ev while `+output` is
+// focused; they must not detach the tail (a focus switch back to the file
+// would then hide every later append from the output pane).
+fn snap_key(ev) {
+  match ev {
+    KeyCh(ch) ->
+      str.eq(ch, "h") || str.eq(ch, "j") || str.eq(ch, "k") || str.eq(ch, "l") ||
+      str.eq(ch, "w") || str.eq(ch, "e") || str.eq(ch, "b") ||
+      str.eq(ch, "0") || str.eq(ch, "$") || str.eq(ch, "^") ||
+      str.eq(ch, "g") || str.eq(ch, "G")
+    _ -> false
+  }
+}
+
+fn normal_ev0(st, ev) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if str.eq(pd, "g") {
@@ -2593,27 +2654,61 @@ fn out_push_tree(t, txt, rw, cc, tree) {
     LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, out_push_tree(a, txt, rw, cc, tree), out_push_tree(b, txt, rw, cc, tree))
   }
 }
-// Number of NEW lines carried by one append. The mirror already joins/splits
-// the whole buffer below; this count is only over the incoming chunk, so the
-// follow decision itself stays incremental (no second full-buffer pass).
+// Number of NEW lines carried by one append. Only the incoming chunk is split:
+// the follow decision itself stays incremental (no full-buffer pass).
 fn added_lines(txt) {
   let n = list.length(str.split(txt, "\n"))
   if n > 0 { n - 1 } else { 0 }
 }
+
+// Byte offset of the mirror's end = the buffer's current length. Counting the
+// lines' bytes plus their separators avoids join-ing the whole buffer on EVERY
+// chunk (that str.concat was the O(n^2) that starved the input mailbox).
+fn lines_bytes(ls, acc) {
+  match ls {
+    nil -> acc
+    cons(h, t) -> lines_bytes(t, acc + str.length(h) + 1)
+  }
+}
+
+// The mirror is the exact result of str.split(str.concat(str.join(ls, "\n"),
+// txt), "\n"), built without ever joining/splitting the old buffer: walk the
+// old lines once, merge the last one with the chunk's first line, then thread
+// the new lines onto the reversed prefix. Two list passes, O(chunk + lines)
+// conses instead of O(total bytes) string copies per chunk.
+fn append_lines(ls, txt) {
+  let parts = str.split(txt, "\n")
+  match list.reverse(ls) {
+    nil -> parts
+    rev -> {
+      let base = cons(str.concat(car(rev), car(parts)), cdr(rev))
+      list.reverse(prepend_parts(base, cdr(parts)))
+    }
+  }
+}
+
+// `rev` is the reversed old prefix (merged last line first). Prepending the
+// new parts in order builds the reversed final list: [Pm..P1, merged, old..].
+fn prepend_parts(rev, parts) {
+  match parts {
+    nil -> rev
+    cons(p, ps) -> prepend_parts(cons(p, rev), ps)
+  }
+}
+
 // Append to an output window, leaving file windows alone: the buffer actor gets
-// the bytes and the Win record gets the new mirror (join + concat + split — the
-// mirror is the editor's last-known content, so a non-focused window needs no
-// BView round trip). tail_follow_top below is the same single criterion the
-// focused path uses; h <= 0 means the window is not in a laid-out tree yet.
+// the bytes and the Win record gets the new mirror (the mirror is the editor's
+// last-known content, so a non-focused window needs no BView round trip).
+// tail_follow_top below is the same single criterion the focused path uses;
+// h <= 0 means the window is not in a laid-out tree yet.
 fn out_push(w, txt, h) {
   match w {
     Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt0) -> {
       if io == 1 {
-        let cur = str.join(ls, "\n")
-        send(bu, BInsert(str.length(cur), txt))
+        send(bu, BInsert(if nt0 > 0 { lines_bytes(ls, 0) - 1 } else { 0 }, txt))
         let nt1 = nt0 + added_lines(txt)
         let tp2 = if h > 0 { tail_follow_top(tp, nt0, nt1, h) } else { tp }
-        Win(id, bu, str.split(str.concat(cur, txt), "\n"), dt, tp2, lf, io, nm, dy, cf, sl, ae, nt1)
+        Win(id, bu, append_lines(ls, txt), dt, tp2, lf, io, nm, dy, cf, sl, ae, nt1)
       } else {
         w
       }
@@ -3821,9 +3916,11 @@ fn w_skip_space(s, i, n) {
   if i >= n {
     i
   } else {
-    if is_word(str.char_at(s, i)) || is_nl(str.char_at(s, i)) {
+    if is_word(str.char_at(s, i)) {
       i
     } else {
+      // A newline is whitespace here: `w` walks over it into the next line's
+      // first word (design §5.1: word chars [A-Za-z0-9_], "跨行不断词").
       w_skip_space(s, i + 1, n)
     }
   }
@@ -3837,15 +3934,16 @@ fn bpos(s, off) {
   }
 }
 
-// Walk back; stop at the last position whose char starts a word (or a line).
+// Walk back to the first byte of the previous word. Newlines are whitespace,
+// not word starts: `b` crosses line/empty-line boundaries just like `w`/`e`.
 fn b_at(s, i) {
   if i <= 0 {
     0
   } else {
     let c = str.char_at(s, i)
-    if is_word(c) || is_nl(c) {
+    if is_word(c) {
       let pc = str.char_at(s, i - 1)
-      if is_word(pc) || is_nl(pc) {
+      if is_word(pc) {
         b_at(s, i - 1)
       } else {
         i
@@ -3864,7 +3962,6 @@ fn is_word(c) {
   }
 }
 
-fn is_nl(c) { c == 10 }
 
 // ---- byte/char helpers ----------------------------------------------------
 

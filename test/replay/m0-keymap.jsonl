@@ -19,7 +19,7 @@
 {"in": "k", "dt": 263}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 13\nmessage \"\" -\n", "t1": 1780233453}
 {"in": "w", "dt": 261}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 13\nmessage \"\" -\n", "t1": 1780233714}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 0\nmessage \"\" -\n", "t1": 1780233714}
 {"in": "b", "dt": 263}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-km.txt\" -\nbody 4\nrow \"one two three\" -\nrow \"four five six\" -\nrow \"seven eight nine\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 8\nmessage \"\" -\n", "t1": 1780233977}
 {"in": "g", "dt": 261}

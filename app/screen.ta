@@ -817,10 +817,10 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
     let fv = nth_vis(vis, fi)
     let gcur0 = place_cursor_g(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
     nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
-    top_of(fp), cur_line, cur_byte, cmd, fv_lines(vis, fi), vis_gw(fv), vis_lft(fv))
+    top_of(fp), cur_line, cur_byte, cmd, pane_lines(fp), vis_gw(fv), vis_lft(fv))
     let lcur0 = place_cursor(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
     nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
-    top_of(fp), cur_line, cur_byte, cmd, fv_lines0(vis0, fi))
+    top_of(fp), cur_line, cur_byte, cmd, pane_lines(fp))
     // Rows are now indexed by screen row, so the rect-row caret needs no
     // compaction: place_cursor_g/place_cursor already answer screen rows.
     let gcur = gcur0
@@ -842,20 +842,6 @@ fn vis_strip_all(vs) {
   match vs {
     nil -> nil
     cons(v, t) -> cons(vis_strip(v), vis_strip_all(t))
-  }
-}
-
-fn fv_lines0(vis, fi) {
-  match nth_vis(vis, fi) {
-    cons(_, ls) -> ls
-    _ -> nil
-  }
-}
-
-fn fv_lines(vis, fi) {
-  match nth_vis(vis, fi) {
-    cons(_, cons(_, cons(_, ls))) -> ls
-    _ -> nil
   }
 }
 
