@@ -51,6 +51,10 @@ UNAME_S := $(shell uname -s)
 TA_PIN_DIR    ?= $(HOME)/project/tinyactor-pin
 TA_PIN_ORIGIN ?= $(HOME)/project/tinyactor
 TA_PIN_FILE   ?= toolchain.pin
+# 编译宿主（driver）同时持有整个程序的多种 lisp 表示：驻留 ≈ 5 KiB × 闭包源码行数；
+# 实测 13.7k 行 → 58 MiB floor、15.9k → 64 MiB floor（默认 64 MiB 已贴天花板），
+# 256 MiB ≈ 5 万行余量，只抬高天花板（根治：逐模块/增量编译 tinyactor#511）；不设时工具链行为与重钉前逐字节相同。
+export TA_COMPILE_HEAP ?= 268435456
 TA_STRICT     ?=
 # 门禁降级开关（TCHAIN-FIX-2 / S1）：`make` / `make test*` 默认 **fail-closed**
 # —— 工具链不是 PASS 就非零退出。`TA_LOOSE=1` 是**显式**降级：放行，但在 stderr

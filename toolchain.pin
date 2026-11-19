@@ -11,11 +11,11 @@
 # 升级: make ta-pin [TA_REF=<sha|branch|tag>]     跟进: make ta-canary
 # 手改这个文件 = 制造假证据: ta-check 会报 STALE/DRIFT，别改。
 pin 1
-commit 64d1a4e4991b8483e9e07dfa8ed4d60e7bf755ce
-ref 64d1a4e4991b8483e9e07dfa8ed4d60e7bf755ce
+commit 3f2e450df90115d2239678f52de8a617fe5a5b3b
+ref 3f2e450
 # path 由 make ta-pin 在本机写入；公开历史不包含本机绝对路径
 origin git@github.com:tiancaiamao/tinyactor.git
-pinned 2026-11-16T14:37:50Z
+pinned 2026-11-19T05:56:23Z
 dirty no
 surface 64
 file lib/arg.ta cecfda25801bd5235dd9b5b7399331e346c989cb131511290d7213ecf9717206
@@ -80,5 +80,5 @@ file lib/tls.dylib 1b92f5ed5579410cb5899e51a845ecd263e612a24a7b1faf2b7e416f11449
 file lib/tls.ta 0c30b2089046ae5c8157e9ac230dd2864d561e893af513d7c4412820b14a3ef2
 file lib/url.ta 2f156b8571249ab197e352db66ef42a4ec9e9cdb9aa2bc4cd31dd216cc5d3e28
 file lib/vm.ta fb0507564e71e5c18fd3b7d64b6a5523e9dcd4b6c6b599b83278ad7933bf3cae
-file tavm 7551dc1ef3081a6883e8a74f10a96696df8ae99c6e9faf10d6a1852cf34aab9b
-file tinyactor bedac5492019dadfb1692909440c8cf4700a23989a85790c0e451f8ffa6bf9b3
+file tavm 93bbedd1b479fbfe6911435f6205c502fcc6b36baf90bd6d4e2a2102c70f7ff4
+file tinyactor 742b7a87f8b69521e5f556b91225ea8e9bd6b0e237fb06e4fe5fe604568d7cb5
