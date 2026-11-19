@@ -547,6 +547,24 @@ fn clamp_tops(t, panes, gs) {
   }
 }
 
+// M3.5-C: the ONE tail-follow criterion. `top + h >= ntot0` means the last
+// line was already visible before this append (ntot0 == 0 is a brand-new
+// window, which has no tail state yet). Only line counts / height / old top
+// are consulted — no buffer scan, no dot/selection write. When it fires the
+// new top is the last legal top for ntot1; otherwise the user's own scroll
+// position is preserved verbatim.
+fn tail_follow_top(top, ntot0, ntot1, h) {
+  if ntot0 <= 0 {
+    top
+  } else {
+    if top + h >= ntot0 {
+      if ntot1 > h { ntot1 - h } else { 0 }
+    } else {
+      top
+    }
+  }
+}
+
 // BViewOk: epoch-checked snapshot -> Screen -> drain pending -> settle.
 fn view_ok(st, lines, ep2) {
   match st {
@@ -560,12 +578,21 @@ fn view_ok(st, lines, ep2) {
         let lb2 = lb_of(body2, dot2)
         let l2 = car(lb2)
         let cb2 = car(cdr(lb2))
-        let t2 = view.scroll_top(t, l2, nl2, screen.leaf_h(rw, cc, tr, fw))
+        let h = screen.leaf_h(rw, cc, tr, fw)
+        let oldnt = match win.get(tr, fw) {
+          cons(w0, _) -> win.ntot_of(w0)
+          nil -> nl2
+        }
+        let t2 = if wio == 1 && nl2 > oldnt {
+          tail_follow_top(t, oldnt, nl2, h)
+        } else {
+          view.scroll_top(t, l2, nl2, h)
+        }
         let pw = screen.leaf_w(rw, cc, tr, fw)
         let gw = screen.gutter_width(nl2, pw)
         let col2 = view.col_of_byte(snapshot_line(lines, l2), cb2)
         let lf2 = view.scroll_lft(win.tree_lft(tr, fw), col2, pw - gw)
-        let tr2 = win.put_lft(tr, fw, lf2)
+        let tr2 = win.put(tr, fw, Win(fw, bufs, lines, dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2))
         let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
         let cmdline = if str.eq(m, "cmd") { ci } else { "" }
         // P2-T1: the editor's mode travels into the Screen — the view layer
@@ -2551,7 +2578,7 @@ fn output_focus(st, txt) {
 fn output_here(st, txt) {
   match st {
     Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(cmd_st, doc_st, Wins(out_push_tree(tr, txt), fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      Ed(cmd_st, doc_st, Wins(out_push_tree(tr, txt, rw, cc, tr), fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
   }
 }
 
@@ -2560,23 +2587,33 @@ fn output_here(st, txt) {
 // the bytes and each record gets the new mirror (join + concat + split — the
 // mirror is the editor's last-known content, so a non-focused window needs no
 // BView round trip).
-fn out_push_tree(t, txt) {
+fn out_push_tree(t, txt, rw, cc, tree) {
   match t {
-    LLeaf(w) -> LLeaf(out_push(w, txt))
-    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, out_push_tree(a, txt), out_push_tree(b, txt))
+    LLeaf(w) -> LLeaf(out_push(w, txt, screen.leaf_h(rw, cc, tree, win.wid_of(w))))
+    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, out_push_tree(a, txt, rw, cc, tree), out_push_tree(b, txt, rw, cc, tree))
   }
+}
+// Number of NEW lines carried by one append. The mirror already joins/splits
+// the whole buffer below; this count is only over the incoming chunk, so the
+// follow decision itself stays incremental (no second full-buffer pass).
+fn added_lines(txt) {
+  let n = list.length(str.split(txt, "\n"))
+  if n > 0 { n - 1 } else { 0 }
 }
 // Append to an output window, leaving file windows alone: the buffer actor gets
 // the bytes and the Win record gets the new mirror (join + concat + split — the
 // mirror is the editor's last-known content, so a non-focused window needs no
-// BView round trip).
-fn out_push(w, txt) {
+// BView round trip). tail_follow_top below is the same single criterion the
+// focused path uses; h <= 0 means the window is not in a laid-out tree yet.
+fn out_push(w, txt, h) {
   match w {
-    Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, _) -> {
+    Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt0) -> {
       if io == 1 {
         let cur = str.join(ls, "\n")
         send(bu, BInsert(str.length(cur), txt))
-        win.win_new(id, bu, str.split(str.concat(cur, txt), "\n"), dt, tp, lf, io, nm, dy, cf, sl, ae)
+        let nt1 = nt0 + added_lines(txt)
+        let tp2 = if h > 0 { tail_follow_top(tp, nt0, nt1, h) } else { tp }
+        Win(id, bu, str.split(str.concat(cur, txt), "\n"), dt, tp2, lf, io, nm, dy, cf, sl, ae, nt1)
       } else {
         w
       }
@@ -2634,8 +2671,15 @@ fn out_parked(st) {
 // same rule as output_new).
 fn output_unpark(st, txt) {
   match st {
-    Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(cmd_st, doc_st, Wins(win.split_at(tr, fw, 0, out_push(out_find(pk), txt)), fw, rw, cc, out_drop(pk), nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+    Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      let pw = out_find(pk)
+      // The parked record has no leaf in `tr` until it is re-shown. Measure
+      // the height on the very tree we are about to install, then append
+      // once with that height — no second criterion, no frame work.
+      let preview = win.split_at(tr, fw, 0, pw)
+      let ph = screen.leaf_h(rw, cc, preview, win.wid_of(pw))
+      Ed(cmd_st, doc_st, Wins(win.split_at(tr, fw, 0, out_push(pw, txt, ph)), fw, rw, cc, out_drop(pk), nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+    }
   }
 }
 
