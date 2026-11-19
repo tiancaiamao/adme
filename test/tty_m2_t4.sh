@@ -221,8 +221,8 @@ fi
 
 # B10: `:1` + `V` (linewise) + bare `:>wc -l` — stdout DISCARDED, body
 # untouched; `:w` to a SNAPSHOT path (checking f.txt at check time would read
-# the session's END state). NOTE: :w <path> moves pa, so an immediate second
-# :w back to f.txt restores the current-file path for the CRLF step below.
+# the session's END state). M3.5: :w <path> is an EXPORT, so the second
+# :w back to f.txt only refreshes the snapshot; the bare :w below is the save.
 if [ -f "$d/f10.bin" ]; then
     printf 'XY\naba\naba\n$(id -u)\n' > "$d/want10.bin"
     if cmp -s "$d/f10.bin" "$d/want10.bin"; then

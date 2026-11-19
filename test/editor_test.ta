@@ -17,7 +17,8 @@
 //      (same adaptation): `@` is IN the list since M1-T3 (§5.1), so it left
 //      the sample as well; `Z` (redo — still backlog) took its place.
 //   4. :w failure -> message row shows the error, buffer content intact,
-//      header still dirty; :w success -> file on disk matches, dirty cleared.
+//      header still dirty; bare :w success -> file on disk matches, dirty
+//      cleared; `:w <path>` success -> bytes exported, path/dirty untouched.
 //   5. :q on dirty buffer -> does not exit, message shown; editor stays alive;
 //      :q! -> EdExit sent to the sink; :q on a clean buffer exits directly.
 //   6. /abc Enter -> dot jumps to first match; n -> next match; n at the last
@@ -420,8 +421,11 @@ fn main() {
   let m4 = quiesce(s4, 250)
   let saved = file.read("/tmp/adme-t7-w.txt")
   let ok41 = check_str("4: :w success writes buffer to disk", saved, "Zhi")
-  let ok42 = check_true("4: header clean + new path after :w", contains(sdump(s4), "/tmp/adme-t7-w.txt\""))
-  let ok43 = check_true("4: no star in header after :w", contains(sdump(s4), "f.txt") == false)
+  // M3.5: an explicit path is an EXPORT — the file appears on disk but the
+  // buffer keeps its own path and its dirty bit (section 8/9 use a bare
+  // `:w` to pin the save-point path).
+  let ok42 = check_true("4: :w <path> keeps the buffer path", contains(sdump(s4), "NORMAL f.txt"))
+  let ok43 = check_true("4: :w <path> keeps the dirty bit", contains(sdump(s4), "f.txt *"))
   let rm1 = file.remove("/tmp/adme-t7-w.txt")
 
   // ================= 5. :q dirty -> stays; :q! -> exits =================
@@ -588,14 +592,16 @@ fn main() {
   // re-dirties the star, and once undo walks back to the saved state `:q`
   // passes again — the dirty bit the cmdline gate reads must track
   // undo/redo, not just edits.
-  let p8 = mkpair("ab\ncd", "f.txt")
+  let p8 = mkpair("ab\ncd", "/tmp/adme-u1-t8.txt")
   let e8 = p_ed(p8)
   let s8 = p_snk(p8)
   let g0 = quiesce(s8, 200)
   // establish the saved point explicitly (the seeding BInsert is itself a
   // transaction, so without this the pair starts dirty): `:w` to /tmp and
   // remove the file at the end, section-4 style.
-  keys(e8, ":w /tmp/adme-u1-t8.txt\r")
+  keys(e8, ":w /tmp/adme-u1-t8.txt\r")   // M3.5 export: bytes out, no state change
+  let g0a = quiesce(s8, 250)
+  keys(e8, ":w\r")                       // the save point still needs a bare :w
   let g0b = quiesce(s8, 250)
 
   keys(e8, "x")
@@ -631,11 +637,13 @@ fn main() {
   // the save point is clean, two fresh edits at the saved depth dirty the
   // header AND make `:q` refuse, and u+ctrl+r back to the save point is clean
   // again (`:q` exits).
-  let p9 = mkpair("abcd", "u1-w9.txt")
+  let p9 = mkpair("abcd", "/tmp/adme-u1-w9.txt")
   let e9 = p_ed(p9)
   let s9 = p_snk(p9)
   let n0 = quiesce(s9, 200)
-  keys(e9, ":w /tmp/adme-u1-w9.txt\r") // save point = the seeding txn
+  keys(e9, ":w /tmp/adme-u1-w9.txt\r") // M3.5 export first (state untouched)
+  let n0b = quiesce(s9, 250)
+  keys(e9, ":w\r")                     // save point = the seeding txn
   let n1 = quiesce(s9, 250)
   keys(e9, "x")                        // edit 1 -> "bcd"
   let n2 = quiesce(s9, 200)

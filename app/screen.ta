@@ -790,6 +790,34 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
     Disp(pane_rows_g(panes, bh, cols, hits, sel, nil), gcur))
 }
 
+// rows2/rows2_g emit a Row only when cells cover that screen row; the
+// renderer then draws the RESULT LIST from the top, so a pane's absolute rect
+// row is NOT the row where its text appears once an earlier pane is
+// underfilled. The inverse run is built into those rows, so the caret must be
+// placed through the very same compaction — never by adding a magic offset.
+fn compact_row(y, target, bh, rects, vis, srws, scls, fi, hits, sel, cnt) {
+  if y > bh || y >= target {
+    cnt
+  } else {
+    let cells = sort_cells(list.append(
+      leaf_cells_g(y, rects, vis, fi, hits, sel, nil),
+      sep_cells_at(y, srws, scls, nil)))
+    compact_row(y + 1, target, bh, rects, vis, srws, scls, fi, hits, sel,
+      if null?(cells) { cnt } else { cnt + 1 })
+  }
+}
+
+fn compact_cursor(cur, bh, rects, vis, srws, scls, fi, hits, sel) {
+  match cur {
+    Cursor(r, c) ->
+      if r < 1 || r > bh {
+        cur
+      } else {
+        Cursor(compact_row(1, r, bh, rects, vis, srws, scls, fi, hits, sel, 1), c)
+      }
+  }
+}
+
 // the 2D path (design §4.7.8): solve, collect separator cells, compose one
 // Row per screen row from the cells covering it, park the caret inside the
 // focus rectangle.
@@ -801,8 +829,9 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   let fi = win.idx(t, fw)
   let vis = vis_all(panes, rects)
   let vis0 = vis_strip_all(vis)
-  let body = rows2(1, body_h(rows), rects, vis0, srws, scls, fi, hits, sel, nil)
-  let dbody = rows2_g(1, body_h(rows), rects, vis, srws, scls, fi, hits, sel, nil)
+  let bh = body_h(rows)
+  let body = rows2(1, bh, rects, vis0, srws, scls, fi, hits, sel, nil)
+  let dbody = rows2_g(1, bh, rects, vis, srws, scls, fi, hits, sel, nil)
   let fp = pane_idx(panes, fi)
   let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
   let cmd = truncate(cmdline, cols)
@@ -814,12 +843,21 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
     nil
   }
     let fv = nth_vis(vis, fi)
-    let gcur = place_cursor_g(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
+    let gcur0 = place_cursor_g(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
     nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
     top_of(fp), cur_line, cur_byte, cmd, fv_lines(vis, fi), vis_gw(fv), vis_lft(fv))
-    let lcur = place_cursor(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
+    let lcur0 = place_cursor(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
     nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
     top_of(fp), cur_line, cur_byte, cmd, fv_lines0(vis0, fi))
+        // A non-empty cmdline parks the caret there, outside the body list —
+    // never run it through the body-row compaction. The gutter view is the
+    // one the terminal draws; `Screen`'s legacy `dump` cursor stays old-shape
+    // so golden/replay bytes are unchanged (M3.5-A contract).
+    let gcur = if str.length(cmdline) > 0 { gcur0 } else {
+      compact_cursor(gcur0, bh, rects, vis, srws, scls, fi, hits, sel)
+    }
+    let lcur = lcur0
+
   Screen(rows, cols, body, cmd, lcur, hdr, Row(mtxt, mruns), mode, Disp(dbody, gcur))
 }
 

@@ -1,0 +1,106 @@
+// test/m35_b3_write_path_test.ta — M3.5-B/B3: `:w <path>` exports the focused
+// buffer's bytes once, leaving dirty/path alone. Covers the read-only
+// `+output` pane (the only way to get its bytes out) and a failure path.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/file"
+import "tinyactor:lib/os"
+
+fn dump(last, cnt, exits) {
+  match recv() {
+    EdExit -> dump(last, cnt, exits + 1)
+    cons('get, from) -> { send(from, cons(last, cons(cnt, cons(exits, nil)))); dump(last, cnt, exits) }
+    scr -> dump(scr, cnt + 1, exits)
+  }
+}
+fn query(snk) { send(snk, cons('get, self())); recv_after(5000) }
+fn text(snk) { screen.dump_disp(car(query(snk))) }
+fn waits(snk, needle, ms) {
+  let d = text(snk)
+  if str.index_of(d, needle) >= 0 { d } else {
+    if ms <= 0 { d } else { let _t = recv_after(100) waits(snk, needle, ms - 100) }
+  }
+}
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  let _r = recv_after(5000)
+  0
+}
+fn fx() {
+  match recv() {
+    ExecReq(s, d, w) -> {
+      let _o = send(w, ExecOut("HELLO\n"))
+      let _e = send(w, ExecExit(0))
+      fx()
+    }
+    _ -> fx()
+  }
+}
+fn ck(name, ok) {
+  if ok { 1 } else { print(str.concat("FAIL ", name)) 0 }
+}
+fn main() {
+  let b = buffer.start()
+  let _s = seed(b, "echo HELLO\n")
+  let snk = spawn(fn { dump(Screen(0, 0, nil, "", Cursor(0, 0), Row("", nil), Row("", nil), "", Disp(nil, Cursor(0, 0))), 0, 0) })
+  let ed = editor.start(b, snk, "sel.txt", 0, 24, 80)
+  let f = spawn(fn { fx() })
+  let _l = send(ed, EdExecLink(f))
+  let _ready = waits(snk, "NORMAL sel.txt", 5000)
+  let _v = send(ed, Bytes("V@"))
+  let _r0 = waits(snk, "exec: exit 0", 6000)
+  let _j = send(ed, Bytes(" wj"))
+  let _t0 = recv_after(300)
+  let d0 = text(snk)
+  let ok0 = ck("focus is +output", str.index_of(d0, "header \"NORMAL +output") >= 0)
+
+  let out = "/tmp/m35b-b3-export.txt"
+  let _rm = file.remove(out)
+  let _w = send(ed, Bytes(str.concat(":w ", str.concat(out, "\r"))))
+  let _t1 = recv_after(500)
+  let d1 = text(snk)
+  let disk = file.read(out)
+  let ok1 = ck("export writes +output bytes", str.eq(disk, "HELLO\n"))
+  let ok2 = ck("path stays +output", str.index_of(d1, "header \"NORMAL +output") >= 0)
+  let ok3 = ck("dirty stays false (no header star)", str.index_of(d1, "NORMAL +output *") < 0)
+
+  let bad = "/nonexistent-m35b-dir/x.txt"
+  let _rm2 = file.remove(bad)
+  let _w2 = send(ed, Bytes(str.concat(":w ", str.concat(bad, "\r"))))
+  let _t2 = recv_after(500)
+  let d2 = text(snk)
+  let ok4 = ck("failed export reports error", str.index_of(d2, "cannot write ") >= 0 || str.index_of(d2, "cannot rename ") >= 0)
+  let ok5 = ck("failed export leaves no file", null?(file.read(bad)))
+  let ok6 = ck("failed export does not change path", str.index_of(d2, "header \"NORMAL +output") >= 0)
+
+  // Same spelling on an ordinary file buffer: a COPY, not a save-as.
+  let src = "/tmp/m35b-b3-src.txt"
+  let copy = "/tmp/m35b-b3-copy.txt"
+  let _rs = file.remove(src)
+  let _rc = file.remove(copy)
+  let b2 = buffer.start()
+  let _s2 = seed(b2, "abc\n")
+  let snk2 = spawn(fn { dump(Screen(0, 0, nil, "", Cursor(0, 0), Row("", nil), Row("", nil), "", Disp(nil, Cursor(0, 0))), 0, 0) })
+  let ed2 = editor.start(b2, snk2, src, 0, 24, 80)
+  let _r2 = waits(snk2, "NORMAL /tmp/m35b-b3-src.txt", 5000)
+  let _x = send(ed2, Bytes("x"))
+  let _t3 = recv_after(300)
+  let d3 = text(snk2)
+  let ok7 = ck("file buffer is dirty before export", str.index_of(d3, "NORMAL /tmp/m35b-b3-src.txt *") >= 0)
+  let _w3 = send(ed2, Bytes(str.concat(":w ", str.concat(copy, "\r"))))
+  let _t4 = recv_after(500)
+  let d4 = text(snk2)
+  let ok8 = ck("export writes the ordinary buffer's bytes", str.eq(file.read(copy), "bc\n"))
+  let ok9 = ck("export keeps the ordinary buffer's path and dirty bit",
+    str.index_of(d4, "NORMAL /tmp/m35b-b3-src.txt *") >= 0)
+
+  let total = ok0 + ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9
+  if total == 10 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/10", ""))))
+    os.exit(1)
+  }
+}

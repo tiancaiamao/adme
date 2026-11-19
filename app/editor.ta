@@ -1910,9 +1910,9 @@ fn exec_cmd_m0(st, line) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
             match cmd.parse(line) {
-        Write(pth) -> do_write(st, Write(pth), 0)
+        Write(pth) -> do_write(st, Write(pth), 0, b, cf)
         // :wq = save current path, then quit on the BSaved ack
-        WriteQuit -> do_write(st, Write(""), 1)
+        WriteQuit -> do_write(st, Write(""), 1, b, cf)
         Quit(f) -> {
           if f == 1 {
             quit_now(st)
@@ -1950,11 +1950,44 @@ fn exec_cmd_m0(st, line) {
 // temporary file is left behind (spec §2.5(4)); the refusal is visible on the
 // message row (merr=1) and requests one frame. `:wq` on `+output` therefore
 // does NOT quit either — qsave is never armed.
-fn do_write(st, c, iswq) {
+fn do_write(st, c, iswq, b, cf) {
+  match c {
+    // M3.5 (design §4.7.1 / §5.1, 2026-11-18 ruling): an EXPLICIT path is
+    // an export, not a save. It is the only way to get a read-only `+output`
+    // (or a nameless buffer) onto disk: write the focused bytes once, then
+    // leave the document's path/dirty and the window identity untouched.
+    // `:w` / `:wq` still use save_write below.
+    Write(pth) ->
+      if str.length(pth) > 0 {
+        export_write(st, pth, b, cf)
+      } else {
+        do_save(st, c, iswq)
+      }
+    _ -> do_save(st, c, iswq)
+  }
+}
+
+fn do_save(st, c, iswq) {
   if isout_of(st) == 1 {
     refuse_write(st)
   } else {
     save_write(st, c, iswq)
+  }
+}
+
+// One-shot file write: no BSave ack, no BUndo*, so the buffer keeps its save
+// point and its name (+output stays +output). A failure only touches the
+// message row — save_file itself removes its temp file on every error path.
+fn export_write(st, pth, b, cf) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      let e = fileio.save_file(pth, b, cf)
+      if str.eq(e, "") {
+        Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      } else {
+        ed_msg(st, e)
+      }
+    }
   }
 }
 

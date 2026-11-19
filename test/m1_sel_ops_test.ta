@@ -323,6 +323,19 @@ fn mkex(txt) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
+// mkex_path: mkex with an absolute temp filename, so a bare `:w` can pin a
+// save point without ever writing into the repository.
+fn mkex_path(txt, path) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, path, 0, ROWS, COLS)
+  let ex = exec.start()
+  let _l = send(ed, EdExecLink(ex))
+  let _q = recv_after(300)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
 fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
@@ -790,7 +803,7 @@ fn main() {
   // (4) M1.1-FIX1 (ruling §4.7.4 / eval F1): the LAST FILE window is never
   //     parked. Dirty file window + `+output` is exactly the state the old code
   //     could reach — and `:q` then dropped the edits with no way back.
-  let pW3 = mkex(FIX)
+  let pW3 = mkex_path(FIX, "/tmp/adme-m11-a1w.txt")
   let bW3 = p_buf(pW3)
   let eW3 = p_ed(pW3)
   let sW3 = p_snk(pW3)
@@ -808,7 +821,7 @@ fn main() {
   let ok67 = check_str("W12 `SPC w c` on the LAST file window refuses with a notice",
     msg(sW3), "Last file window (:q to quit)")
   let ok68 = check_str("W13 ... the dirty file window is untouched and still the focus",
-    hdr(sW3), "NORMAL f.txt [1/2] *")
+    hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt [1/2] *")
   let ok69 = check_int("W14 ... the window count is unchanged (both panes are still laid out)",
     nbody(sW3), nb3b)
   let ok70 = check_int("W15 ... and the refusal drew exactly one frame", cW4, cW3 + 1)
@@ -817,15 +830,15 @@ fn main() {
   keys(eW3, " ww")               // and round again
   let _w13 = recv_after(300)
   let ok71 = check_str("W16 ... and BOTH windows are still reachable (`park` holds no file window)",
-    hdr(sW3), "NORMAL f.txt [1/2] *")
+    hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt [1/2] *")
   keys(eW3, ":q\r")
   let _w14 = recv_after(500)
   let ok72 = check_str("W17 ... so `:q` still refuses: the dirty buffer is still guarded",
     msg(sW3), "No write since last change (:q!)")
   let ok73 = check_int("W18 ... the editor is still alive", sexit(sW3), 0)
-  keys(eW3, ":w /tmp/adme-m11-a1w.txt\r")
+  keys(eW3, ":w\r")
   let _w15 = recv_after(500)
-  let ok74 = check_str("W19 ... and `:w` still saves it (the dirty mark is gone)",
+  let ok74 = check_str("W19 ... and bare `:w` still saves it (the dirty mark is gone)",
     hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt [1/2]")
   let ok75 = check_str("W20 ... with the edited bytes on disk",
     file.read("/tmp/adme-m11-a1w.txt"), "bcdef\nghijkl\nmnopqr\nlast")

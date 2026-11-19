@@ -315,7 +315,7 @@ fn mkex(rows, cols, txt) {
   let buf = buffer.start()
   seed(buf, txt)
   let snk = spawn(fn { sink("", 0, 0) })
-  let ed = editor.start(buf, snk, "t4.txt", 0, rows, cols)
+  let ed = editor.start(buf, snk, "/tmp/adme-u1-pipe.txt", 0, rows, cols)
   let ex = exec.start()
   let _l = send(ed, EdExecLink(ex))
   cons(buf, cons(ed, cons(snk, nil)))
@@ -455,7 +455,9 @@ fn main() {
     let _qe = quiesce(snk_e, 2000)
   // establish the saved point: the seeding BInsert is itself a transaction,
   // so without `:w` the buffer could never return to "clean" by undoing
-  keys(ede, ":w /tmp/adme-u1-pipe.txt\r")
+  keys(ede, ":w /tmp/adme-u1-pipe.txt\r") // M3.5 export (no state change)
+  let _qew0 = quiesce(snk_e, 500)
+  keys(ede, ":w\r")                       // the save point needs a bare :w
   let _qew = quiesce(snk_e, 500)
   keys(ede, "V|tr a-z A-Z\r")
   let _we1 = wait_whole(p_buf(pe), "ECHO HI\nfoo bar baz\nzzz", 6000)
