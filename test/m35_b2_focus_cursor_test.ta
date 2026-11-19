@@ -1,9 +1,11 @@
 // test/m35_b2_focus_cursor_test.ta — M3.5-B/B2: after a +output pane appears
-// and takes focus, `v l` must put the native caret on the SAME compacted body
-// row as the inverse run that shows the selection. The legacy build2 cursor
-// used the pane's absolute rect row (15), while rows2_g compacts empty rows
-// (inverse lands on body row 6), so this is red before the fix.
-// expect: PASS
+// and takes focus, `v l` puts the native caret on the body row where the
+// inverse run shows the selection. M3.5-D makes body rows == rect rows, so the
+// expected screen row is now the focus pane's rect row (15), not the compacted
+// row (6) that the old rows2 produced:
+//   before D: inverse body row=6, caret=(6,3)
+//   after  D: inverse body row=15, caret=(15,3)
+// The caret column is unaffected (3 in both). expect: PASS
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
@@ -88,9 +90,11 @@ fn main() {
     Cursor(r, c) -> {
       match found {
         cons(i, cons(ic, cons(il, _))) -> {
-          if r != i || c != ic + il - 1 {
-            print(str.concat(str.concat("FAIL: cursor ", str.concat(str.from_int(r), str.concat(",", str.from_int(c)))),
-              str.concat(" vs inverse row ", str.concat(str.from_int(i), str.concat(" col ", str.from_int(ic + il - 1))))))
+                    if i != 15 || r != 15 || c != 3 || ic + il - 1 != 3 {
+            let gotc = str.concat(str.from_int(r), str.concat(",", str.from_int(c)))
+            let invc = str.concat(str.from_int(i), str.concat(",", str.from_int(ic + il - 1)))
+            print(str.concat(str.concat("FAIL: cursor ", gotc), str.concat(" inverse ", invc)))
+            print("FAIL: want cursor 15,3 inverse 15,3")
             os.exit(1)
           }
           print("PASS")

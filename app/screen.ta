@@ -790,34 +790,6 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
     Disp(pane_rows_g(panes, bh, cols, hits, sel, nil), gcur))
 }
 
-// rows2/rows2_g emit a Row only when cells cover that screen row; the
-// renderer then draws the RESULT LIST from the top, so a pane's absolute rect
-// row is NOT the row where its text appears once an earlier pane is
-// underfilled. The inverse run is built into those rows, so the caret must be
-// placed through the very same compaction — never by adding a magic offset.
-fn compact_row(y, target, bh, rects, vis, srws, scls, fi, hits, sel, cnt) {
-  if y > bh || y >= target {
-    cnt
-  } else {
-    let cells = sort_cells(list.append(
-      leaf_cells_g(y, rects, vis, fi, hits, sel, nil),
-      sep_cells_at(y, srws, scls, nil)))
-    compact_row(y + 1, target, bh, rects, vis, srws, scls, fi, hits, sel,
-      if null?(cells) { cnt } else { cnt + 1 })
-  }
-}
-
-fn compact_cursor(cur, bh, rects, vis, srws, scls, fi, hits, sel) {
-  match cur {
-    Cursor(r, c) ->
-      if r < 1 || r > bh {
-        cur
-      } else {
-        Cursor(compact_row(1, r, bh, rects, vis, srws, scls, fi, hits, sel, 1), c)
-      }
-  }
-}
-
 // the 2D path (design §4.7.8): solve, collect separator cells, compose one
 // Row per screen row from the cells covering it, park the caret inside the
 // focus rectangle.
@@ -849,13 +821,9 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
     let lcur0 = place_cursor(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
     nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
     top_of(fp), cur_line, cur_byte, cmd, fv_lines0(vis0, fi))
-        // A non-empty cmdline parks the caret there, outside the body list —
-    // never run it through the body-row compaction. The gutter view is the
-    // one the terminal draws; `Screen`'s legacy `dump` cursor stays old-shape
-    // so golden/replay bytes are unchanged (M3.5-A contract).
-    let gcur = if str.length(cmdline) > 0 { gcur0 } else {
-      compact_cursor(gcur0, bh, rects, vis, srws, scls, fi, hits, sel)
-    }
+    // Rows are now indexed by screen row, so the rect-row caret needs no
+    // compaction: place_cursor_g/place_cursor already answer screen rows.
+    let gcur = gcur0
     let lcur = lcur0
 
   Screen(rows, cols, body, cmd, lcur, hdr, Row(mtxt, mruns), mode, Disp(dbody, gcur))
@@ -915,10 +883,9 @@ fn vis_all(panes, rects) {
 
 
 // one Row per screen row: the cells covering `y` (leaf slices + separator
-// cells), left to right. A row exists when at least one real cell covers it
-// — a leaf's blank LINE is a real cell (text ""), a region past a leaf's
-// content simply has none (an underfilled pane does not pull neighbours up:
-// split panes keep their solved positions).
+// cells), left to right, or an EMPTY row when no cell covers it. An underfilled
+// pane does not pull its neighbours up: split panes keep their solved screen
+// rows, and both channels (legacy dump + gutter display) have exactly bh rows.
 fn rows2(y, bh, rects, vis, srws, scls, fi, hits, sel, acc) {
   if y > bh {
     list.reverse(acc)
@@ -926,10 +893,8 @@ fn rows2(y, bh, rects, vis, srws, scls, fi, hits, sel, acc) {
     let cells = sort_cells(list.append(
       leaf_cells(y, rects, vis, fi, hits, sel, nil),
       sep_cells_at(y, srws, scls, nil)))
-    match cells {
-      nil -> rows2(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, acc)
-            _ -> rows2(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, cons(compose_row(cells, 0, "", nil), acc))
-    }
+    rows2(y + 1, bh, rects, vis, srws, scls, fi, hits, sel,
+      cons(if null?(cells) { Row("", nil) } else { compose_row(cells, 0, "", nil) }, acc))
   }
 }
 
@@ -941,10 +906,8 @@ fn rows2_g(y, bh, rects, vis, srws, scls, fi, hits, sel, acc) {
     let cells = sort_cells(list.append(
       leaf_cells_g(y, rects, vis, fi, hits, sel, nil),
       sep_cells_at(y, srws, scls, nil)))
-    match cells {
-      nil -> rows2_g(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, acc)
-            _ -> rows2_g(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, cons(compose_row(cells, 0, "", nil), acc))
-    }
+    rows2_g(y + 1, bh, rects, vis, srws, scls, fi, hits, sel,
+      cons(if null?(cells) { Row("", nil) } else { compose_row(cells, 0, "", nil) }, acc))
   }
 }
 

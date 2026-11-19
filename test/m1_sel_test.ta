@@ -47,6 +47,10 @@ const NCHECKS = 73
 
 const FIX = "echo hi\nfoo bar baz\n  indented line\n\"quoted txt\" here\nsq 'in single' end\ncall(a + b) now\nsrc/exec.ta:12 x\nhttp://x.y/z\n中文mixed\nsrc/中文\nlast no newline"
 
+// M3.5-D: the +output pane's first body line sits at body index 14. rows=24
+// gives bh=21; the file pane owns body rows 1..13 (NROWS=11 lines of text plus
+// two blank rows), row 14 is the separator, and +output's rect starts at row 15
+// — body index 14 = NROWS + 3. The F group pins this ABSOLUTE index on purpose.
 const NROWS = 11
 
 // the clamp fixture: ONE 60-byte line, so a 20-column pane cuts the run strictly
@@ -400,15 +404,15 @@ fn main() {
     runs_i(dF4, 0), "0:7:inv")
   let dF5 = again(ed2, snk2, " wwV")
   let f5 = check_str("F5 a `V` in +output selects ITS line (all 7 columns of out one)",
-    runs_i(dF5, NROWS + 1), "0:7:inv")
+    runs_i(dF5, NROWS + 3), "0:7:inv")
   let dF6 = again(ed2, snk2, " ww")
   let f6 = check_str("F6 back in the file: still line 0 of the file, not the +output range",
     runs_i(dF6, 0), "0:7:inv")
   let f6b = check_str("F6 ... and the +output pane keeps its own (not drawn while unfocused)",
-    row_i(dF6, NROWS + 1), "row \"out one\" -")
+    row_i(dF6, NROWS + 3), "row \"out one\" -")
   let dF7 = again(ed2, snk2, " ww")
   let f7 = check_str("F7 ... and switching back restores the +output selection too",
-    runs_i(dF7, NROWS + 1), "0:7:inv")
+    runs_i(dF7, NROWS + 3), "0:7:inv")
   let f7b = check_str("F7 ... the file pane is the unfocused one now (no run)",
     row_i(dF7, 0), "row \"echo hi\" -")
   let f8 = check_str("F8 the body of the file window is still byte-identical", whole(buf2), FIX)

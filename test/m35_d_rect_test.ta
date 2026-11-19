@@ -1,0 +1,135 @@
+// test/m35_d_rect_test.ta — M3.5-D: split panes draw at their solved rect
+// screen rows even when an earlier pane is underfilled. Both dump channels
+// (legacy body + gutter display) must have exactly bh rows; the caret already
+// speaks rect rows and must NOT be compacted. expect: PASS
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/win"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+const NCHECKS = 33
+
+fn ck(name, got, want) {
+  if got == want { 1 } else {
+    print(str.concat(str.concat(str.concat("FAIL ", name), str.concat(": got ", str.from_int(got))), str.concat(" want ", str.from_int(want))))
+    0
+  }
+}
+fn cks(name, got, want) {
+  if str.eq(got, want) { 1 } else {
+    print(str.concat(str.concat(str.concat("FAIL ", name), str.concat(": got [", got)), str.concat("] want [", str.concat(want, "]"))))
+    0
+  }
+}
+
+fn wrec(id, nm, ls) { win.win_new(id, self(), ls, 0, 0, 0, 0, nm, 0, 0, SelNone, "1,$") }
+fn pane(ls, nm) { Pane(ls, 0, nm, 0, 0, list.length(ls)) }
+
+fn first_lines() { cons("ONLY", nil) }
+fn second_lines() { cons("SECOND-ONE", cons("SECOND-TWO", cons("SECOND-THREE", nil))) }
+fn third_lines() { cons("THIRD-ONE", nil) }
+fn panes3() {
+  cons(pane(first_lines(), "first"),
+    cons(pane(second_lines(), "second"),
+      cons(pane(third_lines(), "third"), nil)))
+}
+fn tree3() {
+  LSplit(0, 1, 1, LLeaf(wrec(1, "first", first_lines())),
+    LSplit(0, 1, 1, LLeaf(wrec(2, "second", second_lines())),
+      LLeaf(wrec(3, "third", third_lines()))))
+}
+
+// 24 rows: bh=21. Top split 7 + separator(row 8) + 6 + separator(row 15) + 6.
+fn draw3(fwid, cur_line) {
+  screen.build_panes_sel(24, 40, "t.txt", panes3(), tree3(), fwid,
+    cur_line, 0, "", "", 0, nil, "normal", nil)
+}
+
+// ---- dump parsing (dump format untouched: one "row ..." line per body row) --
+fn all_lines(d) { str.split(d, "\n") }
+fn find_pref(ls, pref) {
+  match ls {
+    nil -> ""
+    cons(h, t) -> if str.eq(str.substr(h, 0, str.length(pref)), pref) { h } else { find_pref(t, pref) }
+  }
+}
+fn is_row(s) { str.eq(str.substr(s, 0, 5), "row \"") }
+fn body_n(d) {
+  let h = find_pref(all_lines(d), "body ")
+  str.to_int(str.substr(h, 5, str.length(h) - 5))
+}
+fn row(d, i) { list.nth(list.filter(is_row, all_lines(d)), i - 1) }
+fn cur(d) { find_pref(all_lines(d), "cursor ") }
+
+fn rect(gs, i) {
+  match list.nth(gs, i - 1) {
+    Geo(y, x, h, w) -> cons(y, cons(x, cons(h, cons(w, nil))))
+    _ -> nil
+  }
+}
+fn rf(gs, i, f) { list.nth(rect(gs, i), f) }
+
+fn main() {
+  let s = draw3(2, 2)
+  let d = screen.dump(s)
+  let dd = screen.dump_disp(s)
+  let gs = screen.geo(24, 40, tree3())
+
+  // the geometry the frame must agree with (hard-coded numbers, not relations)
+  let g1 = ck("rect1 y", rf(gs, 1, 0), 1) + ck("rect1 h", rf(gs, 1, 2), 7)
+  let g2 = ck("rect2 y", rf(gs, 2, 0), 9) + ck("rect2 h", rf(gs, 2, 2), 6)
+  let g3 = ck("rect3 y", rf(gs, 3, 0), 16) + ck("rect3 h", rf(gs, 3, 2), 6)
+
+  // both channels: exactly bh rows, not the old compacted 9
+  let lens = ck("legacy body len", body_n(d), 21) + ck("disp body len", body_n(dd), 21)
+  let r8 = cks("sep row 8 legacy", row(d, 8), "row \"--- [win 2/3] second--------------------\" 0:40:inv")
+  let r9 = cks("pane2 first line at rect row 9", row(d, 9), "row \"SECOND-ONE\" -")
+  let r9g = cks("pane2 first line + gutter at row 9", row(dd, 9), "row \"1 SECOND-ONE\" -")
+  let r11 = cks("pane2 dot line at rect row 11", row(d, 11), "row \"SECOND-THREE\" -")
+  let r12 = cks("pane2 empty tail row 12", row(d, 12), "row \"\" -")
+  let r16 = cks("pane3 first line at rect row 16", row(d, 16), "row \"THIRD-ONE\" -")
+  let r16g = cks("pane3 first line + gutter at row 16", row(dd, 16), "row \"1 THIRD-ONE\" -")
+  let r21 = cks("last body row 21", row(d, 21), "row \"\" -")
+
+  // focus in pane 2: caret screen row == its rect row + dot offset (line 2)
+  let c1 = cks("legacy caret rect row", cur(d), "cursor 11 0")
+  let c2 = cks("disp caret rect row", cur(dd), "cursor 11 2")
+
+  // degenerate: rows=2/3 have no body at all; rows=4 has bh=1, no separator
+  let s2 = screen.build_panes_sel(2, 40, "t.txt", panes3(), tree3(), 2, 0, 0, "", "", 0, nil, "normal", nil)
+  let s3 = screen.build_panes_sel(3, 40, "t.txt", panes3(), tree3(), 2, 0, 0, "", "", 0, nil, "normal", nil)
+  let e2 = ck("rows=2 body", body_n(screen.dump(s2)), 0) + ck("rows=2 disp body", body_n(screen.dump_disp(s2)), 0)
+  let e3 = ck("rows=3 body", body_n(screen.dump(s3)), 0) + ck("rows=3 disp body", body_n(screen.dump_disp(s3)), 0)
+  let e2c = cks("rows=2 caret", cur(screen.dump(s2)), "cursor 1 0")
+  let e3c = cks("rows=3 caret", cur(screen.dump(s3)), "cursor 1 0")
+
+  let s4 = screen.build_panes_sel(4, 40, "t.txt", panes3(), tree3(), 1, 0, 0, "", "", 0, nil, "normal", nil)
+  let e4 = ck("rows=4 body", body_n(screen.dump(s4)), 1) + ck("rows=4 disp body", body_n(screen.dump_disp(s4)), 1)
+  let e4r = cks("rows=4 row 1", row(screen.dump(s4), 1), "row \"ONLY\" -")
+
+  // one pane in the panes list but a split tree still emits its separator row
+  let solo = cons(pane(first_lines(), "first"), nil)
+  let st = LSplit(0, 1, 1, LLeaf(wrec(1, "first", first_lines())), LLeaf(wrec(2, "ghost", third_lines())))
+  let ss = screen.build_panes_sel(24, 40, "t.txt", solo, st, 1, 0, 0, "", "", 0, nil, "normal", nil)
+  let e5 = ck("one-pane split body", body_n(screen.dump(ss)), 21)
+  let e5r = cks("one-pane split row 11 is separator",
+    if str.index_of(row(screen.dump(ss), 11), "--- [win 2/1]") >= 0 { "yes" } else { "no" }, "yes")
+
+  // vertical split: underfilled left pane must not move the '|' gutter column
+  let vl = cons(pane(first_lines(), "left"), cons(pane(second_lines(), "right"), nil))
+  let vt = LSplit(1, 1, 1, LLeaf(wrec(1, "left", first_lines())), LLeaf(wrec(2, "right", second_lines())))
+  let vs = screen.build_panes_sel(8, 20, "t.txt", vl, vt, 2, 0, 0, "", "", 0, nil, "normal", nil)
+  let vd = screen.dump(vs)
+  let e6 = ck("vertical body", body_n(vd), 5)
+  let vg1 = cks("vertical gutter row 1", row(vd, 1), "row \"ONLY      |SECOND-ON\" -")
+  let vg5 = cks("vertical gutter row 5", row(vd, 5), "row \"          |\" -")
+  let v5 = cks("vertical line stays at rect row 2", row(vd, 2), "row \"          |SECOND-TW\" -")
+
+  let total = g1 + g2 + g3 + lens + r8 + r9 + r9g + r11 + r12 + r16 + r16g + r21 +
+    c1 + c2 + e2 + e3 + e2c + e3c + e4 + e4r + e5 + e5r + e6 + vg1 + vg5 + v5
+  if total == NCHECKS { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/", str.from_int(NCHECKS)))))
+    os.exit(1)
+  }
+}

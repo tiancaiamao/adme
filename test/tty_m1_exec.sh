@@ -255,16 +255,17 @@ if run_tty; then
                 check_count "$k" 'b' 1 "fk ... and the child was still alive when that key was drawn"
 
                 # fk2: one more key, one more visible change, still mid-run
-                # M3.5-B2: the caret must share the focus pane's COMPACTED
-                # body geometry. The output pane's separator is drawn on row
-                # 6, so `j` moves the caret to [7;3H — the old [17;3H here
-                # encoded the +9 cursor/inverse offset that B2 fixed.
-                if k2=$(first_frame_with "${ESC}[7;3H" $((k + 1))); then
-                    frame_caret "$k2" "${ESC}[7;3H" "fk2 'j' moved the caret down a row in the output pane"
+                # M3.5-D: rows2/rows2_g now emit one Row per screen row, so a
+                # rect row IS the screen row — no compaction inversion. The
+                # +output rect starts at y=15, so `j` puts the caret on row 16
+                # (CUP [17;3H). The old [7;3H encoded the M3.5-B compacted
+                # geometry; that inversion is gone with compact_cursor.
+                if k2=$(first_frame_with "${ESC}[17;3H" $((k + 1))); then
+                    frame_caret "$k2" "${ESC}[17;3H" "fk2 'j' moved the caret down a row in the output pane"
                     frame_differs "$k2" "$k" "fk2 ... the two frames differ (the key reached the screen)"
                     check_count "$k2" 'b' 1 "fk2 ... still before the 2nd chunk: the editor never blocked"
                 else
-                    bad "no frame after f$k shows the caret on row 7: 'j' mid-run was not drawn"
+                    bad "no frame after f$k shows the caret on row 17: 'j' mid-run was not drawn"
                 fi
             else
                 bad "'SPC w j' during the run drew no frame (the editor blocked on the child)"
