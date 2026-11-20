@@ -1,0 +1,292 @@
+// test/range_select_test.ta — `:<a>,<b>` + Enter with an EMPTY command: enter
+// the SAME linewise selection `V` + motions produce (task .pge/task-range-select.md).
+//
+// The acceptance core is the EQUIVALENCE, not a new "address selection" dot:
+//   R  `:1,3<CR>` draws byte-identically to `V j j`, and `d` afterwards deletes
+//      exactly the bytes `V j j d` deletes.
+//   S  a single address `:3` stays a jump (no inverse run), errors keep the
+//      existing addr.ta messages, and existing `:a,b d` is untouched.
+//   A  any address form that EVALUATES to lines selects the same way: `/re/`,
+//      `.`, `$`, `+n`/`-n`; a failing side keeps its addr error, and `?` is not
+//      in the closed grammar (unchanged M0 "Unknown command"). `:$,$` selects
+//      that one line, not a no-op.
+//   E  an empty buffer and a trailing newline (the implicit empty last line)
+//      are safe.
+//
+// Every check prints "ok - <label>" or "FAIL - <label>" and PASS only when all
+// pass (run_all.sh is red either way).
+//
+// 20 checks. Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+const NCHECKS = 20
+
+const FIX = "line one\nline two\nline three\nline four"
+const TAIL = "a\nb\nc\n"
+
+// ---- sink actor: latest Screen dump (no frame-count assertions here) ----
+
+fn sink(last) {
+  match recv() {
+    EdExit -> sink(last)
+    cons('dump, from) -> {
+      send(from, last)
+      sink(last)
+    }
+    scr -> sink(screen.dump(scr))
+  }
+}
+
+fn sdump(snk) {
+  send(snk, cons('dump, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+// ---- dump access (same layout as test/m1_sel_test.ta) ----
+
+fn nth(l, k) {
+  match l {
+    nil -> "<none>"
+    cons(h, t) -> if k == 0 { h } else { nth(t, k - 1) }
+  }
+}
+
+fn row_i(d, i) { nth(str.split(d, "\n"), 3 + i) }
+
+fn lastq(s) { lastq_at(s, 0, 0 - 1) }
+
+fn lastq_at(s, i, at) {
+  if i >= str.length(s) {
+    at
+  } else {
+    if str.char_at(s, i) == 34 { lastq_at(s, i + 1, i) } else { lastq_at(s, i + 1, at) }
+  }
+}
+
+fn runs_i(d, i) {
+  let ln = row_i(d, i)
+  let k = lastq(ln)
+  str.substr(ln, k + 2, str.length(ln) - k - 2)
+}
+
+fn cursor_of(d) { find_pre(str.split(d, "\n"), "cursor ") }
+
+fn find_pre(l, p) {
+  match l {
+    nil -> "<none>"
+    cons(h, t) -> if str.eq(str.substr(h, 0, str.length(p)), p) { h } else { find_pre(t, p) }
+  }
+}
+
+fn msg(snk) { msg_walk(str.split(sdump(snk), "\n")) }
+
+fn msg_walk(ls) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) ->
+      if starts_with(h, "message \"") { quote_text(h, 9) } else { msg_walk(t) }
+  }
+}
+
+fn quote_text(ln, from) { str.substr(ln, from, lastq(ln) - from) }
+
+fn starts_with(h, key) {
+  if str.length(h) < str.length(key) { false } else {
+    str.eq(str.substr(h, 0, str.length(key)), key)
+  }
+}
+
+// ---- fixture ----
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+fn mk(txt) {
+  let buf = buffer.start()
+  seed(buf, txt)
+  let snk = spawn(fn { sink("") })
+  let ed = editor.start(buf, snk, "r.txt", 0, 24, 80)
+  let _q = recv_after(300)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// a clean start: Esc drops any selection, gg lands on line 1 column 0, then
+// the case's keys arrive as ONE batch.
+fn at(ed, snk, s) {
+  keys(ed, "\x1b")
+  let _e = recv_after(250)
+  keys(ed, str.concat("gg", s))
+  let _t = recv_after(350)
+  sdump(snk)
+}
+
+// fresh_frame: the expected V-path frame from the same clean fixture.
+fn fresh_frame(s) {
+  let p = mk(FIX)
+  at(p_ed(p), p_snk(p), s)
+}
+
+fn check_str(label, got, want) {
+  let ok = str.eq(got, want)
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '",
+      str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn check_bool(label, ok) {
+  if ok {
+    print(str.concat("ok - ", label))
+  } else {
+    print(str.concat("FAIL - ", label))
+  }
+  if ok { 1 } else { 0 }
+}
+
+fn no_runs(d) {
+  and(str.eq(runs_i(d, 0), "-"),
+    and(str.eq(runs_i(d, 1), "-"),
+      and(str.eq(runs_i(d, 2), "-"), str.eq(runs_i(d, 3), "-"))))
+}
+
+fn main() {
+  // R: one editor for the frame assertions, a second for V j j, and a third
+  //    for the delete — a mutation must never leak into a later assertion.
+  let pR = mk(FIX)
+  let dR = at(p_ed(pR), p_snk(pR), ":1,3\r")
+  let pWV = mk(FIX)
+  let dWV = at(p_ed(pWV), p_snk(pWV), "Vjj")
+  let ok1 = check_str("R1 `:1,3` draws the same frame as `V j j`", dR, dWV)
+  let ok2 = check_bool("R2 rows 1..3 are inverse, row 4 is not",
+    and(str.eq(runs_i(dR, 0), "-") == false,
+      and(str.eq(runs_i(dR, 1), "-") == false,
+        and(str.eq(runs_i(dR, 2), "-") == false, str.eq(runs_i(dR, 3), "-")))))
+  let ok3 = check_str("R3 the cursor lands on line 3 column 0",
+    cursor_of(dR), "cursor 3 0")
+
+  let pD = mk(FIX)
+  at(p_ed(pD), p_snk(pD), ":1,3\r")
+  keys(p_ed(pD), "d")
+  let _d = recv_after(350)
+  let gotD = whole(p_buf(pD))
+  let ok4 = check_str("R4 `d` after `:1,3` deletes exactly lines 1..3",
+    gotD, "line four")
+  keys(p_ed(pWV), "d")
+  let _vd = recv_after(350)
+  let ok5 = check_str("R5 ... byte-identical to `V j j d`",
+    gotD, whole(p_buf(pWV)))
+
+  let pS = mk(FIX)
+  let dS = at(p_ed(pS), p_snk(pS), ":3\r")
+  let ok6 = check_bool("S1 `:3` jumps without selecting anything",
+    and(str.eq(cursor_of(dS), "cursor 3 0"),
+      and(str.eq(runs_i(dS, 0), "-"),
+        and(str.eq(runs_i(dS, 1), "-"), str.eq(runs_i(dS, 2), "-")))))
+
+  let pErr = mk(FIX)
+  let _e1 = at(p_ed(pErr), p_snk(pErr), ":3,1\r")
+  let ok7 = check_str("S2 a reverse range keeps the addr error",
+    msg(p_snk(pErr)), "Address out of range")
+  let _e2 = at(p_ed(pErr), p_snk(pErr), ":1,9\r")
+  let ok8 = check_str("S3 an out-of-range end keeps the addr error",
+    msg(p_snk(pErr)), "Address out of range")
+
+  let pE = mk("")
+  let dE = at(p_ed(pE), p_snk(pE), ":1,1\r")
+  let ok9 = check_bool("E1 an empty buffer stays at 1 0 with no selection",
+    and(str.eq(cursor_of(dE), "cursor 1 0"), str.eq(runs_i(dE, 0), "-")))
+
+  let pT = mk(TAIL)
+  let dT = at(p_ed(pT), p_snk(pT), ":1,$\r")
+  let ok10 = check_bool("E2 `$` selects through the implicit trailing empty line",
+    and(str.eq(cursor_of(dT), "cursor 4 0"),
+      and(str.eq(runs_i(dT, 0), "-") == false,
+        str.eq(runs_i(dT, 2), "-") == false)))
+
+    // A: every address form that EVALUATES to lines takes the same SelLine path.
+  // One editor per case: a success leaves a selection and an error leaves a
+  // message, neither of which may leak into the next frame comparison.
+  let pA1 = mk(FIX)
+  let dA1 = at(p_ed(pA1), p_snk(pA1), ":/one/,/three/\r")
+  let ok11 = check_str("A1 `/one/,/three/` = V j j", dA1, fresh_frame("Vjj"))
+
+  let pA2 = mk(FIX)
+  let dA2 = at(p_ed(pA2), p_snk(pA2), ":1,/three/\r")
+  let ok12 = check_str("A2 `1,/three/` = V j j", dA2, fresh_frame("Vjj"))
+
+  let pA3 = mk(FIX)
+  let dA3 = at(p_ed(pA3), p_snk(pA3), ":/nomatch/,3\r")
+  let ok13 = check_str("A3 a failing left side keeps Pattern not found",
+    msg(p_snk(pA3)), "Pattern not found")
+  let pA4 = mk(FIX)
+  let dA4 = at(p_ed(pA4), p_snk(pA4), ":1,/nomatch/\r")
+  let ok14 = check_str("A4 a failing right side keeps Pattern not found",
+    msg(p_snk(pA4)), "Pattern not found")
+
+  let pA5 = mk(FIX)
+  let dA5 = at(p_ed(pA5), p_snk(pA5), "j:.,3\r")
+  let ok15 = check_str("A5 `.,3` from line 2 = j V j", dA5, fresh_frame("jVj"))
+
+  let pA6 = mk(FIX)
+  let dA6 = at(p_ed(pA6), p_snk(pA6), ":$,$\r")
+  let ok16 = check_str("A6 `$,$` selects that ONE line, not a no-op",
+    dA6, fresh_frame("GV"))
+
+  let pA7 = mk(FIX)
+  let dA7 = at(p_ed(pA7), p_snk(pA7), ":+2,4\r")
+  let ok17 = check_str("A7 leading `+2` = V j j from line 3",
+    dA7, fresh_frame("jjVj"))
+
+  let pA8 = mk(FIX)
+  let dA8 = at(p_ed(pA8), p_snk(pA8), "G:1,-2\r")
+  let ok18 = check_str("A8 trailing `-2` from the last line = V j",
+    dA8, fresh_frame("Vj"))
+
+  let pA9 = mk(FIX)
+  let dA9 = at(p_ed(pA9), p_snk(pA9), ":?x?\r")
+  let ok19 = check_str("A9 `?` is not in the closed grammar (M0 wording kept)",
+    msg(p_snk(pA9)), "Unknown command: ?x?")
+
+  let ok20 = check_bool("A10 every failed address left the buffer unselected",
+    and(str.eq(cursor_of(dA3), "cursor 1 0"),
+      and(no_runs(dA3),
+        and(str.eq(cursor_of(dA4), "cursor 1 0"),
+          and(no_runs(dA4),
+            and(str.eq(cursor_of(dA9), "cursor 1 0"), no_runs(dA9)))))))
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(NCHECKS - total),
+      str.concat(" of ", str.concat(str.from_int(NCHECKS), " checks failed")))))
+    os.exit(1)
+  }
+}

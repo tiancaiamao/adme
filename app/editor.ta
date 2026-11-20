@@ -1539,6 +1539,28 @@ fn sigil_sel_range(a, verb, lo, hi, b, d, sl) {
   }
 }
 
+// `:<a>,<b>` + empty command: enter the SAME SelLine state as `V` at a followed
+// by motions to b — the anchor is the already-evaluated range head, the caret
+// is the first byte of b's line (what a column-0 `j` lands on). Re-evaluating
+// the right side is the only way to name b's line when b is a regex/relative
+// address; the range itself and all failure handling stay in addr.eval.
+// A point range (`:0,0`, `:.,.`) has no b line, so it stays a plain goto; a
+// line that is empty at EOF is still a line (xe/ye = 0) and is selected.
+fn range_sel_dot(a, b, d) {
+  match a {
+    ABoth(x, y) ->
+      match addr.eval(x, b, d) {
+        AAt(_, _, xe) -> match addr.eval(y, b, d) {
+          AAt(bl, _, ye) ->
+            if and(xe == 1, ye == 1) { -1 } else { abs_of(b, car(lb_of(b, bl)), 0) }
+          _ -> -1
+        }
+        _ -> -1
+      }
+    _ -> -1
+  }
+}
+
 fn do_addr_cmd(st, a, verb) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
@@ -1551,9 +1573,14 @@ fn do_addr_cmd(st, a, verb) {
             let r = sigil_sel_range(a, verb, lo, hi, b, d, sl)
             addr_verb(st, verb, car(r), cdr(r), e)
           } else {
-            // 裸地址 = goto：dot 落到范围头（行地址 = 行首；匹配 = 匹配头）
+            // 裸地址 = goto：dot 落到范围头（行地址 = 行首；匹配 = 匹配头）。
+            // 有 range 且命令行空 = 行选中：锚点是范围头、光标是 b 行行首；
+            // 两者都写进既有的 SelLine，后续 d/x/|/@ 与手按 V+jj 同路。
             send(bufs, BUndoSettle)
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            let bd = range_sel_dot(a, b, d)
+            let d2 = if bd >= 0 { bd } else { lo }
+            let sl2 = if bd >= 0 { SelLine(lo) } else { sl }
+            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d2, t, pa, cf, dy, wio, bufs, an, sl2, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           }
         }
       }
