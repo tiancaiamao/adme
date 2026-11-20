@@ -1,0 +1,512 @@
+// test/intraline_motion_test.ta — B4 acceptance: f/F/t/T, ;/,, %, ge, {/}.
+//
+// Assertion-level checks against the real Screen dump (cursor, cmdline echo,
+// message row), byte-exact buffer text, undo-transaction counts and quiesced
+// frame counts. Frame checks pin the "one frame to arrive" contract: each
+// final jump/scroll is ONE frame even when it came from a count prefix.
+//
+// Expected: "ok - ..." for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+const RO = "+output 是只读暂存窗"
+
+// ---- sink / frame helpers (same shape as count_test.ta) ----
+fn sink(last, cnt) {
+  match recv() {
+    EdExit -> sink(last, cnt)
+    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, nil)) } else { r }
+}
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+fn settle(snk) { let _w = recv_after(90); sdump(snk) }
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+fn qc(snk) { quiesce(snk, 60) }
+
+// ---- buffer / editor helpers ----
+fn load(pid, txt) {
+  send(pid, BLoad(txt))
+  send(pid, BSlice(0, 0, self()))
+  let _b = recv_after(5000)
+  0
+}
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+fn txns(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0
+    t -> list.length(t)
+  }
+}
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
+fn infos(ed) { car(cdr(snap(ed))) }
+fn io_of(r) { nth(r, 7) }
+fn find_out(rs) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if io_of(r) == 1 { r } else { find_out(t) }
+  }
+}
+fn out_buf(ed) { nth(find_out(infos(ed)), 3) }
+
+// The Screen dump holds one `cursor` row PER pane; for the split +output
+// test we need the FOCUS pane's dot, so read it from EdSnapshot instead.
+fn focus_rc(ed) {
+  let r = find_out(infos(ed))
+  rc_walk(whole(nth(r, 3)), nth(r, 5), 0, 0)
+}
+fn rc_walk(body, dot, l, base) {
+  let ln = nth(str.split(body, "\n"), l)
+  let w = str.length(ln) + 1
+  if dot < base + w { cons(l + 1, cons(dot - base, nil)) }
+  else { rc_walk(body, dot, l + 1, base + w) }
+}
+fn frow(ed) { car(focus_rc(ed)) }
+fn fcol(ed) { car(cdr(focus_rc(ed))) }
+
+fn mkpair(txt, rows) {
+  let b = buffer.start()
+  let _x = load(b, txt)
+  let snk = spawn(fn { sink("", 0) })
+  let ed = editor.start(b, snk, "f.txt", 0, rows, 40)
+  cons(b, cons(ed, cons(snk, nil)))
+}
+fn mk(txt) { mkpair(txt, 20) }
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 { cur_walk(t) } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else { cur_walk(t) }
+      }
+  }
+}
+fn row(c) { car(c) }
+fn col(c) { car(cdr(c)) }
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+fn not(b) { if b { false } else { true } }
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_int(name, got, want) {
+  let ok = got == want
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    1
+  }
+}
+fn ck_str(name, got, want) {
+  let ok = str.eq(got, want)
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    1
+  }
+}
+
+fn main() {
+  let fails = 0
+
+  // ============ f: forward on this line only; target on cursor = next ======
+  let p1 = mk("abc,def,ghi\n")
+  let e1 = p_ed(p1)
+  let s1 = p_snk(p1)
+  let _d1 = settle(s1)
+  keys(e1, "f,")
+  let d1a = settle(s1)
+  let fails = fails + ck_int("f lands on the first comma after the cursor", col(cur_of(d1a)), 3)
+  keys(e1, "f,")
+  let d1b = settle(s1)
+  let fails = fails + ck_int("f on the target byte finds the NEXT one", col(cur_of(d1b)), 7)
+  let t1 = txns(p_buf(p1))
+  keys(e1, "f,")
+  let d1c = settle(s1)
+  let fails = fails + ck_int("f miss does not move the cursor", col(cur_of(d1c)), 7)
+  let fails = fails + ck("f miss reports Pattern not found: <c>", has(d1c, "Pattern not found: ,"))
+  let fails = fails + ck_int("f miss opens no undo transaction", txns(p_buf(p1)), t1)
+
+  // f never crosses a line (explicit deviation from vim)
+  let p1b = mk("abc\ndef,ghi\n")
+  let e1b = p_ed(p1b)
+  let s1b = p_snk(p1b)
+  let _d1b = settle(s1b)
+  keys(e1b, "f,")
+  let d1bx = settle(s1b)
+  let fails = fails + ck_int("f miss on line 1 does not reach line 2", row(cur_of(d1bx)), 1)
+  let fails = fails + ck("f miss on line 1 reports", has(d1bx, "Pattern not found: ,"))
+
+  // ============ F: backward on this line only ==============================
+  let p2 = mk("abc,def,ghi\n")
+  let e2 = p_ed(p2)
+  let s2 = p_snk(p2)
+  let _d2 = settle(s2)
+  keys(e2, "5lF,")
+  let d2a = settle(s2)
+  let fails = fails + ck_int("F lands on the comma before the cursor", col(cur_of(d2a)), 3)
+  keys(e2, "F,")
+  let d2b = settle(s2)
+  let fails = fails + ck_int("F miss leaves the cursor", col(cur_of(d2b)), 3)
+  let fails = fails + ck("F miss reports", has(d2b, "Pattern not found: ,"))
+
+  // ============ t / T: stop before / after the target =====================
+  let p3 = mk("abc,def,ghi\n")
+  let e3 = p_ed(p3)
+  let s3 = p_snk(p3)
+  let _d3 = settle(s3)
+  keys(e3, "t,")
+  let d3a = settle(s3)
+  let fails = fails + ck_int("t stops one byte before the target", col(cur_of(d3a)), 2)
+  keys(e3, "0$t,")
+  let d3b = settle(s3)
+  let fails = fails + ck_int("t from eol still searches forward (miss)", col(cur_of(d3b)), 11)
+  keys(e3, "T,")
+  let d3c = settle(s3)
+  let fails = fails + ck_int("T stops one byte after the target", col(cur_of(d3c)), 8)
+
+  let p4 = mk(",abc,\n")
+  let e4 = p_ed(p4)
+  let s4 = p_snk(p4)
+  let _d4 = settle(s4)
+  keys(e4, "$F,")
+  let d4a = settle(s4)
+  let fails = fails + ck_int("F reaches a comma at eol", col(cur_of(d4a)), 4)
+  keys(e4, "F,")
+  let d4b = settle(s4)
+  let fails = fails + ck_int("F reaches a comma at line start", col(cur_of(d4b)), 0)
+  keys(e4, "0t,")
+  let d4c = settle(s4)
+  let fails = fails + ck_int("t stops before the last comma on the line", col(cur_of(d4c)), 3)
+
+  // ============ ; / , : repeat same / reversed direction ==================
+  let p5 = mk("abc,def,ghi\n")
+  let e5 = p_ed(p5)
+  let s5 = p_snk(p5)
+  let _d5 = settle(s5)
+  keys(e5, "f,")
+  let _d5a = settle(s5)
+  keys(e5, ";")
+  let d5b = settle(s5)
+  let fails = fails + ck_int("; repeats f in the same direction", col(cur_of(d5b)), 7)
+  keys(e5, ",")
+  let d5c = settle(s5)
+  let fails = fails + ck_int(", repeats F (the reverse direction)", col(cur_of(d5c)), 3)
+  keys(e5, "3;")
+  let d5d = settle(s5)
+  let fails = fails + ck_int("3; with only two commas left is a miss (no clamp)", col(cur_of(d5d)), 3)
+
+  let p6 = mk("abc\n")
+  let e6 = p_ed(p6)
+  let s6 = p_snk(p6)
+  let _d6 = settle(s6)
+  let f6 = qc(s6)
+  keys(e6, ";")
+  let d6a = settle(s6)
+  let f6a = qc(s6)
+  let fails = fails + ck_int("; with no record renders one frame", f6a, f6 + 1)
+  let fails = fails + ck_int("; with no record leaves the cursor", col(cur_of(d6a)), 0)
+
+  // ============ count prefix: 3f, is one final frame, exact hit only ======
+  let p7 = mk("a,b,c,d,e\n")
+  let e7 = p_ed(p7)
+  let s7 = p_snk(p7)
+  let _d7 = settle(s7)
+  let f7 = qc(s7)
+  keys(e7, "3")
+  let d7a = settle(s7)
+  let f7a = qc(s7)
+  let fails = fails + ck_int("count digit renders one frame", f7a, f7 + 1)
+  let fails = fails + ck("count is visible", has(d7a, "cmdline \"3\""))
+  keys(e7, "f")
+  let d7b = settle(s7)
+  let f7b = qc(s7)
+  let fails = fails + ck_int("f char-wait renders one frame", f7b, f7a + 1)
+  let fails = fails + ck("the char-wait is visible on the cmdline", has(d7b, "cmdline \"3f\""))
+  keys(e7, ",")
+  let d7c = settle(s7)
+  let f7c = qc(s7)
+  let fails = fails + ck_int("3f, final jump is ONE frame", f7c, f7b + 1)
+  let fails = fails + ck_int("3f, lands on the third comma", col(cur_of(d7c)), 5)
+  let fails = fails + ck("count + char-wait are cleared after the jump", has(d7c, "cmdline \"\""))
+  keys(e7, "3f,")
+  let d7d = settle(s7)
+  let fails = fails + ck_int("fewer than 3 commas = no motion", col(cur_of(d7d)), 5)
+  let fails = fails + ck("short-count f still reports a miss", has(d7d, "Pattern not found: ,"))
+
+  // ============ %: bracket match, cross-line, nested, no-bracket absorb ===
+  let p8 = mk("(alpha [beta])\n")
+  let e8 = p_ed(p8)
+  let s8 = p_snk(p8)
+  let _d8 = settle(s8)
+  let f8 = qc(s8)
+  keys(e8, "%")
+  let d8a = settle(s8)
+  let f8a = qc(s8)
+  let fails = fails + ck_int("% is ONE frame", f8a, f8 + 1)
+  let fails = fails + ck_int("% from ( jumps to its )", col(cur_of(d8a)), 13)
+  keys(e8, "%")
+  let d8b = settle(s8)
+  let fails = fails + ck_int("% from ) jumps back to (", col(cur_of(d8b)), 0)
+  keys(e8, "7l%")
+  let d8c = settle(s8)
+  let fails = fails + ck_int("% matches [] as well as ()", col(cur_of(d8c)), 12)
+
+  let p9 = mk("(a\nb)\n")
+  let e9 = p_ed(p9)
+  let s9 = p_snk(p9)
+  let _d9 = settle(s9)
+  keys(e9, "%")
+  let d9a = settle(s9)
+  let fails = fails + ck_int("% matches across lines", row(cur_of(d9a)), 2)
+  let fails = fails + ck_int("% cross-line lands on the closing byte", col(cur_of(d9a)), 1)
+
+  let p10 = mk("((x))\n")
+  let e10 = p_ed(p10)
+  let s10 = p_snk(p10)
+  let _d10 = settle(s10)
+  keys(e10, "%")
+  let d10a = settle(s10)
+  let fails = fails + ck_int("% counts nested brackets", col(cur_of(d10a)), 4)
+  keys(e10, "hhh%")
+  let d10b = settle(s10)
+  let fails = fails + ck_int("% from the inner ( matches the inner )", col(cur_of(d10b)), 3)
+
+  let p11 = mk("plain\n")
+  let e11 = p_ed(p11)
+  let s11 = p_snk(p11)
+  let _d11 = settle(s11)
+  let f11 = qc(s11)
+  keys(e11, "%")
+  let d11a = settle(s11)
+  let f11a = qc(s11)
+  let fails = fails + ck_int("% with no bracket on the line renders one frame", f11a, f11 + 1)
+  let fails = fails + ck_int("% with no bracket absorbs (cursor unchanged)", col(cur_of(d11a)), 0)
+
+  let p12 = mk("xx(yy)\n")
+  let e12 = p_ed(p12)
+  let s12 = p_snk(p12)
+  let _d12 = settle(s12)
+  keys(e12, "%")
+  let d12a = settle(s12)
+  let fails = fails + ck_int("% on a non-bracket byte searches forward first", col(cur_of(d12a)), 5)
+
+  // ============ ge: e's mirror, same char classification, no new state ====
+  let p13 = mk("one two\nthree four\n")
+  let e13 = p_ed(p13)
+  let s13 = p_snk(p13)
+  let _d13 = settle(s13)
+  keys(e13, "e")
+  let d13a = settle(s13)
+  let fails = fails + ck_int("e still lands on the end of the current word", col(cur_of(d13a)), 2)
+  keys(e13, "e")
+  let d13b = settle(s13)
+  let fails = fails + ck_int("e moves to the next word end", col(cur_of(d13b)), 6)
+  keys(e13, "ge")
+  let d13c = settle(s13)
+  let fails = fails + ck_int("ge is the inverse of e on one line", col(cur_of(d13c)), 2)
+  keys(e13, "ej")
+  let d13d = settle(s13)
+  let fails = fails + ck_int("j after e keeps the column", row(cur_of(d13d)), 2)
+  keys(e13, "ge")
+  let d13e = settle(s13)
+  let fails = fails + ck_int("ge crosses lines to the previous word end", col(cur_of(d13e)), 4)
+  keys(e13, "ge")
+  let d13f = settle(s13)
+  let fails = fails + ck_int("ge can walk back over the line break", row(cur_of(d13f)), 1)
+  let fails = fails + ck_int("ge across the break lands on two's end", col(cur_of(d13f)), 6)
+
+  let p14 = mk("one\n")
+  let e14 = p_ed(p14)
+  let s14 = p_snk(p14)
+  let _d14 = settle(s14)
+  keys(e14, "ge")
+  let d14a = settle(s14)
+  let fails = fails + ck_int("ge at file start clamps without error", col(cur_of(d14a)), 0)
+  let fails = fails + ck_int("ge at file start stays on row 1", row(cur_of(d14a)), 1)
+  keys(e14, "2ge")
+  let d14b = settle(s14)
+  let fails = fails + ck_int("counted ge at file start is a no-op", col(cur_of(d14b)), 0)
+
+  // ============ { / }: paragraphs, clamp, single paragraph, empty file ====
+  let p15 = mk("A0\nA1\n\nB0\nB1\n\nC0\n")
+  let e15 = p_ed(p15)
+  let s15 = p_snk(p15)
+  let _d15 = settle(s15)
+  let f15 = qc(s15)
+  keys(e15, "}")
+  let d15a = settle(s15)
+  let f15a = qc(s15)
+  let fails = fails + ck_int("} is ONE frame", f15a, f15 + 1)
+  let fails = fails + ck_int("} lands on the next paragraph's first line", row(cur_of(d15a)), 4)
+  keys(e15, "}")
+  let d15b = settle(s15)
+  let fails = fails + ck_int("} again lands on paragraph 3", row(cur_of(d15b)), 7)
+  keys(e15, "}")
+  let d15c = settle(s15)
+  let fails = fails + ck_int("} at the last paragraph clamps", row(cur_of(d15c)), 8)
+  keys(e15, "{")
+  let d15d = settle(s15)
+  let fails = fails + ck_int("{ lands on the previous paragraph's first line", row(cur_of(d15d)), 4)
+  keys(e15, "{")
+  let d15e = settle(s15)
+  let fails = fails + ck_int("{ again lands on paragraph 1", row(cur_of(d15e)), 1)
+  keys(e15, "{")
+  let d15f = settle(s15)
+  let fails = fails + ck_int("{ at the first paragraph clamps", row(cur_of(d15f)), 1)
+
+  let p16 = mk("only\n")
+  let e16 = p_ed(p16)
+  let s16 = p_snk(p16)
+  let _d16 = settle(s16)
+  keys(e16, "}")
+  let d16a = settle(s16)
+  let fails = fails + ck_int("} in a single-paragraph file clamps", row(cur_of(d16a)), 2)
+  keys(e16, "{")
+  let d16b = settle(s16)
+  let fails = fails + ck_int("{ in a single-paragraph file clamps home", row(cur_of(d16b)), 1)
+
+  let p17 = mk("")
+  let e17 = p_ed(p17)
+  let s17 = p_snk(p17)
+  let _d17 = settle(s17)
+  keys(e17, "}")
+  let d17a = settle(s17)
+  let fails = fails + ck_int("} on an empty file stays at row 1", row(cur_of(d17a)), 1)
+  keys(e17, "{")
+  let d17b = settle(s17)
+  let fails = fails + ck_int("{ on an empty file stays at row 1", row(cur_of(d17b)), 1)
+
+  // ============ read-only +output: motions stay live ======================
+  let p18 = mk("keep\n")
+  let b18 = p_buf(p18)
+  let e18 = p_ed(p18)
+  let s18 = p_snk(p18)
+  let _d18 = settle(s18)
+  let _o18 = send(e18, EdOutput("alpha beta\n(z)\nP\n\nQ\n"))
+  let _d18b = settle(s18)
+  keys(e18, " ww")
+  let d18c = settle(s18)
+  let fails = fails + ck("ro: focus is on +output", has(d18c, "NORMAL +output"))
+  let ob18 = out_buf(e18)
+  let ro_text = whole(ob18)
+  let ro_txn = txns(ob18)
+  keys(e18, "fb")
+  let d18f = settle(s18)
+  let fails = fails + ck_int("ro: f works in +output", fcol(e18), 6)
+  let fails = fails + ck("ro: f shows no read-only refusal", not(has(d18f, RO)))
+  keys(e18, "0j%")
+  let d18p = settle(s18)
+  let fails = fails + ck_int("ro: % works in +output", frow(e18), 2)
+  let fails = fails + ck_int("ro: % lands on )", fcol(e18), 2)
+  keys(e18, "j")
+  let _d18j = settle(s18)
+  keys(e18, "}")
+  let d18br = settle(s18)
+  let fails = fails + ck_int("ro: } works in +output", frow(e18), 5)
+  keys(e18, "{")
+  let d18bl = settle(s18)
+  let fails = fails + ck_int("ro: { works in +output", frow(e18), 1)
+  keys(e18, "0e")
+  let _d18e = settle(s18)
+  keys(e18, "ge")
+  let d18ge = settle(s18)
+  let fails = fails + ck_int("ro: ge works in +output", fcol(e18), 4)
+  let fails = fails + ck_str("ro: motions leave +output text alone", whole(ob18), ro_text)
+  let fails = fails + ck_int("ro: motions open no undo transaction", txns(ob18), ro_txn)
+  let fails = fails + ck_str("ro: file buffer untouched", whole(b18), "keep\n")
+
+  // ============ 3 + f + Esc: both prefixes cleared, no motion/undo ========
+  let p19 = mk("abc\n")
+  let b19 = p_buf(p19)
+  let e19 = p_ed(p19)
+  let s19 = p_snk(p19)
+  let _d19 = settle(s19)
+  let t19 = txns(b19)
+  keys(e19, "3")
+  let d19a = settle(s19)
+  let fails = fails + ck("Esc test: count is echoed", has(d19a, "cmdline \"3\""))
+  keys(e19, "f")
+  let d19b = settle(s19)
+  let fails = fails + ck("Esc test: char-wait is echoed", has(d19b, "cmdline \"3f\""))
+  keys(e19, "\x1b")
+  let d19c = settle(s19)
+  let fails = fails + ck("Esc clears both the count and the char-wait", has(d19c, "cmdline \"\""))
+  let fails = fails + ck_int("Esc after f leaves the cursor", col(cur_of(d19c)), 0)
+  let fails = fails + ck_int("Esc after f opens no undo transaction", txns(b19), t19)
+  let f19 = qc(s19)
+  keys(e19, ";")
+  let d19d = settle(s19)
+  let f19a = qc(s19)
+  let fails = fails + ck_int("Esc also clears the repeat record (one frame)", f19a, f19 + 1)
+  let fails = fails + ck_int("repeat after Esc stays put", col(cur_of(d19d)), 0)
+
+  // ============ g-prefix regression: gg / G / w / b / e still work ========
+  let p20 = mk("one two\nthree four\nfive\n")
+  let e20 = p_ed(p20)
+  let s20 = p_snk(p20)
+  let _d20 = settle(s20)
+  keys(e20, "gg")
+  let d20a = settle(s20)
+  let fails = fails + ck_int("gg still goes to line 1", row(cur_of(d20a)), 1)
+  keys(e20, "G")
+  let d20b = settle(s20)
+  let fails = fails + ck_int("G still goes to the last line", row(cur_of(d20b)), 4)
+  keys(e20, "2gg")
+  let d20c = settle(s20)
+  let fails = fails + ck_int("2gg still goes to line 2", row(cur_of(d20c)), 2)
+  keys(e20, "ggw")
+  let d20d = settle(s20)
+  let fails = fails + ck_int("w still finds the next word start", col(cur_of(d20d)), 4)
+  keys(e20, "b")
+  let d20e = settle(s20)
+  let fails = fails + ck_int("b still finds the previous word start", col(cur_of(d20e)), 0)
+  keys(e20, "e")
+  let d20f = settle(s20)
+  let fails = fails + ck_int("e still finds the word end", col(cur_of(d20f)), 2)
+
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}

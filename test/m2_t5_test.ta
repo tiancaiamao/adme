@@ -662,7 +662,7 @@ fn main() {
   // switch a single `g` is a fresh pending (caret does not move); the second
   // `g` completes gg (row 1). If pd survived the switch, the FIRST g would
   // already jump.
-      // B2: `3` used to be an off-list no-op, so "3j" was just one plain `j`.
+  // B2: `3` used to be an off-list no-op, so "3j" was just one plain `j`.
   // Swap only the key face for another unmapped key; frame count and the F10
   // assertions stay byte-for-byte the same.
   keys(es, "Qj")

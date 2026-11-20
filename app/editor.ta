@@ -597,10 +597,10 @@ fn view_ok(st, lines, ep2) {
         let lf2 = view.scroll_lft(win.tree_lft(tr, fw), col2, pw - gw)
         let tr2 = win.put(tr, fw, Win(fw, bufs, out_mirror(lines, wio), dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2, str.length(body2)))
         let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
-        // B2: the count prefix lives in Cmd.cmdin while in NORMAL; echo it
-        // on the same command line as `:`/`/` so a pending count is visible.
+        // B2/B4: a pending NORMAL prefix (count digits, and the single
+        // f/F/t/T char-wait) is echoed on the same command line as `:`/`/`.
         let cmdline = if str.eq(m, "cmd") { ci } else {
-          if str.eq(m, "normal") && count_active(ci) { ci } else { "" }
+          if str.eq(m, "normal") { prefix_echo(ci, pd) } else { "" }
         }
         // P2-T1: the editor's mode travels into the Screen — the view layer
         // turns it into the header tag (indicator) and the caret shape.
@@ -747,24 +747,43 @@ fn snap_key(ev) {
       str.eq(ch, "h") || str.eq(ch, "j") || str.eq(ch, "k") || str.eq(ch, "l") ||
       str.eq(ch, "w") || str.eq(ch, "e") || str.eq(ch, "b") ||
       str.eq(ch, "0") || str.eq(ch, "$") || str.eq(ch, "^") ||
-      str.eq(ch, "g") || str.eq(ch, "G")
+      str.eq(ch, "g") || str.eq(ch, "G") ||
+      // B4: these four plus `;`/`,`/`%`/`{`/`}` are NORMAL motions too, so a
+      // `+output` tail-follow viewport must re-anchor for them as well.
+      str.eq(ch, "f") || str.eq(ch, "F") || str.eq(ch, "t") || str.eq(ch, "T") ||
+      str.eq(ch, ";") || str.eq(ch, ",") || str.eq(ch, "%") ||
+      str.eq(ch, "{") || str.eq(ch, "}")
     _ -> false
   }
 }
 
 fn normal_ev0(st, ev) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      if str.eq(pd, "g") {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      // B4: f/F/t/T open the ONE char-wait state; it takes precedence over
+      // the count state because the digits (if any) are carried inside `ci`.
+      if is_find_pending(pd) {
+        find_next(st, ev)
+      } else if is_g_pending(pd) {
+        // The last find record is parked in the `g` prefix so `f,gg,` keeps
+        // something to repeat after the two-key motion.
+        let rec = find_rec(pd)
         if is_gch(ev) {
           // gg -> first line; a count pending before the two-key motion names
           // the target line (2gg -> line 2), clamped to the buffer.
           let n = count_value(ci)
           let ln = mi(n - 1, nlines(b) - 1)
           send(bufs, BUndoSettle)
-          Ed(Cmd(m, "", "", wld, p, qs), Doc(b, abs_of(b, ln, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, abs_of(b, ln, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
-          dispatch_norm(Ed(Cmd(m, "", "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), ev, count_value(ci))
+          if is_ech(ev) {
+            // ge: the mirror of e; it is just the second key of the SAME g
+            // prefix, so `gg` and `ge` can never be mistaken for each other.
+            send(bufs, BUndoSettle)
+            Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, gepos_n(b, d, count_value(ci)), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          } else {
+            dispatch_norm(Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), ev, count_value(ci))
+          }
         }
       } else {
         // B2: the count prefix is a NORMAL prefix state — ONE entry for every
@@ -797,8 +816,10 @@ fn count_next(st, ev) {
         KeyCh(ch) ->
           if is_count_digit(ch) || str.eq(ch, "0") {
             Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          } else {
-            if str.eq(ch, "g") {
+                    } else {
+            if str.eq(ch, "g") || is_find_key(ch) {
+              // `g` and f/F/t/T are prefixes themselves: keep the digits in
+              // `ci` so the second key of the sequence still sees the count.
               dispatch_norm(Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
             } else {
               dispatch_norm(Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
@@ -917,8 +938,9 @@ fn normal_ch(st, ch, n) {
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, abs_of(b, l, str.length(line_at(b, l))), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         9 -> {
-          // g: wait for the second g (gg)
-          Ed(Cmd(m, ci, "g", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          // g: wait for the second key of gg / ge. The last find record rides
+          // along so a g-motion does not erase what `;` / `,` will repeat.
+          Ed(Cmd(m, ci, str.concat("g", find_rec(pd)), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         10 -> {
           // x: the ALIAS of `d` (M1.1, design §4.7.4): the selection when
@@ -1030,6 +1052,15 @@ fn normal_ch(st, ch, n) {
           // O: open a line ABOVE + INSERT (B1; the mirror of o).
           do_O(st)
         }
+        40 -> find_begin(st, ch)
+        41 -> find_begin(st, ch)
+        42 -> find_begin(st, ch)
+        43 -> find_begin(st, ch)
+        44 -> find_repeat(st, ch, k)
+        45 -> find_repeat(st, ch, k)
+        46 -> do_percent(st, k)
+        47 -> do_para(st, 0, k)
+        48 -> do_para(st, 1, k)
         _ -> st
       }
     }
@@ -4423,7 +4454,28 @@ fn key_id(ch) {
                                                                 if str.eq(ch, "6") { 36 } else {
                                                                   if str.eq(ch, "7") { 37 } else {
                                                                     if str.eq(ch, "8") { 38 } else {
-                                                                      if str.eq(ch, "9") { 39 } else { 0 }
+                                                                                                                                            if str.eq(ch, "9") { 39 } else {
+                                                                                                                                                // B4: appended ids 40..48 — f/F/t/T, ;, ,, %, { and }.
+                                                                        // Ids 1..39 keep their meaning; the cmdline's
+                                                                        // sam `f` and address `%`/`,` are separate paths.
+                                                                        if str.eq(ch, "f") { 40 } else {
+                                                                          if str.eq(ch, "F") { 41 } else {
+                                                                            if str.eq(ch, "t") { 42 } else {
+                                                                              if str.eq(ch, "T") { 43 } else {
+                                                                                if str.eq(ch, ";") { 44 } else {
+                                                                                  if str.eq(ch, ",") { 45 } else {
+                                                                                    if str.eq(ch, "%") { 46 } else {
+                                                                                      if str.eq(ch, "{") { 47 } else {
+                                                                                        if str.eq(ch, "}") { 48 } else { 0 }
+                                                                                      }
+                                                                                    }
+                                                                                  }
+                                                                                }
+                                                                              }
+                                                                            }
+                                                                          }
+                                                                        }
+                                                                      }
                                                                     }
                                                                   }
                                                                 }
@@ -4506,6 +4558,291 @@ fn count_walk(ci, v) {
     let d = str.char_at(ci, 0) - 48
     let v2 = if v >= 100000 { 100000 } else { v * 10 + d }
     count_walk(str.substr(ci, 1, str.length(ci) - 1), v2)
+  }
+}
+
+// ---- B4: intraline find / paragraph / bracket motion ---------------------
+//
+// Cmd.pend is the ONE prefix slot. Its encodings:
+//   ""            no prefix
+//   "g" / "g@r"   waiting for gg / ge (the @r suffix parks the last find)
+//   "f" / "3f@r"  waiting for the f/F/t/T argument, with B2's digits in cmdin
+//   "@f:x"        the last find record (direction + target byte)
+// So the char-wait is a single state machine (find_next below), and B2's
+// count_value is the only count reader even here.
+fn is_find_key(ch) {
+  str.eq(ch, "f") || str.eq(ch, "F") || str.eq(ch, "t") || str.eq(ch, "T")
+}
+fn is_find_pending(pd) {
+  str.length(pd) > 0 &&
+  (str.char_at(pd, 0) == 102 || str.char_at(pd, 0) == 70 ||
+   str.char_at(pd, 0) == 116 || str.char_at(pd, 0) == 84)
+}
+fn is_g_pending(pd) { str.length(pd) > 0 && str.char_at(pd, 0) == 103 }
+fn is_ech(ev) {
+  match ev {
+    KeyCh(c) -> str.eq(c, "e")
+    _ -> false
+  }
+}
+fn find_rec(pd) {
+  if str.length(pd) >= 4 && str.char_at(pd, 0) == 64 && str.char_at(pd, 2) == 58 { pd } else { "" }
+}
+fn make_find_rec(kind, target) { str.concat(str.concat(str.concat("@", kind), ":"), target) }
+fn rec_kind(rec) { str.substr(rec, 1, 1) }
+fn rec_target(rec) { str.substr(rec, 3, str.length(rec) - 3) }
+fn reverse_kind(kind) {
+  if str.eq(kind, "f") { "F" } else {
+    if str.eq(kind, "F") { "f" } else {
+      if str.eq(kind, "t") { "T" } else { "t" }
+    }
+  }
+}
+fn prefix_echo(ci, pd) {
+  if is_find_pending(pd) { str.concat(ci, str.substr(pd, 0, 1)) }
+  else { if count_active(ci) { ci } else { "" } }
+}
+
+// A pure repaint: the defined no-op for "nothing to repeat / no bracket here /
+// already at the first or last paragraph". No BufMsg, no undo transaction.
+fn paint(st) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
+fn find_begin(st, ch) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(Cmd(m, ci, str.concat(ch, find_rec(pd)), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
+// The single char-wait entry for f/F/t/T. A digit typed here IS the target
+// byte, not another count digit; Esc/absorbing keys restore the old record.
+fn find_next(st, ev) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, io_st) -> {
+      let rec = find_rec(pd)
+      let kind = str.substr(pd, 0, 1)
+      match ev {
+        KeyCh(ch) -> find_jump(st, kind, ch, count_value(ci), rec, 1)
+        _ -> cancel_find(st, rec)
+      }
+    }
+  }
+}
+
+fn cancel_find(st, rec) {
+  match st {
+    Ed(Cmd(m, _, _, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(Cmd(m, "", rec, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
+fn find_fwd(ln, i, n, tc, left) {
+  if i >= n { -1 } else {
+    if str.char_at(ln, i) == tc {
+      if left <= 1 { i } else { find_fwd(ln, i + 1, n, tc, left - 1) }
+        } else { find_fwd(ln, i + 1, n, tc, left) }
+  }
+}
+
+fn find_back(ln, i, tc, left) {
+  if i < 0 { -1 } else {
+    if str.char_at(ln, i) == tc {
+      if left <= 1 { i } else { find_back(ln, i - 1, tc, left - 1) }
+    } else { find_back(ln, i - 1, tc, left) }
+  }
+}
+
+// `save` = 1 for the initial f/F/t/T (record the new target), 0 for ;/, (keep
+// the recorded one). Either way a miss leaves both dot and record untouched.
+fn find_jump(st, kind, target, k, rec, save) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      let lb = lb_of(b, d)
+      let l = car(lb)
+      let cb = car(cdr(lb))
+      let ln = line_at(b, l)
+      let tc = str.char_at(target, 0)
+      let kc = str.char_at(kind, 0)
+      let hit = if kc == 102 || kc == 116 {
+        find_fwd(ln, cb + 1, str.length(ln), tc, k)
+      } else {
+        find_back(ln, cb - 1, tc, k)
+      }
+      if hit < 0 {
+        Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st,
+           Msg(str.concat("Pattern not found: ", target), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      } else {
+        let land = if kc == 116 { back_char(ln, hit) } else {
+          if kc == 84 { mi(hit + step_w(ln, hit), str.length(ln)) } else { hit }
+        }
+        send(bufs, BUndoSettle)
+        let rec2 = if save == 1 { make_find_rec(kind, target) } else { rec }
+        Ed(Cmd(m, "", rec2, wld, p, qs), Doc(b, abs_of(b, l, land), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st,
+           Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      }
+    }
+  }
+}
+
+fn find_repeat(st, ch, k) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, io_st) -> {
+      let rec = find_rec(pd)
+      if str.length(rec) == 0 { paint(st) } else {
+        let kind0 = rec_kind(rec)
+        let kind = if str.eq(ch, ";") { kind0 } else { reverse_kind(kind0) }
+        find_jump(st, kind, rec_target(rec), k, rec, 0)
+      }
+    }
+  }
+}
+
+// ---- %: pure bracket counting, across lines, no language awareness ------
+fn is_br(c) { c == 40 || c == 41 || c == 91 || c == 93 || c == 123 || c == 125 }
+fn br_close(c) { if c == 40 { 41 } else { if c == 91 { 93 } else { if c == 123 { 125 } else { 0 } } } }
+fn br_open(c) { if c == 41 { 40 } else { if c == 93 { 91 } else { if c == 125 { 123 } else { 0 } } } }
+
+fn find_br_at(ln, i, n) {
+  if i >= n { -1 } else { if is_br(str.char_at(ln, i)) { i } else { find_br_at(ln, i + 1, n) } }
+}
+
+fn br_fwd(b, i, op, cl, dep) {
+  if i >= str.length(b) { -1 } else {
+    let c = str.char_at(b, i)
+    if c == op { br_fwd(b, i + 1, op, cl, dep + 1) } else {
+      if c == cl { if dep == 1 { i } else { br_fwd(b, i + 1, op, cl, dep - 1) } }
+      else { br_fwd(b, i + 1, op, cl, dep) }
+    }
+  }
+}
+
+fn br_back(b, i, cl, op, dep) {
+  if i < 0 { -1 } else {
+    let c = str.char_at(b, i)
+    if c == cl { br_back(b, i - 1, cl, op, dep + 1) } else {
+      if c == op { if dep == 1 { i } else { br_back(b, i - 1, cl, op, dep - 1) } }
+      else { br_back(b, i - 1, cl, op, dep) }
+    }
+  }
+}
+
+fn match_br(b, pos) {
+  let c = str.char_at(b, pos)
+  let cl = br_close(c)
+  if cl > 0 { br_fwd(b, pos + 1, c, cl, 1) } else {
+    let op = br_open(c)
+    if op > 0 { br_back(b, pos - 1, c, op, 1) } else { -1 }
+  }
+}
+
+fn percent_n(b, l, cb, k) {
+  if k <= 0 { -1 } else {
+    let st = find_br_at(line_at(b, l), cb, str.length(line_at(b, l)))
+    if st < 0 { -1 } else {
+      let pos = abs_of(b, l, st)
+      let m = match_br(b, pos)
+      if m < 0 { -1 } else {
+        if k <= 1 { m } else {
+          let lb = lb_of(b, m)
+          percent_n(b, car(lb), car(cdr(lb)), k - 1)
+        }
+      }
+    }
+  }
+}
+
+fn do_percent(st, k) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      let lb = lb_of(b, d)
+      let nd = percent_n(b, car(lb), car(cdr(lb)), k)
+      if nd < 0 { paint(st) } else {
+        send(bufs, BUndoSettle)
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      }
+    }
+  }
+}
+
+// ---- ge: e's mirror, sharing is_word/ewpos/epos --------------------------
+fn gepos(s, off) {
+  if off <= 0 { 0 } else {
+    let p = bpos(s, off)
+    let e = epos(s, p)
+    if e < off { e } else {
+      let p2 = bpos(s, p)
+      if p2 >= p { off } else { epos(s, p2) }
+    }
+  }
+}
+
+fn gepos_n(s, off, n) {
+  if n <= 0 { off } else {
+    let nx = gepos(s, off)
+    if nx == off { off } else { gepos_n(s, nx, n - 1) }
+  }
+}
+
+// ---- { / }: paragraphs are blocks split by empty lines -------------------
+fn para_end(b, l, nn) {
+  if l + 1 >= nn { l } else {
+    if str.eq(line_at(b, l + 1), "") { l } else { para_end(b, l + 1, nn) }
+  }
+}
+fn next_nonempty(b, i, nn) {
+  if i >= nn { -1 } else {
+    if str.eq(line_at(b, i), "") { next_nonempty(b, i + 1, nn) } else { i }
+  }
+}
+fn para_start(b, l) {
+  if l <= 0 { 0 } else {
+    if str.eq(line_at(b, l - 1), "") { l } else { para_start(b, l - 1) }
+  }
+}
+fn prev_empty(b, i) {
+  if i < 0 { -1 } else {
+    if str.eq(line_at(b, i), "") { i } else { prev_empty(b, i - 1) }
+  }
+}
+
+fn para_once(b, off, forward) {
+  let lb = lb_of(b, off)
+  let l = car(lb)
+  let nn = nlines(b)
+  if forward == 1 {
+    let e = para_end(b, l, nn)
+    let j = next_nonempty(b, e + 1, nn)
+    if j < 0 { abs_of(b, nn - 1, 0) } else { abs_of(b, j, 0) }
+  } else {
+        let s = para_start(b, l)
+    // s-1 is the empty line CLOSED at the start of this paragraph; the one
+    // that matters is the empty line BEFORE it, otherwise `{` lands on s.
+    let g = prev_empty(b, s - 2)
+    if g < 0 { abs_of(b, 0, 0) } else { abs_of(b, g + 1, 0) }
+  }
+}
+
+fn para_n(b, off, forward, k) {
+  if k <= 0 { -1 } else {
+    let nd = para_once(b, off, forward)
+    if nd < 0 { -1 } else { if k <= 1 { nd } else { para_n(b, nd, forward, k - 1) } }
+  }
+}
+
+fn do_para(st, forward, k) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      let nd = para_n(b, d, forward, k)
+      if nd < 0 { paint(st) } else {
+        send(bufs, BUndoSettle)
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      }
+    }
   }
 }
 

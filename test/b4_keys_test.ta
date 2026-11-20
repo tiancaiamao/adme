@@ -807,10 +807,13 @@ fn main() {
   let ok118 = check_int("D: ctrl+a is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
   let ok119 = check_int("D: ctrl+a renders no frame", scount(sD), cn0)
 
-  keys(eD, "}")
+  // B4: `}` used to be an off-list no-op, so this checked the ignored-key path.
+  // Swap only the key face for another unmapped key; the frame assertions below
+  // stay byte-for-byte the same.
+  keys(eD, "Q")
   let n4 = quiesce(sD, 250)
-  let ok120 = check_int("D: } is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
-  let ok121 = check_int("D: } renders no frame", scount(sD), cn0)
+  let ok120 = check_int("D: Q is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
+  let ok121 = check_int("D: Q renders no frame", scount(sD), cn0)
 
   keys(eD, "i")
   let n5 = quiesce(sD, 250)
