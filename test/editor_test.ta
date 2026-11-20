@@ -389,12 +389,15 @@ fn main() {
 
   // out-of-list keys: no frames, no changes (R3: d/p/o left this set — they
   // are in-list now; T3: `@` left it too; B1: A became an INSERT entry, so
-  // the sample uses Q instead — the remaining backlog is yy/Q/redo/? N/Z).
+  // the sample uses Q instead — the remaining backlog is yy/Q/redo/?/Y/Z).
+  // B5: N is now an in-list motion, so the old `N` sample has been changed
+  // to the still-unmapped `Y` — only the KEY FACE moved; the assertion and
+  // the expected frame count are untouched.
   let before_d = sdump(s3)
   let cbefore_d = whole(p_buf(p3))
-  keys(e3, "Qy?NZ")
+  keys(e3, "Qy?YZ")
   let n_out = quiesce(s3, 250)
-  let ok35 = check_int("3: out-of-list Q/y/?/N/Z -> zero frames", n_out, n_se)
+  let ok35 = check_int("3: out-of-list Q/y/?/Y/Z -> zero frames", n_out, n_se)
   let ok36 = check_str("3: out-of-list keys change nothing", sdump(s3), before_d)
   let ok37 = check_str("3: out-of-list keys: content intact", whole(p_buf(p3)), cbefore_d)
 

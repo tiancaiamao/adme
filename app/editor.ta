@@ -381,6 +381,10 @@ fn ed_step(st, r) {
       BSaved(pth) -> ed_loop(settle(saved_ev(st, pth)))
       BUndone(ops, pos, dr) -> ed_loop(settle(undone_ev(st, ops, pos, dr)))
       BRedoned(ops, pos, dr) -> ed_loop(settle(redone_ev(st, ops, pos, dr)))
+      // B5: the buffer is the sole owner of the dot record; its ack carries
+      // forward ops (or nil for "nothing to repeat") and the new dot.
+      BDotRepeated(pos, ops) -> ed_loop(settle(dot_ack(st, pos, ops)))
+
       // fs9p's Decoded constructors share the global constructor namespace;
       // name them so a test importing both modules keeps ed_step exhaustive.
       DReq(_, _) -> ed_loop(st)
@@ -1061,7 +1065,96 @@ fn normal_ch(st, ch, n) {
         46 -> do_percent(st, k)
         47 -> do_para(st, 0, k)
         48 -> do_para(st, 1, k)
+        49 -> do_dot(st, k)
+        50 -> do_search_back(st, k)
         _ -> st
+      }
+    }
+  }
+}
+
+// ---- §5.1 B5: `.` repeat / `N` reverse search ---------------------------
+
+// `.` asks the BUFFER (the only owner of the record) to replay the last text
+// change at the current dot. No key text is cached and nothing is spawned;
+// the ack paints exactly one frame (even when there is nothing to repeat).
+fn do_dot(st, n) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+            let k = if n <= 0 { 1 } else { n }
+      // Close a still-open transaction FIRST: that is the settle point where
+      // `p` / `o` (which do not settle on exit) become the record.
+      let _s0 = send(bufs, BUndoSettle)
+      let _s = send(bufs, BDotRepeat(d, k, self()))
+
+      Ed(Cmd(m, "", pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 0, q, xp, xq, ws))
+    }
+  }
+}
+
+// `N` = `n` mirrored. Strictly before the dot first, then wrap to the end of
+// the buffer (the same wrap shape `n` uses at EOF). Count means "do it k
+// times", each step settled once like a plain `n` — not k separate frames.
+fn do_search_back(st, n) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      if str.eq(p, "") {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      } else {
+        let k = if n <= 0 { 1 } else { n }
+        let nd = search_back_n(b, p, d, k)
+        if nd < 0 {
+          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Pattern not found", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        } else {
+          if nd == d {
+            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          } else {
+            let _x = send(bufs, BUndoSettle)
+            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          }
+        }
+      }
+    }
+  }
+}
+
+fn search_back_n(t, pat, d, k) {
+  if k <= 0 {
+    d
+  } else {
+    let nd = search_back_step(t, pat, d)
+    if nd < 0 { d } else { search_back_n(t, pat, nd, k - 1) }
+  }
+}
+
+fn search_back_step(t, pat, d) {
+  match addr.search_back(t, pat, d) {
+    AAt(lo, hi, e) -> lo
+    AFailed(f) -> match addr.search_back(t, pat, str.length(t) + 1) {
+      AAt(lo, hi, e) -> lo
+      AFailed(g) -> -1
+    }
+  }
+}
+
+// Apply the buffer's forward ops to the editor's mirror. These are data, not
+// a recorded key sequence, and never include @/|/<'s process side effects.
+
+fn dot_mirror(b, ops) {
+  match ops {
+    nil -> b
+    cons(UndoIns(p, txt), rest) -> dot_mirror(ins_at(b, p, txt), rest)
+    cons(UndoDel(p, txt), rest) -> dot_mirror(del_at(b, p, str.length(txt)), rest)
+  }
+}
+
+fn dot_ack(st, pos, ops) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      if null?(ops) {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, pos, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      } else {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(dot_mirror(b, ops), pos, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
   }
@@ -2780,7 +2873,11 @@ fn ro_char(ch) {
                   // B1: I/A/O are text mutations too — same refusal as i/a/o.
                   if id == 28 { 1 } else {
                     if id == 29 { 1 } else {
-                      if id == 30 { 1 } else { 0 }
+                      if id == 30 { 1 } else {
+                        // B5: `.` is a text mutation (same refusal as x/p/o).
+                        // `N` stays a motion and is deliberately absent.
+                        if id == 49 { 1 } else { 0 }
+                      }
                     }
                   }
                 }
@@ -4466,7 +4563,14 @@ fn key_id(ch) {
                                                                                   if str.eq(ch, ",") { 45 } else {
                                                                                     if str.eq(ch, "%") { 46 } else {
                                                                                       if str.eq(ch, "{") { 47 } else {
-                                                                                        if str.eq(ch, "}") { 48 } else { 0 }
+                                                                                        if str.eq(ch, "}") { 48 } else {
+                                                                                          // B5: appended ids 49/50 — `.` (repeat the last text
+                                                                                          // change) and `N` (reverse search). 1..48 keep their ids
+                                                                                          // and meanings; `.` is a mutation, `N` is a motion.
+                                                                                          if str.eq(ch, ".") { 49 } else {
+                                                                                            if str.eq(ch, "N") { 50 } else { 0 }
+                                                                                          }
+                                                                                        }
                                                                                       }
                                                                                     }
                                                                                   }

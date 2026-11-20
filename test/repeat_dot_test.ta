@@ -1,0 +1,449 @@
+// test/repeat_dot_test.ta — B5 acceptance: `.` (repeat the single text-change
+// record) and `N` (reverse search). Headless, editor-level, no text.c access.
+//
+// Invariants pinned here:
+//   - the record is made once, at BUndoSettle: i/a/I/A/c text, o/O open+text,
+//     d/x/V d deletions and p all become one repeatable text change;
+//   - `3.` applies the record three times in ONE undo transaction and paints
+//     ONE frame (no per-repetition frame, no macro/key replay);
+//   - no record `.` = no text, no undo entry, exactly one frame;
+//   - `u` does not clear the record; `@` never becomes a dot action;
+//   - `N` is `n` mirrored, countable, wrap-around, absorbed without a pattern;
+//   - `+output` refuses `.` but still allows `N`.
+//
+// Expected: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+const NCHECKS = 48
+
+
+// ---- sink: latest dump, frame count, exit count ----
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('dump, from) -> { send(from, last) sink(last, ex, cnt) }
+    cons('count, from) -> { send(from, cnt) sink(last, ex, cnt) }
+    cons('exit, from) -> { send(from, ex) sink(last, ex, cnt) }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sdump(snk) {
+  send(snk, cons('dump, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+fn scount(snk) {
+  send(snk, cons('count, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+fn sexit(snk) {
+  send(snk, cons('exit, self()))
+  let r = recv_after(5000)
+  if null?(r) { -1 } else { r }
+}
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 { c1 } else {
+    let _t = recv_after(250)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 250) }
+  }
+}
+
+// ---- buffer access (only BufMsg, never text.*) ----
+
+fn load(pid, txt) {
+  send(pid, BLoad(txt))
+  send(pid, BSlice(0, 0, self()))
+  recv_after(5000)
+}
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+fn txn_count(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0
+    txs -> cnt_txns(txs)
+  }
+}
+fn cnt_txns(txs) {
+  match txs {
+    nil -> 0
+    cons(_, t) -> 1 + cnt_txns(t)
+  }
+}
+
+// ---- fixtures ----
+
+fn mkpair(txt) {
+  let buf = buffer.start()
+  load(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "b5.txt", 0, 12, 40)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+fn b_buf(p) { car(p) }
+fn b_ed(p) { car(cdr(p)) }
+fn b_snk(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+fn wait_esc() { recv_after(250) }
+
+// A fake exec actor: it records requests but never completes them, so `.`
+// cannot accidentally start a second child and no output window is created.
+fn fx(log, from) {
+  match recv() {
+    ExecReq(script, dest, who) -> fx(str.concat(log, script), who)
+    cons('log, ask) -> { send(ask, log) fx(log, from) }
+    _ -> fx(log, from)
+  }
+}
+fn fxlog(f) {
+  send(f, cons('log, self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+fn mkfx(txt) {
+  let p = mkpair(txt)
+  let f = spawn(fn { fx("", nil) })
+  let _l = send(b_ed(p), EdExecLink(f))
+  cons(p, cons(f, nil))
+}
+
+// A real exec actor, only used to create the read-only `+output` pane.
+fn mkreal(txt) {
+  let p = mkpair(txt)
+  let ex = exec.start()
+  let _l = send(b_ed(p), EdExecLink(ex))
+  p
+}
+
+// ---- checks ----
+
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+fn check_int(label : String, got : Int, want : Int) -> Int {
+  let ok = got == want
+  if ok { print(str.concat("ok - ", label)) } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  }
+  if ok { 1 } else { 0 }
+}
+fn check_str(label : String, got : String, want : String) -> Int {
+  let ok = str.eq(got, want)
+  if ok { print(str.concat("ok - ", label)) } else {
+    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
+      str.concat(got, str.concat(" | want ", want))))))
+  }
+  if ok { 1 } else { 0 }
+}
+fn check_true(label : String, ok : Bool) -> Int {
+  if ok { print(str.concat("ok - ", label)) } else { print(str.concat("FAIL - ", label)) }
+  if ok { 1 } else { 0 }
+}
+
+fn cur_row(dump) {
+  cur_walk(str.split(dump, "\n"))
+}
+fn cur_walk(ls) {
+  match ls {
+    nil -> -1
+    cons(h, t) ->
+      if str.length(h) >= 7 && str.eq(str.substr(h, 0, 7), "cursor ") {
+        let q = str.split(h, " ")
+        str.to_int(car(cdr(q)))
+      } else { cur_walk(t) }
+  }
+}
+
+fn wait_dump(snk, needle, ms) {
+  let d = sdump(snk)
+  if has(d, needle) { d } else {
+    if ms <= 0 { d } else { let _t = recv_after(50) wait_dump(snk, needle, ms - 50) }
+  }
+}
+
+fn main() {
+  // ---- A: i + Esc, then j. ; one u removes only the replay ----
+  let pA = mkpair("abc\ndef\n")
+  let bA = b_buf(pA)
+  let eA = b_ed(pA)
+  let sA = b_snk(pA)
+  let _a0 = quiesce(sA, 250)
+  keys(eA, "$iXYZ\x1b")
+  let _ae = wait_esc()
+  let _a1 = quiesce(sA, 250)
+  let a1 = check_str("A1 i inserts the text", whole(bA), "abcXYZ\ndef\n")
+  keys(eA, "j")
+  let abefore = quiesce(sA, 250)
+  keys(eA, ".")
+  let aafter = quiesce(sA, 250)
+  let a2 = check_str("A2 . inserts the same text at the new dot", whole(bA), "abcXYZ\ndefXYZ\n")
+  let a3 = check_int("A2 . paints exactly one frame", aafter - abefore, 1)
+  keys(eA, "u")
+  let _a2 = quiesce(sA, 250)
+  let a4 = check_str("A2 one u removes only the replayed insertion", whole(bA), "abcXYZ\ndef\n")
+
+  // ---- B: o / O reopen in the same direction, one u each ----
+  let pB = mkpair("abc\ndef\n")
+  let bB = b_buf(pB)
+  let eB = b_ed(pB)
+  let sB = b_snk(pB)
+  let _b0 = quiesce(sB, 250)
+  keys(eB, "oNEW\x1b")
+  let _be = wait_esc()
+  let _b1 = quiesce(sB, 250)
+  let b1 = check_str("B1 o opened a line with the typed text", whole(bB), "abc\nNEW\ndef\n")
+  keys(eB, "j")
+  let bbefore = quiesce(sB, 250)
+  keys(eB, ".")
+  let bafter = quiesce(sB, 250)
+  let b2 = check_str("B2 . opens another line BELOW with the same text", whole(bB), "abc\nNEW\ndef\nNEW\n")
+  let b3 = check_int("B2 . still paints one frame", bafter - bbefore, 1)
+  keys(eB, "u")
+  let _b2 = quiesce(sB, 250)
+  let b4 = check_str("B2 open + text is a single undo transaction", whole(bB), "abc\nNEW\ndef\n")
+
+  let pO = mkpair("abc\n")
+  let bO = b_buf(pO)
+  let eO = b_ed(pO)
+  let sO = b_snk(pO)
+  let _o0 = quiesce(sO, 250)
+  keys(eO, "OQQ\x1b")
+  let _oe = wait_esc()
+  let _o1 = quiesce(sO, 250)
+  let o1 = check_str("B3 O opened a line ABOVE with the typed text", whole(bO), "QQ\nabc\n")
+  keys(eO, "j")
+  let _o2 = quiesce(sO, 250)
+  keys(eO, ".")
+  let _o3 = quiesce(sO, 250)
+  let o2 = check_str("B3 . opens the new line ABOVE again", whole(bO), "QQ\nQQ\nabc\n")
+  keys(eO, "u")
+  let _o4 = quiesce(sO, 250)
+  let o3 = check_str("B3 that replay is one u", whole(bO), "QQ\nabc\n")
+
+  // ---- C: 3x then j. ----
+  let pC = mkpair("abcdefgh\nijkl\n")
+  let bC = b_buf(pC)
+  let eC = b_ed(pC)
+  let sC = b_snk(pC)
+  let _c0 = quiesce(sC, 250)
+  keys(eC, "3x")
+  let _c1 = quiesce(sC, 250)
+  let c1 = check_str("C1 3x deleted three chars", whole(bC), "defgh\nijkl\n")
+  keys(eC, "j")
+  let _c2 = quiesce(sC, 250)
+  keys(eC, ".")
+  let _c3 = quiesce(sC, 250)
+  let c2 = check_str("C2 . deletes three chars at the new dot", whole(bC), "defgh\nl\n")
+  keys(eC, "u")
+  let _c4 = quiesce(sC, 250)
+  let c3 = check_str("C2 one u restores the deleted chars", whole(bC), "defgh\nijkl\n")
+
+  // ---- D: V d of 2 lines, then . ----
+  let pD = mkpair("aa\nbb\ncc\ndd\n")
+  let bD = b_buf(pD)
+  let eD = b_ed(pD)
+  let sD = b_snk(pD)
+  let _d0 = quiesce(sD, 250)
+  keys(eD, "Vjd")
+  let _d1 = quiesce(sD, 250)
+  let d1 = check_str("D1 V j d deleted two whole lines", whole(bD), "cc\ndd\n")
+  keys(eD, ".")
+  let _d2 = quiesce(sD, 250)
+  let d2 = check_str("D2 . deletes the same number of lines", whole(bD), "")
+  keys(eD, "u")
+  let _d3 = quiesce(sD, 250)
+  let d3 = check_str("D2 one u restores both lines", whole(bD), "cc\ndd\n")
+
+  // ---- E: p then . ----
+  let pE = mkpair("abc\ndef\n")
+  let bE = b_buf(pE)
+  let eE = b_ed(pE)
+  let sE = b_snk(pE)
+  let _e0 = quiesce(sE, 250)
+  keys(eE, "xp")
+  let _e1 = quiesce(sE, 250)
+  let e1 = check_str("E1 x + p restored the char from the register", whole(bE), "abc\ndef\n")
+  keys(eE, ".")
+  let _e2 = quiesce(sE, 250)
+  let e2 = check_str("E2 . pastes another copy at the dot", whole(bE), "aabc\ndef\n")
+  keys(eE, "u")
+  let _e3 = quiesce(sE, 250)
+  let e3 = check_str("E2 one u removes the second paste", whole(bE), "abc\ndef\n")
+
+  // ---- F: c (delete 2 + insert zz), then . ----
+  let pF = mkpair("abcdef\n")
+  let bF = b_buf(pF)
+  let eF = b_ed(pF)
+  let sF = b_snk(pF)
+  let _f0 = quiesce(sF, 250)
+  keys(eF, "2czz\x1b")
+  let _fe = wait_esc()
+  let _f1 = quiesce(sF, 250)
+  let f1 = check_str("F1 2czz deleted two chars and inserted zz", whole(bF), "zzcdef\n")
+  keys(eF, ".")
+  let _f2 = quiesce(sF, 250)
+  let f2 = check_str("F2 . repeats delete-two + insert-zz", whole(bF), "zzzzef\n")
+  keys(eF, "u")
+  let _f3 = quiesce(sF, 250)
+  let f3 = check_str("F2 one u removes that whole change", whole(bF), "zzcdef\n")
+
+  // ---- G: 3. = three replays, ONE txn, ONE frame ----
+  let pG = mkpair("abcdef\n")
+  let bG = b_buf(pG)
+  let eG = b_ed(pG)
+  let sG = b_snk(pG)
+  let _g0 = quiesce(sG, 250)
+  keys(eG, "iZ\x1b")
+  let _ge = wait_esc()
+  let _g1 = quiesce(sG, 250)
+  let g1 = check_str("G1 the recorded insertion is in place", whole(bG), "Zabcdef\n")
+  keys(eG, "$")
+  let gbefore = quiesce(sG, 250)
+  let gt0 = txn_count(bG)
+  keys(eG, "3.")
+  let gafter = quiesce(sG, 250)
+  let g2 = check_int("G2 3. paints exactly one frame", gafter - gbefore, 1)
+  let g3 = check_str("G2 3. inserted three copies", whole(bG), "ZabcdefZZZ\n")
+  let g4 = check_int("G2 3. is ONE undo transaction", txn_count(bG), gt0 + 1)
+  keys(eG, "u")
+  let _g2 = quiesce(sG, 250)
+  let g5 = check_str("G2 one u removes all three copies", whole(bG), "Zabcdef\n")
+
+  // ---- H: no record . = one frame, no text, no undo entry ----
+  let pH = mkpair("abc\n")
+  let bH = b_buf(pH)
+  let eH = b_ed(pH)
+  let sH = b_snk(pH)
+  let hbefore = quiesce(sH, 250)
+  let ht0 = txn_count(bH)
+  keys(eH, ".")
+  let hafter = quiesce(sH, 250)
+  let h1 = check_str("H1 . with no record leaves the text alone", whole(bH), "abc\n")
+  let h2 = check_int("H1 . with no record adds no undo transaction", txn_count(bH), ht0)
+  let h3 = check_int("H1 . with no record still paints one frame", hafter - hbefore, 1)
+
+  // ---- I: u does not clear the record ----
+  let pI = mkpair("abc\n")
+  let bI = b_buf(pI)
+  let eI = b_ed(pI)
+  let sI = b_snk(pI)
+  let _i0 = quiesce(sI, 250)
+  keys(eI, "iZ\x1b")
+  let _ie = wait_esc()
+  let _i1 = quiesce(sI, 250)
+  keys(eI, "u")
+  let _i2 = quiesce(sI, 250)
+  let i1 = check_str("I1 u removed the insertion", whole(bI), "abc\n")
+  keys(eI, ".")
+  let _i3 = quiesce(sI, 250)
+  let i2 = check_str("I2 . still replays after u", whole(bI), "Zabc\n")
+
+  // ---- J: N is the reverse of n ----
+  let pJ = mkpair("aa\nfoo1\nbb\nfoo2\ncc\n")
+  let bJ = b_buf(pJ)
+  let eJ = b_ed(pJ)
+  let sJ = b_snk(pJ)
+  let _j0 = quiesce(sJ, 250)
+  keys(eJ, "/foo\r")
+  let _j1 = quiesce(sJ, 250)
+  let j1 = check_int("J1 / lands on the first match", cur_row(sdump(sJ)), 2)
+  keys(eJ, "n")
+  let _j2 = quiesce(sJ, 250)
+  let j2 = check_int("J2 n moves to the second match", cur_row(sdump(sJ)), 4)
+  keys(eJ, "N")
+  let _j3 = quiesce(sJ, 250)
+  let j3 = check_int("J3 N moves back to the first match", cur_row(sdump(sJ)), 2)
+  keys(eJ, "N")
+  let _j4 = quiesce(sJ, 250)
+  let j4 = check_int("J4 N wraps to the last match", cur_row(sdump(sJ)), 4)
+  keys(eJ, "3N")
+  let _j5 = quiesce(sJ, 250)
+  let j5 = check_int("J5 3N consumes the count and lands back on the first match", cur_row(sdump(sJ)), 2)
+
+  let pJn = mkpair("aa\n")
+  let eJn = b_ed(pJn)
+  let sJn = b_snk(pJn)
+  let jnbefore = quiesce(sJn, 250)
+  keys(eJn, "N")
+  let jnafter = quiesce(sJn, 250)
+  let j6 = check_true("J6 N without a pattern is absorbed with a message",
+    has(sdump(sJn), "No search pattern"))
+  let j7 = check_int("J6 ... and paints exactly one frame", jnafter - jnbefore, 1)
+
+  // ---- K: +output refuses . but N stays live ----
+    let pK = mkreal("echo READONLY_OK\nplain")
+  let eK = b_ed(pK)
+  let sK = b_snk(pK)
+  let _k0 = quiesce(sK, 250)
+  keys(eK, "V@")
+  let dK = wait_dump(sK, "+output", 6000)
+
+  let k1pre = check_true("K1 the run created the +output pane", has(dK, "+output"))
+  keys(eK, " wj")
+  let _k1 = wait_dump(sK, "header \"NORMAL +output", 3000)
+  let k1 = check_true("K1 focus moved into the read-only pane",
+    has(sdump(sK), "header \"NORMAL +output"))
+  let kbefore = quiesce(sK, 250)
+  keys(eK, ".")
+  let kafter = quiesce(sK, 250)
+  let k2 = check_true("K2 . is refused in +output", has(sdump(sK), "+output 是只读暂存窗"))
+  let k3 = check_int("K2 the refusal paints one frame", kafter - kbefore, 1)
+  keys(eK, "N")
+  let _k2 = quiesce(sK, 250)
+  let k4 = check_true("K3 N is still live in +output (search-mode message, not a refusal)",
+    has(sdump(sK), "No search pattern"))
+
+  // ---- L: @ never becomes a dot action ----
+  let pL = mkfx("echo hi\n")
+  let pLb = car(pL)
+  let fL = car(cdr(pL))
+  let eL = b_ed(pLb)
+  let sL = b_snk(pLb)
+  let _l0 = quiesce(sL, 250)
+  keys(eL, "V@")
+  let _l1 = quiesce(sL, 250)
+  let log0 = fxlog(fL)
+  let lbefore = quiesce(sL, 250)
+  keys(eL, ".")
+  let lafter = quiesce(sL, 250)
+  let l1 = check_str("L1 . after @ starts no second process", fxlog(fL), log0)
+  let l2 = check_int("L1 . after @ paints one frame", lafter - lbefore, 1)
+  let l3 = check_str("L1 . after @ leaves the buffer text untouched", whole(b_buf(pLb)), "echo hi\n")
+
+  let total = a1 + a2 + a3 + a4 + b1 + b2 + b3 + b4 + o1 + o2 + o3 +
+    c1 + c2 + c3 + d1 + d2 + d3 + e1 + e2 + e3 + f1 + f2 + f3 +
+    g1 + g2 + g3 + g4 + g5 + h1 + h2 + h3 + i1 + i2 +
+    j1 + j2 + j3 + j4 + j5 + j6 + j7 + k1pre + k1 + k2 + k3 + k4 +
+    l1 + l2 + l3
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
+      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}
