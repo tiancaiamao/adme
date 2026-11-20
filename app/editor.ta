@@ -876,8 +876,8 @@ fn normal_ch(st, ch) {
           sel_del(st)
         }
         11 -> {
-          // i: insert before the cursor
-          Ed(Cmd("insert", ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          // i: insert before the cursor — same INSERT entry as a/I/A.
+          enter_insert_at(st, d)
         }
         12 -> {
           // a: insert after the cursor (eol == append at end)
@@ -885,7 +885,7 @@ fn normal_ch(st, ch) {
           let cb = car(cdr(lb))
           let ln = line_at(b, car(lb))
           let dd = if cb >= str.length(ln) { d } else { d + step_w(ln, cb) }
-          Ed(Cmd("insert", ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          enter_insert_at(st, dd)
         }
         13 -> {
           // u: undo — close nothing, ask the buffer, render when it acks
@@ -965,6 +965,18 @@ fn normal_ch(st, ch) {
           // under the cursor, i.e. vim's `s`), then INSERT over the hole.
           // Delete + typed bytes = ONE undo transaction (§4.7.4, BUndoGroup).
           sel_change(st)
+        }
+        28 -> {
+          // I: first non-blank of this line + INSERT (B1; same entry as i/a).
+          do_I(st)
+        }
+        29 -> {
+          // A: after the last non-blank byte of this line + INSERT (B1).
+          do_A(st)
+        }
+        30 -> {
+          // O: open a line ABOVE + INSERT (B1; the mirror of o).
+          do_O(st)
         }
         _ -> st
       }
@@ -1307,19 +1319,69 @@ fn do_p(st) {
   }
 }
 
+// ONE INSERT entry for i/a/I/A: only the landing byte differs. No second
+// insertion-point representation, no extra undo settle: the first typed byte
+// opens the transaction, exactly as before.
+fn enter_insert_at(st, dd) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(Cmd("insert", ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
+// I shares `fns` (the ^ "first non-blank" scan) but is atomic: an all-blank
+// or empty line lands at column 0, while ^ keeps its own line-end behaviour.
+// No BUndoSettle here — i/a never settle on entry either.
+fn do_I(st) {
+  match st {
+    Ed(_, Doc(b, d, _, _, _, _, _, _, _, _, _), _, _, _) -> {
+      let l = car(lb_of(b, d))
+      let ln = line_at(b, l)
+      let p = fns(ln, 0)
+      let cb = if p >= str.length(ln) { 0 } else { p }
+      enter_insert_at(st, abs_of(b, l, cb))
+    }
+  }
+}
+
+// A lands after the line's last non-blank byte; an all-blank or empty line
+// lands at column 0 (vim: A on a blank line starts at column 0).
+fn do_A(st) {
+  match st {
+    Ed(_, Doc(b, d, _, _, _, _, _, _, _, _, _), _, _, _) -> {
+      let l = car(lb_of(b, d))
+      let ln = line_at(b, l)
+      let p = fns(ln, 0)
+      let cb = if p >= str.length(ln) { 0 } else { str.length(ln) }
+      enter_insert_at(st, abs_of(b, l, cb))
+    }
+  }
+}
+
 // o — open an empty line BELOW the current line and enter INSERT; the cursor
 // lands on the new line's first column. The "\n" insert and every byte typed
 // afterwards are adjacent same-direction inserts, so §4.2 merges them into
 // ONE transaction: a single `u` takes back the opened line and everything
-// typed on it (INSERT exit settles the transaction).
-fn do_o(st) {
+// typed on it (INSERT exit settles the transaction). O is the same path with
+// the insertion point at the line START (cursor stays before the new "\n").
+fn do_o(st) { open_line(st, 0) }
+fn do_O(st) { open_line(st, 1) }
+
+fn open_line(st, above) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let l = car(lb_of(b, d))
-      let eol = abs_of(b, l, str.length(line_at(b, l)))
+      let ln = line_at(b, l)
+      let pos = if above == 1 { abs_of(b, l, 0) } else { abs_of(b, l, str.length(ln)) }
+      let nd = if above == 1 { pos } else { pos + 1 }
       send(bufs, BUndoSettle)
-      send(bufs, BInsert(eol, "\n"))
-      Ed(Cmd("insert", ci, "", wld, p, qs), Doc(ins_at(b, eol, "\n"), eol + 1, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      // O types BEFORE the just-inserted "\n" (the new line is above it),
+      // so the heuristic "p == last_pos + last_len" cannot merge them.
+      // Open the buffer's EXISTING explicit group — the same one `c` uses —
+      // so BUndoSettle on INSERT exit closes one transaction, as with `o`.
+      if above == 1 { send(bufs, BUndoGroup) }
+      send(bufs, BInsert(pos, "\n"))
+      Ed(Cmd("insert", ci, "", wld, p, qs), Doc(ins_at(b, pos, "\n"), nd, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
     }
   }
 }
@@ -2646,7 +2708,14 @@ fn ro_char(ch) {
           if id == 19 { 1 } else {
             if id == 20 { 1 } else {
               if id == 26 { 1 } else {
-                if id == 27 { 1 } else { 0 }
+                if id == 27 { 1 } else {
+                  // B1: I/A/O are text mutations too — same refusal as i/a/o.
+                  if id == 28 { 1 } else {
+                    if id == 29 { 1 } else {
+                      if id == 30 { 1 } else { 0 }
+                    }
+                  }
+                }
               }
             }
           }
@@ -4300,7 +4369,16 @@ fn key_id(ch) {
                                             // INSERT. Appended; ids 1..26 keep
                                             // their meaning.
                                             if str.eq(ch, "c") { 27 } else {
-                                              if str.eq(ch, "e") { 5 } else { 0 }
+                                              if str.eq(ch, "e") { 5 } else {
+                                                // B1: appended ids 28/29/30 —
+                                                // I / A / O. Every pre-existing
+                                                // id and meaning stays put.
+                                                if str.eq(ch, "I") { 28 } else {
+                                                  if str.eq(ch, "A") { 29 } else {
+                                                    if str.eq(ch, "O") { 30 } else { 0 }
+                                                  }
+                                                }
+                                              }
                                             }
                                           }
                                         }

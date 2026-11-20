@@ -1,0 +1,408 @@
+// test/insert_entry_test.ta — B1 acceptance: NORMAL `I` / `A` / `O`.
+//
+// Every check is assertion-level (byte-exact buffer text, cursor row/col from
+// the real Screen dump, undo-transaction counts, and the shared read-only
+// refusal). The three keys are checked to use the EXISTING INSERT entry: no
+// settle on `I`/`A` entry, one transaction for `O` + its typed bytes, and the
+// same `+output` gate as i/a/o. Regression checks pin ^/i/a/o unchanged.
+//
+// Expected: "ok - ..." for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+const RO = "+output 是只读暂存窗"
+
+// ---- sink: latest dump + frame count ----
+fn sink(last, cnt) {
+  match recv() {
+    EdExit -> sink(last, cnt)
+    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, nil)) } else { r }
+}
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+
+// Wait for the editor's frame to reach the sink. Messages already sent to the
+// editor are processed before this query because the editor mailbox is FIFO.
+fn settle(snk) { let _w = recv_after(90); sdump(snk) }
+fn settle_esc(snk) { let _w = recv_after(260); sdump(snk) }
+
+// ---- buffer helpers (BufMsg only) ----
+fn load(pid, txt) {
+  send(pid, BLoad(txt))
+  send(pid, BSlice(0, 0, self()))
+  let _b = recv_after(5000)
+  0
+}
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  let _b = recv_after(5000)
+  0
+}
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+fn txns(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0
+    t -> list.length(t)
+  }
+}
+
+// ---- editor snapshot helpers (for the read-only output buffer) ----
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
+fn infos(ed) { car(cdr(snap(ed))) }
+fn io_of(r) { nth(r, 7) }
+fn find_out(rs) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if io_of(r) == 1 { r } else { find_out(t) }
+  }
+}
+fn out_buf(ed) { nth(find_out(infos(ed)), 3) }
+
+// ---- pair ----
+fn mkpair(txt, isload) {
+  let b = buffer.start()
+  if isload == 1 {
+    let _x = load(b, txt)
+    0
+  } else {
+    let _x = seed(b, txt)
+    0
+  }
+  let snk = spawn(fn { sink("", 0) })
+  let ed = editor.start(b, snk, "f.txt", 0, 12, 40)
+  cons(b, cons(ed, cons(snk, nil)))
+}
+fn mkload(txt) { mkpair(txt, 1) }
+fn mkseed(txt) { mkpair(txt, 0) }
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// ---- dump parsing ----
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 { cur_walk(t) } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else { cur_walk(t) }
+      }
+  }
+}
+fn row(c) { car(c) }
+fn col(c) { car(cdr(c)) }
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// ---- checks: 0 on pass, 1 on failure ----
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_int(name, got, want) {
+  let ok = got == want
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    1
+  }
+}
+fn ck_str(name, got, want) {
+  let ok = str.eq(got, want)
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    1
+  }
+}
+
+fn main() {
+  let fails = 0
+
+  // ============ I: first non-blank, blank lines, insertion, undo ============
+  let p1 = mkload("   abc\ndef\n")
+  let b1 = p_buf(p1)
+  let e1 = p_ed(p1)
+  let s1 = p_snk(p1)
+  let d1 = settle(s1)
+  keys(e1, "I")
+  let d1i = settle(s1)
+  let fails = fails + ck_int("I: first non-blank col 3", col(cur_of(d1i)), 3)
+  let t0 = txns(b1)
+  keys(e1, "XY\x1b")
+  let d1e = settle_esc(s1)
+  let fails = fails + ck_str("I: typed bytes land before the first non-blank", whole(b1), "   XYabc\ndef\n")
+  let fails = fails + ck("I: Esc returns to NORMAL", has(d1e, "NORMAL f.txt"))
+  let fails = fails + ck_int("I: Esc dot is after the inserted bytes", col(cur_of(d1e)), 5)
+  let fails = fails + ck_int("I: no undo transaction on entry", t0, 0)
+  let fails = fails + ck_int("I: first typed byte opens one transaction", txns(b1), 1)
+
+  let p2 = mkload("aaa\n   \nbbb\n")
+  let b2 = p_buf(p2)
+  let e2 = p_ed(p2)
+  let s2 = p_snk(p2)
+  let d2 = settle(s2)
+  keys(e2, "jI")
+  let d2i = settle(s2)
+  let fails = fails + ck_int("I: all-blank line lands at col 0", col(cur_of(d2i)), 0)
+  let fails = fails + ck_int("I: all-blank line stays on its row", row(cur_of(d2i)), 2)
+  keys(e2, "Z\x1b")
+  let d2e = settle_esc(s2)
+  let fails = fails + ck_str("I: insert on all-blank line", whole(b2), "aaa\nZ   \nbbb\n")
+
+  let p3 = mkload("aaa\n\nbbb\n")
+  let b3 = p_buf(p3)
+  let e3 = p_ed(p3)
+  let s3 = p_snk(p3)
+  let d3 = settle(s3)
+  keys(e3, "jI")
+  let d3i = settle(s3)
+  let fails = fails + ck_int("I: empty line lands at col 0", col(cur_of(d3i)), 0)
+  keys(e3, "Q\x1b")
+  let d3e = settle_esc(s3)
+  let fails = fails + ck_str("I: insert on empty line", whole(b3), "aaa\nQ\nbbb\n")
+
+  // ============ A: append at line end / no-final-newline / blank ============
+  let p4 = mkload("aaa\nbbb\nccc\n")
+  let b4 = p_buf(p4)
+  let e4 = p_ed(p4)
+  let s4 = p_snk(p4)
+  let d4 = settle(s4)
+  keys(e4, "jA")
+  let d4a = settle(s4)
+  let fails = fails + ck_int("A: middle line lands after last byte", col(cur_of(d4a)), 3)
+  let fails = fails + ck_int("A: middle line stays on its row", row(cur_of(d4a)), 2)
+  keys(e4, "XY\x1b")
+  let d4e = settle_esc(s4)
+  let fails = fails + ck_str("A: middle line append text", whole(b4), "aaa\nbbbXY\nccc\n")
+  let fails = fails + ck_int("A: Esc dot is at the insertion end", col(cur_of(d4e)), 5)
+
+  let p5 = mkload("aaa\nbbb")
+  let b5 = p_buf(p5)
+  let e5 = p_ed(p5)
+  let s5 = p_snk(p5)
+  let d5 = settle(s5)
+  keys(e5, "GA")
+  let d5a = settle(s5)
+  let fails = fails + ck_int("A: last line without trailing newline lands after last byte", col(cur_of(d5a)), 3)
+  keys(e5, "Z\x1b")
+  let d5e = settle_esc(s5)
+  let fails = fails + ck_str("A: last line without trailing newline appends", whole(b5), "aaa\nbbbZ")
+
+  let p6 = mkload("aaa\n   \nccc\n")
+  let b6 = p_buf(p6)
+  let e6 = p_ed(p6)
+  let s6 = p_snk(p6)
+  let d6 = settle(s6)
+  keys(e6, "jA")
+  let d6a = settle(s6)
+  let fails = fails + ck_int("A: all-blank line lands at col 0", col(cur_of(d6a)), 0)
+  keys(e6, "Z\x1b")
+  let d6e = settle_esc(s6)
+  let fails = fails + ck_str("A: insert on all-blank line", whole(b6), "aaa\nZ   \nccc\n")
+
+  let p7 = mkload("aaa\n\nccc\n")
+  let b7 = p_buf(p7)
+  let e7 = p_ed(p7)
+  let s7 = p_snk(p7)
+  let d7 = settle(s7)
+  keys(e7, "jA")
+  let d7a = settle(s7)
+  let fails = fails + ck_int("A: empty line lands at col 0", col(cur_of(d7a)), 0)
+  let t7 = txns(b7)
+  let fails = fails + ck_int("A: no undo transaction on entry", t7, 0)
+
+  // ============ O: first / middle / last / empty file, single undo ============
+  let p8 = mkload("aaa\nbbb\n")
+  let b8 = p_buf(p8)
+  let e8 = p_ed(p8)
+  let s8 = p_snk(p8)
+  let d8 = settle(s8)
+  keys(e8, "O")
+  let d8o = settle(s8)
+  let fails = fails + ck_str("O: first line opens a new first line", whole(b8), "\naaa\nbbb\n")
+  let fails = fails + ck_int("O: cursor on the new first line", row(cur_of(d8o)), 1)
+  let fails = fails + ck_int("O: cursor at col 0", col(cur_of(d8o)), 0)
+  keys(e8, "Z\x1b")
+  let d8e = settle_esc(s8)
+  let fails = fails + ck_str("O: first line typed bytes", whole(b8), "Z\naaa\nbbb\n")
+  let fails = fails + ck_int("O: one transaction for open + typed bytes", txns(b8), 1)
+  keys(e8, "u")
+  let d8u = settle(s8)
+  let fails = fails + ck_str("O: single u restores the first-line case", whole(b8), "aaa\nbbb\n")
+  let fails = fails + ck_int("O: u closed the transaction", txns(b8), 0)
+
+  let p9 = mkload("aaa\nbbb\nccc\n")
+  let b9 = p_buf(p9)
+  let e9 = p_ed(p9)
+  let s9 = p_snk(p9)
+  let d9 = settle(s9)
+  keys(e9, "jO")
+  let d9o = settle(s9)
+  let fails = fails + ck_str("O: middle line opens above", whole(b9), "aaa\n\nbbb\nccc\n")
+  let fails = fails + ck_int("O: middle line cursor on the new row", row(cur_of(d9o)), 2)
+  keys(e9, "XY\x1b")
+  let d9e = settle_esc(s9)
+  let fails = fails + ck_str("O: middle line typed bytes", whole(b9), "aaa\nXY\nbbb\nccc\n")
+  keys(e9, "u")
+  let d9u = settle(s9)
+  let fails = fails + ck_str("O: single u restores the middle-line case", whole(b9), "aaa\nbbb\nccc\n")
+
+  let p10 = mkload("aaa\nbbb")
+  let b10 = p_buf(p10)
+  let e10 = p_ed(p10)
+  let s10 = p_snk(p10)
+  let d10 = settle(s10)
+  keys(e10, "GO")
+  let d10o = settle(s10)
+  let fails = fails + ck_str("O: last line without trailing newline opens above", whole(b10), "aaa\n\nbbb")
+  let fails = fails + ck_int("O: last line cursor on the new row", row(cur_of(d10o)), 2)
+  keys(e10, "Q\x1b")
+  let d10e = settle_esc(s10)
+  let fails = fails + ck_str("O: last line typed bytes", whole(b10), "aaa\nQ\nbbb")
+  keys(e10, "u")
+  let d10u = settle(s10)
+  let fails = fails + ck_str("O: single u restores the last-line case", whole(b10), "aaa\nbbb")
+
+  let p11 = mkload("")
+  let b11 = p_buf(p11)
+  let e11 = p_ed(p11)
+  let s11 = p_snk(p11)
+  let d11 = settle(s11)
+  keys(e11, "O")
+  let d11o = settle(s11)
+  let fails = fails + ck_str("O: empty file opens the first line", whole(b11), "\n")
+  let fails = fails + ck_int("O: empty file cursor at row 1", row(cur_of(d11o)), 1)
+  keys(e11, "Z\x1b")
+  let d11e = settle_esc(s11)
+  let fails = fails + ck_str("O: empty file typed bytes", whole(b11), "Z\n")
+  keys(e11, "u")
+  let d11u = settle(s11)
+  let fails = fails + ck_str("O: single u restores the empty file", whole(b11), "")
+
+  let p12 = mkload("\n")
+  let b12 = p_buf(p12)
+  let e12 = p_ed(p12)
+  let s12 = p_snk(p12)
+  let d12 = settle(s12)
+  keys(e12, "O")
+  let d12o = settle(s12)
+  let fails = fails + ck_str("O: one-newline file opens above", whole(b12), "\n\n")
+  let fails = fails + ck_int("O: one-newline file cursor at row 1", row(cur_of(d12o)), 1)
+  keys(e12, "Y\x1b")
+  let d12e = settle_esc(s12)
+  let fails = fails + ck_str("O: one-newline file typed bytes", whole(b12), "Y\n\n")
+  keys(e12, "u")
+  let d12u = settle(s12)
+  let fails = fails + ck_str("O: single u restores the one-newline file", whole(b12), "\n")
+
+  // ============ read-only +output: same refusal as i/a/o ====================
+  let p13 = mkload("keep\n")
+  let b13 = p_buf(p13)
+  let e13 = p_ed(p13)
+  let s13 = p_snk(p13)
+  let d13 = settle(s13)
+  let _o13 = send(e13, EdOutput("ro\n"))
+  let d13b = settle(s13)
+  keys(e13, " ww")
+  let d13c = settle(s13)
+  let fails = fails + ck("ro: focus moved into +output", has(d13c, "NORMAL +output"))
+  let ob13 = out_buf(e13)
+  let ro_text0 = whole(ob13)
+  let ro_txn0 = txns(ob13)
+  keys(e13, "I")
+  let d13I = settle(s13)
+  let fails = fails + ck("ro: I refused with the shared message", has(d13I, RO))
+  let fails = fails + ck("ro: I leaves +output text unchanged", str.eq(whole(ob13), ro_text0))
+  let fails = fails + ck_int("ro: I leaves +output undo unchanged", txns(ob13), ro_txn0)
+  keys(e13, "A")
+  let d13A = settle(s13)
+  let fails = fails + ck("ro: A refused with the shared message", has(d13A, RO))
+  let fails = fails + ck("ro: A leaves +output text unchanged", str.eq(whole(ob13), ro_text0))
+  let fails = fails + ck_int("ro: A leaves +output undo unchanged", txns(ob13), ro_txn0)
+  keys(e13, "O")
+  let d13O = settle(s13)
+  let fails = fails + ck("ro: O refused with the shared message", has(d13O, RO))
+  let fails = fails + ck("ro: O leaves +output text unchanged", str.eq(whole(ob13), ro_text0))
+  let fails = fails + ck_int("ro: O leaves +output undo unchanged", txns(ob13), ro_txn0)
+  let fails = fails + ck_str("ro: file buffer untouched", whole(b13), "keep\n")
+
+  // ============ regressions: ^ / i / a / o are byte-for-byte unchanged =======
+  let p14 = mkload("   abc\n")
+  let b14 = p_buf(p14)
+  let e14 = p_ed(p14)
+  let s14 = p_snk(p14)
+  let d14 = settle(s14)
+  keys(e14, "^")
+  let d14c = settle(s14)
+  let fails = fails + ck_int("regression: ^ still lands on first non-blank", col(cur_of(d14c)), 3)
+  keys(e14, "iZ\x1b")
+  let d14i = settle_esc(s14)
+  let fails = fails + ck_str("regression: i inserts before the cursor", whole(b14), "   Zabc\n")
+
+  let p15 = mkload("   \n")
+  let b15 = p_buf(p15)
+  let e15 = p_ed(p15)
+  let s15 = p_snk(p15)
+  let d15 = settle(s15)
+  keys(e15, "^")
+  let d15c = settle(s15)
+  let fails = fails + ck_int("regression: ^ on a blank line still lands at the line end", col(cur_of(d15c)), 3)
+
+  let p16 = mkload("abc\n")
+  let b16 = p_buf(p16)
+  let e16 = p_ed(p16)
+  let s16 = p_snk(p16)
+  let d16 = settle(s16)
+  keys(e16, "aZ\x1b")
+  let d16a = settle_esc(s16)
+  let fails = fails + ck_str("regression: a inserts after the cursor", whole(b16), "aZbc\n")
+
+  let p17 = mkload("aaa\nbbb\n")
+  let b17 = p_buf(p17)
+  let e17 = p_ed(p17)
+  let s17 = p_snk(p17)
+  let d17 = settle(s17)
+  keys(e17, "oZ\x1b")
+  let d17o = settle_esc(s17)
+  let fails = fails + ck_str("regression: o opens below", whole(b17), "aaa\nZ\nbbb\n")
+  let fails = fails + ck_int("regression: o cursor on the new line", row(cur_of(d17o)), 2)
+  keys(e17, "u")
+  let d17u = settle(s17)
+  let fails = fails + ck_str("regression: single u undoes o + typed bytes", whole(b17), "aaa\nbbb\n")
+
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}
