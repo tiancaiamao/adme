@@ -1,0 +1,178 @@
+// test/output_memory_test.ta — `+output` bound + :oclear acceptance (card 3).
+//
+// Injects chunks with EdOutput (the same message the exec actor sends), so no
+// real child process is needed. Checks BOTH thresholds, the single fixed
+// marker, byte-exact tail, dot/layout sanity, irrecoverable head, and :oclear
+// (including refusal on a file buffer and undo-history clearing).
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+const MARK = "[adme: 早期输出已丢弃]"
+const MAX_BYTES = 2097152
+
+fn sink(last, cnt) {
+  match recv() {
+    EdExit -> sink(last, cnt)
+    cons('get, from) -> { let _s = send(from, last); sink(last, cnt) }
+    scr -> sink(screen.dump_disp(scr), cnt + 1)
+  }
+}
+fn disp(snk) { send(snk, cons('get, self())); let r = recv_after(5000); if null?(r) { "" } else { r } }
+fn waits(snk, needle, ms) {
+  let d = disp(snk)
+  if str.index_of(d, needle) >= 0 { d } else {
+    if ms <= 0 { d } else { let _t = recv_after(100) waits(snk, needle, ms - 100) }
+  }
+}
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)) } else { print(str.concat("FAIL ", name)) }
+  if ok { 1 } else { 0 }
+}
+
+fn seed(pid, txt) { send(pid, BInsert(0, txt)); 0 }
+fn whole(pid, n) { send(pid, BSlice(0, n, self())); let r = recv_after(5000); if null?(r) { "" } else { r } }
+fn body_len_of(ls, acc) {
+  match ls {
+    nil -> acc
+    cons(h, t) -> body_len_of(t, acc + str.length(h) + 1)
+  }
+}
+fn body_len(ed) {
+  let n = body_len_of(out_lines(ed), 0)
+  if n > 0 { n - 1 } else { 0 }
+}
+fn tail_str(pid, n, want) {
+  let s = whole(pid, n)
+  let len = str.length(s)
+  if len > want { str.substr(s, len - want, want) } else { s }
+}
+fn txns(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0
+    t -> list.length(t)
+  }
+}
+
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
+fn infos(ed) { car(cdr(snap(ed))) }
+fn io_of(r) { nth(r, 7) }
+fn find_out(rs) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if io_of(r) == 1 { r } else { find_out(t) }
+  }
+}
+fn out_row(ed) { find_out(infos(ed)) }
+fn out_buf(ed) { nth(out_row(ed), 3) }
+fn out_lines(ed) { nth(out_row(ed), 6) }
+fn out_dot(ed) { nth(out_row(ed), 5) }
+
+fn count_mark(s) {
+  let i = str.index_of(s, MARK)
+  if i < 0 { 0 } else {
+    let off = i + str.length(MARK)
+    1 + count_mark(str.substr(s, off, str.length(s) - off))
+  }
+}
+
+fn pad5(i) {
+  if i < 10 { "0000" } else {
+    if i < 100 { "000" } else {
+      if i < 1000 { "00" } else {
+        if i < 10000 { "0" } else { "" }
+      }
+    }
+  }
+}
+fn oline(i) { str.concat("O", str.concat(pad5(i), str.from_int(i))) }
+fn gen_rev(i, n, acc) {
+  if i > n { list.reverse(acc) } else { gen_rev(i + 1, n, cons(oline(i), acc)) }
+}
+fn gen_text(n) { str.join(gen_rev(1, n, nil), "\n") }
+
+fn dbl(s, n) { if n <= 0 { s } else { dbl(str.concat(s, s), n - 1) } }
+fn big_text() { dbl(str.concat(dbl("x", 10), "\n"), 11) }
+
+fn main() {
+  let b = buffer.start()
+  let _s = seed(b, "f00\nf01\nf02")
+  let snk = spawn(fn { sink("", 0) })
+  let ed = editor.start(b, snk, "f.txt", 0, 30, 100)
+  let _r0 = waits(snk, "NORMAL f.txt", 5000)
+
+  // ---- threshold 1: lines (20k) ------------------------------------------
+  let _o1 = send(ed, EdOutput(gen_text(20001)))
+  let _r1 = waits(snk, "O20001", 5000)
+  let ols1 = out_lines(ed)
+  let bu1 = out_buf(ed)
+  let all1 = whole(bu1, body_len(ed))
+  let n = 0
+  let n = n + ck("line cap keeps the mirror inside the cap", list.length(ols1) <= 20000 && list.length(ols1) >= 15000)
+  let n = n + ck("line cap head is the single fixed marker", str.eq(car(ols1), MARK))
+  let n = n + ck("line cap dropped the old head", str.index_of(all1, "O00001") < 0)
+  let n = n + ck("line cap tail is byte-exact", str.eq(tail_str(bu1, body_len(ed), 20), "O19999\nO20000\nO20001"))
+  let n = n + ck("line cap writes one marker only", count_mark(all1) == 1)
+  let n = n + ck("line cap clears discard undo history", txns(bu1) == 0)
+  let d1 = out_dot(ed)
+  let n = n + ck("line cap dot stays inside the retained buffer", d1 > 0 && d1 < str.length(all1))
+
+  // A second append must still follow the tail, and must not add a marker.
+  let _o2 = send(ed, EdOutput("O20002\nO20003\nO20004\n"))
+  let _r2 = waits(snk, "O20004", 5000)
+  let all2 = whole(bu1, body_len(ed))
+  let n = n + ck("post-cap append stays inside the cap", list.length(out_lines(ed)) <= 20000 && list.length(out_lines(ed)) >= 15000)
+  let n = n + ck("post-cap append keeps one marker", count_mark(all2) == 1)
+  let n = n + ck("post-cap append tail is byte-exact", str.eq(tail_str(bu1, body_len(ed), 21), "O20002\nO20003\nO20004\n"))
+
+  // ---- :oclear refusal on a file buffer ----------------------------------
+  let _kf = send(ed, Bytes(" wk"))
+  let _wf = waits(snk, "NORMAL f.txt", 5000)
+  let _kc = send(ed, Bytes(":oclear\r"))
+  let _rc = waits(snk, ":oclear 仅适用于 +output", 5000)
+  let n = n + ck(":oclear on a file buffer is refused", str.index_of(disp(snk), ":oclear 仅适用于 +output") >= 0)
+  let n = n + ck("refusal left file text untouched", str.eq(whole(b, 11), "f00\nf01\nf02"))
+  let n = n + ck("refusal left output untouched", str.index_of(whole(bu1, body_len(ed)), "O20004") >= 0)
+
+  // ---- :oclear on +output -------------------------------------------------
+  let _ko = send(ed, Bytes(" wj"))
+  let _wo = waits(snk, "NORMAL +output", 5000)
+  let bu2 = out_buf(ed)
+  let _kx = send(ed, Bytes(":oclear\r"))
+  let _rx = waits(snk, "NORMAL +output", 5000)
+  let n = n + ck(":oclear empties the output buffer", str.eq(whole(bu2, body_len(ed)), ""))
+  let n = n + ck(":oclear drops the whole undo history", txns(bu2) == 0)
+  let n = n + ck(":oclear keeps the output window focused", str.index_of(disp(snk), "NORMAL +output") >= 0)
+
+  let _o3 = send(ed, EdOutput("FRESH1\nFRESH2\n"))
+  let _r3 = waits(snk, "FRESH2", 5000)
+  let _ku = send(ed, Bytes("u"))
+  let _ru = waits(snk, "NORMAL +output", 5000)
+  let after_u = whole(bu2, body_len(ed))
+  let n = n + ck("undo after :oclear cannot resurrect old output", str.index_of(after_u, "O20004") < 0)
+  let n = n + ck("undo after :oclear cannot resurrect the marker", count_mark(after_u) == 0)
+
+  // ---- threshold 2: bytes (2 MiB), reached with only 2048 lines -----------
+    let _o4 = send(ed, EdOutput(str.concat(big_text(), "ZZTAIL\n")))
+  let _r4 = waits(snk, "ZZTAIL", 5000)
+  let bu3 = out_buf(ed)
+  let biglen = body_len(ed)
+  let bighead = whole(bu3, 100)
+  let n = n + ck("byte cap bounds buffer text", biglen <= MAX_BYTES)
+  let n = n + ck("byte cap still kept the 1.5 MiB low-water tail", biglen > 1500000)
+  let n = n + ck("byte cap keeps one marker", str.index_of(bighead, MARK) == 0)
+  let n = n + ck("byte cap cleared its undo history", txns(bu3) == 0)
+
+  if n == 22 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(n), "/22")))
+    os.exit(1)
+  }
+}

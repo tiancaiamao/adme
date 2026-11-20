@@ -222,7 +222,7 @@ fn dl(t, y, x, h, w, si, li, tops) {
       let top = car(tp)
       let rest = cdr(tp)
       match wr {
-        Win(id, _, _, _, _, _, _, _, _, _, _, ae, _) -> {
+        Win(id, _, _, _, _, _, _, _, _, _, _, ae, _, _) -> {
           let s1 = str.concat("leaf ", str.from_int(li))
           let s2 = str.concat(s1, str.concat(" wid=", str.from_int(id)))
           let s3 = str.concat(s2, str.concat(" y=", str.from_int(y)))
@@ -306,7 +306,7 @@ fn share_of(a, b, wa, wb, avail, dir) {
   match b {
     LLeaf(w) ->
       match w {
-        Win(_, _, _, _, _, _, io, _, _, _, _, ae, _) ->
+        Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) ->
           if dir == 0 && io == 1 { out_h(avail) } else { sb }
       }
     _ -> sb

@@ -500,7 +500,7 @@ fn layout_dump(st) {
 fn win_tops(ps) {
   match ps {
     nil -> nil
-    cons(Win(_, _, _, _, tp, _, _, _, _, _, _, ae, _), rest) -> cons(tp, win_tops(rest))
+    cons(Win(_, _, _, _, tp, _, _, _, _, _, _, ae, _, _), rest) -> cons(tp, win_tops(rest))
   }
 }
 
@@ -534,14 +534,14 @@ fn resize_ev(st, rows, cols) {
 fn clamp_tops(t, panes, gs) {
   match panes {
     nil -> t
-    cons(Win(id, bu, ls, d, tp, lf, io, nm, dy, cf, sl, ae, _), rest) ->
+    cons(Win(id, bu, ls, d, tp, lf, io, nm, dy, cf, sl, ae, nt, nb), rest) ->
       match gs {
         nil -> t
         cons(Geo(_, _, h, _), gr) -> {
-          let lb = lb_of(str.join(ls, "\n"), d)
-          let ntot = list.length(ls)
+          let lb = lb_of(str.join(out_display(ls, io), "\n"), d)
+          let ntot = if io == 1 { nt } else { list.length(ls) }
           let ntop = view.scroll_top(tp, car(lb), ntot, h)
-          clamp_tops(win.put(t, id, Win(id, bu, ls, d, ntop, lf, io, nm, dy, cf, sl, ae, ntot)), rest, gr)
+          clamp_tops(win.put(t, id, Win(id, bu, ls, d, ntop, lf, io, nm, dy, cf, sl, ae, ntot, nb)), rest, gr)
         }
       }
   }
@@ -583,8 +583,11 @@ fn view_ok(st, lines, ep2) {
           cons(w0, _) -> win.ntot_of(w0)
           nil -> nl2
         }
-        let t2 = if wio == 1 && nl2 > oldnt {
-          tail_follow_top(t, oldnt, nl2, h)
+        // Append paths already chose the +output top with tail_follow_top;
+        // re-running view.scroll_top on an unchanged line count would pull a
+        // followed tail back to the dot's (unchanged) line.
+        let t2 = if wio == 1 {
+          if nl2 > oldnt { tail_follow_top(t, oldnt, nl2, h) } else { t }
         } else {
           view.scroll_top(t, l2, nl2, h)
         }
@@ -592,7 +595,7 @@ fn view_ok(st, lines, ep2) {
         let gw = screen.gutter_width(nl2, pw)
         let col2 = view.col_of_byte(snapshot_line(lines, l2), cb2)
         let lf2 = view.scroll_lft(win.tree_lft(tr, fw), col2, pw - gw)
-        let tr2 = win.put(tr, fw, Win(fw, bufs, lines, dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2))
+        let tr2 = win.put(tr, fw, Win(fw, bufs, out_mirror(lines, wio), dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2, str.length(body2)))
         let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
         let cmdline = if str.eq(m, "cmd") { ci } else { "" }
         // P2-T1: the editor's mode travels into the Screen — the view layer
@@ -2045,10 +2048,17 @@ fn exec_cmd_m0(st, line) {
         // M1.1 (design §4.7.4): stop the running child, windows untouched
         Kill -> do_kill(st)
         Unknown(w) -> {
-          if str.eq(w, "") {
-            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Not an editor command", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          // :oclear is deliberately kept out of cmd.ta's closed ADT: adding a
+          // variant there would force an unrelated change to cmd_test's
+          // exhaustive match. It is still a real command here, on +output only.
+          if str.eq(w, "oclear") {
+            do_oclear(st)
           } else {
-            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(str.concat("Unknown command: ", w), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            if str.eq(w, "") {
+              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Not an editor command", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            } else {
+              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(str.concat("Unknown command: ", w), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            }
           }
         }
       }
@@ -2325,6 +2335,21 @@ fn leader_set(st, wld2) {
 
 // ---- M2-T5: focus switches and splits (design §4.7.8) ---------------------
 
+// Rebuild the focus leaf from the doc's live values. `win.win_new` resets the
+// byte counter to 0 — fine for a file, wrong for `+output`, whose next BInsert
+// uses that counter as its absolute offset. Keep the output leaf's nt/nb.
+fn win_refresh(tr, fw, bufs, lines, d, t, wio, pa, dy, cf, sl, ae) {
+  match win.get(tr, fw) {
+    cons(Win(id, bu, _, _, _, lf, io, nm, _, _, _, ae0, nt, nb), _) ->
+      if io == 1 {
+        Win(id, bu, lines, d, t, lf, io, nm, dy, cf, sl, ae0, nt, nb)
+      } else {
+        win.win_new(id, bu, lines, d, t, lf, io, pa, dy, cf, sl, ae)
+      }
+    nil -> win.win_new(fw, bufs, lines, d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae)
+  }
+}
+
 // `SPC w w | k | j | h | l`. 2 = next in DFS read order (wraps at the end of
 // the ring), 0/1 = geometric up/down, 3/4 = geometric left/right. All leave
 // through ONE path: the current window is written back into its tree leaf as
@@ -2336,7 +2361,7 @@ fn leader_set(st, wld2) {
 fn win_move(st, which) {
   match st {
     Ed(_, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), _, _) -> {
-      let cw = win.win_new(fw, bufs, str.split(b, "\n"), d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae)
+      let cw = win_refresh(tr, fw, bufs, out_mirror(str.split(b, "\n"), wio), d, t, wio, pa, dy, cf, sl, ae)
       let tr2 = win.put(tr, fw, cw)
       apply_focus(st, tr2, win_pick(tr2, fw, rw, cc, which))
     }
@@ -2386,11 +2411,11 @@ fn apply_focus(st, tr2, fw2) {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       send(bufs, BUndoSettle)
             match win.get(tr2, fw2) {
-        cons(Win(w2, bu2, ls2, d2, t2, _, io2, nm2, dy2, cf2, sl2, ae, _), _) ->
+        cons(Win(w2, bu2, ls2, d2, t2, _, io2, nm2, dy2, cf2, sl2, ae, _, _), _) ->
           // M1-T2: the whole dot VALUE (cursor + selection) comes back with the
           // window — `sl2` is the pair the window record kept, so a selection
           // survives a `SPC w w` and is not shared between windows.
-                    Ed(Cmd(m, ci, "", nil, p, qs), Doc(str.join(ls2, "\n"), d2, t2, nm2, cf2,
+                    Ed(Cmd(m, ci, "", nil, p, qs), Doc(str.join(out_display(ls2, io2), "\n"), d2, t2, nm2, cf2,
             max_int(dy2, win.max_dirty_buf(tr2, bu2, w2)), io2, bu2, -1, sl2, ae),
             Wins(tr2, fw2, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         // fw2 always names a leaf of tr2 (win.neighbor/next_focus/close_at all
@@ -2428,7 +2453,7 @@ fn win_split(st, dir) {
         let gw = screen.leaf_w(rw, cc, tr, fw)
         let ok = if dir == 0 { gh >= 2 * screen.min_rows() + 1 } else { gw >= 2 * screen.min_cols() + 1 }
         if ok {
-          let nw = win.win_new(nx, bufs, str.split(b, "\n"), d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, SelNone, ae)
+          let nw = win.win_new(nx, bufs, out_mirror(str.split(b, "\n"), wio), d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, SelNone, ae)
           Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(win.split_at(tr, fw, dir, nw), fw, rw, cc, pk, nx + 1), Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
           Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -2524,7 +2549,7 @@ fn win_close(st) {
       if wio == 0 && nfile_of(st) == 1 {
         Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), Msg(close_last_file_msg(st), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
-        let cw = win.win_new(fw, bufs, str.split(b, "\n"), d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae)
+        let cw = win_refresh(tr, fw, bufs, out_mirror(str.split(b, "\n"), wio), d, t, wio, pa, dy, cf, sl, ae)
         match win.close_at(tr, fw) {
           nil ->
             Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), Msg("Only one window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -2647,14 +2672,42 @@ fn output_ev(st, txt) {
   }
 }
 
-// the focus IS `+output`: append through the head fields, exactly like the edit
-// handlers do (the mirror stays the buffer's content, so a later focus switch
-// splits the right lines back into the window record)
+// the focus IS `+output`: the buffer gets the chunk, the Doc keeps its dot/top
+// and the twin Win keeps the fresh line mirror + incremental stats. The Doc
+// body is refreshed by the next BView snapshot — doing a str.concat of the
+// whole tail here would be another O(cap) copy per chunk and is exactly what
+// starves the input mailbox.
 fn output_focus(st, txt) {
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, BInsert(str.length(b), txt))
-      Ed(cmd_st, Doc(str.concat(b, txt), d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      let h = screen.leaf_h(rw, cc, tr, fw)
+      let w0 = out_win_of(tr, fw, bufs, d, t, cf, sl, ae)
+      match w0 {
+        Win(_, _, ls0, _, _, lf, io, nm, _dy, cf2, sl2, ae2, nt0, nb0) -> {
+          let add_nl = added_lines(txt)
+          let add_bytes = str.length(txt)
+          let nl1 = nt0 + add_nl
+          let nb1 = nb0 + add_bytes
+          let ls1 = out_append_rev(ls0, txt)
+          match if out_over(nl1, nb1) { cap_lines_rev(ls1, nl1, nb1) } else { OutCap(ls1, 0, 0, nl1, nb1) } {
+            OutCap(ls2, dl, db, nt1, nb2) -> {
+              send(bufs, BInsert(nb0, txt))
+              if dl > 0 { send(bufs, BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
+              let mlen = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
+                            let d2 = out_shift_dot(d, db, mlen, nb2)
+              let tp_adj = out_shift_top(t, dl, nt1)
+              let follow = and(nt0 > 0, and(h > 0, t + h >= nt0))
+              let t2 = if follow {
+                if nt1 > h { nt1 - h } else { 0 }
+              } else {
+                tp_adj
+              }
+              let w2 = Win(fw, bufs, ls2, d2, t2, lf, io, nm, dy, cf2, sl2, ae2, nt1, nb2)
+              Ed(cmd_st, Doc(b, d2, t2, pa, cf, dy, wio, bufs, an, sl, ae), Wins(win.put(tr, fw, w2), fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -2688,40 +2741,111 @@ fn added_lines(txt) {
   if n > 0 { n - 1 } else { 0 }
 }
 
-// Byte offset of the mirror's end = the buffer's current length. Counting the
-// lines' bytes plus their separators avoids join-ing the whole buffer on EVERY
-// chunk (that str.concat was the O(n^2) that starved the input mailbox).
-fn lines_bytes(ls, acc) {
-  match ls {
-    nil -> acc
-    cons(h, t) -> lines_bytes(t, acc + str.length(h) + 1)
+// The mirror is newest-first. Appending a chunk only splits THIS chunk and
+// pushes its lines onto the front (merging the chunk's first line with the
+// buffer's last line). No pass over the retained 20k lines: O(chunk), not
+// O(cap), per 4 KiB of output.
+fn out_append_rev(lsrev, txt) {
+  let parts = str.split(txt, "\n")
+  match lsrev {
+    nil -> list.reverse(parts)
+    cons(oldlast, older) ->
+      list.append(list.reverse(cdr(parts)), cons(str.concat(oldlast, car(parts)), older))
   }
 }
 
-// The mirror is the exact result of str.split(str.concat(str.join(ls, "\n"),
-// txt), "\n"), built without ever joining/splitting the old buffer: walk the
-// old lines once, merge the last one with the chunk's first line, then thread
-// the new lines onto the reversed prefix. Two list passes, O(chunk + lines)
-// conses instead of O(total bytes) string copies per chunk.
-fn append_lines(ls, txt) {
-  let parts = str.split(txt, "\n")
-  match list.reverse(ls) {
-    nil -> parts
-    rev -> {
-      let base = cons(str.concat(car(rev), car(parts)), cdr(rev))
-      list.reverse(prepend_parts(base, cdr(parts)))
+// `+output` memory bound. Hard caps stay at 20k lines / 2 MiB ("whichever
+// first"); once a trim fires the head is dropped down to 75% of both caps, so
+// the next trim waits for ~5k new lines instead of one chunk. The scan is then
+// paid only for lines that are actually discarded — amortized O(1) per byte,
+// never O(cap) per chunk.
+const OUT_MAX_LINES = 20000
+const OUT_MAX_BYTES = 2097152
+const OUT_LO_LINES = 15000
+const OUT_LO_BYTES = 1572864
+const OUT_BACKLOG_K = 8
+
+// Result of one append: retained lines (marker included), dropped head lines,
+// dropped head bytes, and the NEW incremental (lines, joined-bytes) stats.
+type OutCap { OutCap(lines: list, dl: int, db: int, nl: int, nb: int) }
+
+fn out_over(nl, nb) { or(nl > OUT_MAX_LINES, nb > OUT_MAX_BYTES) }
+
+// `ls` already contains the new chunk; `nl`/`nb` came from the incremental
+// stats, NOT a fresh scan. Stop targets reserve the marker's line and bytes so
+// the retained text cannot cross the low-water marks afterwards.
+fn cap_lines_rev(lsrev, nl, nb) {
+  let marker = out_marker()
+  // Hysteresis: keep the newest lines that still fit BELOW the low-water
+  // marks (75% of each cap), so the next trim is ~5k lines away. The walk
+  // stops as soon as the next older line would cross a low-water mark; cost
+  // is O(retained) only on a real trim, amortized O(1) per dropped line.
+  // Any old marker is skipped and replaced by exactly one new one.
+  cap_rev_walk(lsrev, nil, 0, 0, nl, nb, marker, str.length(marker) + 1)
+}
+
+fn cap_rev_walk(rest, kept, klines, kbytes, nl, nb, marker, mlen) {
+  match rest {
+    nil -> cap_finish(kept, klines, kbytes, nl, nb, marker, mlen)
+    cons(h, t) -> {
+      let hb = str.length(h) + 1
+      if str.eq(h, marker) {
+        cap_rev_walk(t, kept, klines, kbytes, nl, nb, marker, mlen)
+      } else {
+        if and(klines + 1 <= OUT_LO_LINES - 1, kbytes + hb <= OUT_LO_BYTES - mlen) {
+          cap_rev_walk(t, cons(h, kept), klines + 1, kbytes + hb, nl, nb, marker, mlen)
+        } else {
+          cap_finish(kept, klines, kbytes, nl, nb, marker, mlen)
+        }
+      }
     }
   }
 }
 
-// `rev` is the reversed old prefix (merged last line first). Prepending the
-// new parts in order builds the reversed final list: [Pm..P1, merged, old..].
-fn prepend_parts(rev, parts) {
-  match parts {
-    nil -> rev
-    cons(p, ps) -> prepend_parts(cons(p, rev), ps)
+// `nb` is the buffer byte LENGTH: all but the last kept line own a separator.
+// `kbytes` counts one separator per kept line, so the dropped prefix gets the
+// extra separator back; the marker-only case has no separator after it.
+fn cap_finish(kept, klines, kbytes, nl, nb, marker, mlen) {
+  let extra = if klines > 0 { 1 } else { 0 }
+  let db = nb - kbytes + extra
+  let plen = mlen - (if klines > 0 { 0 } else { 1 })
+  OutCap(list.reverse(cons(marker, kept)), nl - klines, db, klines + 1, nb - db + plen)
+}
+
+// design.md's newest ruling: ONE fixed marker, never rewritten with counts —
+// the tail must keep changing only at the tail.
+fn out_marker() { "[adme: 早期输出已丢弃]" }
+
+// The buffer message carries just the dropped byte count plus this tiny prefix;
+// the retained bytes stay in the C text and are never re-sent.
+fn out_trim_prefix(ls2) {
+  let m = out_marker()
+  if null?(cdr(ls2)) { m } else { str.concat(m, "\n") }
+}
+
+// Only a real trim needs the lines of the focused byte snapshot; the normal
+// append path never splits or joins the retained tail.
+fn out_lines_of(b) { if str.eq(b, "") { nil } else { str.split(b, "\n") } }
+
+// Markers and dropped heads shift the surviving tail down in byte/line space.
+fn out_shift_dot(d, db, marker_len, new_len) {
+  let x = if d >= db { d - db + marker_len } else { marker_len }
+  if x > new_len { new_len } else { x }
+}
+
+fn out_shift_top(tp, dl, nt) {
+  let x = if dl <= 0 { tp } else { if tp >= dl { tp - dl + 1 } else { 1 } }
+  let hi = if nt > 0 { nt - 1 } else { 0 }
+  if x > hi { hi } else { x }
+}
+
+fn out_win_of(t, wid, bufs, d, tp, cf, sl, ae) {
+  match win.get(t, wid) {
+    cons(w0, _) -> w0
+    nil -> Win(wid, bufs, nil, d, tp, 0, 1, "+output", 0, cf, sl, ae, 0, 0)
   }
 }
+
 
 // Append to an output window, leaving file windows alone: the buffer actor gets
 // the bytes and the Win record gets the new mirror (the mirror is the editor's
@@ -2730,12 +2854,32 @@ fn prepend_parts(rev, parts) {
 // h <= 0 means the window is not in a laid-out tree yet.
 fn out_push(w, txt, h) {
   match w {
-    Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt0) -> {
+    Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt0, nb0) -> {
       if io == 1 {
-        send(bu, BInsert(if nt0 > 0 { lines_bytes(ls, 0) - 1 } else { 0 }, txt))
-        let nt1 = nt0 + added_lines(txt)
-        let tp2 = if h > 0 { tail_follow_top(tp, nt0, nt1, h) } else { tp }
-        Win(id, bu, append_lines(ls, txt), dt, tp2, lf, io, nm, dy, cf, sl, ae, nt1)
+        let add_nl = added_lines(txt)
+        let add_bytes = str.length(txt)
+        let nl1 = nt0 + add_nl
+        let nb1 = nb0 + add_bytes
+        let ls1 = out_append_rev(ls, txt)
+        match if out_over(nl1, nb1) { cap_lines_rev(ls1, nl1, nb1) } else { OutCap(ls1, 0, 0, nl1, nb1) } {
+          OutCap(ls2, dl, db, nt1, nb2) -> {
+            let follow = and(nt0 > 0, and(h > 0, tp + h >= nt0))
+            let tp_adj = out_shift_top(tp, dl, nt1)
+            let tp2 = if follow {
+              if nt1 > h { nt1 - h } else { 0 }
+            } else {
+              tp_adj
+            }
+            let mlen = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
+            let dt2 = out_shift_dot(dt, db, mlen, nb2)
+            if dl > 0 {
+              send(bu, BTrimHead(db, out_trim_prefix(ls2)))
+            } else {
+              send(bu, BInsert(nb0, txt))
+            }
+            Win(id, bu, ls2, dt2, tp2, lf, io, nm, dy, cf, sl, ae, nt1, nb2)
+          }
+        }
       } else {
         w
       }
@@ -2772,9 +2916,20 @@ fn output_new(st, txt) {
   match st {
     Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let ob = buffer.start()
-      send(ob, BInsert(0, txt))
-      let ow = win.win_new(nx, ob, str.split(txt, "\n"), 0, 0, 0, 1, "+output", 0, 0, SelNone, "1,$")
-      Ed(cmd_st, doc_st, Wins(win.split_at(tr, fw, 0, ow), fw, rw, cc, pk, nx + 1), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      let ls0 = out_mirror(str.split(txt, "\n"), 1)
+      let nl0 = list.length(ls0)
+      let nb0 = str.length(txt)
+      match if out_over(nl0, nb0) { cap_lines_rev(ls0, nl0, nb0) } else { OutCap(ls0, 0, 0, nl0, nb0) } {
+        OutCap(ls2, dl, db, nl2, nb2) -> {
+          // Even the first chunk goes through BInsert; a cap only ever sends a
+          // small BTrimHead. BLoad stays reserved for :oclear and file loads.
+          send(ob, BInsert(0, txt))
+          if dl > 0 { send(ob, BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
+          let d2 = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
+          let ow = Win(nx, ob, ls2, d2, 0, 0, 1, "+output", 0, 0, SelNone, "1,$", nl2, nb2)
+          Ed(cmd_st, doc_st, Wins(win.split_at(tr, fw, 0, ow), fw, rw, cc, pk, nx + 1), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        }
+      }
     }
   }
 }
@@ -2835,7 +2990,59 @@ fn has_out(ws) {
 
 fn is_out(w) {
   match w {
-    Win(_, _, _, _, _, _, io, _, _, _, _, ae, _) -> io
+    Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> io
+  }
+}
+
+// :oclear — explicit, user-initiated "start a new ledger" for +output. BLoad
+// is the existing buffer message that replaces the text AND drops the whole
+// undo/redo log, so no `u` can pull cleared bytes back. Focus, visibility,
+// path and dirty are untouched; only one frame is requested.
+fn do_oclear(st) {
+  if isout_of(st) == 1 {
+    clear_outs(st)
+  } else {
+    ed_msg(st, ":oclear 仅适用于 +output")
+  }
+}
+
+fn clear_outs(st) {
+  match st {
+    Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      let doc2 = if wio == 1 {
+        Doc("", 0, 0, pa, cf, dy, wio, bufs, an, sl, ae)
+      } else {
+        Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae)
+      }
+      Ed(cm, doc2, Wins(clear_outs_tree(tr), fw, rw, cc, clear_outs_ws(pk), nx),
+        Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+    }
+  }
+}
+
+fn clear_outs_tree(t) {
+  match t {
+    LLeaf(w) -> LLeaf(clear_out_win(w))
+    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, clear_outs_tree(a), clear_outs_tree(b))
+  }
+}
+
+fn clear_outs_ws(ws) {
+  match ws {
+    nil -> nil
+    cons(h, t) -> cons(clear_out_win(h), clear_outs_ws(t))
+  }
+}
+
+fn clear_out_win(w) {
+  match w {
+    Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt, _) ->
+      if io == 1 {
+        send(bu, BLoad(""))
+        Win(id, bu, nil, 0, 0, lf, io, nm, dy, cf, sl, ae, 0, 0)
+      } else {
+        w
+      }
   }
 }
 
@@ -3200,7 +3407,7 @@ fn settle_outs_ws(ws) {
     nil -> nil
     cons(h, t) -> {
       let _s = match h {
-                Win(_, bu, _, _, _, _, io, _, _, _, _, ae, _) -> {
+                Win(_, bu, _, _, _, _, io, _, _, _, _, ae, _, _) -> {
           if io == 1 {
             send(bu, BUndoSettle)
             nil
@@ -3246,9 +3453,9 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) {
   match t {
     LLeaf(w) ->
       match w {
-        Win(id, bu2, ls2, _d2, t2, lf2, io2, nm2, _dy2, cf2, _sl2, ae, _) ->
+        Win(id, bu2, ls2, _d2, t2, lf2, io2, nm2, _dy2, cf2, _sl2, ae, _, _) ->
           if bu2 == bu {
-            let bj = str.join(ls2, "\n")
+            let bj = str.join(out_display(ls2, io2), "\n")
             let blo = clampi(lo, 0, str.length(bj))
             let bhi = clampi(hi, blo, str.length(bj))
             if sent == 0 {
@@ -3258,7 +3465,7 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) {
             }
             let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
             let d2 = if dot_at_start == 1 { blo } else { blo + str.length(nacc) }
-            cons(LLeaf(win.win_new(id, bu2, str.split(b2, "\n"), d2, t2, lf2, io2, nm2, 1, cf2, SelNone, ae)), cons(1, nil))
+            cons(LLeaf(win.win_new(id, bu2, out_mirror(str.split(b2, "\n"), io2), d2, t2, lf2, io2, nm2, 1, cf2, SelNone, ae)), cons(1, nil))
           } else {
             cons(t, cons(sent, nil))
           }
@@ -3280,9 +3487,9 @@ fn sync_twin_tree(t, bu, ls2, dot2, dy2, cf2, ntot) {
   match t {
     LLeaf(w) ->
       match w {
-        Win(id, bu2, _ls2, _d2, t2, lf2, io2, nm2, _dy2, _cf2, _sl2, ae, _) ->
+        Win(id, bu2, _ls2, _d2, t2, lf2, io2, nm2, _dy2, _cf2, _sl2, ae, _, nb) ->
           if bu2 == bu {
-            LLeaf(Win(id, bu2, ls2, dot2, t2, lf2, io2, nm2, dy2, cf2, SelNone, ae, ntot))
+            LLeaf(Win(id, bu2, out_mirror(ls2, io2), dot2, t2, lf2, io2, nm2, dy2, cf2, SelNone, ae, ntot, nb))
           } else {
             t
           }
@@ -3298,9 +3505,9 @@ fn dy_sync_tree(t, bu, dy2) {
   match t {
     LLeaf(w) ->
       match w {
-        Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, _dy2, cf2, sl2, ae, nt) ->
+        Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, _dy2, cf2, sl2, ae, nt, nb) ->
           if bu2 == bu {
-            LLeaf(Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, dy2, cf2, sl2, ae, nt))
+            LLeaf(Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, dy2, cf2, sl2, ae, nt, nb))
           } else {
             t
           }
@@ -3360,14 +3567,14 @@ fn pane_list(st, flines, ftop, ntot) {
       // showing the same buffer (a twin view, §4.7.8) is synced from the same
       // truth in the SAME frame — an unfocused twin pane must never render a
       // stale mirror (sync_twin_tree keeps each leaf's own viewport/topline).
-            win.flatten(sync_twin_tree(win.put(tr, fw, Win(fw, bufs, flines, d, ftop, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae, ntot)), bufs, flines, d, dy, cf, ntot))
+            win.flatten(sync_twin_tree(win.put(tr, fw, Win(fw, bufs, out_mirror(flines, wio), d, ftop, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae, ntot, str.length(str.join(flines, "\n")))), bufs, flines, d, dy, cf, ntot))
   }
 }
 
 fn pane_list0(st) {
   match st {
     Ed(_, Doc(b, d, t, pa, cf, dy, wio, bufs, _, sl, ae), Wins(tr, fw, _, _, _, _), _, _) ->
-      win.flatten(win.put(tr, fw, win.win_new(fw, bufs, str.split(b, "\n"), d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae)))
+      win.flatten(win.put(tr, fw, win_refresh(tr, fw, bufs, out_mirror(str.split(b, "\n"), wio), d, t, wio, pa, dy, cf, sl, ae)))
   }
 }
 // ---- M3-T3: 9p bridge support (single editor door) ------------------------
@@ -3416,8 +3623,8 @@ fn fs_snapshot(st) {
 
 fn fs_info(w) {
   match w {
-        Win(wid, bu, ls, d, _, _, io, nm, dy, cf, _, ae, _) ->
-      cons(wid, cons(nm, cons(dy, cons(bu, cons(ae, cons(d, cons(ls, cons(io, cons(cf, nil)))))))))
+        Win(wid, bu, ls, d, _, _, io, nm, dy, cf, _, ae, _, _) ->
+      cons(wid, cons(nm, cons(dy, cons(bu, cons(ae, cons(d, cons(out_display(ls, io), cons(io, cons(cf, nil)))))))))
   }
 }
 
@@ -3426,7 +3633,7 @@ fn fs_body(st, wid) {
     Ed(_, Doc(b, _, _, _, _, _, _, _, _, _, _), Wins(tr, fw, _, _, _, _), _, _) ->
       if wid == fw { cons("body", cons(b, nil)) } else {
         match win.get(tr, wid) {
-          cons(Win(_, bu, _, _, _, _, _, _, _, _, _, _, _), _) -> cons("buf", cons(bu, nil))
+          cons(Win(_, bu, _, _, _, _, _, _, _, _, _, _, _, _), _) -> cons("buf", cons(bu, nil))
           _ -> err_reply("9p: no such window")
         }
       }
@@ -3460,7 +3667,7 @@ fn fs_range(expr, body, d) {
 // Replace the focus window's record in the tree without touching any other
 // window. The focus leaf is rebuilt from the SAME doc values the frame uses.
 fn fs_put_focus(tr, fw, bu, ls, d, t, wio, pa, dy, cf, sl, ae) {
-  win.put(tr, fw, win.win_new(fw, bu, ls, d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae))
+  win.put(tr, fw, win_refresh(tr, fw, bu, out_mirror(ls, wio), d, t, wio, pa, dy, cf, sl, ae))
 }
 
 fn fs_set_ae(st, expr) {
@@ -3653,9 +3860,15 @@ fn panes_of(st, flines, ftop, ntot) {
 
 fn pane_of(w) {
   match w {
-    Win(_, _, ls, _, tp, lf, io, nm, dy, cf, _, ae, nt) -> Pane(ls, tp, nm, file_dy(io, dy), lf, nt)
+    Win(_, _, ls, _, tp, lf, io, nm, dy, cf, _, ae, nt, _) -> Pane(out_display(ls, io), tp, nm, file_dy(io, dy), lf, nt)
   }
 }
+
+
+// `+output`'s leaf keeps lines newest-first so an append touches only the new
+// chunk. Readers reverse once, at the frame/snapshot boundary, never per chunk.
+fn out_mirror(ls, io) { if io == 1 { list.reverse(ls) } else { ls } }
+fn out_display(ls, io) { if io == 1 { list.reverse(ls) } else { ls } }
 
 // a `+output` window is never shown as dirty (spec §2.5(6): derived content)
 fn file_dy(io, dy) {
@@ -3717,7 +3930,7 @@ fn dirty_wins(ws) {
 
 fn is_dirty_file(w) {
   match w {
-    Win(_, _, _, _, _, _, io, _, dy, _, _, ae, _) -> if io == 0 && dy == 1 { 1 } else { 0 }
+    Win(_, _, _, _, _, _, io, _, dy, _, _, ae, _, _) -> if io == 0 && dy == 1 { 1 } else { 0 }
   }
 }
 
@@ -3739,7 +3952,7 @@ fn file_wins(ws) {
 
 fn is_file_win(w) {
   match w {
-    Win(_, _, _, _, _, _, io, _, _, _, _, ae, _) -> if io == 0 { 1 } else { 0 }
+    Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> if io == 0 { 1 } else { 0 }
   }
 }
 
@@ -4576,7 +4789,7 @@ fn watch_pid(xs, wid) {
 fn out_wid_of(ws) {
   match ws {
     nil -> -1
-    cons(Win(wid, bufs, lines, dot, top, _, isout, name, dirty, cf, sel, ae, _), t) ->
+    cons(Win(wid, bufs, lines, dot, top, _, isout, name, dirty, cf, sel, ae, _, _), t) ->
       if isout == 1 { wid } else { out_wid_of(t) }
   }
 }

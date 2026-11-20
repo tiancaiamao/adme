@@ -64,6 +64,11 @@ pub type BufMsg {
   // Protocol addition, registered in .pge/progress.md like BUndo/BUndoSettle.
   BReplace(pos: int, len: int, text: string)
   BLoad(text: string)               // replace the content + drop the undo log (R3)
+  // Card 3 head-drop: delete [0, len) and prepend `prefix`, then drop the
+  // whole log like BLoad. Carries only an int + the small marker, never the
+  // retained 2 MiB, so a trim cannot resend the buffer or rebuild C text from
+  // scratch. No reply: `+output` appends are fire-and-forget.
+  BTrimHead(len: int, prefix: string)
   BView(from_line: int, count: int, epoch: int, reply: Pid)
   BSlice(pos: int, len: int, reply: Pid)
   BSave(path: string, reply: Pid)
@@ -151,6 +156,13 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next) {
       }
       // a LOAD is not an edit, but it drops the whole log AND the redo stack
       // and resets the save point (saved_seq = 0, next = 1).
+      buffer_loop(h, nil, nil, 0, nil, 0, 1)
+    }
+    BTrimHead(len, prefix) -> {
+            if len > 0 { text.delete(h, 0, len) } else { nil }
+      if str.length(prefix) > 0 { text.insert(h, 0, prefix) } else { nil }
+      // Same reset as BLoad: the discarded head is irrecoverable and no old
+      // transaction may put it back.
       buffer_loop(h, nil, nil, 0, nil, 0, 1)
     }
     BDelete(pos, len) -> {

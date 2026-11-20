@@ -327,7 +327,7 @@ fn wof(id, nm2) { win.win_new(id, self(), cons(nm2, nil), 0, 0,0, 0, nm2, 0, 0, 
 // the lazy `+output` record (io=1) — the out_h share path of the solver
 fn wout() { win.win_new(9, self(), cons("+output", nil), 0, 0,0, 1, "+output", 0, 0, SelNone, "1,$") }
 
-fn nm_of(w) { match w { Win(_, _, _, _, _, _, _, nm, _, _, _, ae, _) -> nm } }
+fn nm_of(w) { match w { Win(_, _, _, _, _, _, _, nm, _, _, _, ae, _, _) -> nm } }
 
 // DFS read order of the tree's leaves (= the M1 layout order: what the frame
 // draws, top/left first; the order `[k/n]` counts)
@@ -402,7 +402,7 @@ fn split_share(a, b, wa, wb, avail, dir) {
   match b {
     LLeaf(w) ->
       match w {
-        Win(_, _, _, _, _, _, io, _, _, _, _, ae, _) ->
+        Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) ->
           if dir == 0 && io == 1 { screen.out_h(avail) } else { sb }
       }
     _ -> sb
