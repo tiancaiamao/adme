@@ -1,0 +1,443 @@
+// test/count_test.ta — B2 acceptance: NORMAL count prefix (1-9 append, 0
+// appends only inside a count, one-shot consume, clamp, visible echo, Esc).
+//
+// Every check is assertion-level: byte-exact buffer text, cursor row/col from
+// the real Screen dump, cmdline echo, undo-transaction counts and frame counts
+// (quiesce) proving a counted motion draws ONE frame, not N frames.
+//
+// Expected: "ok - ..." for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+
+const RO = "+output 是只读暂存窗"
+
+// ---- sink: latest dump + frame count ----
+fn sink(last, cnt) {
+  match recv() {
+    EdExit -> sink(last, cnt)
+    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, nil)) } else { r }
+}
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+fn settle(snk) { let _w = recv_after(90); sdump(snk) }
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+fn qc(snk) { quiesce(snk, 60) }
+
+// ---- buffer helpers ----
+fn load(pid, txt) {
+  send(pid, BLoad(txt))
+  send(pid, BSlice(0, 0, self()))
+  let _b = recv_after(5000)
+  0
+}
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+fn txns(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0
+    t -> list.length(t)
+  }
+}
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
+fn infos(ed) { car(cdr(snap(ed))) }
+fn io_of(r) { nth(r, 7) }
+fn find_out(rs) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if io_of(r) == 1 { r } else { find_out(t) }
+  }
+}
+fn out_buf(ed) { nth(find_out(infos(ed)), 3) }
+
+// ---- pair ----
+fn mkpair(txt, rows) {
+  let b = buffer.start()
+  let _x = load(b, txt)
+  let snk = spawn(fn { sink("", 0) })
+  let ed = editor.start(b, snk, "f.txt", 0, rows, 40)
+  cons(b, cons(ed, cons(snk, nil)))
+}
+fn mk(txt) { mkpair(txt, 20) }
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+// ---- dump parsing ----
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 { cur_walk(t) } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else { cur_walk(t) }
+      }
+  }
+}
+fn row(c) { car(c) }
+fn col(c) { car(cdr(c)) }
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn ctrl(c) { str.chr(c) }
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// first visible row text, read from the real screen dump
+fn first_row(snk) { first_row_walk(str.split(sdump(snk), "\n")) }
+fn first_row_walk(ls) {
+  match ls {
+    nil -> ""
+    cons(h, t) ->
+      if str.length(h) >= 6 && str.eq(str.substr(h, 0, 5), "row \"") {
+        str.substr(h, 5, lastq(h, str.length(h) - 1) - 5)
+      } else { first_row_walk(t) }
+  }
+}
+fn lastq(h, i) {
+  if i <= 5 { 5 } else { if str.char_at(h, i) == 34 { i } else { lastq(h, i - 1) } }
+}
+fn labnum(row) { str.to_int(str.substr(row, 1, 2)) }
+
+// ---- checks ----
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_int(name, got, want) {
+  let ok = got == want
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    1
+  }
+}
+fn ck_str(name, got, want) {
+  let ok = str.eq(got, want)
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    1
+  }
+}
+
+fn main() {
+  let fails = 0
+
+  // ============ one-shot motion frames: 3j / 50j / 999j / 10j ============
+  let p1 = mk("L0\nL1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9\n")
+  let b1 = p_buf(p1)
+  let e1 = p_ed(p1)
+  let s1 = p_snk(p1)
+  let _d1 = settle(s1)
+  let f0 = qc(s1)
+  keys(e1, "3")
+  let d1a = settle(s1)
+  let f1 = qc(s1)
+  let fails = fails + ck_int("digit 3 renders one frame", f1, f0 + 1)
+  let fails = fails + ck("pending count is visible on the cmdline", has(d1a, "cmdline \"3\""))
+  keys(e1, "j")
+  let d1b = settle(s1)
+  let f2 = qc(s1)
+  let fails = fails + ck_int("3j motion is ONE frame, not three", f2, f1 + 1)
+  let fails = fails + ck_int("3j lands on line 3", row(cur_of(d1b)), 4)
+  let fails = fails + ck("count is cleared after the motion", has(d1b, "cmdline \"\""))
+
+  keys(e1, "5")
+  let f2a = qc(s1)
+  keys(e1, "0")
+  let d1c = settle(s1)
+  let f3 = qc(s1)
+  let fails = fails + ck_int("two digits render two frames", f3, f2 + 2)
+  let fails = fails + ck("10s digit run echoes 50", has(d1c, "cmdline \"50\""))
+  keys(e1, "j")
+  let d1d = settle(s1)
+  let f4 = qc(s1)
+  let fails = fails + ck_int("50j motion is ONE frame", f4, f3 + 1)
+  let fails = fails + ck_int("50j clamps to the last line", row(cur_of(d1d)), 11)
+
+  let p2 = mk("A0\nA1\nA2\nA3\nA4\nA5\nA6\nA7\nA8\nA9\n")
+  let b2 = p_buf(p2)
+  let e2 = p_ed(p2)
+  let s2 = p_snk(p2)
+  let _d2 = settle(s2)
+  keys(e2, "999")
+  let f5 = qc(s2)
+  keys(e2, "j")
+  let d2b = settle(s2)
+  let f6 = qc(s2)
+  let fails = fails + ck_int("999j motion is ONE frame", f6, f5 + 1)
+  let fails = fails + ck_int("999j clamps without error", row(cur_of(d2b)), 11)
+  let fails = fails + ck_str("clamped motion leaves the buffer alone", whole(b2), "A0\nA1\nA2\nA3\nA4\nA5\nA6\nA7\nA8\nA9\n")
+
+  let p3 = mkpair("B0\nB1\nB2\nB3\nB4\nB5\nB6\nB7\nB8\nB9\nB10\nB11\n", 20)
+  let e3 = p_ed(p3)
+  let s3 = p_snk(p3)
+  let _d3 = settle(s3)
+  keys(e3, "10")
+  let d3a = settle(s3)
+  let fails = fails + ck("0 inside a count is a digit, not line-start", has(d3a, "cmdline \"10\""))
+  keys(e3, "j")
+  let d3b = settle(s3)
+  let fails = fails + ck_int("10j jumps ten lines", row(cur_of(d3b)), 11)
+
+  // ============ h/l, word motions, 0/$, G/gg ============
+  let p4 = mk("abcdefghijklmnopqrstuvwxyz\n")
+  let e4 = p_ed(p4)
+  let s4 = p_snk(p4)
+  let _d4 = settle(s4)
+  keys(e4, "5l")
+  let d4a = settle(s4)
+  let fails = fails + ck_int("5l moves five chars", col(cur_of(d4a)), 5)
+  keys(e4, "12h")
+  let d4b = settle(s4)
+  let fails = fails + ck_int("12h clamps at column 0", col(cur_of(d4b)), 0)
+  keys(e4, "5l0")
+  let d4c = settle(s4)
+  let fails = fails + ck_int("bare 0 is still line-start", col(cur_of(d4c)), 0)
+  keys(e4, "30l")
+  let d4d = settle(s4)
+  let fails = fails + ck_int("counted l clamps at eol", col(cur_of(d4d)), 26)
+  keys(e4, "$")
+  let fails = fails + ck("count leaves $ unchanged", has(settle(s4), "cursor 1 26"))
+
+  let p5 = mk("one two three four five six\n")
+  let e5 = p_ed(p5)
+  let s5 = p_snk(p5)
+  let _d5 = settle(s5)
+  keys(e5, "5w")
+  let d5a = settle(s5)
+  let fails = fails + ck_int("5w lands on the sixth word", col(cur_of(d5a)), 24)
+  keys(e5, "3b")
+  let d5b = settle(s5)
+  let fails = fails + ck_int("3b lands three words back", col(cur_of(d5b)), 8)
+  keys(e5, "2e")
+  let d5c = settle(s5)
+  let fails = fails + ck_int("2e lands on the end of the next word", col(cur_of(d5c)), 17)
+
+  let p6 = mk("C0\nC1\nC2\nC3\nC4\n")
+  let e6 = p_ed(p6)
+  let s6 = p_snk(p6)
+  let _d6 = settle(s6)
+  keys(e6, "3G")
+  let d6a = settle(s6)
+  let fails = fails + ck_int("3G goes to line 3", row(cur_of(d6a)), 3)
+  keys(e6, "2gg")
+  let d6b = settle(s6)
+  let fails = fails + ck_int("2gg goes to line 2", row(cur_of(d6b)), 2)
+  keys(e6, "gg")
+  let d6c = settle(s6)
+  let fails = fails + ck_int("bare gg still goes to line 1", row(cur_of(d6c)), 1)
+
+  // ============ selection extension: v3wd / V3jd + one undo ============
+  let p7 = mk("aa bb cc dd ee\n")
+  let b7 = p_buf(p7)
+  let e7 = p_ed(p7)
+  let s7 = p_snk(p7)
+  let _d7 = settle(s7)
+  let t7 = txns(b7)
+  keys(e7, "v3wd")
+  let d7a = settle(s7)
+  let fails = fails + ck_str("v3wd deletes the counted word range", whole(b7), "d ee\n")
+  let fails = fails + ck_int("v3wd is one undo transaction", txns(b7), t7 + 1)
+  keys(e7, "u")
+  let _d7u = settle(s7)
+  let fails = fails + ck_str("one u restores v3wd", whole(b7), "aa bb cc dd ee\n")
+
+  let p8 = mk("L0\nL1\nL2\nL3\nL4\nL5\n")
+  let b8 = p_buf(p8)
+  let e8 = p_ed(p8)
+  let s8 = p_snk(p8)
+  let _d8 = settle(s8)
+  let t8 = txns(b8)
+  keys(e8, "V3jd")
+  let d8a = settle(s8)
+  // V anchors line 0; 3j moves the end three lines down; linewise selection
+  // is inclusive at both ends (pinned by m1_sel_ops_test V5), so lines 0..3 go.
+  let fails = fails + ck_str("V3jd deletes the extended linewise range", whole(b8), "L4\nL5\n")
+  let fails = fails + ck_int("V3jd is one undo transaction", txns(b8), t8 + 1)
+  keys(e8, "u")
+  let _d8u = settle(s8)
+  let fails = fails + ck_str("one u restores V3jd", whole(b8), "L0\nL1\nL2\nL3\nL4\nL5\n")
+
+  // ============ d / x / c / p with counts ============
+  let p9 = mk("abcdef\nghi\n")
+  let b9 = p_buf(p9)
+  let e9 = p_ed(p9)
+  let s9 = p_snk(p9)
+  let _d9 = settle(s9)
+  let t9 = txns(b9)
+  keys(e9, "3x")
+  let d9a = settle(s9)
+  let fails = fails + ck_str("3x deletes three chars", whole(b9), "def\nghi\n")
+  let fails = fails + ck_int("3x is one undo transaction", txns(b9), t9 + 1)
+  keys(e9, "u")
+  let _d9u = settle(s9)
+  let fails = fails + ck_str("one u restores 3x", whole(b9), "abcdef\nghi\n")
+  keys(e9, "lll3x")
+  let d9b = settle(s9)
+  let fails = fails + ck_str("3x at eol does not join the next line", whole(b9), "abc\nghi\n")
+
+  let p10 = mk("abcdef\n")
+  let b10 = p_buf(p10)
+  let e10 = p_ed(p10)
+  let s10 = p_snk(p10)
+  let _d10 = settle(s10)
+  let t10 = txns(b10)
+  keys(e10, "3cXYZ")
+  let d10i = settle(s10)
+  let fails = fails + ck_str("3c enters INSERT", if has(d10i, "INSERT f.txt") { "INSERT" } else { "NO" }, "INSERT")
+  keys(e10, "\x1b")
+  let d10a = settle(s10)
+  let fails = fails + ck_str("3c deletes three chars then inserts", whole(b10), "XYZdef\n")
+  let fails = fails + ck_int("3c + typed bytes are one transaction", txns(b10), t10 + 1)
+  keys(e10, "u")
+  let _d10u = settle(s10)
+  let fails = fails + ck_str("one u restores 3c and its bytes", whole(b10), "abcdef\n")
+
+  let p11 = mk("abc\n")
+  let b11 = p_buf(p11)
+  let e11 = p_ed(p11)
+  let s11 = p_snk(p11)
+  let _d11 = settle(s11)
+  keys(e11, "x")
+  let _d11x = settle(s11)
+  let t11 = txns(b11)
+  keys(e11, "3")
+  let d11n = settle(s11)
+  let fails = fails + ck("3p: count is echoed before p", has(d11n, "cmdline \"3\""))
+  keys(e11, "p")
+  let d11p = settle(s11)
+  let fails = fails + ck_str("3p pastes three copies", whole(b11), "aaabc\n")
+  let fails = fails + ck_int("3p is one undo transaction", txns(b11), t11 + 1)
+
+  // ============ Esc cancels, out-of-list absorbs ============
+  let p12 = mk("keep\n")
+  let b12 = p_buf(p12)
+  let e12 = p_ed(p12)
+  let s12 = p_snk(p12)
+  let _d12 = settle(s12)
+  let f12 = qc(s12)
+  keys(e12, "3")
+  let d12a = settle(s12)
+  let f12a = qc(s12)
+  let fails = fails + ck("Esc test: 3 is echoed", has(d12a, "cmdline \"3\""))
+  let t12 = txns(b12)
+  keys(e12, "\x1b")
+  let d12b = settle(s12)
+  let f12b = qc(s12)
+  let fails = fails + ck_int("count Esc renders one frame", f12b, f12a + 1)
+  let fails = fails + ck("count Esc clears the echo", has(d12b, "cmdline \"\""))
+  let fails = fails + ck_str("count Esc leaves the text alone", whole(b12), "keep\n")
+  let fails = fails + ck_int("count Esc opens no undo transaction", txns(b12), t12)
+
+  keys(e12, "3Q")
+  let d12c = settle(s12)
+  let fails = fails + ck("out-of-list key is absorbed (no echo)", has(d12c, "cmdline \"\""))
+  let fails = fails + ck_str("out-of-list key leaves the text alone", whole(b12), "keep\n")
+  let fails = fails + ck_int("out-of-list key opens no undo transaction", txns(b12), t12)
+
+  // ============ +output: counted mutation is refused like the single key =====
+  let p13 = mk("keep\n")
+  let b13 = p_buf(p13)
+  let e13 = p_ed(p13)
+  let s13 = p_snk(p13)
+  let _d13 = settle(s13)
+  let _o13 = send(e13, EdOutput("ro\n"))
+  let _d13b = settle(s13)
+  keys(e13, " ww")
+  let d13c = settle(s13)
+  let fails = fails + ck("ro: focus is on +output", has(d13c, "NORMAL +output"))
+  let ob13 = out_buf(e13)
+  let ro_text0 = whole(ob13)
+  let ro_txn0 = txns(ob13)
+  keys(e13, "3x")
+  let d13x = settle(s13)
+  let fails = fails + ck("ro: 3x refused with the shared message", has(d13x, RO))
+  let fails = fails + ck_str("ro: 3x leaves +output text unchanged", whole(ob13), ro_text0)
+  let fails = fails + ck_int("ro: 3x leaves +output undo unchanged", txns(ob13), ro_txn0)
+  keys(e13, "3d")
+  let d13d = settle(s13)
+  let fails = fails + ck("ro: 3d refused with the shared message", has(d13d, RO))
+  let fails = fails + ck_str("ro: 3d leaves +output text unchanged", whole(ob13), ro_text0)
+  let fails = fails + ck_int("ro: 3d leaves +output undo unchanged", txns(ob13), ro_txn0)
+  let fails = fails + ck_str("ro: file buffer untouched", whole(b13), "keep\n")
+
+  // ============ d with a count (no selection) ============
+  let p14 = mk("uvwxyz\n")
+  let b14 = p_buf(p14)
+  let e14 = p_ed(p14)
+  let s14 = p_snk(p14)
+  let _d14 = settle(s14)
+  let t14 = txns(b14)
+  keys(e14, "3d")
+  let _d14a = settle(s14)
+  let fails = fails + ck_str("3d deletes three chars", whole(b14), "xyz\n")
+  let fails = fails + ck_int("3d is one undo transaction", txns(b14), t14 + 1)
+
+  // ============ counted viewport scroll (one frame per counted key) ========
+    let p15 = mkpair(str.concat(str.concat(str.concat(
+                   "S00\nS01\nS02\nS03\nS04\nS05\nS06\nS07\nS08\nS09\n",
+                   "S10\nS11\nS12\nS13\nS14\nS15\nS16\nS17\nS18\nS19\n"),
+                   "S20\nS21\nS22\nS23\nS24\nS25\nS26\nS27\nS28\nS29\n"),
+                   "S30\nS31\nS32\nS33\nS34\nS35\nS36\nS37\nS38\nS39\n"), 10)
+  let e15 = p_ed(p15)
+  let s15 = p_snk(p15)
+  let _d15 = settle(s15)
+  let r15a = first_row(s15)
+  let g15a = qc(s15)
+  keys(e15, "3")
+  keys(e15, ctrl(5))
+  let d15b = settle(s15)
+  let g15b = qc(s15)
+  let r15b = first_row(s15)
+  let fails = fails + ck_int("3 ctrl+e renders one frame for the scroll", g15b, g15a + 2)
+  let fails = fails + ck_int("3 ctrl+e scrolls three lines at once", labnum(r15b), labnum(r15a) + 3)
+  keys(e15, "2")
+  keys(e15, ctrl(25))
+  let _d15c = settle(s15)
+  let r15c = first_row(s15)
+  let fails = fails + ck_int("2 ctrl+y scrolls two lines back", labnum(r15c), labnum(r15b) - 2)
+  keys(e15, "2")
+  keys(e15, ctrl(6))
+    let d15d = settle(s15)
+  let r15d = first_row(s15)
+  let fails = fails + ck("2 ctrl+f scrolls a counted full screen",
+                         if labnum(r15d) > labnum(r15c) { true } else { false })
+  let fails = fails + ck("counted scroll is cleared from the cmdline",
+                         has(d15d, "cmdline \"\""))
+
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}

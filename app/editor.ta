@@ -597,7 +597,11 @@ fn view_ok(st, lines, ep2) {
         let lf2 = view.scroll_lft(win.tree_lft(tr, fw), col2, pw - gw)
         let tr2 = win.put(tr, fw, Win(fw, bufs, out_mirror(lines, wio), dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2, str.length(body2)))
         let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
-        let cmdline = if str.eq(m, "cmd") { ci } else { "" }
+        // B2: the count prefix lives in Cmd.cmdin while in NORMAL; echo it
+        // on the same command line as `:`/`/` so a pending count is visible.
+        let cmdline = if str.eq(m, "cmd") { ci } else {
+          if str.eq(m, "normal") && count_active(ci) { ci } else { "" }
+        }
         // P2-T1: the editor's mode travels into the Screen — the view layer
         // turns it into the header tag (indicator) and the caret shape.
         // M1-T1a: the body is the whole window list (layout A), with the FOCUS
@@ -753,23 +757,66 @@ fn normal_ev0(st, ev) {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if str.eq(pd, "g") {
         if is_gch(ev) {
-          // gg -> first line
+          // gg -> first line; a count pending before the two-key motion names
+          // the target line (2gg -> line 2), clamped to the buffer.
+          let n = count_value(ci)
+          let ln = mi(n - 1, nlines(b) - 1)
           send(bufs, BUndoSettle)
-          Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, 0, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          Ed(Cmd(m, "", "", wld, p, qs), Doc(b, abs_of(b, ln, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
-          dispatch_norm(Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), ev)
+          dispatch_norm(Ed(Cmd(m, "", "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), ev, count_value(ci))
         }
       } else {
-        // M1.1 (design §4.7.4): `d` is an IMMEDIATE action, so it is no longer
-        // a pending prefix — `dd` is retired and line deletion is `V` `d`. The
-        // only prefix left in NORMAL is `g`.
-        dispatch_norm(st, ev)
+        // B2: the count prefix is a NORMAL prefix state — ONE entry for every
+        // digit / Esc / consuming key, before any motion or operator sees it.
+        if count_active(ci) {
+          count_next(st, ev)
+        } else {
+          // 1..9 starts the prefix here; `0` still reaches key_id 7 (line start).
+          // n=0 is the "no count" sentinel: every consumer treats it as one,
+          // except `G`, for which the uncounted motion still means LAST line.
+          match ev {
+          KeyCh(ch) -> if is_count_digit(ch) { count_begin(st, ch) } else { dispatch_norm(st, ev, 0) }
+            _ -> dispatch_norm(st, ev, 0)
+          }
+        }
       }
     }
   }
 }
 
-fn dispatch_norm(st, ev) {
+// count_next: the single reader/writer of a pending count. Digits append (0
+// only after 1..9 has started it), Esc cancels and absorbs, every other key
+// consumes the count once and is dispatched with its numeric value. `g` is the
+// one key that keeps the digits: it opens the two-key `gg` motion, which reads
+// them when the second `g` arrives (normal_ev0 above).
+fn count_next(st, ev) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      match ev {
+        KeyCh(ch) ->
+          if is_count_digit(ch) || str.eq(ch, "0") {
+            Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          } else {
+            if str.eq(ch, "g") {
+              dispatch_norm(Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
+            } else {
+              dispatch_norm(Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
+            }
+          }
+        Key(nm) ->
+          if str.eq(nm, "esc") {
+            Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          } else {
+            dispatch_norm(Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
+          }
+        _ -> dispatch_norm(Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
+      }
+    }
+  }
+}
+
+fn dispatch_norm(st, ev, n) {
   match ev {
     // M1 §5.1: `space` is the leader PREFIX key — it inserts nothing, changes
     // no mode, and opens a leader sequence (leader_begin). No other NORMAL key
@@ -783,22 +830,24 @@ fn dispatch_norm(st, ev) {
       if str.eq(ch, " ") {
         leader_begin(st)
       } else {
-        if isout_of(st) == 1 && ro_char(ch) == 1 { ro_refuse(st) } else { normal_ch(st, ch) }
+        if isout_of(st) == 1 && ro_char(ch) == 1 { ro_refuse(st) } else { normal_ch(st, ch, n) }
       }
     // M1-T2: Esc leaves a SELECTION (§4.7.3 "v/Esc 退出"). With no selection it
     // is the old absorbed Esc (st unchanged => no frame), so no pre-T2 frame
-    // count moves.
+    // count moves. A pending count's Esc is absorbed earlier, by count_next.
     Key(nm) -> if str.eq(nm, "esc") { sel_esc(st) } else { st }
     // B4: the viewport family arrives as raw control bytes (input.Ctrl),
     // never as KeyCh — a control key has no printable channel.
-        Ctrl(code) -> normal_ctrl(st, code)
+        Ctrl(code) -> normal_ctrl(st, code, if n <= 0 { 1 } else { n })
     _ -> st
   }
 }
 
-fn normal_ch(st, ch) {
+fn normal_ch(st, ch, n) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      // n=0 means no count prefix was typed; every motion still moves once.
+      let k = if n <= 0 { 1 } else { n }
       match key_id(ch) {
         1 -> {
           // h: one char left (never crosses lines)
@@ -806,7 +855,7 @@ fn normal_ch(st, ch) {
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
-          let dd = if cb == 0 { d } else { abs_of(b, l, back_char(line_at(b, l), cb)) }
+          let dd = abs_of(b, l, back_n(line_at(b, l), cb, k))
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         2 -> {
@@ -816,7 +865,8 @@ fn normal_ch(st, ch) {
           let l = car(lb)
           let cb = car(cdr(lb))
           let nn = nlines(b)
-          let dd = if l + 1 >= nn { d } else { abs_of(b, l + 1, mi(cb, str.length(line_at(b, l + 1)))) }
+          let l2 = mi(l + k, nn - 1)
+          let dd = abs_of(b, l2, mi(cb, str.length(line_at(b, l2))))
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         3 -> {
@@ -825,7 +875,8 @@ fn normal_ch(st, ch) {
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
-          let dd = if l == 0 { d } else { abs_of(b, l - 1, mi(cb, str.length(line_at(b, l - 1)))) }
+          let l2 = ma(0, l - k)
+          let dd = abs_of(b, l2, mi(cb, str.length(line_at(b, l2))))
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         4 -> {
@@ -835,19 +886,19 @@ fn normal_ch(st, ch) {
           let l = car(lb)
           let cb = car(cdr(lb))
           let ln = line_at(b, l)
-          let dd = if cb >= str.length(ln) { d } else { abs_of(b, l, cb + step_w(ln, cb)) }
+          let dd = abs_of(b, l, fwd_n(ln, cb, k))
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         5 -> {
           // w: start of next word; e: last byte of current/next word (M3.5)
           send(bufs, BUndoSettle)
-          let nd = if str.eq(ch, "e") { epos(b, d) } else { wpos(b, d) }
+          let nd = if str.eq(ch, "e") { epos_n(b, d, k) } else { wpos_n(b, d, k) }
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         6 -> {
           // b: start of previous word
           send(bufs, BUndoSettle)
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, bpos(b, d), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, bpos_n(b, d, k), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         7 -> {
           // 0: first byte of the line
@@ -873,7 +924,7 @@ fn normal_ch(st, ch) {
           // x: the ALIAS of `d` (M1.1, design §4.7.4): the selection when
           // there is one, else the char under the cursor — byte for byte what
           // `d` does, so the two can never drift apart.
-          sel_del(st)
+          sel_del(st, k)
         }
         11 -> {
           // i: insert before the cursor — same INSERT entry as a/I/A.
@@ -910,7 +961,9 @@ fn normal_ch(st, ch) {
         15 -> {
           // G: last line, first column
           send(bufs, BUndoSettle)
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, abs_of(b, nlines(b) - 1, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          // Uncounted G is the old last-line motion; with a prefix, line n.
+                    let gl = if n <= 0 { nlines(b) - 1 } else { mi(n - 1, nlines(b) - 1) }
+          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, abs_of(b, gl, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         16 -> {
           // : : cmdline mode, echo the prefix
@@ -921,14 +974,13 @@ fn normal_ch(st, ch) {
           Ed(Cmd("cmd", "/", pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         18 -> {
-          // d: delete the selection; with NO selection, the one-character
-          // "selection" under the cursor (§4.7.4). Never a pending prefix:
-          // `d` `d` deletes two characters, line deletion is `V` `d`.
-          sel_del(st)
+          // d: delete the selection; with NO selection, the N characters
+          // under the cursor (count clamped at eol, never across lines).
+          sel_del(st, k)
         }
         19 -> {
-          // p: paste the delete register below / at the cursor
-          do_p(st)
+          // p: paste the delete register below / at the cursor, n times
+          do_p(st, k)
         }
         20 -> {
           // o: open a line below and enter INSERT
@@ -964,7 +1016,7 @@ fn normal_ch(st, ch) {
           // c: change — delete the selection (an empty selection is the char
           // under the cursor, i.e. vim's `s`), then INSERT over the hole.
           // Delete + typed bytes = ONE undo transaction (§4.7.4, BUndoGroup).
-          sel_change(st)
+          sel_change(st, k)
         }
         28 -> {
           // I: first non-blank of this line + INSERT (B1; same entry as i/a).
@@ -1012,24 +1064,24 @@ fn normal_ch(st, ch) {
 // M1.5 U1: C-r=18 = redo (G2; see do_redo — decoded-code namespace, not
 // key_id). Anything else (ctrl+g, ctrl+a, ...) is off the §5.1 list => ignored.
 
-fn normal_ctrl(st, code) {
+fn normal_ctrl(st, code, n) {
   if code == 5 {
-    do_pan(st, 1)
+    do_pan(st, n)
   } else {
     if code == 25 {
-      do_pan(st, 0 - 1)
+      do_pan(st, 0 - n)
     } else {
       if code == 4 {
-        do_pan(st, half_body(st, 1))
+        do_pan(st, n * half_body(st, 1))
       } else {
         if code == 21 {
-          do_pan(st, half_body(st, 0 - 1))
+          do_pan(st, 0 - (n * half_body(st, 1)))
         } else {
           if code == 6 {
-            do_pan(st, body_h_of(st))
+            do_pan(st, n * body_h_of(st))
           } else {
             if code == 2 {
-              do_pan(st, 0 - body_h_of(st))
+              do_pan(st, 0 - (n * body_h_of(st)))
             } else {
                             if code == 18 {
                 do_redo(st)
@@ -1154,10 +1206,10 @@ fn fns(ln, i) {
 //     heuristics alone would not join them — they only chain same-direction
 //     ops). The group closes with the INSERT-exit settle, exactly like a typed
 //     run, so a later `d` + `i` stays two undo steps as vim's does.
-fn sel_del(st) {
+fn sel_del(st, n) {
   match st {
     Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, ae), _, _, _) -> match sl {
-      SelNone -> del_char1(st)
+      SelNone -> del_chars(st, n)
       _ -> {
         let dt = dot_of(d, sl)
         del_sel(st, sel_lo(b, dt), sel_hi(b, dt), is_linewise(sl))
@@ -1166,27 +1218,20 @@ fn sel_del(st) {
   }
 }
 
-// del_char1: the one-char case — the pre-M1.1 `x` body plus the §4.2 SETTLE
-// `del_sel` already had (`design.md:207`/:823-825: `d` (one char), `c`, `p`,
-// `o` settle first ⇒ ONE COMMAND = ONE TRANSACTION). Without it `x x` landed in
-// ONE undo entry through del_merges' same-position rule — one keystroke pair
-// undone by one `u`, which is exactly what the frozen rule forbids (ruling
-// M1.1-B; `test/r3_keys_test.ta`'s "one u takes the d+x chain back" was the
-// assertion that had memorized the violation and now expects two steps).
-fn del_char1(st) {
+// del_chars: the no-selection case — the pre-M1.1 `x` body generalised to a
+// count (B2). One BDelete, one transaction, never past the line end. The
+// §4.2 SETTLE is what keeps `x x` two undo steps (ruling M1.1-B).
+fn del_chars(st, n) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      let lb = lb_of(b, d)
-      let cb = car(cdr(lb))
-      let ln = line_at(b, car(lb))
-      if cb >= str.length(ln) {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      let cnt = ch_width_n(b, d, n)
+      if cnt == 0 {
         // no char under the cursor: nothing to delete, no undo entry
         Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
-        let n = step_w(ln, cb)
         send(bufs, BUndoSettle)
-        send(bufs, BDelete(d, n))
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(del_at(b, d, n), d, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, RegChar(str.substr(b, d, n))), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        send(bufs, BDelete(d, cnt))
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(del_at(b, d, cnt), d, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, RegChar(str.substr(b, d, cnt))), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
   }
@@ -1237,10 +1282,10 @@ fn is_linewise(sl) {
 // nothing to delete the cursor stays put and only INSERT opens — the typed
 // bytes still form that one transaction, because the group is declared either
 // way. The delete register is left alone: §4.7.4's register row is `d`'s.
-fn sel_change(st) {
+fn sel_change(st, n) {
   match st {
     Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, ae), _, _, _) -> match sl {
-      SelNone -> chg_at(st, d, ch_width(b, d))
+      SelNone -> chg_at(st, d, ch_width_n(b, d, n))
       _ -> {
         let dt = dot_of(d, sl)
         let lo = sel_lo(b, dt)
@@ -1269,14 +1314,6 @@ fn chg_at(st, lo, n) {
   }
 }
 
-// ch_width: display width of the char at `d` (0 when there is none).
-fn ch_width(b, d) {
-  let lb = lb_of(b, d)
-  let cb = car(cdr(lb))
-  let ln = line_at(b, car(lb))
-  if cb >= str.length(ln) { 0 } else { step_w(ln, cb) }
-}
-
 // p — paste the delete register. Linewise (from dd): the text becomes a new
 // line directly BELOW the current line (cursor to its first column); when
 // the current line is the last one and the buffer does not end with "\n",
@@ -1284,7 +1321,7 @@ fn ch_width(b, d) {
 // bytes are inserted at the cursor, which then sits on the first pasted
 // byte. Empty or absent register: no-op (no BInsert, no undo entry, one
 // frame). The register is NOT consumed — `p` repeats.
-fn do_p(st) {
+fn do_p(st, n) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       // nil/empty register -> "" -> pure no-op below; otherwise the text plus
@@ -1302,15 +1339,15 @@ fn do_p(st) {
       if str.length(txt) == 0 {
         Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
-        let n = nlines(b)
+        let nn = nlines(b)
         let l = car(lb_of(b, d))
         let pos = if lw == 0 {
                     mi(d, str.length(b))
                   } else {
-                    if l + 1 < n { abs_of(b, l + 1, 0) } else { str.length(b) }
+                    if l + 1 < nn { abs_of(b, l + 1, 0) } else { str.length(b) }
                   }
         let pre = if lw == 1 && pos == str.length(b) && pos > 0 && str.char_at(b, pos - 1) != 10 { "\n" } else { "" }
-        let ins = str.concat(pre, txt)
+        let ins = str.concat(pre, paste_text(txt, lw, n))
         send(bufs, BUndoSettle)
         send(bufs, BInsert(pos, ins))
         Ed(Cmd(m, ci, "", wld, p, qs), Doc(ins_at(b, pos, ins), pos + str.length(pre), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -4375,7 +4412,27 @@ fn key_id(ch) {
                                                 // id and meaning stays put.
                                                 if str.eq(ch, "I") { 28 } else {
                                                   if str.eq(ch, "A") { 29 } else {
-                                                    if str.eq(ch, "O") { 30 } else { 0 }
+                                                    if str.eq(ch, "O") { 30 } else {
+                                                      // B2: 1..9 are appended count-prefix ids. `0`
+                                                      // keeps its pre-existing id 7 (line start).
+                                                      if str.eq(ch, "1") { 31 } else {
+                                                        if str.eq(ch, "2") { 32 } else {
+                                                          if str.eq(ch, "3") { 33 } else {
+                                                            if str.eq(ch, "4") { 34 } else {
+                                                              if str.eq(ch, "5") { 35 } else {
+                                                                if str.eq(ch, "6") { 36 } else {
+                                                                  if str.eq(ch, "7") { 37 } else {
+                                                                    if str.eq(ch, "8") { 38 } else {
+                                                                      if str.eq(ch, "9") { 39 } else { 0 }
+                                                                    }
+                                                                  }
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      }
+                                                    }
                                                   }
                                                 }
                                               }
@@ -4414,6 +4471,103 @@ fn is_gch(ev) {
     _ -> false
   }
 }
+
+// ---- B2: the NORMAL count prefix -----------------------------------------
+//
+// The pending digits ARE `Cmd.cmdin` while the mode is NORMAL (no sixth Cmd
+// field, so no other state splits its meaning). The renderer echoes ci on the
+// command line; `count_next` above is the only place that appends, cancels or
+// consumes it. All consumers receive the already-parsed value as `n`.
+fn count_active(ci) { str.length(ci) > 0 }
+
+// Start a fresh prefix with one digit; one frame so the echo is visible.
+fn count_begin(st, ch) {
+  match st {
+    Ed(Cmd(m, _, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(Cmd(m, ch, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
+
+fn is_count_digit(ch) {
+  str.eq(ch, "1") || str.eq(ch, "2") || str.eq(ch, "3") ||
+  str.eq(ch, "4") || str.eq(ch, "5") || str.eq(ch, "6") ||
+  str.eq(ch, "7") || str.eq(ch, "8") || str.eq(ch, "9")
+}
+
+// The value is only an upper-bound input for clamps/repeats; cap it well past
+// any buffer size so a very long digit run cannot overflow or spin.
+fn count_value(ci) { if str.length(ci) == 0 { 1 } else { count_walk(ci, 0) } }
+
+fn count_walk(ci, v) {
+  if str.length(ci) == 0 {
+    v
+  } else {
+    let d = str.char_at(ci, 0) - 48
+    let v2 = if v >= 100000 { 100000 } else { v * 10 + d }
+    count_walk(str.substr(ci, 1, str.length(ci) - 1), v2)
+  }
+}
+
+// Repeated single-dimension motions: computed in one handler, then rendered
+// once (50j = one frame). Each stops at the natural boundary.
+fn back_n(ln, cb, n) {
+  if n <= 0 || cb <= 0 { cb } else { back_n(ln, back_char(ln, cb), n - 1) }
+}
+
+fn fwd_n(ln, cb, n) {
+  if n <= 0 || cb >= str.length(ln) {
+    cb
+  } else {
+    let nx = cb + step_w(ln, cb)
+    fwd_n(ln, if nx > str.length(ln) { str.length(ln) } else { nx }, n - 1)
+  }
+}
+
+fn wpos_n(s, off, n) {
+  if n <= 0 { off } else {
+    let nx = wpos(s, off)
+    if nx == off { off } else { wpos_n(s, nx, n - 1) }
+  }
+}
+
+fn bpos_n(s, off, n) {
+  if n <= 0 { off } else {
+    let nx = bpos(s, off)
+    if nx == off { off } else { bpos_n(s, nx, n - 1) }
+  }
+}
+
+fn epos_n(s, off, n) {
+  if n <= 0 { off } else {
+    let nx = epos(s, off)
+    if nx == off { off } else { epos_n(s, nx, n - 1) }
+  }
+}
+
+// Byte width of up to `n` whole display chars from dot on its line (0 at eol).
+// `d`/`x` and `c` share this so a count never crosses a line boundary.
+fn ch_width_n(b, d, n) {
+  if n <= 0 { 0 } else {
+    let lb = lb_of(b, d)
+    let ln = line_at(b, car(lb))
+    let cb = car(cdr(lb))
+    if cb >= str.length(ln) { 0 } else { fwd_n(ln, cb, n) - cb }
+  }
+}
+
+// `p` with a count: one BInsert of n copies, so it stays ONE undo transaction.
+fn paste_text(txt, lw, n) {
+  if n <= 1 { txt } else {
+    let sep = if lw == 1 && str.length(txt) > 0 && str.char_at(txt, str.length(txt) - 1) != 10 { "\n" } else { "" }
+    str.concat(txt, paste_more(str.concat(txt, sep), n - 1))
+  }
+}
+
+fn paste_more(piece, k) {
+  if k <= 0 { "" } else { str.concat(piece, paste_more(piece, k - 1)) }
+}
+
 
 // ---- M1-T2: the dot VALUE (design §4.7.3) ---------------------------------
 //
