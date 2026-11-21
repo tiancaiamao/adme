@@ -1092,13 +1092,14 @@ pub type Win { Win(wid: int, bufs, lines, dot, top, isout, wname, dirty, cf, sel
   **主动动作**，主动动作产出"永远读不了"的窗 = 把内容藏起来（同 `win_close` 拒绝 park 最后文件窗的 loud-refuse 风格）。
 - **resize 不受此限**：用户缩终端无法拒绝 ⇒ 压到 MIN 以下时按现行 sweep 语义退化成 0 行 pane（照画、不崩、cmdline/
   message 行仍在）。切分（主动）与 resize（被动）的**不同处置**是刻意的。
-- **分隔的呈现**：水平切 = 现行分隔行（`--- [win k/n] …` + 焦点段反显）；竖直切 = **一列 `|`**（ASCII，不加 SGR），
+- **分隔的呈现**：水平切 = 现行分隔行（`--- [win k/n] …` + 焦点段用 `dot` tag）；竖直切 = **一列 `|`**（ASCII，
+  颜色是 `sep` tag —— C1 起的口径，此前是「不加 SGR」），
   焦点判定从"分隔行下面那个窗是焦点"推广为"分隔两侧是否含焦点叶"（纯几何谓词）。窗名/`[k/n]` 仍在全局表头。
 - **渲染的坐标规则（T5b-FIX1 落地，2026-11-17）**：`Screen` 的每个 cell（叶子行文本 / 选区 / 搜索命中 / 水平分隔行 /
   竖直 gutter / 状态行 / 命令行）在**构造时**就把样式 run 的列写成**行内绝对列**；`compose_row` 只做字符串拼接、**永不平移**
   （"construction shifts, composition never does"）。理由：把平移放在拼接侧，要求每个 cell 生产点都记得"我还没平移"——
-  T5b 首轮正是这样漏掉分隔 cell，`x>0` 的样式静默落到第 0 列，而**错帧上的 tty 断言照样绿**。竖直 gutter 的 run 列表恒空
-  （上文"不加 SGR"的机械落点）。
+  T5b 首轮正是这样漏掉分隔 cell，`x>0` 的样式静默落到第 0 列，而**错帧上的 tty 断言照样绿**。竖直 gutter 的 cell 现在带一个
+  `sep` tag 的 run（列 = 它自己的 x，仍然行内绝对，见 §4.7.11）。
 - **n==1 帧字节必须与 pre-M1 逐字节相同**（单叶树 ⇒ 无分隔 ⇒ 现行两道闸原样挡住；golden 集不跑新代码路径）。
 
 **焦点与关闭**
@@ -1310,6 +1311,48 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
   再谈优化 —— 与 ad 的取舍一致（ad 也不做无界增量重解析）。
 - **依赖是 C 的**：libtree-sitter 进 dylib 构建（与 `lib/text.ta` 的 C 声明同一条路线，§4.6），
   **不引入 Rust 工具链**，也不进工具链树（工具链仍只有 tinyactor 一个 C 依赖面）。
+
+### 4.7.11 颜色层（照抄 ad 的样式模型；用户 2026-11-20 定「M4 照抄 ad，我们提供机制」）
+
+颜色在 M0-M3.5 一直是**四个写死的 SGR**（`StDef`/`StInv`/`StSearch`/`StErr` ⇒ `0m`/`7m`/`33m`/`31m`）。
+M4 的第一块把它换成 ad 的形状——**取色规则不发明，逐条抄 `~/project/ad`**：
+
+| 环节 | ad 的出处 | 本仓落地 |
+|---|---|---|
+| 颜色值 | `src/ui/style.rs`: `Color { r,g,b }`，`TryFrom<&str>` 吃 `#RRGGBB`（无 `#` 也收），`as_rgb_hex_string` 回写 | `app/color.ta` 同形：`Color(r,g,b)`、`from_hex`、`to_hex` |
+| 样式 | `src/ui/style.rs`: `Styles { fg: Option<Color>, bg: Option<Color>, bold, italic, underline }`（`Default` = 全空） | 同名同字段，`Styles(fg, bg, bold, italic, underline)`，`none` 表示"不设定" |
+| 配色 | `src/config/raw.rs`: `RawColorScheme { palette, bg, fg, bar_bg, signcol_fg, minibuffer_hl, syntax: map<tag, Styles> }`；`palette` 是名字→颜色的间接层（`fg = "fg"` 这种写法先查 palette 再当 hex 解析） | `ColorScheme(bg, fg, bar_bg, signcol_fg, minibuffer_hl, syntax)`；palette 解析归 C2（要 TOML），C1 只吃编译进来的默认表 |
+| 取样式 | `src/config/mod.rs::styles_for`: 精确命中 → **逐级去掉点号后缀**（`markup.link.url` → `markup.link` → `markup`）→ 最后落到 `default` | 同一条回退链，`color.styles_for(sch, tag)` |
+| 发射 | `src/ui/tui/term.rs::as_ansi`: truecolor `ESC[38;2;R;G;Bm` / `48;2;`，属性 `1m`/`3m`/`4m`，顺序 fg → bg → bold → italic → underline | 同序同字节；**但每次样式转移先发 `ESC[0m` 再发完整 SGR**（ad 不复发复位，相邻 run 之间会漏 `bg`；本仓 M0 起的规则就是"非默认样式之间切换先复位"，保留并记此偏离） |
+| 每帧缓存 | `src/ui/tui/mod.rs`: `style_cache: HashMap<tag, String>`，`ConfigUpdated` 时清空 | 每帧一份 `tag→ansi` 的 list（纯函数，无全局；帧尾即弃） |
+
+**tag 词表**（Screen 只携带 tag 字符串，颜色只在 renderer 解析）：
+
+| tag | 语义 | 来源键 |
+|---|---|---|
+| `default` | 正文缺省 | ad `syntax.default`（C1 无语法高亮，所以整篇正文都是它） |
+| `dot` | 选区 / 焦点标记（原 `StInv` 反显） | ad `syntax.dot`（`TK_DOT` 就是 ad 给 dot 选区用的 tag） |
+| `search` | 搜索命中（原 `StSearch` 黄字） | **我们加的可选键** `syntax.search`；ad 的配色文件没这个键 ⇒ 回退到 `default`（照旧可用、只是不高亮） |
+| `error` | 错误消息（原 `StErr` 红字） | **我们加的可选键** `syntax.error`，同上回退 |
+| `signcol` | 行号列 | **派生**，不是配置项：`fg = signcol_fg, bg = bg` |
+| `sep` | 窗口分隔线（横分隔行、竖 `|` 列） | **派生**：`fg = minibuffer_hl, bg = bg`（ad 也是拿 `minibuffer_hl` 画分隔） |
+| `bar` | 状态栏/头部行（行底色，不是 run） | **派生**：`fg = fg, bg = bar_bg`（ad 的 status bar 就是这个） |
+
+`bar`/`signcol`/`sep` 三个派生 tag **不引入新的配置键**——这样 C2 里 ad 的
+`~/.ad/colorschemes/*.toml`（顶层 5 键 + `[syntax]`）可以**直接拿来用**，我们只多两个"写了才生效"的
+`syntax.search` / `syntax.error`。
+
+**帧契约（C1 之后的每行）**：`ESC[r;1H` → 该行 base 的 SGR（正文/命令行/消息 = `default`，
+头部/状态栏 = `bar`）→ `ESC[2K` → 文本与 run → 行尾 `ESC[0m`。整行底色靠 **BCE（`ESC[2K` 用当前
+底色擦除）** 涂满，**不用空格填充到 cols**——帧字节数与今天同量级，不随 `cols` 膨胀；不支持 BCE 的
+终端退化成默认底色，仅是外观差异，不影响任何断言。§4.9 的序列白名单相应扩成 SGR 的
+{`0m`,`1m`,`3m`,`4m`,`38;2;R;G;Bm`,`48;2;R;G;Bm`}（**不出** `7m`/`38;5;`/`48;5;`）。
+
+**为什么颜色不放在 Screen 里**：Screen 是语义层（`test/golden/*.txt` 是它的 dump，replay 也吃它）。
+tag 是语义，RGB 是呈现——把 RGB 挡在 renderer 里面，`--no-color`（C4）与"换配色文件"（C2）都只是
+**换一份 scheme 传进 renderer**，Screen/dump/replay 一行都不用动。默认配色 = ad
+`RawColorScheme::default()` 的数值逐字照抄（`bg #1B1720` / `fg #E6D29E` / `bar_bg #4E415C` /
+`signcol_fg #544863` / `minibuffer_hl #3E3549` / `dot bg #336677` / …），C2 起才允许文件覆盖。
 
 ## 5. 验收场景（P0）
 
