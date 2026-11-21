@@ -5,7 +5,7 @@
 # What only a real pty can pin down here (the .ta-level assertions live in
 # test/m2_t5_test.ta): the BYTES the terminal receives for a split frame —
 #   1. the horizontal separator row's exact text (tag + dash padding to the
-#      full 80 columns) and whether it is drawn in inverse video (ESC[7m ...
+#      full 80 columns) and whether it is drawn in dot-styled video (dot SGR ...
 #      ESC[0m) exactly when the focus is in the pane below it;
 #   2. the caret CUP of each leaf after splits / geometric moves / closes —
 #      the caret must sit inside the focus leaf's solved rectangle;
@@ -26,11 +26,11 @@
 # share belongs to `+output` only): top rows 2..11 (f00..f09), separator row
 # 12, bottom rows 13..22 (f00..f09); fixture = 30 lines "f00".."f29"):
 #   f1  initial, one window       header "NORMAL <path>", caret [2;4H
-#   f2  ' ws'  split below        header [1/2], separator row drawn NOT inverse,
+#   f2  ' ws'  split below        header [1/2], separator row drawn NOT dot-styled,
 #                                 caret stays [2;1H, top pane clipped to f09
-#   f3  ' wj'  focus below        header [2/2], separator row fully INVERSE,
+#   f3  ' wj'  focus below        header [2/2], separator row fully dot-styled,
 #                                 caret [13;4H
-#   f4  ' wk'  focus above        separator drawn but not inverse, caret [2;4H
+#   f4  ' wk'  focus above        separator drawn but not dot-styled, caret [2;4H
 #   f5  ' wv'  vertical split     header [1/3], gutter `|` column, right pane
 #                                 numbers from 43, text from 45, caret [2;4H
 #   f6  ' wl'  geometric right    header [2/3] (the right-top leaf), caret
@@ -72,6 +72,11 @@ d=$(mktemp -d /tmp/adme-m2t5.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 
 ESC=$(printf '\033')
+RST="${ESC}[0m"
+DOT_SGR="${ESC}[38;2;230;210;158m${ESC}[48;2;51;102;119m"
+DOT="${RST}${DOT_SGR}"
+BASE="${RST}${ESC}[38;2;230;210;158m${ESC}[48;2;27;23;32m"
+SEP="${RST}${ESC}[38;2;62;53;73m${ESC}[48;2;27;23;32m"
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"
 LEAVE="${ESC}[?2004l${ESC}[?25h${ESC}[?1049l${ESC}[0 q"
 printf '%s' "$ENTER" > "$d/enter.seq"
@@ -95,7 +100,8 @@ fi
 # file's path) + dashes to column 80
 SEP_TAG='--- [win 2/2] '"$d/f.txt"
 SEP_PAD=$(printf '%*s' "$((COLS - ${#SEP_TAG}))" '' | tr ' ' '-')
-SEP_INV="${ESC}[7m${SEP_TAG}${SEP_PAD}${ESC}[0m"
+SEP_PLAIN="${SEP}${SEP_TAG}${SEP_PAD}${RST}"
+SEP_FOCUS="${DOT}${SEP_TAG}${SEP_PAD}${RST}"
 
 run_tty() { # $1 = pty log tag (t/g); the pty_drive step args are passed as $2..
     tag=$1; shift
@@ -180,7 +186,7 @@ frame_lacks() { # $1 = frame prefix, $2 = frame no, $3 = needle, $4 = label
 # byte-level; here we must COUNT COLUMNS the way a terminal does: decode UTF-8,
 # give East-Asian W/F chars two cells and combining chars zero, and follow CUP /
 # EL / SGR so each row's cells land at their real display columns.
-# Prints: <gutter 1-based col> <first non-space col after it> <inverse 0/1> <cp>
+# Prints: <gutter 1-based col> <first non-space col after it> <dot-styled 0/1> <cp>
 frame_cols() { # $1 = frame file, $2 = 1-based screen row
     python3 - "$1" "$2" <<'PY'
 import re, sys, unicodedata
@@ -280,24 +286,26 @@ if run_tty t \
         # f2: `SPC w s` — split below, the focus KEEPS the top pane
         frame_has f 2 "NORMAL $d/f.txt [1/2]" "f2 split below: focus keeps the top ([1/2])"
         frame_has f 2 "$SEP_TAG" "f2 the separator row is drawn"
-        frame_lacks f 2 "${ESC}[7m$SEP_TAG" "f2 ... NOT inverse (the focus is above it)"
+        frame_has f 2 "${SEP}$SEP_TAG" "f2 ... sep-styled (the focus is above it)"
+        frame_lacks f 2 "${DOT}$SEP_TAG" "f2 ... and NOT dot-styled"
         frame_has f 2 "f09" "f2 the top pane keeps 10 rows (f09 is its last)"
         frame_lacks f 2 "f10" "f2 ... so f10 is off both panes"
         frame_caret f 2 "${ESC}[2;4H" "f2 the caret did not move"
 
         # f3: `SPC w j` — geometric down into the new pane
         frame_has f 3 "NORMAL $d/f.txt [2/2]" "f3 SPC w j focuses the pane below"
-        frame_has f 3 "$SEP_INV" "f3 separator row fully inverse (focus marker)"
+        frame_has f 3 "$SEP_FOCUS" "f3 separator row fully dot-styled (focus marker)"
         frame_caret f 3 "${ESC}[13;4H" "f3 caret moved into the bottom pane (row 13)"
 
         # f4: `SPC w k` — back up
         frame_has f 4 "NORMAL $d/f.txt [1/2]" "f4 SPC w k focuses the pane above"
         frame_has f 4 "$SEP_TAG" "f4 the separator row is still drawn"
-        frame_lacks f 4 "${ESC}[7m$SEP_TAG" "f4 ... but no longer inverse"
+        frame_has f 4 "${SEP}$SEP_TAG" "f4 ... sep-styled again"
+        frame_lacks f 4 "${DOT}$SEP_TAG" "f4 ... and no longer dot-styled"
         frame_caret f 4 "${ESC}[2;4H" "f4 caret back in the top pane"
 
         # f5: `SPC w v` — vertical split: ASCII gutter, no SGR. The old
-        # `frame_lacks ESC[7m|` needle was green even on the byte-shifted
+        # `frame_lacks dot SGR|` needle was green even on the byte-shifted
         # frame; the display-grid check below pins its real column, plainness
         # and the right pane's start column instead.
         frame_has f 5 "NORMAL $d/f.txt [1/3]" "f5 vertical split: focus keeps the left ([1/3])"
@@ -322,23 +330,23 @@ if run_tty t \
     fi
 fi
 
-# ---- session 2: the NESTED separator's inverse segment (T5b-FIX1 teeth) ----
-# The pre-fix renderer parked every separator cell's inverse run at column 1
+# ---- session 2: the NESTED separator's dot-styled segment (T5b-FIX1 teeth) ----
+# The pre-fix renderer parked every separator cell's dot-styled run at column 1
 # (cells carried cell-relative offsets; compose_row never shifted them), and
-# hung an SGR inverse on the vertical gutter itself. Both bugs are invisible
+# hung an SGR dot-styled on the vertical gutter itself. Both bugs are invisible
 # to session 1's byte needles, so this second pty session pins:
 #   g1  initial, one window
 #   g2  ' wv'  vertical split    header [1/2]; the WHOLE frame contains ZERO
-#                                ESC[7m (gutter = plain ASCII, no horizontal
+#                                dot SGR (gutter = plain ASCII, no horizontal
 #                                separator, no selection, native cursor)
 #   g3  ' wl'  focus right       header [2/2], caret [2;45H
 #   g4  ' wj'  edge no-op        header still [2/2], but a frame IS drawn
 #   g5  ' ws'  split the right   header [2/3]; the nested separator row starts
-#                 leaf (focus      at column 42 and is NOT inverse (focus is
+#                 leaf (focus      at column 42 and is NOT dot-styled (focus is
 #                 keeps top)       the pane ABOVE it)
-#   g6  ' wj'  focus below       header [3/3]; the nested separator IS inverse
-#                                 and the inverse run starts AT the tag text
-#                                 (ESC[7m immediately before "--- [win 3/3]"),
+#   g6  ' wj'  focus below       header [3/3]; the nested separator IS dot-styled
+#                                 and the dot-styled run starts AT the tag text
+#                                 (dot SGR immediately before "--- [win 3/3]"),
 #                                 i.e. at column 42 - not at column 1
 #   g7  :q                      exit
 NKEY2=6
@@ -353,21 +361,21 @@ if run_tty g \
     if [ -z "${ng:-}" ]; then
         bad "could not split the nested-session frames"; cat "$d/split2.err"
     else
-        count7m() { python3 -c 'import sys; print(open(sys.argv[1], "rb").read().count(b"\x1b[7m"))' "$1"; }
-        n7=$(count7m "$d/g2")
-        if [ "$n7" = "0" ]; then
-            ok "g2 T5b-FIX1 (a): the vertical-split frame has ZERO ESC[7m (no gutter SGR)"
+        countdot() { python3 -c 'import sys; print(open(sys.argv[1], "rb").read().count(b"\x1b[38;2;51;102;119m"))' "$1"; }
+        nd=$(countdot "$d/g2")
+        if [ "$nd" = "0" ]; then
+            ok "g2 T5b-FIX1 (a): the vertical-split frame has ZERO dot SGR (the gutter is sep, not selected)"
         else
-            bad "g2 T5b-FIX1 (a): the vertical-split frame carries $n7 ESC[7m — the gutter must be plain ASCII"
+            bad "g2 T5b-FIX1 (a): the vertical-split frame carries $nd dot SGR — the gutter must not be selected"
         fi
         frame_has g 2 "NORMAL $d/f.txt [1/2]" "g2 vertical split ([1/2])"
         frame_caret g 3 "${ESC}[2;45H" "g3 focus right: caret at column 45"
         frame_has g 4 "NORMAL $d/f.txt [2/2]" "g4 edge SPC-w-j is a no-op (header unchanged)"
         frame_has g 5 "NORMAL $d/f.txt [2/3]" "g5 nested split: focus keeps the top-right ([2/3])"
-        frame_lacks g 5 "${ESC}[7m--- [win 3/3]" "g5 ... its separator is NOT inverse (focus is above it)"
+        frame_lacks g 5 "${DOT}--- [win 3/3]" "g5 ... its separator is NOT dot-styled (focus is above it)"
         frame_has g 6 "NORMAL $d/f.txt [3/3]" "g6 focus moves below the nested separator ([3/3])"
-        frame_has g 6 "${ESC}[7m$(printf '%s' "--- [win 3/3] $d/f.txt" | cut -c1-39)" \
-            "g6 T5b-FIX1 (b): the nested separator's inverse run STARTS at its tag, not at column 1"
+        frame_has g 6 "${DOT}$(printf '%s' "--- [win 3/3] $d/f.txt" | cut -c1-39)" \
+            "g6 T5b-FIX1 (b): the nested separator's dot-styled run STARTS at its tag, not at column 1"
         # T5c: the nested split lives in the 2-leaf right subtree, so that
         # subtree now owns 2/3 of 79 columns = 52; it starts at column 29.
         frame_caret g 6 "${ESC}[13;32H" "g6 caret inside the bottom-right leaf (row 13, column 32 = leaf start 29 + M3.5 gutter 3)"
@@ -419,6 +427,6 @@ else
 fi
 
 if [ "$fail" -eq 0 ]; then
-    say "PASS tty_m2_t5 (split keeps the focus pane, separator bytes + inverse marker AT THE TAG COLUMN in nested layouts, gutter column at 42 with zero SGR, close: sibling subtree + DFS-first leaf, single-window frame restored)"
+    say "PASS tty_m2_t5 (split keeps the focus pane, separator bytes + dot-styled marker AT THE TAG COLUMN in nested layouts, gutter column at 42 with zero dot SGR, close: sibling subtree + DFS-first leaf, single-window frame restored)"
 fi
 exit "$fail"

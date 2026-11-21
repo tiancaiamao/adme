@@ -249,8 +249,8 @@ fn hdr(snk) { field_text(sdump(snk), "header ") }
 fn cmdtext(snk) { field_text(sdump(snk), "cmdline ") }
 fn msgtext(snk) { field_text(sdump(snk), "message ") }
 
-// the separator row's style runs ("0:80:inv" while its window is the focus,
-// "-" otherwise) — the second half of the focus marker (§2.3(6))
+// the separator row's style runs ("0:80:dot" while its window is the focus,
+// "0:80:sep" otherwise) — the second half of the focus marker (§2.3(6))
 fn sep_runs(snk) { srwalk(str.split(sdump(snk), "\n")) }
 
 fn srwalk(ls) {
@@ -558,7 +558,7 @@ fn main() {
   let t36 = check_str("B2 `SPC w j` moves the focus into the pane below (+output, [2/2])",
     hdr(sB), "NORMAL +output [2/2]")
   let t37 = check_int("B3 its separator row marks the focus (inverse runs)",
-    has(sep_runs(sB), "inv"), 1)
+    has(sep_runs(sB), "dot"), 1)
   let t37b = check_int("B3 ... and the caret sits inside the output pane (row 15 = 1+13+1)",
     cur_row(sB), 15)
 
@@ -567,14 +567,14 @@ fn main() {
   let dB0 = sdump(sB)
   let t38 = check_str("B4 `SPC w w` from the bottom focuses the top window",
     hdr(sB), "NORMAL f.txt [1/2]")
-  let t39 = check_str("B5 ... and the separator stops marking a focus", sep_runs(sB), "-")
+  let t39 = check_str("B5 ... and the separator stops marking a focus", sep_runs(sB), "0:80:sep")
   let t40 = check_int("B6 ... the caret is in the edit pane again (row 1)", cur_row(sB), 1)
 
   keys(eB, " ww")
   let zB3 = quiesce(sB, 250)
   let t41 = check_str("B7 `SPC w w` again wraps back to the output (list order)",
     hdr(sB), "NORMAL +output [2/2]")
-  let t42 = check_int("B8 ... focus marker on the separator again", has(sep_runs(sB), "inv"), 1)
+  let t42 = check_int("B8 ... focus marker on the separator again", has(sep_runs(sB), "dot"), 1)
 
   keys(eB, " wk")
   let zB4 = quiesce(sB, 250)

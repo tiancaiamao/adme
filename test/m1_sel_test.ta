@@ -7,7 +7,7 @@
 // receives). This file pins the model and the exact COLUMN INTERVALS per body
 // row — "反显出现在帧里" is not enough (a run that is one column too wide also
 // contains `inv`), so every assertion below names the run as `col:len` and the
-// Screen dump prints nothing else (0:3:inv = columns 0,1,2 — a +1/-1 in either
+// Screen dump prints nothing else (0:3:dot = columns 0,1,2 — a +1/-1 in either
 // direction changes the string).
 //
 // What each group is about (each one goes red on the defect it names):
@@ -174,7 +174,7 @@ fn lastq_at(s, i, at) {
   }
 }
 
-// the runs of one dumped row: "0:3:inv", "1:10:inv", ... or "-"
+// the runs of one dumped row: "0:3:dot", "1:10:dot", ... or "-"
 fn runs_i(d, i) {
   let ln = row_i(d, i)
   let k = lastq(ln)
@@ -261,18 +261,18 @@ fn main() {
   // K1 is also the character-level proof (acceptance 2): three CHARACTERS, i.e.
   // columns 0..2 — `V` on the same line selects all 7 columns (L1 below).
   let d1 = at(ed, snk, "vll")
-  let k1a = check_str("K1 `v` `l` `l` => exactly 3 chars of line 0 (0:3:inv)", runs_i(d1, 0), "0:3:inv")
+  let k1a = check_str("K1 `v` `l` `l` => exactly 3 chars of line 0 (0:3:dot)", runs_i(d1, 0), "0:3:dot")
   let k1b = check_str("K1 ... the moving end is the cursor (col 2)", cursor_of(d1), "cursor 1 2")
 
-  let k2 = check_str("K2 `v` `h` at column 0 => 1 char (0:1:inv)", runs_i(at(ed, snk, "vhh"), 0), "0:1:inv")
-  let k3 = check_str("K3 `v` `w` => through the next word start (0:6:inv)", runs_i(at(ed, snk, "vw"), 0), "0:6:inv")
-  let k4 = check_str("K4 `$` `v` `b` => from the word start to the line end (5:2:inv)",
-    runs_i(at(ed, snk, "$vb"), 0), "5:2:inv")
-  let k5 = check_str("K5 `j` `l`*4 `v` `0` => anchored at column 4 (0:5:inv)",
-    runs_i(at(ed, snk, "jllllv0"), 1), "0:5:inv")
-  let k6 = check_str("K6 `v` `$` => the whole line charwise (0:7:inv)", runs_i(at(ed, snk, "v$"), 0), "0:7:inv")
-  let k7a = check_str("K7 `j` `j` `v` `^` => to the first non-blank (0:3:inv)",
-    runs_i(at(ed, snk, "jjv^"), 2), "0:3:inv")
+  let k2 = check_str("K2 `v` `h` at column 0 => 1 char (0:1:dot)", runs_i(at(ed, snk, "vhh"), 0), "0:1:dot")
+  let k3 = check_str("K3 `v` `w` => through the next word start (0:6:dot)", runs_i(at(ed, snk, "vw"), 0), "0:6:dot")
+  let k4 = check_str("K4 `$` `v` `b` => from the word start to the line end (5:2:dot)",
+    runs_i(at(ed, snk, "$vb"), 0), "5:2:dot")
+  let k5 = check_str("K5 `j` `l`*4 `v` `0` => anchored at column 4 (0:5:dot)",
+    runs_i(at(ed, snk, "jllllv0"), 1), "0:5:dot")
+  let k6 = check_str("K6 `v` `$` => the whole line charwise (0:7:dot)", runs_i(at(ed, snk, "v$"), 0), "0:7:dot")
+  let k7a = check_str("K7 `j` `j` `v` `^` => to the first non-blank (0:3:dot)",
+    runs_i(at(ed, snk, "jjv^"), 2), "0:3:dot")
   let d7 = at(ed, snk, "jjv^")
   let k7b = check_str("K7 ... and the cursor sits on that non-blank (col 2)", cursor_of(d7), "cursor 3 2")
 
@@ -280,17 +280,17 @@ fn main() {
   // up to the first char — an implementation that paints "the current line"
   // fails both of these.
   let d8 = at(ed, snk, "vj")
-  let k8a = check_str("K8 `v` `j` => line 0 in full (0:7:inv)", runs_i(d8, 0), "0:7:inv")
-  let k8b = check_str("K8 ... and 1 char of line 1 (0:1:inv)", runs_i(d8, 1), "0:1:inv")
+  let k8a = check_str("K8 `v` `j` => line 0 in full (0:7:dot)", runs_i(d8, 0), "0:7:dot")
+  let k8b = check_str("K8 ... and 1 char of line 1 (0:1:dot)", runs_i(d8, 1), "0:1:dot")
   let d9 = at(ed, snk, "jjvk")
-  let k9a = check_str("K9 `j` `j` `v` `k` => line 1 in full (0:11:inv)", runs_i(d9, 1), "0:11:inv")
-  let k9b = check_str("K9 ... and 1 char of line 2 (0:1:inv)", runs_i(d9, 2), "0:1:inv")
+  let k9a = check_str("K9 `j` `j` `v` `k` => line 1 in full (0:11:dot)", runs_i(d9, 1), "0:11:dot")
+  let k9b = check_str("K9 ... and 1 char of line 2 (0:1:dot)", runs_i(d9, 2), "0:1:dot")
   let d10 = at(ed, snk, "jjvgg")
-  let k10 = check_str("K10 `j` `j` `v` `g` `g` => back to the top (0:1:inv on line 2)",
-    runs_i(d10, 2), "0:1:inv")
+  let k10 = check_str("K10 `j` `j` `v` `g` `g` => back to the top (0:1:dot on line 2)",
+    runs_i(d10, 2), "0:1:dot")
   let d11 = at(ed, snk, "vG")
-  let k11a = check_str("K11 `v` `G` => line 8 (wide chars) in full (0:9:inv)", runs_i(d11, 8), "0:9:inv")
-  let k11b = check_str("K11 ... and 1 char of the last line (0:1:inv)", runs_i(d11, 10), "0:1:inv")
+  let k11a = check_str("K11 `v` `G` => line 8 (wide chars) in full (0:9:dot)", runs_i(d11, 8), "0:9:dot")
+  let k11b = check_str("K11 ... and 1 char of the last line (0:1:dot)", runs_i(d11, 10), "0:1:dot")
 
   // both exits fall back to Cur, and the frame after the exit is the frame of
   // "no selection at all" — byte for byte (that is §4.4's 选区基线帧 rule too)
@@ -300,7 +300,7 @@ fn main() {
   let clean = at(ed, snk, "ll")
   let dsel = at(ed, snk, "vll")
   let k12a = check_bool("K12 `v` `l` `l` really did select (control for K12/K13)",
-    str.eq(runs_i(dsel, 0), "0:3:inv"))
+    str.eq(runs_i(dsel, 0), "0:3:dot"))
   let d132 = again(ed, snk, "v")
   let k12b = check_str("K12 `v` again => back to Cur: the frame equals the same-dot no-selection frame",
     d132, clean)
@@ -311,23 +311,23 @@ fn main() {
     d133, clean)
 
   // ============ L: `V` + motion (linewise) ============
-  let l1 = check_str("L1 `V` => the WHOLE line 0, all 7 columns (0:7:inv)", runs_i(at(ed, snk, "V"), 0), "0:7:inv")
+  let l1 = check_str("L1 `V` => the WHOLE line 0, all 7 columns (0:7:dot)", runs_i(at(ed, snk, "V"), 0), "0:7:dot")
   let dL2 = at(ed, snk, "Vj")
-  let l2a = check_str("L2 `V` `j` => line 0 (0:7:inv)", runs_i(dL2, 0), "0:7:inv")
-  let l2b = check_str("L2 ... and line 1 (0:11:inv)", runs_i(dL2, 1), "0:11:inv")
+  let l2a = check_str("L2 `V` `j` => line 0 (0:7:dot)", runs_i(dL2, 0), "0:7:dot")
+  let l2b = check_str("L2 ... and line 1 (0:11:dot)", runs_i(dL2, 1), "0:11:dot")
 
   // both ends align to the LINE: the dot may sit at column 2, the run still
   // starts at column 0 and covers the whole line
-  let l3 = check_str("L3 `j` `j` `V` `l` `l` => whole line even with dot at col 2 (0:15:inv)",
-    runs_i(at(ed, snk, "jjVll"), 2), "0:15:inv")
-  let l4 = check_str("L4 the same keys with `v` => charwise, 3 columns only (0:3:inv)",
-    runs_i(at(ed, snk, "jjvll"), 2), "0:3:inv")
+  let l3 = check_str("L3 `j` `j` `V` `l` `l` => whole line even with dot at col 2 (0:15:dot)",
+    runs_i(at(ed, snk, "jjVll"), 2), "0:15:dot")
+  let l4 = check_str("L4 the same keys with `v` => charwise, 3 columns only (0:3:dot)",
+    runs_i(at(ed, snk, "jjvll"), 2), "0:3:dot")
 
   // the last line has no trailing "\n": the run stops at its last cell and no
   // row is invented (the body stays 11 rows / byte-identical, see B1)
   let dL5 = at(ed, snk, "GV")
-  let l5 = check_str("L5 `G` `V` on the last line (no \"\\n\") => 0:15:inv, no invented row",
-    runs_i(dL5, 10), "0:15:inv")
+  let l5 = check_str("L5 `G` `V` on the last line (no \"\\n\") => 0:15:dot, no invented row",
+    runs_i(dL5, 10), "0:15:dot")
   let l6 = check_str("L5 ... the body is still 11 rows", nth(str.split(dL5, "\n"), 2), "body 11")
 
   let _dL7 = at(ed, snk, "V")
@@ -335,19 +335,19 @@ fn main() {
   let l7 = check_str("L7 `V` again => back to Cur (no run left)", runs_i(dL8, 0), "-")
 
   // ============ X: `*` ExpandDot ============
-  let x1 = check_str("X1 `*` on `\"quoted txt\"` (cursor on the quote) => exactly the 10 bytes inside (1:10:inv)",
-    runs_i(at(ed, snk, "jjj*"), 3), "1:10:inv")
+  let x1 = check_str("X1 `*` on `\"quoted txt\"` (cursor on the quote) => exactly the 10 bytes inside (1:10:dot)",
+    runs_i(at(ed, snk, "jjj*"), 3), "1:10:dot")
   let x1b = check_str("X1 ... and the dot lands on the object's last char (col 10)",
     cursor_of(at(ed, snk, "jjj*")), "cursor 4 10")
-  let x2 = check_str("X2 `*` on `'in single'` => the 9 bytes inside (4:9:inv)",
-    runs_i(at(ed, snk, "jjjjlll*"), 4), "4:9:inv")
-  let x3 = check_str("X3 `*` inside `(a + b)` => the 5 bytes inside (5:5:inv)",
-    runs_i(at(ed, snk, "jjjjjlllll*"), 5), "5:5:inv")
-  let x4 = check_str("X4 `*` on `src/exec.ta:12` => the path WITH its :address (0:14:inv)",
-    runs_i(at(ed, snk, "jjjjjj*"), 6), "0:14:inv")
-  let x5 = check_str("X5 `*` on `http://x.y/z` => the URL (0:12:inv)",
-    runs_i(at(ed, snk, "jjjjjjj*"), 7), "0:12:inv")
-  let x6 = check_str("X6 `*` on a plain word => 0:3:inv", runs_i(at(ed, snk, "j*"), 1), "0:3:inv")
+  let x2 = check_str("X2 `*` on `'in single'` => the 9 bytes inside (4:9:dot)",
+    runs_i(at(ed, snk, "jjjjlll*"), 4), "4:9:dot")
+  let x3 = check_str("X3 `*` inside `(a + b)` => the 5 bytes inside (5:5:dot)",
+    runs_i(at(ed, snk, "jjjjjlllll*"), 5), "5:5:dot")
+  let x4 = check_str("X4 `*` on `src/exec.ta:12` => the path WITH its :address (0:14:dot)",
+    runs_i(at(ed, snk, "jjjjjj*"), 6), "0:14:dot")
+  let x5 = check_str("X5 `*` on `http://x.y/z` => the URL (0:12:dot)",
+    runs_i(at(ed, snk, "jjjjjjj*"), 7), "0:12:dot")
+  let x6 = check_str("X6 `*` on a plain word => 0:3:dot", runs_i(at(ed, snk, "j*"), 1), "0:3:dot")
 
   // already a Range => the expansion is NOT redone (no growth, no re-guess)
   let dX7a = at(ed, snk, "j*")
@@ -366,16 +366,16 @@ fn main() {
   // ============ M: multibyte ============
   // line 8 is 中文mixed: 中 and 文 are 3 bytes / 2 display columns each
   let dM1 = at(ed, snk, "jjjjjjjjvl")
-  let m1 = check_str("M1 `v` `l` on 中文 => two whole chars, 4 COLUMNS (0:4:inv)", runs_i(dM1, 8), "0:4:inv")
+  let m1 = check_str("M1 `v` `l` on 中文 => two whole chars, 4 COLUMNS (0:4:dot)", runs_i(dM1, 8), "0:4:dot")
   let m1b = check_str("M1 ... and the cursor lands on the next char start (col 2)", cursor_of(dM1), "cursor 9 2")
-  let m2 = check_str("M2 `v` on 中 => one whole char, 2 columns, never half a char (0:2:inv)",
-    runs_i(at(ed, snk, "jjjjjjjjv"), 8), "0:2:inv")
-  let m3 = check_str("M3 `v` `l` `l` => 中文 + 1 narrow char = 5 columns (0:5:inv)",
-    runs_i(at(ed, snk, "jjjjjjjjvll"), 8), "0:5:inv")
+  let m2 = check_str("M2 `v` on 中 => one whole char, 2 columns, never half a char (0:2:dot)",
+    runs_i(at(ed, snk, "jjjjjjjjv"), 8), "0:2:dot")
+  let m3 = check_str("M3 `v` `l` `l` => 中文 + 1 narrow char = 5 columns (0:5:dot)",
+    runs_i(at(ed, snk, "jjjjjjjjvll"), 8), "0:5:dot")
   // line 9 is src/中文: the object END is inside a char only if the low end is
   // not rounded, so the run (8 columns) and the cursor (col 6) both catch it
   let dM4 = at(ed, snk, "jjjjjjjjj*")
-  let m4 = check_str("M4 `*` on `src/中文` => the whole token, 8 columns (0:8:inv)", runs_i(dM4, 9), "0:8:inv")
+  let m4 = check_str("M4 `*` on `src/中文` => the whole token, 8 columns (0:8:dot)", runs_i(dM4, 9), "0:8:dot")
   let m4b = check_str("M4 ... the dot rounds DOWN to the char start (col 6)", cursor_of(dM4), "cursor 10 6")
 
   // ============ F: the selection belongs to the WINDOW ============
@@ -385,7 +385,7 @@ fn main() {
   let buf2 = p_buf(p2)
   let _q2 = quiesce(snk2, 2000)
   let dF0 = at(ed2, snk2, "V")
-  let f1 = check_str("F1 window 1: `V` selects line 0 (0:7:inv)", runs_i(dF0, 0), "0:7:inv")
+  let f1 = check_str("F1 window 1: `V` selects line 0 (0:7:dot)", runs_i(dF0, 0), "0:7:dot")
   send(ed2, EdOutput("out one"))
   let _fo = recv_after(500)
   let dF1 = sdump(snk2)
@@ -393,26 +393,26 @@ fn main() {
   // still the focused window and keeps drawing its run — the inverse run
   // follows the FOCUS, and the focus did not change.
   let f2 = check_str("F2 the +output window appears with the focus still on the FILE pane (its run is drawn)",
-    row_i(dF1, 0), "row \"echo hi\" 0:7:inv")
+    row_i(dF1, 0), "row \"echo hi\" 0:7:dot")
   let f2b = check_bool("F2 ... and the header still names the file window", has(dF1, "header \"NORMAL sel.txt [1/2]\""))
   let dF3 = again(ed2, snk2, " ww")
   let f3 = check_str("F3 `SPC w w` to the output: the file pane draws no run any more (not focused)",
     row_i(dF3, 0), "row \"echo hi\" -")
   let f4 = check_bool("F4 ... and the header names +output", has(dF3, "NORMAL +output"))
   let dF4 = again(ed2, snk2, " ww")
-  let f4b = check_str("F4 ... `SPC w w` back to the file: its selection is still there (0:7:inv)",
-    runs_i(dF4, 0), "0:7:inv")
+  let f4b = check_str("F4 ... `SPC w w` back to the file: its selection is still there (0:7:dot)",
+    runs_i(dF4, 0), "0:7:dot")
   let dF5 = again(ed2, snk2, " wwV")
   let f5 = check_str("F5 a `V` in +output selects ITS line (all 7 columns of out one)",
-    runs_i(dF5, NROWS + 3), "0:7:inv")
+    runs_i(dF5, NROWS + 3), "0:7:dot")
   let dF6 = again(ed2, snk2, " ww")
   let f6 = check_str("F6 back in the file: still line 0 of the file, not the +output range",
-    runs_i(dF6, 0), "0:7:inv")
+    runs_i(dF6, 0), "0:7:dot")
   let f6b = check_str("F6 ... and the +output pane keeps its own (not drawn while unfocused)",
     row_i(dF6, NROWS + 3), "row \"out one\" -")
   let dF7 = again(ed2, snk2, " ww")
   let f7 = check_str("F7 ... and switching back restores the +output selection too",
-    runs_i(dF7, NROWS + 3), "0:7:inv")
+    runs_i(dF7, NROWS + 3), "0:7:dot")
   let f7b = check_str("F7 ... the file pane is the unfocused one now (no run)",
     row_i(dF7, 0), "row \"echo hi\" -")
   let f8 = check_str("F8 the body of the file window is still byte-identical", whole(buf2), FIX)
@@ -426,20 +426,20 @@ fn main() {
   let edc = p_ed(pc)
   let snkc = p_snk(pc)
   let _qc = quiesce(snkc, 2000)
-  let c1 = check_str("C1 `V` on a 60-char line, cols=20 => the run is clipped to 0:20:inv",
-    runs_i(at(edc, snkc, "V"), 0), "0:20:inv")
-  let c2 = check_str("C2 `v` + 30 `l` => 31 selected columns, still clipped to 0:20:inv",
-    runs_i(at(edc, snkc, cat("v", CLL)), 0), "0:20:inv")
-  let c3 = check_str("C3 `v` + 19 `l` => exactly 20 columns, not clipped short (0:20:inv)",
-    runs_i(at(edc, snkc, cat("v", str.substr(CLL, 0, 19))), 0), "0:20:inv")
+  let c1 = check_str("C1 `V` on a 60-char line, cols=20 => the run is clipped to 0:20:dot",
+    runs_i(at(edc, snkc, "V"), 0), "0:20:dot")
+  let c2 = check_str("C2 `v` + 30 `l` => 31 selected columns, still clipped to 0:20:dot",
+    runs_i(at(edc, snkc, cat("v", CLL)), 0), "0:20:dot")
+  let c3 = check_str("C3 `v` + 19 `l` => exactly 20 columns, not clipped short (0:20:dot)",
+    runs_i(at(edc, snkc, cat("v", str.substr(CLL, 0, 19))), 0), "0:20:dot")
   let c4 = check_str("C4 anchor and dot both past column 19 => no run at all (no negative length)",
     runs_i(at(edc, snkc, cat("l", cat(CLL, "v"))), 0), "-")
 
   // ============ S: `v` on a LIVE linewise range EXITS (goal: `V` then `v`) ===
   // S0 is the control: `V` alone really does select, so the `-` below means
   // "exited to Cur", not "never selected".
-  let s0 = check_str("S0 `V` alone does select the whole line 0 (0:7:inv)",
-    runs_i(at(ed, snk, "V"), 0), "0:7:inv")
+  let s0 = check_str("S0 `V` alone does select the whole line 0 (0:7:dot)",
+    runs_i(at(ed, snk, "V"), 0), "0:7:dot")
   let s1 = check_str("S1 `V` then `v` => exits to Cur: line 0 has no run",
     runs_i(at(ed, snk, "Vv"), 0), "-")
   let dS2 = at(ed, snk, "Vjv")
@@ -457,20 +457,20 @@ fn main() {
   let snkt = p_snk(pt)
   let _qt = quiesce(snkt, 2000)
   let dT1 = at(edt, snkt, "Vjjjjjj")
-  let t1 = check_str("T1 top=2: the first visible row is line 2, drawn as ITS whole line (0:15:inv)",
-    runs_i(dT1, 0), "0:15:inv")
-  let t1b = check_str("T1 ... and the caret row (line 6 = the moving end) is 0:16:inv",
-    runs_i(dT1, 4), "0:16:inv")
+  let t1 = check_str("T1 top=2: the first visible row is line 2, drawn as ITS whole line (0:15:dot)",
+    runs_i(dT1, 0), "0:15:dot")
+  let t1b = check_str("T1 ... and the caret row (line 6 = the moving end) is 0:16:dot",
+    runs_i(dT1, 4), "0:16:dot")
   let dT2 = again(edt, snkt, "\x05\x05")
-  let t2 = check_str("T2 2x ctrl-e (top=4, the caret stays on line 6): row 0 is line 4 (0:18:inv)",
-    runs_i(dT2, 0), "0:18:inv")
+  let t2 = check_str("T2 2x ctrl-e (top=4, the caret stays on line 6): row 0 is line 4 (0:18:dot)",
+    runs_i(dT2, 0), "0:18:dot")
   let t2b = check_str("T2 ... row 3 is line 7, visible but OUTSIDE the range => no run",
     runs_i(dT2, 3), "-")
   let t2c = check_str("T2 ... row 4 is line 8 (wide chars), also outside => no run",
     runs_i(dT2, 4), "-")
   let dT3 = again(edt, snkt, "\x05\x05\x05")
-  let t3 = check_str("T3 top clamps at 6: row 0 is line 6, the range's end (0:16:inv)",
-    runs_i(dT3, 0), "0:16:inv")
+  let t3 = check_str("T3 top clamps at 6: row 0 is line 6, the range's end (0:16:dot)",
+    runs_i(dT3, 0), "0:16:dot")
   let t3b = check_str("T3 ... the scrolled-out lines 0..5 leak no run onto row 1",
     runs_i(dT3, 1), "-")
 

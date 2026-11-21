@@ -12,23 +12,11 @@
 //   rows <= 0 : nothing (every *_row fn returns -1) — renderable no-op
 // Long lines truncate to `cols` display columns (no soft wrap, §4.8); a
 // wide char never straddles the cut (if the next char doesn't fit, stop).
-//
-// Style minimal set (task): default / inverse (selection & cursor — kept
-// for the renderer; M0 layout produces no StInv runs) / search hit /
-// message-line error.
 
 import "github.com/tiancaiamao/adme:app/view"
 import "github.com/tiancaiamao/adme:app/win"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
-
-// design §4.2: "Style: fg/bg/attrs 的 ADT 编码" — M0 minimal set.
-pub type Style {
-  StDef
-  StInv
-  StSearch
-  StErr
-}
 
 // M1-T2 (design §4.7.3): the part of a SELECTION that lands on one body line —
 // the absolute line index and the byte range inside that line. The editor derives
@@ -42,8 +30,11 @@ pub type SelSpan {
 // design §4.2 verbatim. col/len are DISPLAY columns (non-overlapping,
 // ascending — layout guarantees it; renderer resolves overlaps by list
 // order, so output stays deterministic either way).
+// Style runs carry a semantic TAG STRING only (C1): the renderer resolves
+// it through ColorScheme. Tags follow the §4.7.11 vocabulary — default /
+// dot / search / error / signcol / sep / bar.
 pub type StyleRun {
-  StyleRun(col: int, len: int, st: Style)
+  StyleRun(col: int, len: int, tag: string)
 }
 
 // design §4.2 verbatim.
@@ -462,7 +453,7 @@ fn hit_run(h, abs, line_str, cols) {
           if len2 <= 0 {
             nil
           } else {
-            cons(StyleRun(c0, len2, StSearch), nil)
+            cons(StyleRun(c0, len2, "search"), nil)
           }
         }
       }
@@ -526,7 +517,7 @@ fn sel_run(sp, abs, line_str, cols) {
           if len2 <= 0 {
             nil
           } else {
-            cons(StyleRun(c0, len2, StInv), nil)
+            cons(StyleRun(c0, len2, "dot"), nil)
           }
         }
       }
@@ -599,7 +590,7 @@ fn place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, l
 // `top` is the caller's viewport state: run view.scroll_top FIRST to
 // update it, then build. `top` itself is only clamped, not scrolled —
 // build stays a pure function of its arguments. msg_err != 0 styles the
-// message row StErr. `mode` is the editor's mode string (P2-T1): it is
+// message row with the `error` tag. `mode` is the editor's mode string (P2-T1): it is
 // stored on the Screen (native-cursor shape, A1-R1') and rendered as a
 // readable tag prefixing the header row (the mode indicator). Everything truncates to
 // cols; nothing panics for any rows/cols (rows<=0 yields the empty
@@ -654,7 +645,7 @@ fn build1(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_e
   let mtxt = truncate(message, cols)
   let mw = view.width(mtxt)
   let mruns = if msg_err == 1 && mw > 0 {
-    cons(StyleRun(0, mw, StErr), nil)
+    cons(StyleRun(0, mw, "error"), nil)
   } else {
     nil
   }
@@ -780,7 +771,7 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
   let mtxt = truncate(message, cols)
   let mw = view.width(mtxt)
   let mruns = if msg_err == 1 && mw > 0 {
-    cons(StyleRun(0, mw, StErr), nil)
+    cons(StyleRun(0, mw, "error"), nil)
   } else {
     nil
   }
@@ -810,7 +801,7 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   let mtxt = truncate(message, cols)
   let mw = view.width(mtxt)
   let mruns = if msg_err == 1 && mw > 0 {
-    cons(StyleRun(0, mw, StErr), nil)
+    cons(StyleRun(0, mw, "error"), nil)
   } else {
     nil
   }
@@ -967,8 +958,9 @@ fn leaf_cells_g(y, rects, vis, fi, hits, sel, acc) {
                 } else {
                   nil
                 }
+                let sruns = if gw > 0 { cons(StyleRun(rx, gw, "signcol"), nil) } else { nil }
                 leaf_cells_g(y, rt, vt, fi - 1, hits, sel,
-                  cons(cons(rx, cons(rw2, cons(str.concat(num_prefix(tp + oy + 1, gw), slice_cols(ln, lf, tw)), cons(runs, nil)))), acc))
+                  cons(cons(rx, cons(rw2, cons(str.concat(num_prefix(tp + oy + 1, gw), slice_cols(ln, lf, tw)), cons(list.append(sruns, runs), nil)))), acc))
               }
             }
           } else {
@@ -986,10 +978,10 @@ fn nth_line_p(lines, i) {
   }
 }
 
-// separator cells covering `y`: the dir=0 gap rows (tag text + optional
-// inverse run) and the dir=1 gutter columns ('|'). Both emit ROW-ABSOLUTE run
-// columns (the T5b-FIX1 one rule) — a nested separator (sx > 0) marks the tag
-// text itself, starting at its own x, never at column 0.
+// separator cells covering `y`: the dir=0 gap rows (tag text with a `dot`
+// or `sep` run) and the dir=1 gutter columns ('|' with a `sep` run). Both
+// emit ROW-ABSOLUTE run columns (the T5b-FIX1 one rule) — a nested separator
+// (sx > 0) marks the tag text itself, starting at its own x, never at 0.
 fn sep_cells_at(y, srws, scls, acc) {
   let a = sr_cells(y, srws, acc)
   sc_cells(y, scls, a)
@@ -1003,10 +995,10 @@ fn sr_cells(y, srws, acc) {
         SepR(sy, sx, sw, inv, tag) ->
           if sy == y {
             let txt = sep_pad(truncate(tag, sw), view.width(truncate(tag, sw)), sw)
-            let runs = if inv == 1 && view.width(txt) > 0 {
-              // row-absolute: the inverse segment covers the tag text itself
+            let runs = if view.width(txt) > 0 {
+              // row-absolute: the segment covers the tag text itself
               // (it starts at the separator's own x — also when sx > 0)
-              cons(StyleRun(sx, view.width(txt), StInv), nil)
+              cons(StyleRun(sx, view.width(txt), if inv == 1 { "dot" } else { "sep" }), nil)
             } else {
               nil
             }
@@ -1025,9 +1017,10 @@ fn sc_cells(y, scls, acc) {
       match h {
         SepC(sx, sy, sh) ->
           if y >= sy && y < sy + sh {
-            // zero SGR by design (§4.7.8: "一列 |（ASCII，不加 SGR）") — the
-            // runs list is always nil, whatever pane the gutter borders.
-            sc_cells(y, t, cons(cons(sx, cons(1, cons("|", cons(nil, nil)))), acc))
+            // C1: the vertical '|' column is the `sep` tag (minibuffer_hl
+            // fg on bg); no more "zero SGR by design" — that was the
+            // four-hardcoded-SGR era. The tag is semantic, never RGB.
+            sc_cells(y, t, cons(cons(sx, cons(1, cons("|", cons(cons(StyleRun(sx, 1, "sep"), nil), nil)))), acc))
           } else {
             sc_cells(y, t, acc)
           }
@@ -1187,23 +1180,14 @@ fn dashes(k) {
 
 // `mode` is not printed separately: it is the header tag the renderer shows
 // ("NORMAL path" — mode_label), so the dump already carries it.
-fn st_name(st) {
-  match st {
-    StDef -> "def"
-    StInv -> "inv"
-    StSearch -> "search"
-    StErr -> "err"
-  }
-}
-
 fn dump_runs(rs) {
   match rs {
     nil -> "-"
     cons(h, t) ->
       match h {
-        StyleRun(c, l, st) -> {
+        StyleRun(c, l, tag) -> {
           let one = str.concat(str.from_int(c),
-            str.concat(":", str.concat(str.from_int(l), str.concat(":", st_name(st)))))
+            str.concat(":", str.concat(str.from_int(l), str.concat(":", tag))))
           match t {
             nil -> one
             _ -> str.concat(one, str.concat(",", dump_runs(t)))

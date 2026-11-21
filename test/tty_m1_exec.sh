@@ -29,9 +29,9 @@
 # command text too.
 #
 # Expected sequence (24x80):
-#   f1  first draw     header "NORMAL <path>", NO ESC[7m, no "+output" anywhere,
+#   f1  first draw     header "NORMAL <path>", NO dot SGR, no "+output" anywhere,
 #                      "a" once and "b" once (both only in the file line)
-#   f2  'V'            line 1 inside one inverse run — the selection is visible
+#   f2  'V'            line 1 inside one dot run — the selection is visible
 #                      '@' then draws no frame of its own; the child's first
 #                      chunk creates "+output" BELOW but does NOT take the focus
 #                      (M1.5 U2 B): the header stays "<path> [1/2]", and THAT
@@ -78,7 +78,11 @@ mkdir -p "$d" || exit 1
 trap 'rm -rf "$d"' EXIT
 
 ESC=$(printf '\033')
-INV="${ESC}[7m"
+RST="${ESC}[0m"
+DOT_SGR="${ESC}[38;2;230;210;158m${ESC}[48;2;51;102;119m"
+DOT="${RST}${DOT_SGR}"
+BASE="${RST}${ESC}[38;2;230;210;158m${ESC}[48;2;27;23;32m"
+SEP="${RST}${ESC}[38;2;62;53;73m${ESC}[48;2;27;23;32m"
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"
 LEAVE="${ESC}[?2004l${ESC}[?25h${ESC}[?1049l${ESC}[0 q"
 printf '%s' "$ENTER" > "$d/enter.seq"
@@ -229,16 +233,16 @@ if run_tty; then
         # f1: nothing has run yet — the control frame
         frame_has 1 "NORMAL $d/e.txt" "f1 first draw (header names the file)"
         frame_has 1 "sleep 1; echo a" "f1 the file's first line is on screen"
-        frame_lacks 1 "$INV" "f1 no selection => not one ESC[7m in the frame"
+        frame_lacks 1 "$DOT_SGR" "f1 no selection => not one dot SGR in the frame"
         frame_lacks 1 "+output" "f1 +output does not exist before anything runs (lazy)"
         check_count 1 'a' 1 "f1 control: 'a' once, from the file line only"
         check_count 1 'b' 1 "f1 control: 'b' once, from the file line only"
 
         # the `V` frame: the line is selected, i.e. `@` had something to run
-        if s=$(first_frame_with "${INV}sleep"); then
-            ok "f$s the V before @ inverted the line (the run had a selection)"
+        if s=$(first_frame_with "${DOT}sleep"); then
+            ok "f$s the V before @ dotted the line (the run had a selection)"
         else
-            bad "no frame has an inverse run starting at the line: V did not select"
+            bad "no frame has an dot run starting at the line: V did not select"
         fi
 
         # fm: the first frame that shows the child's FIRST chunk (a second 'a')

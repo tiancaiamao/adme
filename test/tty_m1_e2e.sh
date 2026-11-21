@@ -53,7 +53,11 @@ mkdir -p "$d" || exit 1
 trap 'rm -rf "$d"' EXIT
 
 ESC=$(printf '\033')
-INV="${ESC}[7m"
+RST="${ESC}[0m"
+DOT_SGR="${ESC}[38;2;230;210;158m${ESC}[48;2;51;102;119m"
+DOT="${RST}${DOT_SGR}"
+BASE="${RST}${ESC}[38;2;230;210;158m${ESC}[48;2;27;23;32m"
+SEP="${RST}${ESC}[38;2;62;53;73m${ESC}[48;2;27;23;32m"
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"
 LEAVE="${ESC}[?2004l${ESC}[?25h${ESC}[?1049l${ESC}[0 q"
 printf '%s' "$ENTER" > "$d/enter.seq"
@@ -208,10 +212,10 @@ if run_tty; then
         fi
 
         # --- step 4-5: V selects, @ runs, +output STREAMS -------------------
-        if s=$(first_frame_with "${INV}sleep"); then
-            ok "e2e-5 the V before @ inverted the line (f$s)"
+        if s=$(first_frame_with "${DOT}sleep"); then
+            ok "e2e-5 the V before @ dotted the line (f$s)"
         else
-            bad "no frame with an inverse run: V did not select the script line"
+            bad "no frame with an dot run: V did not select the script line"
         fi
         m=$(first_frame_with '+output')
         if [ -n "$m" ]; then

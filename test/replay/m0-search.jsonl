@@ -15,7 +15,7 @@
 {"open": "/tmp/adme-fx-search.txt"}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"\" -\n", "t1": 1779873833}
 {"in": "/zzz\n"}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"Pattern not found\" 0:17:err\n", "t1": 1779873888}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-search.txt\" -\nbody 5\nrow \"foo bar foo\" -\nrow \"baz foo qux\" -\nrow \"foo end\" -\nrow \"last\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 0\nmessage \"Pattern not found\" 0:17:error\n", "t1": 1779873888}
 {"in": ":q!\n", "dt": 512}
 {"in": ":q!\n", "dt": 514}
 {"create": "/tmp/adme-fx-search.txt", "content": "foo bar foo\nbaz foo qux\nfoo end\nlast\n"}

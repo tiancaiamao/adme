@@ -463,7 +463,7 @@ fn main() {
   let ok9 = check_str("D1 `v l l` `d` removes exactly the 3 selected chars",
     whole(bD), "def\nghijkl\nmnopqr\nlast")
   let ok10 = check_int("D2 ... it is ONE undo transaction", txn_count(bD), txD + 1)
-  let ok11 = check_bool("D3 ... the inverse run is gone from the frame", lacks(dD2, "inv"))
+  let ok11 = check_bool("D3 ... the inverse run is gone from the frame", lacks(dD2, "dot"))
   let ok12 = check_bool("D4 ... the cursor lands on the deletion start (row 1, col 0)",
     has(dD2, "cursor 1 0"))
   keys(eD, "u")

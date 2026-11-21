@@ -4,4 +4,4 @@ body 1
 row "hello" -
 cmdline ":w"
 cursor 4 2
-message "no such file: x" 0:15:err
+message "no such file: x" 0:15:error

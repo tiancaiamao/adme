@@ -391,7 +391,7 @@ fn main() {
   // `inv` run (the old code hung StyleRun(0,1,inv) on the gutter when it
   // bordered the focus; native cursor draws no run, so 0 is exact).
     let s3d = check_int("S3 ... the gutter adds no SGR: the dump has no inverse run at all",
-    has(sdump(s3), "inv"), 0)
+    has(sdump(s3), "dot"), 0)
 
   // T5b-FIX2 (.ta level): 8 CJK chars are 24 BYTES but only 16 DISPLAY
   // columns. At cols=40 the vertical split gives w_a=19; the old
@@ -411,15 +411,15 @@ fn main() {
   let s3g = check_str("S3 CJK: that first right-pane cell is the CJK char itself",
     str.substr(r3c, idxt(r3c, "|") + 1, str.length("漢")), "漢")
   // Run columns are row-absolute AND display-based: selecting two right-pane
-  // chars (3 bytes / 2 columns each) from rx=21 must read 21:4:inv.
+  // chars (3 bytes / 2 columns each) from rx=21 must read 21:4:dot.
   keys(e3c, " wl")
   quiesce(snk3c, 250)
   keys(e3c, "v")
   quiesce(snk3c, 250)
     keys(e3c, "l")
   quiesce(snk3c, 250)
-  let s3h = check_int("S3 CJK: a selection run in the right pane is row-absolute (21:4:inv)",
-    has(sdump(snk3c), "21:4:inv"), 1)
+  let s3h = check_int("S3 CJK: a selection run in the right pane is row-absolute (21:4:dot)",
+    has(sdump(snk3c), "21:4:dot"), 1)
   // Nested layout: split the right column horizontally; the vertical gutter
   // must still be at column 20 on the nested separator row (whose left cell
   // is CJK), and the nested tag's inverse run starts at the right pane's x=21.
@@ -429,8 +429,8 @@ fn main() {
   quiesce(snk3c, 250)
   let s3i = check_int("S3 CJK nested: the root gutter stays at display column 14 (0-based 13) on the separator row",
     dcol_before(vrow(snk3c, 4), "|"), 13)
-  let s3j = check_int("S3 CJK nested: the separator's inverse run is row-absolute (14:26:inv)",
-    has(sdump(snk3c), "14:26:inv"), 1)
+  let s3j = check_int("S3 CJK nested: the separator's inverse run is row-absolute (14:26:dot)",
+    has(sdump(snk3c), "14:26:dot"), 1)
 
 
   // S4: nested MIXED split (s inside v) — the equations must hold node by
@@ -454,8 +454,8 @@ fn main() {
   // S4 (T5b-FIX1 b/c): the NESTED separator must mark the tag text itself at
   // its own x — cells emit ROW-ABSOLUTE run columns (the one coordinate rule):
   // focus moves into the right column and splits it, so the right subtree's
-  // separator row (sx=14, sw=26) is inverse; its run must read `14:26:inv` in
-  // the dump, and the pre-fix signature `0:19:inv` (run parked at column 0
+  // separator row (sx=14, sw=26) is inverse; its run must read `14:26:dot` in
+  // the dump, and the pre-fix signature `0:19:dot` (run parked at column 0
   // because compose_row never shifted separator cells) must be absent.
   let p4b = mk(30)
   let e4b = p_ed(p4b)
@@ -473,18 +473,18 @@ fn main() {
   quiesce(s4b2, 250)
   let s4e = check_str("S4 nested inverse: focus lands below in the right column ([3/3])",
     hdr(s4b2), "NORMAL f.txt [3/3]")
-  let s4f = check_int("S4 ... the nested separator's run is row-absolute (14:26:inv in the dump)",
-    has(sdump(s4b2), "14:26:inv"), 1)
+  let s4f = check_int("S4 ... the nested separator's run is row-absolute (14:26:dot in the dump)",
+    has(sdump(s4b2), "14:26:dot"), 1)
   let s4g = check_int("S4 ... and the pre-fix signature (a 0-anchored run) is absent",
-    has(sdump(s4b2), "0:19:inv"), 0)
+    has(sdump(s4b2), "0:19:dot"), 0)
   // ... and the same one-rule applies to LEAF runs: a selection in the nested
-  // pane (rx=14) must read `14:3:inv`, not `0:3:inv` at column 1.
+  // pane (rx=14) must read `14:3:dot`, not `0:3:dot` at column 1.
   keys(e4b, "v")
   quiesce(s4b2, 250)
   keys(e4b, "ll")
   quiesce(s4b2, 250)
-  let s4h = check_int("S4 ... a selection in the nested pane is row-absolute too (14:3:inv)",
-    has(sdump(s4b2), "14:3:inv"), 1)
+  let s4h = check_int("S4 ... a selection in the nested pane is row-absolute too (14:3:dot)",
+    has(sdump(s4b2), "14:3:dot"), 1)
 
   // S5: MIN refusal — rows=6 gives body_h=3 < 2*3+1: the split is a loud
   // no-op: message, tree unchanged, exactly one frame.
@@ -644,17 +644,17 @@ fn main() {
   quiesce(ss, 250)
   keys(es, "ll")
   quiesce(ss, 250)
-  // the discriminator is the SELECTION's own span (0:3:inv = 3 cells on the
-  // first body row); the bare caret cell is always drawn, so plain "inv"
+  // the discriminator is the SELECTION's own span (0:3:dot = 3 cells on the
+  // first body row); the bare caret cell is always drawn, so plain "dot"
   // cannot discriminate
-  let sel_on = has(sdump(ss), "0:3:inv")
+  let sel_on = has(sdump(ss), "0:3:dot")
   keys(es, " ww")
   quiesce(ss, 250)
-  let sel_gone = has(sdump(ss), "0:3:inv")
+  let sel_gone = has(sdump(ss), "0:3:dot")
   keys(es, " ww")
   quiesce(ss, 250)
-  let sel_back = has(sdump(ss), "0:3:inv")
-  let f11 = check_int("F9 the selection is drawn while its window is focused (0:3:inv)", sel_on, 1)
+  let sel_back = has(sdump(ss), "0:3:dot")
+  let f11 = check_int("F9 the selection is drawn while its window is focused (0:3:dot)", sel_on, 1)
   let f12 = check_int("F9 ... invisible while another window is focused", sel_gone, 0)
   let f13 = check_int("F9 ... restored when the window comes back", sel_back, 1)
 

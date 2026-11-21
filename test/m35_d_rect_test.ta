@@ -83,13 +83,13 @@ fn main() {
 
   // both channels: exactly bh rows, not the old compacted 9
   let lens = ck("legacy body len", body_n(d), 21) + ck("disp body len", body_n(dd), 21)
-  let r8 = cks("sep row 8 legacy", row(d, 8), "row \"--- [win 2/3] second--------------------\" 0:40:inv")
+  let r8 = cks("sep row 8 legacy", row(d, 8), "row \"--- [win 2/3] second--------------------\" 0:40:dot")
   let r9 = cks("pane2 first line at rect row 9", row(d, 9), "row \"SECOND-ONE\" -")
-  let r9g = cks("pane2 first line + gutter at row 9", row(dd, 9), "row \"1 SECOND-ONE\" -")
+  let r9g = cks("pane2 first line + gutter at row 9", row(dd, 9), "row \"1 SECOND-ONE\" 0:2:signcol")
   let r11 = cks("pane2 dot line at rect row 11", row(d, 11), "row \"SECOND-THREE\" -")
   let r12 = cks("pane2 empty tail row 12", row(d, 12), "row \"\" -")
   let r16 = cks("pane3 first line at rect row 16", row(d, 16), "row \"THIRD-ONE\" -")
-  let r16g = cks("pane3 first line + gutter at row 16", row(dd, 16), "row \"1 THIRD-ONE\" -")
+  let r16g = cks("pane3 first line + gutter at row 16", row(dd, 16), "row \"1 THIRD-ONE\" 0:2:signcol")
   let r21 = cks("last body row 21", row(d, 21), "row \"\" -")
 
   // focus in pane 2: caret screen row == its rect row + dot offset (line 2)
@@ -122,9 +122,9 @@ fn main() {
   let vs = screen.build_panes_sel(8, 20, "t.txt", vl, vt, 2, 0, 0, "", "", 0, nil, "normal", nil)
   let vd = screen.dump(vs)
   let e6 = ck("vertical body", body_n(vd), 5)
-  let vg1 = cks("vertical gutter row 1", row(vd, 1), "row \"ONLY      |SECOND-ON\" -")
-  let vg5 = cks("vertical gutter row 5", row(vd, 5), "row \"          |\" -")
-  let v5 = cks("vertical line stays at rect row 2", row(vd, 2), "row \"          |SECOND-TW\" -")
+  let vg1 = cks("vertical gutter row 1", row(vd, 1), "row \"ONLY      |SECOND-ON\" 10:1:sep")
+  let vg5 = cks("vertical gutter row 5", row(vd, 5), "row \"          |\" 10:1:sep")
+  let v5 = cks("vertical line stays at rect row 2", row(vd, 2), "row \"          |SECOND-TW\" 10:1:sep")
 
   let total = g1 + g2 + g3 + lens + r8 + r9 + r9g + r11 + r12 + r16 + r16g + r21 +
     c1 + c2 + e2 + e3 + e2c + e3c + e4 + e4r + e5 + e5r + e6 + vg1 + vg5 + v5

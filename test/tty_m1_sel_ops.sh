@@ -7,13 +7,13 @@
 # bytes a terminal receives, frame by frame:
 #
 #   * `d` on an empty selection removes exactly ONE character on screen and
-#     leaves no inverse run; `x` draws the SAME bytes (it is an alias);
+#     leaves no dot run; `x` draws the SAME bytes (it is an alias);
 #   * `u` puts the character back, and the `d`/`u`/`x`/`u` sequence is
 #     byte-symmetric (f3 == f5, the "alias" claim, f4 == f6);
-#   * `v` shows the inverse run on the character under the cursor, each `l`
+#   * `v` shows the dot run on the character under the cursor, each `l`
 #     GROWS it, and `v l l d` deletes exactly the selected characters (the
-#     screen line gets shorter and no inverse run survives);
-#   * `V` shows the inverse run, `V d` removes the whole line WITH its newline —
+#     screen line gets shorter and no dot run survives);
+#   * `V` shows the dot run, `V d` removes the whole line WITH its newline —
 #     the next line moves up into row 2 and the run is gone;
 #   * `V c` removes the same line WITH its newline and enters INSERT there
 #     (header tag changes, the typed byte lands on the now-empty line), and ONE
@@ -89,7 +89,11 @@ d=$(mktemp -d /tmp/adme-m1ops.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 
 ESC=$(printf '\033')
-INV="${ESC}[7m"
+RST="${ESC}[0m"
+DOT_SGR="${ESC}[38;2;230;210;158m${ESC}[48;2;51;102;119m"
+DOT="${RST}${DOT_SGR}"
+BASE="${RST}${ESC}[38;2;230;210;158m${ESC}[48;2;27;23;32m"
+SEP="${RST}${ESC}[38;2;62;53;73m${ESC}[48;2;27;23;32m"
 RST="${ESC}[0m"
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"
 LEAVE="${ESC}[?2004l${ESC}[?25h${ESC}[?1049l${ESC}[0 q"
@@ -294,27 +298,27 @@ if run_tty; then
         frame_has 1 "NORMAL $d/s.txt" "f1 first draw (header names the file, NORMAL)"
         frame_has 1 "hello world" "f1 the first line is on screen"
         frame_has 1 "third line" "f1 ... and so is the last"
-        frame_lacks 1 "$INV" "f1 nothing is selected"
+        frame_lacks 1 "$DOT_SGR" "f1 nothing is selected"
         frame_lacks 1 "+output" "f1 +output does not exist yet"
 
         frame_caret 2 "${ESC}[2;4H" "f2 'l' moved the caret (a motion alone selects nothing)"
-        frame_lacks 2 "$INV" "f2 ... no inverse run"
+        frame_lacks 2 "$DOT_SGR" "f2 ... no dot run"
 
         frame_has 3 "hllo world" "f3 'd' deleted exactly one character"
         frame_lacks 3 "hello world" "f3 ... and only that one (the rest of the line is intact)"
-        frame_lacks 3 "$INV" "f3 ... no inverse run survives the operation"
+        frame_lacks 3 "$DOT_SGR" "f3 ... no dot run survives the operation"
         frame_caret 3 "${ESC}[2;4H" "f3 ... the caret stays at the deletion point"
 
         frame_has 4 "hello world" "f4 'u' put the character back"
         frame_same 3 5 "f5 'x' is an ALIAS: it draws the same bytes as 'd'"
         frame_same 4 6 "f6 'u' after 'x' is the symmetric frame of f4"
 
-        frame_has 7 "${INV}hello world${RST}" "f7 'V' inverted exactly the whole line"
+        frame_has 7 "${DOT}hello world${RST}" "f7 'V' dotted exactly the whole line"
         frame_lacks 8 "hello world" "f8 'V d' removed the line from the screen"
         frame_has 8 "second line" "f8 ... the next line took its place"
-        frame_lacks 8 "$INV" "f8 ... and the inverse run is gone"
+        frame_lacks 8 "$DOT_SGR" "f8 ... and the dot run is gone"
         frame_has 9 "hello world" "f9 'u' brought the line back"
-        frame_lacks 9 "$INV" "f9 ... with no selection left"
+        frame_lacks 9 "$DOT_SGR" "f9 ... with no selection left"
 
         frame_has 10 "INSERT $d/s.txt" "f10 'c' on an empty selection entered INSERT"
         frame_has 10 "ello world" "f10 ... after deleting exactly one character"
@@ -325,19 +329,19 @@ if run_tty; then
         frame_lacks 13 "Qello" "f13 ... both halves are gone (they were one transaction)"
 
         # v l l d: a charwise selection GROWS on screen, then it deletes
-        frame_has 14 "${INV}h${RST}" "f14 'v' inverted exactly the character under the cursor"
+        frame_has 14 "${DOT}h${BASE}" "f14 'v' dotted exactly the character under the cursor"
         frame_has 14 "NORMAL $d/s.txt" "f14 ... and stayed in NORMAL (a pending operator only)"
-        frame_has 15 "${INV}he${RST}" "f15 'l' grew the inverse run to two characters"
-        frame_has 16 "${INV}hel${RST}" "f16 a second 'l' grew it to three"
+        frame_has 15 "${DOT}he${BASE}" "f15 'l' grew the dot run to two characters"
+        frame_has 16 "${DOT}hel${BASE}" "f16 a second 'l' grew it to three"
         frame_has 17 "lo world" "f17 'd' deleted exactly the three selected characters"
         frame_lacks 17 "hello world" "f17 ... and the screen line got shorter"
-        frame_lacks 17 "$INV" "f17 ... with the inverse run gone"
+        frame_lacks 17 "$DOT_SGR" "f17 ... with the dot run gone"
         frame_caret 17 "${ESC}[2;3H" "f17 ... and the caret at the deletion start"
         frame_has 18 "hello world" "f18 ONE 'u' put all three characters back"
-        frame_lacks 18 "$INV" "f18 ... with no selection left"
+        frame_lacks 18 "$DOT_SGR" "f18 ... with no selection left"
 
         # V c: the line goes (with its newline) and INSERT starts there
-        frame_has 19 "${INV}hello world${RST}" "f19 'V' inverted exactly the whole line"
+        frame_has 19 "${DOT}hello world${RST}" "f19 'V' dotted exactly the whole line"
         frame_has 20 "INSERT $d/s.txt" "f20 'V c' deleted the line and entered INSERT"
         frame_lacks 20 "hello world" "f20 ... the line is on screen no longer"
         frame_has 20 "second line" "f20 ... the next line moved up into row 1"
@@ -373,7 +377,7 @@ if run_tty; then
                     if s=$(first_frame_lacking '+output' $((k + 1))); then
                         ok "f$s 'SPC w c' closed the focus window (no '+output' left on screen)"
                         frame_has "$s" "third line" "f$s ... the file window has the full body back"
-                        frame_lacks "$s" "$INV" "f$s ... and it is a plain window (no inverse run)"
+                        frame_lacks "$s" "$DOT_SGR" "f$s ... and it is a plain window (no dot run)"
                         if [ "$s" -lt "$re" ]; then
                             ok "'SPC w c' hid the window BEFORE the re-show (f$s < f$re)"
                         else

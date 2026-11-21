@@ -51,7 +51,7 @@ fn inv_of_runs(rs, idx) {
   match rs {
     nil -> nil
     cons(StyleRun(c, l, st), t) ->
-      if st == StInv && c > 0 && l < 80 { cons(idx, cons(c, cons(l, nil))) } else { inv_of_runs(t, idx) }
+            if str.eq(st, "dot") && c > 0 && l < 80 { cons(idx, cons(c, cons(l, nil))) } else { inv_of_runs(t, idx) }
   }
 }
 fn inv_of_rows(rows, idx) {

@@ -4,11 +4,13 @@
 // Frame contract (what one term.write() sends) — A1-R1' native cursor:
 //   ESC[?25l                            hide the native cursor while drawing
 //   ESC[2 q | ESC[6 q (DECSCUSR)        this mode's cursor shape
-//   for each screen row r (1-based):    ESC[r;1H ESC[2K <text + SGR runs>
+//   for each screen row r (1-based):    ESC[r;1H <base SGR> ESC[2K <text+runs>
+//                                       ... ESC[0m
 //   ESC[<crow+1>;<ccol+1>H              park the caret cell
 //   ESC[?25h                            show the native cursor again
-// Rows with no content still get CUP+2K — that is the "全量" in 全量重绘:
-// stale cells from the previous frame are erased, never diffed.
+// Rows with no content still get CUP+base SGR+2K — that is the "全量" in
+// 全量重绘. The base SGR comes BEFORE ESC[2K so BCE paints the whole row's
+// background (no space padding: frame size must not grow with cols).
 //
 // NATIVE CURSOR (A1-R1', user ruling Q1 — replaces P2-T1's software cursor):
 // we draw no caret glyph at all. The terminal's own cursor sits on the caret
@@ -25,21 +27,19 @@
 // frame — the renderer keeps no per-mode memory (no diff, no state) and each
 // frame stays self-contained, hence trivially assertable.
 //
-// Emitted sequences are only: ?25l, CUP, ESC[2K, SGR (0/7/31/33), DECSCUSR
-// (`ESC[2 q` / `ESC[6 q`), ?25h — i.e. §4.9's enabled modes (光标隐藏 +
-// 光标形状) plus drawing ops. The one-time mode setup (?1049 alt-screen,
-// ?2004 bracketed paste) belongs to term init (lib/term.ta), NOT to a
-// per-frame render; the explicitly-disabled modes (?1002/?1006 mouse,
-// kitty CSI-u >4, modifyOtherKeys >2) never appear — screen_test asserts
-// this whitelist. term's exit restore (src/term.c) returns both the cursor
-// and its shape to the shell.
+// §4.9's whitelist here is ?25l, CUP, 2K, DECSCUSR, ?25h plus SGR from the
+// new set {0m, 1m, 3m, 4m, 38;2;R;G;Bm, 48;2;R;G;Bm}. No 7m / 38;5; / 48;5;.
+// The one-time mode setup (?1049 alt-screen, ?2004 bracketed paste) belongs
+// to term init (lib/term.ta), NOT to a per-frame render; explicitly-disabled
+// modes (?1002/?1006 mouse, kitty CSI-u >4, modifyOtherKeys >2) never appear.
 //
-// Style encoding (additive SGR => switching between two non-default styles
-// resets first): StDef = ESC[0m, StInv = ESC[7m, StSearch = ESC[33m,
-// StErr = ESC[31m. Style lookup walks the row's run list in order and
-// takes the FIRST run covering the column (layout emits non-overlapping,
-// ascending runs — see screen.ta).
+// C1 style encoding (design §4.7.11): Screen runs carry TAG STRINGS; the
+// renderer resolves them through a ColorScheme and emits ad-shaped truecolor
+// SGR via color.as_ansi. A per-frame tag->ansi cache keeps repeated tags cheap
+// without a global. Every style transition sends ESC[0m first, then the
+// complete SGR for the new tag, so adjacent runs can't inherit bg.
 
+import "github.com/tiancaiamao/adme:app/color"
 import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/view"
 import "tinyactor:lib/str"
@@ -47,16 +47,49 @@ import "tinyactor:lib/list"
 
 const ESC = "\x1b"
 
-// Screen -> one full frame: hide, set this mode's cursor shape, draw every
-// row, park the native cursor on the caret cell, then show it.
+pub type Cache {
+  Cache(tag: string, ansi: string)
+}
+
+// Screen -> one full frame with the built-in ad default scheme.
 pub fn render(s) {
+  render_with(s, color.default_scheme())
+}
+
+// Screen + scheme -> one full frame: hide, set this mode's cursor shape, draw
+// every row, park the native cursor on the caret cell, then show it.
+pub fn render_with(s, scheme) {
+  let cache = make_cache(scheme)
   match s {
     Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) -> {
       let cur = eff_cursor(cursor, disp)
       str.concat(str.concat(str.concat(ESC, "[?25l"), shape(mode)),
-        str.concat(str.concat(draw(s, 0), cup(rows, cols, cur)),
+        str.concat(str.concat(draw(s, 0, cache, scheme), cup(rows, cols, cur)),
           str.concat(ESC, "[?25h")))
     }
+  }
+}
+
+// The only tags Screen can emit today; unknown tags (C3 syntax captures) are
+// computed on demand by cached(), so this list is a fast path, not a gate.
+fn make_cache(scheme) {
+  cons(Cache("default", ansi_of(scheme, "default")),
+  cons(Cache("dot", ansi_of(scheme, "dot")),
+  cons(Cache("search", ansi_of(scheme, "search")),
+  cons(Cache("error", ansi_of(scheme, "error")),
+  cons(Cache("signcol", ansi_of(scheme, "signcol")),
+  cons(Cache("sep", ansi_of(scheme, "sep")),
+  cons(Cache("bar", ansi_of(scheme, "bar")), nil)))))))
+}
+
+fn ansi_of(scheme, tag) {
+  color.as_ansi(color.styles_for(scheme, tag))
+}
+
+fn cached(cache, scheme, tag) {
+  match cache {
+    nil -> ansi_of(scheme, tag)
+    cons(Cache(k, a), t) -> if str.eq(k, tag) { a } else { cached(t, scheme, tag) }
   }
 }
 
@@ -83,15 +116,22 @@ fn shape(mode) {
 
 // Rows 0..rows-1, recursively (rows <= 0 draws nothing but still returns
 // a well-formed frame: hide + shape + caret + show).
-fn draw(s, r) {
+fn draw(s, r, cache, scheme) {
   match s {
     Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) ->
       if r >= rows {
         ""
       } else {
+        let base = if r == screen.header_row(rows) {
+          cached(cache, scheme, "bar")
+        } else {
+          cached(cache, scheme, "default")
+        }
         str.concat(str.concat(str.concat(ESC, str.concat("[",
-            str.concat(str.from_int(r + 1), ";1H"))), str.concat(ESC, "[2K")),
-          str.concat(styled(row_at(s, r), cols), draw(s, r + 1)))
+            str.concat(str.from_int(r + 1), ";1H"))), base),
+          str.concat(str.concat(ESC, "[2K"),
+            str.concat(styled(row_at(s, r), cols, base, cache, scheme),
+              draw(s, r + 1, cache, scheme))))
       }
   }
 }
@@ -123,21 +163,22 @@ fn nth_row(rs, i) {
   }
 }
 
-// One row: truncate (idempotent — layout already did it) then walk chars,
-// emitting SGR around styled spans; reset at end if still styled.
-fn styled(r, cols) {
+// One row: truncate (idempotent — layout already did it), paint the base SGR
+// (done by draw, before 2K), then walk chars, emitting an SGR on each tag
+// transition and a final reset if a style is still active.
+fn styled(r, cols, base, cache, scheme) {
   match r {
     Row(t, runs) ->
-      str.join(list.reverse(walk(screen.truncate(t, cols), 0, 0, 0, runs, nil)), "")
+      str.join(list.reverse(walk(screen.truncate(t, cols), 0, 0, base, base, runs, cache, scheme, nil)), "")
   }
 }
 
-fn walk(t, i, col, cur, runs, acc) {
+fn walk(t, i, col, base, cur, runs, cache, scheme, acc) {
   if i >= str.length(t) {
     tail(cur, acc)
   } else {
     match view.step(t, i) {
-      Cp(cp, k) -> plain(t, i, k, cp, col, view.advw(cp, col), cur, runs, acc)
+      Cp(cp, k) -> plain(t, i, k, cp, col, view.advw(cp, col), base, cur, runs, cache, scheme, acc)
     }
   }
 }
@@ -145,10 +186,10 @@ fn walk(t, i, col, cur, runs, acc) {
 // Text ended: close an open style — a styled span reaching the line end must
 // not bleed into the caret CUP / the next row.
 fn tail(cur, acc) {
-  if cur == 0 {
+  if str.eq(cur, "") {
     acc
   } else {
-    cons(sgr_of(0), acc)
+    cons(reset(), acc)
   }
 }
 
@@ -158,66 +199,33 @@ fn tail(cur, acc) {
 // Screen whose row still carries a `\t`: a raw tab on the wire lets the
 // TERMINAL's tab stop pick the column, which is the B2 misalignment.
 // screen.truncate has already expanded every row this renderer receives.
-fn plain(t, i, k, cp, col, w, cur, runs, acc) {
-  let key = run_key(runs, col)
-  let acc2 = if key == cur { acc } else { cons(sgr_from(cur, key), acc) }
-  walk(t, i + k, col + w, key, runs, cons(view.cell(t, i, k, cp, w), acc2))
+fn plain(t, i, k, cp, col, w, base, cur, runs, cache, scheme, acc) {
+  let tag = run_key(runs, col)
+  let next = if str.eq(tag, "") { base } else { cached(cache, scheme, tag) }
+  let acc2 = if str.eq(next, cur) { acc } else { cons(transition(cur, next), acc) }
+  walk(t, i + k, col + w, base, next, runs, cache, scheme, cons(view.cell(t, i, k, cp, w), acc2))
 }
 
-// First run covering display column col (0 = none). Key form avoids ADT
-// pointer-equality on Style values (== on payload-bearing ADTs is pointer
-// identity — see tinyactor lib/test.ta header).
+// First run covering display column col ("" = none -> the row's base tag).
 fn run_key(runs, col) {
   match runs {
-    nil -> 0
+    nil -> ""
     cons(h, t) ->
       match h {
-        StyleRun(c, l, st) ->
-          if col >= c && col < c + l {
-            st_key(st)
-          } else {
-            run_key(t, col)
-          }
+        StyleRun(c, l, tag) ->
+          if col >= c && col < c + l { tag } else { run_key(t, col) }
       }
   }
 }
 
-fn st_key(st) {
-  match st {
-    StDef -> 0
-    StInv -> 1
-    StSearch -> 2
-    StErr -> 3
-  }
-}
+fn reset() { str.concat(ESC, "[0m") }
 
-fn sgr_of(k) {
-  if k == 1 {
-    str.concat(ESC, "[7m")
+// Every switch resets first, then emits the full SGR for the new style.
+fn transition(cur, next) {
+  if str.eq(cur, "") {
+    next
   } else {
-    if k == 2 {
-      str.concat(ESC, "[33m")
-    } else {
-      if k == 3 {
-        str.concat(ESC, "[31m")
-      } else {
-        str.concat(ESC, "[0m")
-      }
-    }
-  }
-}
-
-// SGR for a style transition out of `cur`; additive SGR means a reset must
-// precede any switch between two different non-default styles.
-fn sgr_from(cur, key) {
-  if cur == 0 {
-    sgr_of(key)
-  } else {
-    if key == 0 {
-      sgr_of(0)
-    } else {
-      str.concat(sgr_of(0), sgr_of(key))
-    }
+    if str.eq(next, "") { reset() } else { str.concat(reset(), next) }
   }
 }
 

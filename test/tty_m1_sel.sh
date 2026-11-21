@@ -6,10 +6,10 @@
 # receives — that is what "反显" means (design §4.7.3: the hard requirement of
 # this task, not an option):
 #
-#     the selected cells must be inside one ESC[7m ... ESC[0m run, and the
+#     the selected cells must be inside one dot SGR ... ESC[0m run, and the
 #     cells just outside it must NOT be.
 #
-# So every needle below is a complete inverse run — `${ESC}[7m` + the exact
+# So every needle below is a complete dot run — `${DOT}` + the exact
 # expected text + `${ESC}[0m`. One column too many and the run's text no longer
 # matches the needle; one column too few and it does not match either.
 #
@@ -23,18 +23,18 @@
 #     src/exec.ta:12 x
 #
 # Expected sequence (24x80; body = rows-3 = 21 rows, body starts at screen row 2):
-#   f1  first draw     header "NORMAL <path>", NO ESC[7m anywhere, caret [2;3H
-#   f2  'V'            line 1 fully inverse: ESC[7mecho hi ESC[0m
-#   f3  'j'            lines 1 and 2 inverse (linewise both ends)
+#   f1  first draw     header "NORMAL <path>", NO dot SGR anywhere, caret [2;3H
+#   f2  'V'            line 1 fully dot: dot SGRecho hi ESC[0m
+#   f3  'j'            lines 1 and 2 dot (linewise both ends)
 #   f4  'k'            back to line 1 only — line 2's run is gone
 #   f5  ESC            no run at all, and the frame is BYTE-IDENTICAL to f1
 #   f6  'll'           caret [2;5H, no run (a motion alone selects nothing)
-#   f7  '0vll'         charwise from column 0: exactly 3 columns — ESC[7mech ESC[0m
+#   f7  '0vll'         charwise from column 0: exactly 3 columns — dot SGRech ESC[0m
 #   f8  '*'            already a Range => no-op, byte-identical to f7
 #   f9  ESC            back to Cur, byte-identical to f6 (same caret, no run)
-#   f10 'j*'           on the quote: exactly the 10 bytes inside — ESC[7mquoted txt ESC[0m
+#   f10 'j*'           on the quote: exactly the 10 bytes inside — dot SGRquoted txt ESC[0m
 #   f11 ESC            back to Cur, no run (the caret stays on the moving end)
-#   f12 'j*'           the path with its :address — ESC[7msrc/exec.ta:12 ESC[0m
+#   f12 'j*'           the path with its :address — dot SGRsrc/exec.ta:12 ESC[0m
 #
 # Exit 77 = an UNVERIFIED part of this script could not run (no pty/python3).
 # run_all.sh reports 77 as FAIL on purpose: an unverified part must never look
@@ -68,8 +68,11 @@ d=$(mktemp -d /tmp/adme-m1sel.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 
 ESC=$(printf '\033')
-INV="${ESC}[7m"
 RST="${ESC}[0m"
+DOT_SGR="${ESC}[38;2;230;210;158m${ESC}[48;2;51;102;119m"
+DOT="${RST}${DOT_SGR}"
+BASE="${RST}${ESC}[38;2;230;210;158m${ESC}[48;2;27;23;32m"
+SEP="${RST}${ESC}[38;2;62;53;73m${ESC}[48;2;27;23;32m"
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"
 LEAVE="${ESC}[?2004l${ESC}[?25h${ESC}[?1049l${ESC}[0 q"
 printf '%s' "$ENTER" > "$d/enter.seq"
@@ -186,7 +189,7 @@ frame_same() { # $1 $2 = frame nos, $3 = label
     fi
 }
 
-say "== tty_m1_sel (selection inverse video, pty ${ROWS}x${COLS}, real keys only)"
+say "== tty_m1_sel (selection dot style, pty ${ROWS}x${COLS}, real keys only)"
 
 if run_tty; then
     nf=$(split_frames "$d/t.frames" "$d/f" 2> "$d/split.err")
@@ -200,38 +203,38 @@ if run_tty; then
             bad "frame count $nf != 1 + $NKEY (+':q' frame)"
         fi
 
-        # f1: nothing selected => the frame is the pre-T2 frame, with NO inverse
+        # f1: nothing selected => the frame is the pre-T2 frame, with NO dot
         # run anywhere (that is also §4.4's "选区基线帧" — the byte-identical
         # baseline seen from the terminal side)
         frame_has 1 "NORMAL $d/s.txt" "f1 first draw (header names the file)"
         frame_has 1 "echo hi" "f1 first draw"
-        frame_lacks 1 "$INV" "f1 no selection => not one ESC[7m in the frame"
+        frame_lacks 1 "$DOT_SGR" "f1 no selection => not one dot SGR in the frame"
         frame_caret 1 "${ESC}[2;3H" "f1 first draw"
 
-        # f2: `V` — the whole line, inside ONE inverse run
-        frame_has 2 "${INV}echo hi${RST}" "f2 V inverts exactly the whole line"
+        # f2: `V` — the whole line, inside ONE dot run
+        frame_has 2 "${DOT}echo hi${RST}" "f2 V dots exactly the whole line"
         frame_caret 2 "${ESC}[2;3H" "f2 the cursor stayed on the line"
 
         # f3: `j` — linewise both ends, so line 2 joins the selection
-        frame_has 3 "${INV}echo hi${RST}" "f3 V+j keeps line 1 inverse"
-        frame_has 3 "${INV}\"quoted txt\" here${RST}" "f3 ... and inverts line 2 too"
+        frame_has 3 "${DOT}echo hi${RST}" "f3 V+j keeps line 1 dot"
+        frame_has 3 "${DOT}\"quoted txt\" here${RST}" "f3 ... and dots line 2 too"
 
         # f4: `k` — the range shrinks: line 2 is plain again
-        frame_has 4 "${INV}echo hi${RST}" "f4 V+j+k still inverts line 1"
-        frame_lacks 4 "${INV}\"quoted txt\" here" "f4 ... and line 2 is NOT inverse any more"
+        frame_has 4 "${DOT}echo hi${RST}" "f4 V+j+k still dots line 1"
+        frame_lacks 4 "${DOT}\"quoted txt\" here" "f4 ... and line 2 is NOT dot any more"
 
         # f5: ESC drops the range — back to the very frame of f1
         frame_same 5 1 "f5 ESC leaves the selection (and only the selection)"
-        frame_lacks 5 "$INV" "f5 no ESC[7m at all"
+        frame_lacks 5 "$DOT_SGR" "f5 no dot SGR at all"
 
         # f6: two motions, no selection — control for f7/f9
         frame_caret 6 "${ESC}[2;5H" "f6 ll moved the caret"
-        frame_lacks 6 "$INV" "f6 ... and a motion alone selects nothing"
+        frame_lacks 6 "$DOT_SGR" "f6 ... and a motion alone selects nothing"
 
         # f7: the charwise proof — 3 COLUMNS, not the line
-        frame_has 7 "${INV}ech${RST}" "f7 vll inverts exactly 3 columns (0:3)"
-        frame_lacks 7 "${INV}echo${RST}" "f7 ... not 4 columns (an off-by-one would show echo)"
-        frame_lacks 7 "${INV}echo hi${RST}" "f7 ... and not the whole line"
+        frame_has 7 "${DOT}ech${BASE}" "f7 vll dots exactly 3 columns (0:3)"
+        frame_lacks 7 "${DOT}echo" "f7 ... not 4 columns (an off-by-one would show echo)"
+        frame_lacks 7 "${DOT}echo hi" "f7 ... and not the whole line"
         frame_caret 7 "${ESC}[2;5H" "f7 the moving end is the caret"
 
         # f8: `*` on an existing Range changes nothing — not a single byte
@@ -241,21 +244,21 @@ if run_tty; then
         frame_same 9 6 "f9 ESC back to Cur (same caret, no run)"
 
         # f10: `*` on `"quoted txt"` — exactly the bytes INSIDE the quotes
-        frame_has 10 "${INV}quoted txt${RST}" "f10 * inverts exactly the 10 bytes inside the quotes"
-        frame_lacks 10 "${INV}\"quoted txt\"" "f10 ... the quotes themselves are NOT inverted"
-        frame_has 10 "${RST}\" here" "f10 ... and the closing quote + text stay outside the run"
+        frame_has 10 "${DOT}quoted txt${BASE}" "f10 * dots exactly the 10 bytes inside the quotes"
+        frame_lacks 10 "${DOT}\"quoted txt\"" "f10 ... the quotes themselves are NOT inverted"
+        frame_has 10 "${BASE}\" here" "f10 ... and the closing quote + text stay outside the run"
 
         # f11: ESC on that range — the row is plain again, caret where it was
-        frame_lacks 11 "$INV" "f11 ESC leaves the selection (no ESC[7m)"
+        frame_lacks 11 "$DOT_SGR" "f11 ESC leaves the selection (no dot SGR)"
         frame_caret 11 "${ESC}[3;13H" "f11 ... the caret stays on the object's last char (display col 12)"
 
         # f12: `*` on the path — the :address stays inside the selection
-        frame_has 12 "${INV}src/exec.ta:12${RST}" "f12 * inverts the path WITH its :address"
-        frame_has 12 "${RST} x" "f12 ... and stops before the blank"
+        frame_has 12 "${DOT}src/exec.ta:12${BASE}" "f12 * dots the path WITH its :address"
+        frame_has 12 "${BASE} x" "f12 ... and stops before the blank"
     fi
 fi
 
 if [ "$fail" -eq 0 ]; then
-    say "PASS tty_m1_sel (V/V+j linewise runs, charwise 3-column run, ESC restores the exact frame, * inverts exactly the quoted bytes and the path, no ESC[7m without a selection)"
+    say "PASS tty_m1_sel (V/V+j linewise runs, charwise 3-column run, ESC restores the exact frame, * dots exactly the quoted bytes and the path, no dot SGR without a selection)"
 fi
 exit "$fail"

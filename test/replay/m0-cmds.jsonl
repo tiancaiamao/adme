@@ -13,9 +13,9 @@
 {"frame": "screen 24 80\nheader \"INSERT /tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"\" -\n", "t1": 1779554350}
 {"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"\" -\n", "t1": 1779554391}
 {"in": ":q\n", "dt": 412}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"No write since last change (:q!)\" 0:32:err\n", "t1": 1779554763}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 3\nmessage \"No write since last change (:q!)\" 0:32:error\n", "t1": 1779554763}
 {"in": "j", "dt": 613}
-{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 3\nmessage \"No write since last change (:q!)\" 0:32:err\n", "t1": 1779555376}
+{"frame": "screen 24 80\nheader \"NORMAL /tmp/adme-fx-cmds.txt *\" -\nbody 3\nrow \"xyzone\" -\nrow \"two\" -\nrow \"\" -\ncmdline \"\"\ncursor 2 3\nmessage \"No write since last change (:q!)\" 0:32:error\n", "t1": 1779555376}
 {"in": ":q!\n", "dt": 411}
 {"in": ":q!\n", "dt": 512}
 {"create": "/tmp/adme-fx-cmds.txt", "content": "one\ntwo\n"}

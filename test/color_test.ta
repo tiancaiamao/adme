@@ -1,0 +1,123 @@
+// test/color_test.ta — C1 acceptance for app/color.ta (design §4.7.11):
+// hex round-trip + bad input, the exact ad fallback chain, ad-shaped SGR
+// bytes/order, empty Styles, and the three derived tags.
+// Expected: "ok - ..." for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/color"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_str(name, got, want) {
+  let ok = str.eq(got, want)
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    1
+  }
+}
+
+const ESC = "\x1b"
+
+// Color equality is pointer identity for ADTs with payloads, so compare hex.
+fn hx(o) {
+  match o {
+    None -> "<none>"
+    Some(c) -> color.to_hex(c)
+  }
+}
+fn parts(st) {
+  match st {
+        Styles(fg, bg, bold, italic, underline) -> str.concat(hx(fg), str.concat("/", str.concat(hx(bg),
+      str.concat("/", str.concat(bit(bold), str.concat("/", str.concat(bit(italic), str.concat("/", bit(underline)))))))))
+  }
+}
+fn bit(b) { if b { "1" } else { "0" } }
+fn is_none(o) {
+  match o {
+    None -> true
+    Some(c) -> false
+  }
+}
+
+// A scheme WITHOUT search/error: ad's own colorschemes have neither key.
+fn small_scheme() {
+  ColorScheme(Color(0, 0, 0), Color(1, 2, 3),
+    Color(4, 5, 6), Color(7, 8, 9), Color(10, 11, 12),
+    cons(Syn("default", style("#111111", "#222222", false, false, false)),
+    cons(Syn("markup", style("#333333", "#444444", false, false, false)),
+    cons(Syn("markup.link", style("#555555", "#666666", false, false, false)), nil))))
+}
+fn style(fg, bg, bold, italic, underline) {
+  match color.from_hex(fg) {
+    None -> Styles(None, None, bold, italic, underline)
+    Some(f) -> match color.from_hex(bg) {
+      None -> Styles(None, None, bold, italic, underline)
+      Some(g) -> Styles(Some(f), Some(g), bold, italic, underline)
+    }
+  }
+}
+
+fn main() {
+  let fails = 0
+  let d = color.default_scheme()
+
+  // from_hex / to_hex
+  let c1 = color.from_hex("FF9E3B")
+  let c2 = color.from_hex("#ff9e3b")
+  let fails = fails + ck("from_hex without # accepts uppercase", str.eq(hx(c1), "#FF9E3B"))
+  let fails = fails + ck("from_hex with # accepts lowercase", str.eq(hx(c2), "#FF9E3B"))
+  let fails = fails + ck_str("to_hex round-trips", color.to_hex(match c2 { Some(c) -> c; None -> Color(0, 0, 0) }), "#FF9E3B")
+  let fails = fails + ck("from_hex bad length is None", is_none(color.from_hex("#12345")))
+  let fails = fails + ck("from_hex non-hex digits are None", is_none(color.from_hex("#GGHHII")))
+  let fails = fails + ck("from_hex empty string is None", is_none(color.from_hex("")))
+  let fails = fails + ck_str("from_hex black", color.to_hex(match color.from_hex("#000000") { Some(c) -> c; None -> Color(1, 1, 1) }), "#000000")
+
+  // styles_for: exact -> dotted parents -> default
+  let s = small_scheme()
+  let fails = fails + ck_str("exact tag", parts(color.styles_for(s, "markup.link")), "#555555/#666666/0/0/0")
+  let fails = fails + ck_str("one dotted parent", parts(color.styles_for(s, "markup.link.url")), "#555555/#666666/0/0/0")
+  let fails = fails + ck_str("two dotted parents", parts(color.styles_for(s, "markup.link.url.deep")), "#555555/#666666/0/0/0")
+  let fails = fails + ck_str("shorter dotted parent", parts(color.styles_for(s, "markup.other")), "#333333/#444444/0/0/0")
+  let fails = fails + ck_str("unknown tag falls back to default", parts(color.styles_for(s, "nope")), "#111111/#222222/0/0/0")
+  let fails = fails + ck_str("ad scheme with no search key falls back", parts(color.styles_for(s, "search")), "#111111/#222222/0/0/0")
+  let fails = fails + ck_str("ad scheme with no error key falls back", parts(color.styles_for(s, "error")), "#111111/#222222/0/0/0")
+
+  // as_ansi: exact bytes, fg before bg, attributes last
+  let def = match color.from_hex("#E6D29E") {
+    Some(f) -> match color.from_hex("#1B1720") {
+      Some(b) -> Styles(Some(f), Some(b), false, false, false)
+      None -> Styles(None, None, false, false, false)
+    }
+    None -> Styles(None, None, false, false, false)
+  }
+  let dot = match color.from_hex("#336677") {
+    Some(b) -> match color.from_hex("#E6D29E") {
+      Some(f) -> Styles(Some(f), Some(b), false, false, false)
+      None -> Styles(None, None, false, false, false)
+    }
+    None -> Styles(None, None, false, false, false)
+  }
+  let fails = fails + ck_str("as_ansi default fg/bg order",
+    color.as_ansi(def), str.concat(str.concat(ESC, "[38;2;230;210;158m"), str.concat(ESC, "[48;2;27;23;32m")))
+  let fails = fails + ck_str("as_ansi dot bg",
+    color.as_ansi(dot), str.concat(str.concat(ESC, "[38;2;230;210;158m"), str.concat(ESC, "[48;2;51;102;119m")))
+  let fails = fails + ck_str("as_ansi bold", color.as_ansi(style("#FF9E3B", "#000000", true, false, false)),
+    str.concat(str.concat(str.concat(ESC, "[38;2;255;158;59m"), str.concat(ESC, "[48;2;0;0;0m")), str.concat(ESC, "[1m")))
+  let fails = fails + ck_str("as_ansi italic", color.as_ansi(Styles(None, None, false, true, false)), str.concat(ESC, "[3m"))
+  let fails = fails + ck_str("as_ansi underline", color.as_ansi(Styles(None, None, false, false, true)), str.concat(ESC, "[4m"))
+  let fails = fails + ck_str("as_ansi attribute order", color.as_ansi(Styles(None, None, true, true, true)),
+    str.concat(str.concat(str.concat(ESC, "[1m"), str.concat(ESC, "[3m")), str.concat(ESC, "[4m")))
+  let fails = fails + ck_str("empty Styles emits nothing", color.as_ansi(Styles(None, None, false, false, false)), "")
+
+  // derived tags read the top-level scheme fields, not new config keys
+  let fails = fails + ck_str("signcol from signcol_fg/bg", parts(color.styles_for(d, "signcol")), "#544863/#1B1720/0/0/0")
+  let fails = fails + ck_str("sep from minibuffer_hl/bg", parts(color.styles_for(d, "sep")), "#3E3549/#1B1720/0/0/0")
+  let fails = fails + ck_str("bar from fg/bar_bg", parts(color.styles_for(d, "bar")), "#E6D29E/#4E415C/0/0/0")
+
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}

@@ -10,7 +10,7 @@
 #      以反映等在等下一个键", with a marker we can grep), and
 #   2. the FOCUS is visible in the frame bytes from both ends (§2.3(6)):
 #      the header's `[k/n]` AND whether the separator row is drawn in
-#      inverse video (ESC[7m ... ESC[0m) around the whole 80-column row.
+#      dot style around the whole 80-column row.
 #
 # The pty runs test/m1_driver.ta, a TEST-ONLY program (spec §2.6): it is
 # app/main.ta's editor assembly plus one rule — the byte 0x0e on stdin is
@@ -38,11 +38,11 @@
 #   f6  0x0e  first append       the `+output` window appears BELOW but does NOT
 #                                take the focus (M1.5 U2 B): header stays
 #                                "NORMAL <path> [1/2]", the separator row is drawn
-#                                but NOT inverse, "o1" drawn, caret stays [2;1H
-#   f7  ' wj' focus -> output    header "+output [2/2]", inverse separator, caret [16;3H
+#                                but NOT dot-styled, "o1" drawn, caret stays [2;1H
+#   f7  ' wj' focus -> output    header "+output [2/2]", dot-styled separator, caret [16;3H
 #   f8  ' wj' at the bottom      no-op BUT still one frame: byte-identical to f7
 #   f9  ' wk' focus -> edit      header "<path> [1/2]", the separator row no
-#                                longer inverse (its TEXT is still there), caret [2;4H
+#                                longer dot-styled (its TEXT is still there), caret [2;4H
 #   f10 0x0e  append unfocused   "o3o1" (appended at the END), focus still [1/2]
 #
 # Exit 77 = an UNVERIFIED part of this script could not run (no pty/python3, or
@@ -77,6 +77,11 @@ d=$(mktemp -d /tmp/adme-m1win.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 
 ESC=$(printf '\033')
+RST="${ESC}[0m"
+DOT_SGR="${ESC}[38;2;230;210;158m${ESC}[48;2;51;102;119m"
+DOT="${RST}${DOT_SGR}"
+BASE="${RST}${ESC}[38;2;230;210;158m${ESC}[48;2;27;23;32m"
+SEP="${RST}${ESC}[38;2;62;53;73m${ESC}[48;2;27;23;32m"
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"
 LEAVE="${ESC}[?2004l${ESC}[?25h${ESC}[?1049l${ESC}[0 q"
 printf '%s' "$ENTER" > "$d/enter.seq"
@@ -191,10 +196,11 @@ frame_lacks() { # $1 = frame no, $2 = needle, $3 = label
     fi
 }
 
-# the focused separator: the WHOLE 80-column row inside one inverse run
+# the focused separator: the WHOLE 80-column row inside one dot-styled run
 SEP_TAG='--- [win 2/2] +output'
 SEP_PAD=$(printf '%*s' "$((COLS - ${#SEP_TAG}))" '' | tr ' ' '-')
-SEP_INV="${ESC}[7m${SEP_TAG}${SEP_PAD}${ESC}[0m"
+SEP_PLAIN="${SEP}${SEP_TAG}${SEP_PAD}${RST}"
+SEP_FOCUS="${DOT}${SEP_TAG}${SEP_PAD}${RST}"
 
 say "== tty_m1_win (leader + windows + +output, pty ${ROWS}x${COLS}, injection via 0x0e)"
 
@@ -259,10 +265,11 @@ if run_tty; then
 
         # f6 (U2 B): the first append creates +output BELOW but does NOT steal
         # the focus: the file header keeps [1/2], the separator is drawn but not
-        # inverse, and the caret stays in the edit pane.
+        # dot-styled, and the caret stays in the edit pane.
         frame_has 6 "NORMAL $d/f.txt [1/2]" "f6 +output appears below, focus stays in the edit pane"
         frame_has 6 "$SEP_TAG" "f6 the separator row is drawn"
-        frame_lacks 6 "${ESC}[7m$SEP_TAG" "f6 ... but NOT inverse (it is not the focus)"
+        frame_has 6 "${SEP}$SEP_TAG" "f6 ... still sep-styled (it is not the focus)"
+        frame_lacks 6 "${DOT}$SEP_TAG" "f6 ... and NOT dot-styled"
         frame_has 6 "o1" "f6 appended text drawn in the output pane"
         frame_has 6 "f12" "f6 the edit window shrank to edit_h = 13 rows"
         frame_lacks 6 "f13" "f6 ... so f13 is off the edit pane"
@@ -270,7 +277,7 @@ if run_tty; then
 
         # f7: `SPC w j` moves the focus DOWN into the output window
         frame_has 7 "NORMAL +output [2/2]" "f7 SPC w j focuses the output window"
-        frame_has 7 "$SEP_INV" "f7 separator row fully inverse (focus marker)"
+        frame_has 7 "$SEP_FOCUS" "f7 separator row fully dot-styled (focus marker)"
         frame_caret 7 "${ESC}[16;3H" "f7 caret moved into the output pane"
 
         # f8: `SPC w j` at the BOTTOM = no-op, but one frame was still drawn
@@ -284,7 +291,8 @@ if run_tty; then
         # f9: `SPC w k` back to the top window
         frame_has 9 "$d/f.txt [1/2]" "f9 SPC w k from the bottom focuses the top window"
         frame_has 9 "$SEP_TAG" "f9 the separator row is still drawn"
-        frame_lacks 9 "${ESC}[7m$SEP_TAG" "f9 ... but no longer inverse (not the focus)"
+        frame_has 9 "${SEP}$SEP_TAG" "f9 ... sep-styled again (not the focus)"
+        frame_lacks 9 "${DOT}$SEP_TAG" "f9 ... and no longer dot-styled"
         frame_caret 9 "${ESC}[2;4H" "f9 caret back in the edit pane"
 
         # f10: append while the focus is on the EDIT window

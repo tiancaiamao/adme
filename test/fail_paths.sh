@@ -16,7 +16,7 @@ say() { printf '%s\n' "$*"; }
 # ---- 1. read-only dir :w: error message + buffer intact + disk unchanged --
 p=/tmp/adme-fail-ro/fail_ro.txt
 msg="cannot write $p"
-# 0:<col>:err — the message row cursor sits at the message length.
+# 0:<col>:error — the message row cursor sits at the message length.
 col=${#msg}
 rm -rf /tmp/adme-fail-ro
 mkdir -p /tmp/adme-fail-ro || exit 1
@@ -34,7 +34,7 @@ cat > "$fx" <<EOF
 {"frame_next": true}
 {"in": ":w\n"}
 {"in": "h", "dt": 120}
-{"frame": "screen 24 80\nheader \"$p *\" -\nbody 2\nrow \"XYZoriginal line\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 2\nmessage \"$msg\" 0:$col:err\n"}
+{"frame": "screen 24 80\nheader \"$p *\" -\nbody 2\nrow \"XYZoriginal line\" -\nrow \"\" -\ncmdline \"\"\ncursor 1 2\nmessage \"$msg\" 0:$col:error\n"}
 {"file": "$p", "eq": "original line\n"}
 {"alive": true}
 {"in": ":q!\n"}

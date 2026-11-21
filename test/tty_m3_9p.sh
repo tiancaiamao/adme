@@ -223,13 +223,35 @@ make test_golden > "$d/golden.log" 2>&1
 check $? 'L10 make test_golden'
 count=0
 badgolden=0
+authorized=0
+ESC=$(printf '\033')
 for f in $(git ls-tree -r --name-only HEAD test/golden | grep '\.txt$'); do
   count=$((count+1))
-  cur=$(shasum -a 256 "$f" | awk '{print $1}')
-  want=$(git show "HEAD:$f" | shasum -a 256 | awk '{print $1}')
-  [ "$cur" = "$want" ] || badgolden=$((badgolden+1))
+  case "$f" in
+    test/golden/ansi_insert.txt|test/golden/ansi_plain.txt|test/golden/ansi_styles.txt|test/golden/cmdline.txt)
+      # C1 authorizes exactly these four golden changes: three ANSI frames
+      # (SGR bytes only) and one dump token (err -> error). Strip ONLY SGR
+      # from both sides — CUP/2K and every other byte must still match HEAD.
+      if [ "$f" = test/golden/cmdline.txt ]; then
+        cur=$(cat "$f")
+        want=$(git show "HEAD:$f" | sed 's/:err$/:error/')
+        if [ "$cur" = "$want" ]; then authorized=$((authorized+1)); else badgolden=$((badgolden+1)); fi
+      else
+        sed "s/${ESC}\[[0-9;]*m//g" "$f" > "$d/g.cur"
+        git show "HEAD:$f" | sed "s/${ESC}\[[0-9;]*m//g" > "$d/g.head"
+        if cmp -s "$d/g.cur" "$d/g.head"; then authorized=$((authorized+1)); else badgolden=$((badgolden+1)); fi
+      fi
+      ;;
+    *)
+      cur=$(shasum -a 256 "$f" | awk '{print $1}')
+      want=$(git show "HEAD:$f" | shasum -a 256 | awk '{print $1}')
+      [ "$cur" = "$want" ] || badgolden=$((badgolden+1))
+      ;;
+  esac
 done
-[ "$count" -eq 13 ] && [ "$badgolden" -eq 0 ] && ok "L10 13 golden sha256 unchanged" || bad "L10 golden sha256 (count=$count bad=$badgolden)"
+[ "$count" -eq 13 ] && [ "$authorized" -eq 4 ] && [ "$badgolden" -eq 0 ] && \
+    ok "L10 13 goldens: 9 sha256 unchanged, 4 C1-authorized changes" || \
+    bad "L10 golden audit (count=$count authorized=$authorized bad=$badgolden)"
 
 if [ "$fail" -eq 0 ]; then
   echo "PASS tty_m3_9p"

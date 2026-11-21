@@ -318,7 +318,7 @@ fn main() {
     cmd(pe, "1s//x/")
   let dC7 = sdump(p_snk(pe))
   let ok29 = check_bool("C7 empty pattern says `No search pattern`", has(dC7, "No search pattern"))
-  let ok29b = check_str("C7b ... the message row verbatim", msg_row(dC7), "message \"No search pattern\" 0:17:err")
+  let ok29b = check_str("C7b ... the message row verbatim", msg_row(dC7), "message \"No search pattern\" 0:17:error")
   cmd(pe, "1s(/X/")
   let ok30 = check_bool("C8 body not starting with `/` says `Bad flag: (/X/`", has(sdump(p_snk(pe)), "Bad flag: (/X/"))
   cmd(pe, "1s/(/X/")

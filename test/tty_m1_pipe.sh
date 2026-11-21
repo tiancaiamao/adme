@@ -58,7 +58,11 @@ mkdir -p "$d" || exit 1
 trap 'rm -rf "$d"' EXIT
 
 ESC=$(printf '\033')
-INV="${ESC}[7m"
+RST="${ESC}[0m"
+DOT_SGR="${ESC}[38;2;230;210;158m${ESC}[48;2;51;102;119m"
+DOT="${RST}${DOT_SGR}"
+BASE="${RST}${ESC}[38;2;230;210;158m${ESC}[48;2;27;23;32m"
+SEP="${RST}${ESC}[38;2;62;53;73m${ESC}[48;2;27;23;32m"
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"
 LEAVE="${ESC}[?2004l${ESC}[?25h${ESC}[?1049l${ESC}[0 q"
 printf '%s' "$ENTER" > "$d/enter.seq"
@@ -188,14 +192,14 @@ if run_tty; then
         # f1: the control frame — nothing typed yet
         frame_has 1 "NORMAL $d/p.txt" "f1 first draw (header names the file)"
         frame_has 1 "echo hello world" "f1 the file's first line is on screen"
-        frame_lacks 1 "$INV" "f1 no selection => not one ESC[7m in the frame"
+        frame_lacks 1 "$DOT_SGR" "f1 no selection => not one dot SGR in the frame"
         frame_lacks 1 "+output" "f1 no +output: | never creates one on pure stdout"
 
         # the V frame: the range | will replace
-        if s=$(first_frame_with "${INV}echo"); then
-            ok "f$s the V before | inverted line 1 (the command had a range to replace)"
+        if s=$(first_frame_with "${DOT}echo"); then
+            ok "f$s the V before | dotted line 1 (the command had a range to replace)"
         else
-            bad "no frame has an inverse run over line 1: V did not select"
+            bad "no frame has an dot run over line 1: V did not select"
         fi
 
         # the cmdline frame: the EXISTING minibuffer echoes prompt + command
@@ -207,12 +211,12 @@ if run_tty; then
 
         # mid-run: the selection extended onto line 2 while the child slept —
         # a key was served AND drawn during the run, and the text is untouched
-        if k=$(first_frame_with "${INV}zzz"); then
+        if k=$(first_frame_with "${DOT}zzz"); then
             ok "f$k 'j' typed DURING the run extended the selection onto line 2 (the editor never blocked)"
             frame_has "$k" "echo hello world" "fk ... the replacement has NOT landed while the child runs"
             frame_lacks "$k" "HELLO WORLD" "fk ... and no uppercase text exists yet"
         else
-            bad "no frame shows line 2 inverted: a mid-run key was not drawn"
+            bad "no frame shows line 2 dotted: a mid-run key was not drawn"
         fi
 
         # the replacement: IN PLACE — uppercase line present, lowercase gone
@@ -220,7 +224,7 @@ if run_tty; then
             ok "f$e the stdout replaced the line: HELLO WORLD is on screen"
             frame_lacks "$e" "echo hello world" "fe ... the original line is GONE (in place, not appended)"
             frame_has "$e" "exec: exit 0" "fe ... the child's exit code is on the status line"
-            frame_lacks "$e" "$INV" "fe ... the selection is cleared (no inverse run left)"
+            frame_lacks "$e" "$DOT_SGR" "fe ... the selection is cleared (no dot run left)"
         else
             bad "no frame shows HELLO WORLD: the replacement never reached the screen"
         fi

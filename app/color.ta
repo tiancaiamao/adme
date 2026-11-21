@@ -1,0 +1,180 @@
+// app/color.ta — ad 的样式模型（design §4.7.11 / C1）。纯数据 + 纯函数：
+// Color/Styles/ColorScheme、编译进来的默认表、点号前缀回退、truecolor 发射。
+// 无全局、无 IO、不读配置（C2 的事）；Screen 不 import 本模块——RGB 只活在
+// renderer（和这里的默认表），语义层只有 tag 字符串。
+
+import "tinyactor:lib/str"
+
+pub type Color {
+  Color(r: int, g: int, b: int)
+}
+
+pub type Styles {
+  Styles(fg, bg, bold, italic, underline)
+}
+
+pub type Syn {
+  Syn(tag: string, styles: Styles)
+}
+
+pub type ColorScheme {
+  ColorScheme(bg: Color, fg: Color, bar_bg: Color, signcol_fg: Color, minibuffer_hl: Color, syntax: list)
+}
+
+// 坏输入 = None（调用方 pattern-match 就知道坏了）；合法输入接受可选 '#'
+// 与大小写，恰好 6 位十六进制。to_hex 一律回写大写 #RRGGBB。
+pub fn from_hex(s) {
+  let h = if str.length(s) > 0 && str.char_at(s, 0) == 35 { str.substr(s, 1, str.length(s) - 1) } else { s }
+  if str.length(h) != 6 {
+    None
+  } else {
+    parse3(h, 0, 0)
+  }
+}
+
+fn parse3(h, i, acc) {
+  if i == 6 {
+    Some(Color(acc / 65536, (acc / 256) % 256, acc % 256))
+  } else {
+    let d = hexd(str.char_at(h, i))
+    if d < 0 { None } else { parse3(h, i + 1, acc * 16 + d) }
+  }
+}
+
+fn hexd(b) {
+  if b >= 48 && b <= 57 {
+    b - 48
+  } else {
+    if b >= 97 && b <= 102 {
+      b - 87
+    } else {
+      if b >= 65 && b <= 70 {
+        b - 55
+      } else {
+        -1
+      }
+    }
+  }
+}
+
+pub fn to_hex(c) {
+  match c {
+    Color(r, g, b) -> str.concat("#", str.concat(hex2(r), str.concat(hex2(g), hex2(b))))
+  }
+}
+
+fn hex2(n) {
+  str.concat(str.substr("0123456789ABCDEF", n / 16, 1), str.substr("0123456789ABCDEF", n % 16, 1))
+}
+
+// ad 的 Styles::as_ansi 顺序：fg → bg → bold → italic → underline。
+// 全空 Styles ⇒ ""，一个字节都不发（C4 的落点）。
+pub fn as_ansi(st) {
+  match st {
+    Styles(fg, bg, bold, italic, underline) ->
+      str.concat(chan("38", fg),
+        str.concat(chan("48", bg),
+          str.concat(attr("\x1b[1m", bold),
+            str.concat(attr("\x1b[3m", italic), attr("\x1b[4m", underline)))))
+  }
+}
+
+fn chan(code, o) {
+  match o {
+    None -> ""
+    Some(c) -> match c {
+      Color(r, g, b) -> str.concat("\x1b[", str.concat(code,
+        str.concat(";2;", str.concat(str.from_int(r), str.concat(";",
+          str.concat(str.from_int(g), str.concat(";", str.concat(str.from_int(b), "m"))))))))
+    }
+  }
+}
+
+fn attr(s, on) { if on { s } else { "" } }
+
+// 默认表逐字照抄 RawColorScheme::default()（ad src/config/raw.rs:145-200）。
+// search/error 是本仓加的两个可选 syntax 键；ad 的配色文件没有它们时，
+// styles_for 会按设计回退到 default。
+pub fn default_scheme() {
+  let bg = rgb("#1B1720")
+  let fg = rgb("#E6D29E")
+  ColorScheme(bg, fg, rgb("#4E415C"), rgb("#544863"), rgb("#3E3549"),
+    cons(Syn("default", Styles(Some(fg), Some(bg), false, false, false)),
+    cons(Syn("dot", Styles(Some(fg), Some(rgb("#336677")), false, false, false)),
+    cons(Syn("load", Styles(Some(fg), Some(rgb("#957FB8")), false, false, false)),
+    cons(Syn("exec", Styles(Some(fg), Some(rgb("#Bf616A")), false, false, false)),
+    cons(Syn("character", Styles(Some(rgb("#61DCA5")), None, true, false, false)),
+    cons(Syn("comment", Styles(Some(rgb("#624354")), None, false, true, false)),
+    cons(Syn("constant", Styles(Some(rgb("#FF9E3B")), None, false, false, false)),
+    cons(Syn("function", Styles(Some(rgb("#957FB8")), None, false, false, false)),
+    cons(Syn("keyword", Styles(Some(rgb("#Bf616A")), None, false, false, false)),
+    cons(Syn("module", Styles(Some(rgb("#2D4F67")), None, false, false, false)),
+    cons(Syn("punctuation", Styles(Some(rgb("#9CABCA")), None, false, false, false)),
+    cons(Syn("string", Styles(Some(rgb("#61DCA5")), None, false, false, false)),
+    cons(Syn("type", Styles(Some(rgb("#7E9CD8")), None, false, false, false)),
+    cons(Syn("variable", Styles(Some(rgb("#DCA561")), None, false, false, false)),
+    cons(Syn("search", Styles(Some(bg), Some(rgb("#DCA561")), false, false, false)),
+    cons(Syn("error", Styles(Some(rgb("#Bf616A")), None, true, false, false)),
+        nil)))))))))))))))))
+
+}
+
+fn rgb(hex) {
+  match from_hex(hex) {
+    Some(c) -> c
+    None -> Color(0, 0, 0) // 上表全是字面常量；这臂只保证函数全函数
+  }
+}
+
+// 精确 → 逐级去点号后缀 → default（ad config/mod.rs:199-204）。
+// signcol/sep/bar 是三个派生 tag，不占配置键。
+pub fn styles_for(sch, tag) {
+  match sch {
+    ColorScheme(bg, fg, bar_bg, signcol_fg, minibuffer_hl, syntax) ->
+      if str.eq(tag, "signcol") {
+        Styles(Some(signcol_fg), Some(bg), false, false, false)
+      } else {
+        if str.eq(tag, "sep") {
+          Styles(Some(minibuffer_hl), Some(bg), false, false, false)
+        } else {
+          if str.eq(tag, "bar") {
+            Styles(Some(fg), Some(bar_bg), false, false, false)
+          } else {
+            lookup(syntax, tag)
+          }
+        }
+      }
+  }
+}
+
+fn lookup(syn, tag) {
+  match find(syn, tag) {
+    Some(st) -> st
+    None -> {
+      let k = rdot(tag, str.length(tag) - 1)
+      if k < 0 {
+        match find(syn, "default") {
+          Some(d) -> d
+          None -> Styles(None, None, false, false, false)
+        }
+      } else {
+        lookup(syn, str.substr(tag, 0, k))
+      }
+    }
+  }
+}
+
+fn find(syn, tag) {
+  match syn {
+    nil -> None
+    cons(Syn(k, st), t) -> if str.eq(k, tag) { Some(st) } else { find(t, tag) }
+  }
+}
+
+fn rdot(s, i) {
+  if i < 0 {
+    -1
+  } else {
+    if str.char_at(s, i) == 46 { i } else { rdot(s, i - 1) }
+  }
+}

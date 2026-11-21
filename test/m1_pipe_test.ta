@@ -468,7 +468,7 @@ fn main() {
     has(d1r, "exec: exit 0"))
   let r3 = check_bool("R1b ... dot moved to the END of the replacement (cursor 2 0)",
     has(d1r, "cursor 2 0"))
-  let r4 = check_bool("R1c ... the selection is CLEARED (no inverse run left over)", lacks(d1r, ":inv"))
+  let r4 = check_bool("R1c ... the selection is CLEARED (no inverse run left over)", lacks(d1r, ":dot"))
   let r5 = check_bool("R2 no `+output` was created: stdout went into the text and stderr was empty",
     lacks(d1r, "+output"))
   keys(ede, "u")
@@ -618,7 +618,7 @@ fn main() {
   let r23 = check_str("R15b the timeout does NOT touch the buffer (143 = our kill: no replacement, FIX1 semantics)",
     wait_whole(p_buf(po), "sentry\n", 4000), "sentry\n")
   let r23b = check_bool("R15c the selection SURVIVES the timeout (the V range is still inverse on screen)",
-    has(d15, "row \"sentry\" 0:6:inv"))
+    has(d15, "row \"sentry\" 0:6:dot"))
 
   let pq_buf = buffer.start()
   let _sdq = seed(pq_buf, "sentry\n")
