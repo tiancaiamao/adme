@@ -1,3 +1,4 @@
+; Duplicate of json/highlights.scm: same fixture, flat directory layout; keep both in sync.
 [
   (true)
   (false)

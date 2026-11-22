@@ -1,0 +1,760 @@
+// app/syntax.ta — C3b: tree-sitter captures -> semantic StyleRun tags.
+//
+// Pure layer: ad-shaped filetype config, byte-range -> display-column runs,
+// later-wins overlap, and the bounded per-frame query. The only IO is load()
+// (the same ~/.adme/config.toml C2 reads) and frame()'s ts.open/query;
+// both are no-ops unless the caller passed an enabled config (md == "term").
+// A missing asset is a normal "no highlight" outcome, not an error.
+//
+// Context: a structure opened above the viewport (block comment / long
+// string / markdown fence) must be parsed with its opener. frame() therefore
+// joins the visible rows plus context from above, bounded by CTX_LINES total
+// lines and CTX_BYTES bytes. The query asks ts.captures_overlap() only for
+// the visible byte range: captures opened above still colour the visible rows,
+// while ~1500 context-only captures never enter Ta. A cut above the visible
+// rows is NOT a reason to drop the frame: highlighting must survive scrolling.
+// Residual: if the visible rows sit inside ONE structure longer than 512
+// lines or 32KB, a few rows can get wrong colours; we accept that tiny risk
+// rather than turning highlighting off past ~96 lines. Other caps (line,
+// file, frame budget) still degrade that frame to no runs.
+import "github.com/tiancaiamao/adme:app/theme"
+import "github.com/tiancaiamao/adme:app/toml"
+import "github.com/tiancaiamao/adme:app/view"
+import "tinyactor:lib/bool"
+import "tinyactor:lib/file"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+import "tinyactor:lib/time"
+import "tinyactor:lib/ts"
+
+pub type Cfg {
+  Cfg(on: int, parser_dir: string, query_dir: string, maps: list, explicit: list)
+}
+
+pub type FileMap {
+  FileMap(lang: string, extensions: list, filenames: list, first_lines: list)
+}
+
+// The semantic layer's line/column run. Screen turns it into its own StyleRun
+// and puts it BELOW search / selection / dot.
+pub type SynRun {
+  SynRun(ln: int, col: int, len: int, tag: string)
+}
+
+pub type Frame {
+  Frame(runs: list, msg: string)
+}
+
+type Cap { Cap(start: int, end: int, tag: string) }
+
+// Bounded context window: visible rows + up to CTX_LINES-visible rows above;
+// one parse per frame, never the whole file. The line/byte caps bound cost;
+// a clipped window still yields runs for the visible rows.
+const LINE_CAP = 4096
+const FILE_CAP = 4194304
+const CTX_LINES = 512
+const CTX_BYTES = 32768
+const FRAME_BUDGET_MS = 16
+
+// start/count are the absolute file lines handed to the parser; clipped=1
+// means context was cut above the visible rows (see the header comment).
+pub type Window { Window(start: int, count: int, clipped: int) }
+
+// The visible slice inside the parsed context window: exact rows to colour,
+// plus the byte offset/length of their joined text for the overlap query.
+type Visible { Visible(lines: list, base: int, vlen: int) }
+
+// Byte bounds of exactly `n` newline-separated rows inside `text`, starting
+// at byte `off`. Pure C-level char scans: no prefix string is allocated.
+fn bounds_at(text, n, off) {
+  if n <= 0 { off } else {
+    let i = str.index_of_char(text, off, 10)
+    if i < 0 { str.length(text) } else { bounds_at(text, n - 1, i + 1) }
+  }
+}
+
+// Base and joined-text length of the visible rows. A trailing newline is not
+// part of the joined rows, so subtract it when the next row still exists.
+fn visible_bounds(text, skip, vis_n) {
+  let base = bounds_at(text, skip, 0)
+  let next = bounds_at(text, vis_n, base)
+  let n = str.length(text)
+  let end = if next > base && next < n { next - 1 } else { next }
+  cons(base, cons(end - base, nil))
+}
+
+fn visible_slice(ctx, skip, vis_n, base, vlen) {
+  let n = list.length(ctx)
+  let rem = if n > skip { n - skip } else { 0 }
+  let vn = if vis_n < rem { vis_n } else { rem }
+  Visible(view.visible(ctx, skip, vn), base, vlen)
+}
+
+fn vis_lines(v) { match v { Visible(l, _, _) -> l } }
+
+pub fn context_window(top, vis_n, total) {
+  let vn = if vis_n < 0 { 0 } else { vis_n }
+  let cap = if CTX_LINES < vn { vn } else { CTX_LINES }
+  let ctx = cap - vn
+  let start = if top > ctx { top - ctx } else { 0 }
+  let end = if start + cap > total { total } else { start + cap }
+  let count = if end > start { end - start } else { 0 }
+  Window(start, count, if start > 0 { 1 } else { 0 })
+}
+
+pub fn win_start(w) { match w { Window(s, _, _) -> s } }
+pub fn win_count(w) { match w { Window(_, c, _) -> c } }
+pub fn win_clipped(w) { match w { Window(_, _, c) -> c } }
+
+pub fn off() { Cfg(0, "", "", nil, nil) }
+
+pub fn enabled(c) {
+  match c { Cfg(on, _, _, _, _) -> on }
+}
+pub fn parser_dir(c) {
+  match c { Cfg(_, p, _, _, _) -> p }
+}
+pub fn query_dir(c) {
+  match c { Cfg(_, _, q, _, _) -> q }
+}
+
+// load(): same path rule as C2's theme.load(). No HOME -> no config -> off.
+pub fn load() {
+  match os.getenv("HOME") {
+    None -> off()
+    Some(home) -> {
+      let p = str.concat(home, "/.adme/config.toml")
+      if file.exists(p) != 1 {
+        from_text("", home, str.concat(home, "/.adme"))
+      } else {
+        from_text(file.read(p), home, str.concat(home, "/.adme"))
+      }
+    }
+  }
+}
+
+// from_text(): pure config parse. Same-name [filetypes.*] replaces the builtin
+// rule; a new section adds a rule. No config text still means all 7 builtins.
+pub fn from_text(text, home, base) {
+  let es = toml.entries(toml.parse(text))
+  let p = str_val(es, cons("tree_sitter", cons("parser_dir", nil)), "~/.adme/tree-sitter/parsers")
+  let q = str_val(es, cons("tree_sitter", cons("syntax_query_dir", nil)), "~/.adme/tree-sitter/queries")
+  let ovs = file_maps(es)
+  Cfg(1, theme.resolve_path(p, home, base), theme.resolve_path(q, home, base),
+    merge(defaults(), ovs), langs(ovs))
+}
+
+fn defaults() {
+  cons(FileMap("c", cons("c", cons("h", nil)), nil, nil),
+  cons(FileMap("go", cons("go", nil), nil, nil),
+  cons(FileMap("json", cons("json", nil), nil, nil),
+  cons(FileMap("markdown", cons("md", nil), nil, nil),
+  cons(FileMap("rust", cons("rs", nil), nil, nil),
+  cons(FileMap("scheme", cons("scm", nil), nil, nil),
+  cons(FileMap("tinyactor", cons("ta", nil), nil, nil), nil)))))))
+}
+
+fn merge(defs, ovs) {
+  let ls = langs(ovs)
+  list.append(filter_out(defs, ls), ovs)
+}
+
+fn filter_out(ms, ls) {
+  match ms {
+    nil -> nil
+    cons(m, t) -> if in_str(lang_of(m), ls) == 1 { filter_out(t, ls) } else { cons(m, filter_out(t, ls)) }
+  }
+}
+
+fn langs(ms) {
+  match ms {
+    nil -> nil
+    cons(m, t) -> cons(lang_of(m), langs(t))
+  }
+}
+
+fn lang_of(m) {
+  match m { FileMap(l, _, _, _) -> l }
+}
+
+// The TOML reader flattens [filetypes.rust] into paths of
+// ("filetypes", "rust", <field>): group by the language segment.
+fn file_maps(es) { maps_for(config_langs(es, nil), es) }
+
+fn config_langs(es, acc) {
+  match es {
+    nil -> acc
+    cons(Entry(p, _), t) ->
+      if is_filetype(p) && in_str(list.nth(p, 1), acc) == 0 {
+        config_langs(t, list.append(acc, cons(list.nth(p, 1), nil)))
+      } else {
+        config_langs(t, acc)
+      }
+  }
+}
+
+fn is_filetype(p) {
+  list.length(p) >= 2 && str.eq(list.nth(p, 0), "filetypes")
+}
+
+fn maps_for(ls, es) {
+  match ls {
+    nil -> nil
+    cons(lang, t) -> cons(FileMap(lang, field_vals(es, lang, "extensions"),
+      field_vals(es, lang, "filenames"), field_vals(es, lang, "first_lines")),
+      maps_for(t, es))
+  }
+}
+
+fn field_vals(es, lang, key) {
+  match es {
+    nil -> nil
+    cons(Entry(p, VArray(vs)), t) ->
+      if list.length(p) == 3 && is_filetype(p) && str.eq(list.nth(p, 1), lang) &&
+          str.eq(list.nth(p, 2), key) {
+        str_vals(vs)
+      } else {
+        field_vals(t, lang, key)
+      }
+    cons(_, t) -> field_vals(t, lang, key)
+  }
+}
+
+fn str_vals(vs) {
+  match vs {
+    nil -> nil
+    cons(VStr(s), t) -> cons(s, str_vals(t))
+    cons(_, t) -> str_vals(t)
+  }
+}
+
+fn str_val(es, path, fallback) {
+  match es {
+    nil -> fallback
+    cons(Entry(p, v), t) ->
+      if path_eq(p, path) {
+        match v { VStr(s) -> s; _ -> fallback }
+      } else {
+        str_val(t, path, fallback)
+      }
+  }
+}
+
+fn path_eq(a, b) {
+  if list.length(a) != list.length(b) {
+    false
+  } else {
+    path_eq2(a, b)
+  }
+}
+
+fn path_eq2(a, b) {
+  match a {
+    nil -> true
+    cons(h, t) -> str.eq(h, list.nth(b, 0)) && path_eq2(t, cdr_list(b))
+  }
+}
+
+fn cdr_list(l) {
+  match l { nil -> nil; cons(_, t) -> t }
+}
+
+// ad's three matching rules, in order: exact filename, extension, first line.
+pub fn detect(c, path, first) {
+  match c {
+    Cfg(on, _, _, ms, _) ->
+      if on == 0 { "" } else { detect_maps(ms, base_of(path), first) }
+  }
+}
+
+fn detect_maps(ms, base, first) {
+  match ms {
+    nil -> ""
+    cons(m, t) -> {
+      let l = match_map(m, base, first)
+      if str.eq(l, "") { detect_maps(t, base, first) } else { l }
+    }
+  }
+}
+
+fn match_map(m, base, first) {
+  match m {
+    FileMap(lang, exts, names, pres) -> {
+      if in_str(base, names) == 1 {
+        lang
+      } else {
+        let ext = ext_of(base)
+        if bool.not(str.eq(ext, "")) && in_str(ext, exts) == 1 {
+          lang
+        } else {
+          if prefix_in(first, pres) == 1 { lang } else { "" }
+        }
+      }
+    }
+  }
+}
+
+fn in_str(s, ss) {
+  match ss {
+    nil -> 0
+    cons(h, t) -> if str.eq(s, h) { 1 } else { in_str(s, t) }
+  }
+}
+
+fn prefix_in(s, ps) {
+  match ps {
+    nil -> 0
+    cons(h, t) ->
+      if str.length(h) <= str.length(s) && str.eq(str.substr(s, 0, str.length(h)), h) {
+        1
+      } else {
+        prefix_in(s, t)
+      }
+  }
+}
+
+fn base_of(p) {
+  let i = last_of(p, 47)
+  str.substr(p, i + 1, str.length(p) - i - 1)
+}
+
+fn ext_of(base) {
+  let i = last_of(base, 46)
+  if i < 0 || i == str.length(base) - 1 {
+    ""
+  } else {
+    str.substr(base, i + 1, str.length(base) - i - 1)
+  }
+}
+
+fn last_of(s, ch) { last_from(s, ch, str.length(s) - 1) }
+
+fn last_from(s, ch, i) {
+  if i < 0 { -1 } else { if str.char_at(s, i) == ch { i } else { last_from(s, ch, i - 1) } }
+}
+
+pub fn explicit(c, lang) {
+  match c { Cfg(_, _, _, _, xs) -> in_str(lang, xs) }
+}
+
+pub fn too_long(line, limit) {
+  if limit <= 0 { 0 } else { if str.length(line) > limit { 1 } else { 0 } }
+}
+
+pub fn too_big(total, limit) {
+  if limit <= 0 { 0 } else { if total > limit { 1 } else { 0 } }
+}
+
+fn any_too_long(lines, limit) {
+  match lines {
+    nil -> 0
+    cons(h, t) -> if too_long(h, limit) == 1 || any_too_long(t, limit) == 1 { 1 } else { 0 }
+  }
+}
+
+// frame(): parse the context window (visible rows + bounded lines above).
+// ts.captures caches by exact bytes, so whole-file text would miss on every
+// keystroke (and reparse O(file)); a bounded window parses in bounded time.
+pub fn frame(c, path, first, ctx, win, top, total, cols, vis_n) {
+  frame_query(c, path, first, ctx, win, top, total, cols, vis_n)
+}
+
+
+pub fn over_budget(elapsed_ms) {
+  if elapsed_ms > FRAME_BUDGET_MS { 1 } else { 0 }
+}
+
+fn frame_query(c, path, first, ctx, win, top, total, cols, vis_n) {
+
+  match c {
+    Cfg(on, _, _, _, _) -> {
+      let lang = detect(c, path, first)
+      if on == 0 || str.length(path) == 0 || str.eq(lang, "") ||
+          too_big(total, FILE_CAP) == 1 ||
+          any_too_long(ctx, LINE_CAP) == 1 {
+        Frame(nil, "")
+      } else {
+        let so = str.concat(parser_dir(c), str.concat("/", str.concat(lang, ".so")))
+        let q = str.concat(query_dir(c), str.concat("/",
+          str.concat(lang, "/highlights.scm")))
+        let op = ts.open(so, lang, q)
+        if str.eq(field(op, 0), "err") {
+          Frame(nil, load_msg(c, lang, op))
+        } else {
+          let text = str.join(ctx, "\n")
+          if too_big(str.length(text), CTX_BYTES) == 1 {
+            Frame(nil, "")
+          } else {
+            // ts.open is a one-time, process-lifetime registry load, not a
+            // per-frame cost; the budget starts at the repeated query below.
+            let t0 = time.now_ms()
+            let skip = if top > win_start(win) { top - win_start(win) } else { 0 }
+            let b = visible_bounds(text, skip, vis_n)
+            let base = list.nth(b, 0)
+            let vlen = list.nth(b, 1)
+            let v = visible_slice(ctx, skip, vis_n, base, vlen)
+            // Overlap query: a comment opened above the viewport still owns
+            // the visible rows, but context-only captures never enter Ta.
+            let cp = ts.captures_overlap(field(op, 1), text, base, base + vlen)
+            if str.eq(field(cp, 0), "err") {
+              Frame(nil, load_msg(c, lang, cp))
+            } else {
+              // has_error is deliberately ignored: a half-typed file still
+              // keeps the captures tree-sitter did find.
+              let rs = runs_from_context(field(cp, 2), vis_lines(v), base, vlen, top, cols)
+
+              if over_budget(time.now_ms() - t0) == 1 { Frame(nil, "") } else { Frame(rs, "") }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+
+pub fn runs_of_frame(f) {
+  match f { Frame(rs, _) -> rs }
+}
+
+pub fn msg_of_frame(f) {
+  match f { Frame(_, m) -> m }
+}
+
+// At most one line, only for an explicitly configured language that failed.
+fn load_msg(c, lang, result) {
+  if explicit(c, lang) == 1 {
+    str.concat("syntax: ", str.concat(lang, str.concat(": ", reason(result))))
+  } else {
+    ""
+  }
+}
+
+pub fn reason(result) {
+  let code = field(result, 1)
+  if str.eq(code, "no_so") || str.eq(code, "bad_lang") { "missing parser" }
+  else if str.eq(code, "query_read") { "missing query" }
+  else if str.eq(code, "query_compile") { "bad query" }
+  else if str.eq(code, "abi") { "abi mismatch" }
+  else if str.eq(code, "no_symbol") { "bad symbol" }
+  else if str.eq(code, "") { "bad result" }
+  else { code }
+}
+
+fn field(s, n) { list.nth(str.split(s, "|"), n) }
+
+// ---- byte offsets -> (line, display column) runs ------------------------
+
+// Runs on context lines above the viewport are dropped only after merging,
+// so later-wins clipping still sees the whole parsed window.
+pub fn visible_runs(rs, top) {
+  match rs {
+    nil -> nil
+    cons(h, t) -> match h {
+      SynRun(ln, c, l, tag) -> {
+        let rest = visible_runs(t, top)
+        if ln < top { rest } else { cons(SynRun(ln, c, l, tag), rest) }
+      }
+    }
+  }
+}
+
+// Convert tree-sitter captures to runs: only visible rows are clipped and
+// merged; context runs exist solely to give the parser its opener. The caller
+// supplies the visible lines and their byte bounds, so cost is bounded by the
+// captures touching those rows, never by the 512-line context window.
+pub fn runs_from_context(caps, lines, base, vlen, top, cols) {
+  if str.length(caps) == 0 {
+    nil
+  } else {
+    // Drop context-only captures BEFORE building Cap records: a 512-line
+    // window returns ~1500 irrelevant entries, which cost more to parse in Ta
+    // than the tree-sitter query itself.
+    let cs = caps_in_range(caps, base, base + vlen)
+    // Line spans are computed once per frame, then swept with a per-row column
+    // cursor. Re-decoding a row from byte 0 for every capture made a
+    // 269-capture frame cost ~12ms even though only 21 rows are visible.
+    let sp = line_spans(lines, base, top)
+    // ts_query_cursor_next_capture() emits captures in document order. Use a
+    // single forward sweep when that holds; fall back to per-capture lookup
+    // for any out-of-order result so later-wins still follows capture order.
+    let rs = if caps_sorted(cs) == 1 { runs_by_line(sp, cs) }
+             else { runs_of_caps_spans(cs, sp) }
+    merge_runs(clip_all(rs, cols))
+  }
+}
+
+// Fast path for frame(): walk the raw "<start>,<end>,<tag>;..." string with
+// C-level byte searches and materialize only captures touching the viewport.
+fn caps_in_range(s, lo, hi) { caps_from(s, 0, str.length(s), lo, hi) }
+
+// Byte spans of the visible rows in joined-text coordinates, with their
+// absolute line numbers. Sorted by start; used by both the fast sweep and the
+// out-of-order fallback.
+type LineSpan { LineSpan(no: int, start: int, end: int, text: string) }
+
+fn line_spans(lines, base, first) {
+  line_spans_at(lines, base, first, nil)
+}
+
+fn line_spans_at(lines, off, no, acc) {
+  match lines {
+    nil -> list.reverse(acc)
+    cons(line, rest) -> line_spans_at(rest, off + str.length(line) + 1, no + 1,
+      cons(LineSpan(no, off, off + str.length(line), line), acc))
+  }
+}
+
+fn caps_sorted(cs) {
+  match cs {
+    nil -> 1
+    cons(Cap(s, _, _), rest) -> caps_sorted_from(s, rest)
+  }
+}
+
+fn caps_sorted_from(prev, cs) {
+  match cs {
+    nil -> 1
+    cons(Cap(s, _, _), rest) -> if prev <= s { caps_sorted_from(s, rest) } else { 0 }
+  }
+}
+
+// Line-major sweep. Query captures are ordered by start byte, so on any one
+// row the starts are non-decreasing: a single column cursor per row replaces
+// col_of_byte()'s O(row length) re-decode for every capture. Ends are decoded
+// from the start of each small capture, never from byte 0 of the row.
+fn runs_by_line(spans, cs) {
+  match spans {
+    nil -> nil
+    cons(span, rest) -> list.append(runs_for_span(span, cs), runs_by_line(rest, cs))
+  }
+}
+
+fn runs_for_span(span, cs) {
+  match span {
+    LineSpan(no, st, en, text) ->
+      runs_for_hits(text, no, st, en, overlap_caps(cs, st, en), 0, 0, nil)
+  }
+}
+
+fn overlap_caps(cs, st, en) {
+  match cs {
+    nil -> nil
+    cons(cap, rest) -> {
+      match cap {
+        Cap(s, e, _) -> if e <= st || s >= en { overlap_caps(rest, st, en) }
+                        else { cons(cap, overlap_caps(rest, st, en)) }
+      }
+    }
+  }
+}
+
+fn runs_for_hits(text, no, st, en, hits, off, col, acc) {
+  match hits {
+    nil -> list.reverse(acc)
+    cons(cap, rest) -> {
+      match cap {
+                Cap(s0, e0, tag) -> {
+          let s = if s0 > st { s0 - st } else { 0 }
+          let e = if e0 < en { e0 - st } else { en - st }
+          match advance_to(text, off, col, s) {
+            ColAt(c0, next) -> {
+              let c1 = match advance_to(text, next, c0, e) {
+                ColAt(c, _) -> c
+              }
+              let rs = if c1 > c0 { cons(SynRun(no, c0, c1 - c0, tag), nil) } else { nil }
+              runs_for_hits(text, no, st, en, rest, next, c0, list.append(rs, acc))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Display column at byte `target`, decoding forward from byte `i` where the
+// caller already knows the column. Also returns the byte boundary actually
+// reached: a target inside a multi-byte char lands at that char's END, exactly
+// like view.col_of_byte(). Carrying that boundary prevents the next capture
+// from re-decoding a continuation byte as a separate (width-1) character.
+type ColAt { ColAt(col: int, at: int) }
+
+fn advance_to(text, i, col, target) {
+  if i >= target { ColAt(col, i) } else {
+    match view.step(text, i) {
+      Cp(cp, k) -> advance_to(text, i + k, col + view.advw(cp, col), target)
+    }
+  }
+}
+
+
+fn runs_of_caps_spans(cs, spans) {
+  match cs {
+    nil -> nil
+    cons(c, t) -> list.append(cap_runs_spans(c, spans), runs_of_caps_spans(t, spans))
+  }
+}
+
+fn cap_runs_spans(cap, spans) {
+  match cap {
+    Cap(s, e, tag) -> cap_runs_spans_at(s, e, tag, spans)
+  }
+}
+
+fn cap_runs_spans_at(s, e, tag, spans) {
+  match spans {
+    nil -> nil
+    cons(LineSpan(no, st, en, text), rest) ->
+      if en <= s {
+        cap_runs_spans_at(s, e, tag, rest)
+      } else if st >= e {
+        nil
+      } else {
+        let c0 = view.col_of_byte(text, if s > st { s - st } else { 0 })
+        let c1 = view.col_of_byte(text, if e < en { e - st } else { en - st })
+        let rs = if c1 > c0 { cons(SynRun(no, c0, c1 - c0, tag), nil) } else { nil }
+        list.append(rs, cap_runs_spans_at(s, e, tag, rest))
+      }
+  }
+}
+
+fn caps_from(s, i, n, lo, hi) {
+  if i >= n {
+    nil
+  } else {
+    // One record at a time: a malformed record must not swallow the next one
+    // (same rule as the old split-on-';' parser), so bound ',' searches by ';'.
+    let semi = str.index_of_char(s, i, 59)
+    let stop = if semi < 0 { n } else { semi }
+    let next = if semi < 0 { n } else { semi + 1 }
+    let rest = caps_from(s, next, n, lo, hi)
+    let c1 = str.index_of_char(s, i, 44)
+    let c2 = if c1 < 0 || c1 >= stop { -1 } else { str.index_of_char(s, c1 + 1, 44) }
+    if c2 < 0 || c2 >= stop || hi <= lo {
+      rest
+    } else {
+      let a = toi(str.substr(s, i, c1 - i))
+      let b = toi(str.substr(s, c1 + 1, c2 - c1 - 1))
+      if a < 0 || b <= a || b <= lo || a >= hi {
+        rest
+      } else {
+        cons(Cap(a, b, str.substr(s, c2 + 1, stop - c2 - 1)), rest)
+      }
+    }
+  }
+}
+
+fn toi(s) {
+  let n = str.to_int(s)
+  if n < 0 || bool.not(str.eq(str.from_int(n), s)) { -1 } else { n }
+}
+
+fn clip_all(rs, cols) {
+  match rs {
+    nil -> nil
+    cons(SynRun(ln, c, l, tag), t) -> {
+      let c2 = if c < 0 { 0 } else { c }
+      let e2 = if c2 + l > cols { cols } else { c2 + l }
+      let rest = clip_all(t, cols)
+      if e2 <= c2 { rest } else { cons(SynRun(ln, c2, e2 - c2, tag), rest) }
+    }
+  }
+}
+
+// ad/neovim "later wins": each new run clips every earlier run on its line.
+// Runs live in per-line buckets, so a 100-run frame clips ~5 peers instead of
+// re-walking all 100 runs for every insertion (O(runs²) -> O(runs × lines)).
+type Bucket { Bucket(line: int, runs: list) }
+
+pub fn merge_runs(rs) { sort_runs(flatten_buckets(merge_buckets(rs, nil))) }
+
+fn merge_buckets(rs, bs) {
+  match rs {
+    nil -> bs
+    cons(r, t) -> merge_buckets(t, add_bucket_run(r, bs))
+  }
+}
+
+fn add_bucket_run(r, bs) {
+  match r {
+    SynRun(ln, _, _, _) -> add_bucket_run_at(ln, r, bs)
+  }
+}
+
+fn add_bucket_run_at(ln, r, bs) {
+  match bs {
+    nil -> cons(Bucket(ln, cons(r, nil)), nil)
+    cons(Bucket(bline, bruns), t) ->
+      if bline == ln {
+        cons(Bucket(bline, list.append(clip_by(r, bruns), cons(r, nil))), t)
+      } else {
+        cons(Bucket(bline, bruns), add_bucket_run_at(ln, r, t))
+      }
+  }
+}
+
+fn flatten_buckets(bs) {
+  match bs {
+    nil -> nil
+    cons(Bucket(_, rs), t) -> list.append(rs, flatten_buckets(t))
+  }
+}
+
+
+fn clip_by(r, acc) {
+  match acc {
+    nil -> nil
+    cons(h, t) -> list.append(subtract(h, r), clip_by(r, t))
+  }
+}
+
+fn subtract(h, r) {
+  match h {
+    SynRun(ln, c, l, tag) -> match r {
+      SynRun(rln, rc, rl, _) ->
+        if ln != rln {
+          cons(h, nil)
+        } else {
+          let he = c + l
+          let re = rc + rl
+          let left = if c < rc {
+            let e = if he < rc { he } else { rc }
+            if e > c { cons(SynRun(ln, c, e - c, tag), nil) } else { nil }
+          } else {
+            nil
+          }
+          let right = if he > re {
+            let c2 = if c > re { c } else { re }
+            if he > c2 { cons(SynRun(ln, c2, he - c2, tag), nil) } else { nil }
+          } else {
+            nil
+          }
+          list.append(left, right)
+        }
+    }
+  }
+}
+
+fn sort_runs(rs) {
+  match rs {
+    nil -> nil
+    cons(h, t) -> ins_run(h, sort_runs(t))
+  }
+}
+
+fn ins_run(r, rs) {
+  match rs {
+    nil -> cons(r, nil)
+    cons(h, t) ->
+      if run_before(r, h) { cons(r, rs) } else { cons(h, ins_run(r, t)) }
+  }
+}
+
+fn run_before(a, b) {
+  match a {
+    SynRun(al, ac, _, _) -> match b {
+      SynRun(bl, bc, _, _) -> al < bl || (al == bl && ac < bc)
+    }
+  }
+}

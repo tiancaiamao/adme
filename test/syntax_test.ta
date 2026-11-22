@@ -1,0 +1,256 @@
+// test/syntax_test.ta — C3b acceptance for app/syntax.ta (design §4.7.13):
+// ad-shaped filetype matching + config override, byte-range -> column-range
+// conversion (CJK/tab/wide boundaries), later-wins overlap, threshold, empty
+// and newline-only files, and the pure parts of the degradation matrix.
+// Check helpers are pure; one on-config check uses the repo's local json
+// fixture parser/query, never the user's ~/.adme assets.
+
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/syntax"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+import "tinyactor:lib/time"
+
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) {
+    print(str.concat("ok - ", name)); 0
+  } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want)))))); 1
+  }
+}
+fn ck_int(name, got, want) {
+  if got == want { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(" | want ", str.from_int(want))))))); 1
+  }
+}
+
+fn ck_nonempty(name, rs) {
+  let n = list.length(rs)
+  if n > 0 {
+    print(str.concat("ok - ", name)); 0
+  } else {
+    print(str.concat("FAIL - ", str.concat(name, ": no runs"))); 1
+  }
+}
+
+fn on_cfg() {
+  match os.getenv("PWD") {
+    Some(pwd) -> syntax.from_text(str.concat("[tree_sitter]\nparser_dir = \"",
+      str.concat(pwd, str.concat("/test/fixtures/ts\"\nsyntax_query_dir = \"",
+        str.concat(pwd, "/test/fixtures/ts\"\n")))), pwd, pwd),
+    None -> syntax.off()
+  }
+}
+
+fn fixture_ts() {
+  match os.getenv("PWD") {
+    Some(pwd) -> list.nth(str.split(ts.open(
+      str.concat(pwd, "/test/fixtures/ts/json.so"), "json",
+      str.concat(pwd, "/test/fixtures/ts/json/highlights.scm")), "|"), 1),
+    None -> ""
+  }
+}
+
+fn deep_ctx() { deep_ctx_n(0) }
+fn deep_ctx_n(i) {
+  if i >= 512 { nil } else {
+    cons(str.concat("  \"k", str.concat(str.from_int(i), str.concat("\": ",
+      str.concat(str.from_int(42 + (i % 50)), ",")))), deep_ctx_n(i + 1))
+  }
+}
+
+fn run_str(r) {
+  match r {
+    SynRun(ln, col, len, tag) -> str.concat(str.from_int(ln), str.concat(":",
+      str.concat(str.from_int(col), str.concat(":", str.concat(str.from_int(len),
+      str.concat(":", tag))))))
+  }
+}
+fn fmt(rs) { fmt_acc(rs, "") }
+fn fmt_acc(rs, acc) {
+  match rs {
+    nil -> acc
+    cons(h, t) -> {
+      let s = run_str(h)
+      let a2 = if str.eq(acc, "") { s } else { str.concat(acc, str.concat("|", s)) }
+      fmt_acc(t, a2)
+    }
+  }
+}
+
+// Old runs_from_caps(caps, vis, top, cols) == the kept context path with an
+// empty prefix: base=0 and the whole visible slice as the query range.
+fn from_visible(caps, vis, top, cols) {
+  syntax.runs_from_context(caps, vis, 0, visible_len(vis), top, cols)
+}
+
+fn visible_len(ls) { visible_len_at(ls, 0, 0) }
+fn visible_len_at(ls, acc, n) {
+  match ls {
+    nil -> if n == 0 { 0 } else { acc + n - 1 }
+    cons(l, rest) -> visible_len_at(rest, acc + str.length(l), n + 1)
+  }
+}
+
+fn fmt_win(w) {
+  match w {
+    Window(s, n, cut) -> str.concat(str.from_int(s), str.concat(":",
+      str.concat(str.from_int(n), str.concat(":", str.from_int(cut)))))
+  }
+}
+
+// Repro: a 512-line context window with only 21 visible rows. Before the fix,
+// top=0/200 made the overlap query span the whole window and the frame blew
+// its budget, silently returning no runs.
+fn ck_frame_at(top, fails) {
+  let w = syntax.context_window(top, 21, 5628)
+  let t0 = time.now_ms()
+  let fr = syntax.frame(on_cfg(), "/tmp/deep.json", "{\n", deep_ctx(), w, top, 5628, 80, 21)
+  let ms = time.now_ms() - t0
+  let rs = syntax.runs_of_frame(fr)
+  let f1 = ck_nonempty(str.concat("large frame has runs at top=", str.from_int(top)), rs)
+  let f2 = ck_int(str.concat("large frame under 8ms at top=", str.from_int(top)),
+    if ms < 8 { 1 } else { 0 }, 1)
+  fails + f1 + f2
+}
+
+
+
+const CFG = "[tree_sitter]\nparser_dir = \"~/.adme/p\"\nsyntax_query_dir = \"~/.adme/q\"\n[filetypes.rust]\nextensions = [\"rs\"]\nfilenames = [\"Rakefile\"]\n[filetypes.shebang]\nfirst_lines = [\"#!/\"]\n"
+
+fn main() {
+  let fails = 0
+  let cfg = syntax.from_text(CFG, "/home/u", "/home/u/.adme")
+  let def = syntax.from_text("", "/home/u", "/home/u/.adme")
+
+  // ---- 1. config shape and the three ad matching rules ----
+  let fails = fails + ck_int("config is enabled when parsed", syntax.enabled(cfg), 1)
+  let fails = fails + ck_str("parser_dir tilde expansion", syntax.parser_dir(cfg), "/home/u/.adme/p")
+  let fails = fails + ck_str("query_dir tilde expansion", syntax.query_dir(cfg), "/home/u/.adme/q")
+  let fails = fails + ck_str("extension match", syntax.detect(cfg, "a.rs", ""), "rust")
+  let fails = fails + ck_str("filename exact match", syntax.detect(cfg, "/x/Rakefile", ""), "rust")
+  let fails = fails + ck_str("first_lines prefix match", syntax.detect(cfg, "script", "#!/bin/sh\n"), "shebang")
+  let fails = fails + ck_str("no rule matches", syntax.detect(cfg, "a.txt", "hello"), "")
+
+  // built-in seven, before any config file
+  let seven = 0
+  let seven = seven + (if str.eq(syntax.detect(def, "a.c", ""), "c") { 1 } else { 0 })
+  let seven = seven + (if str.eq(syntax.detect(def, "a.h", ""), "c") { 1 } else { 0 })
+  let seven = seven + (if str.eq(syntax.detect(def, "a.go", ""), "go") { 1 } else { 0 })
+  let seven = seven + (if str.eq(syntax.detect(def, "a.json", ""), "json") { 1 } else { 0 })
+  let seven = seven + (if str.eq(syntax.detect(def, "a.md", ""), "markdown") { 1 } else { 0 })
+  let seven = seven + (if str.eq(syntax.detect(def, "a.rs", ""), "rust") { 1 } else { 0 })
+  let seven = seven + (if str.eq(syntax.detect(def, "a.scm", ""), "scheme") { 1 } else { 0 })
+  let seven = seven + (if str.eq(syntax.detect(def, "a.ta", ""), "tinyactor") { 1 } else { 0 })
+  let fails = fails + ck_int("all eight built-in extensions", seven, 8)
+  let fails = fails + ck_str("builtin query dir", syntax.query_dir(def), "/home/u/.adme/tree-sitter/queries")
+
+  // a same-name section REPLACES the built-in rule; a new section ADDS one
+  let over = syntax.from_text("[filetypes.json]\nextensions = [\"js\"]\n", "/home/u", "/home/u/.adme")
+  let fails = fails + ck_str("same-name section overrides builtin", syntax.detect(over, "a.json", ""), "")
+  let fails = fails + ck_str("override adds its own extension", syntax.detect(over, "a.js", ""), "json")
+
+  // explicit config is what unlocks the one-line load-error message
+  let fails = fails + ck_int("explicit rust is recorded", syntax.explicit(cfg, "rust"), 1)
+  let fails = fails + ck_int("builtin rust is not explicit", syntax.explicit(def, "rust"), 0)
+  let fails = fails + ck_int("unknown language is not explicit", syntax.explicit(cfg, "nope"), 0)
+  let off = syntax.off()
+  let fails = fails + ck_int("off is disabled", syntax.enabled(off), 0)
+  let fails = fails + ck_str("off detects nothing", syntax.detect(off, "a.rs", ""), "")
+
+  // ---- 2. byte ranges -> display columns (not character indexes) ----
+  let line = "a中b\tX"
+  let caps = "0,1,A;1,4,B;4,5,C;5,6,D;6,7,E"
+  let fails = fails + ck_str("CJK + tab byte ranges -> columns",
+    fmt(from_visible(caps, cons(line, nil), 0, 80)),
+    "0:0:1:A|0:1:2:B|0:3:1:C|0:4:4:D|0:8:1:E")
+  let fails = fails + ck_str("a byte inside a wide char is dropped",
+    fmt(from_visible("2,3,X", cons(line, nil), 0, 80)), "")
+  let fails = fails + ck_str("a capture spanning lines becomes one run per line",
+    fmt(from_visible("1,8,M", cons("ab", cons("中cd", nil)), 0, 80)),
+    "0:1:1:M|1:0:4:M")
+  let fails = fails + ck_str("runs clip to the pane width",
+    fmt(from_visible("0,7,A", cons("abcdef", nil), 5, 3)), "5:0:3:A")
+  let fails = fails + ck_str("empty file has no runs",
+    fmt(from_visible("", cons("", nil), 0, 80)), "")
+    let fails = fails + ck_str("newline-only file has no runs",
+    fmt(from_visible("", cons("", cons("", nil)), 0, 80)), "")
+  let fails = fails + ck_str("malformed captures are ignored",
+    fmt(from_visible("x,y,z;1,2;3,4,T;", cons("abcd", nil), 0, 80)), "0:3:1:T")
+
+  // ---- 3. later capture wins on overlap ----
+  let a = SynRun(0, 0, 5, "a")
+  let b = SynRun(0, 2, 2, "b")
+  let c = SynRun(0, 1, 1, "c")
+  let d = SynRun(0, 0, 2, "d")
+  let fails = fails + ck_str("later runs split earlier ones",
+    fmt(syntax.merge_runs(cons(a, cons(b, cons(c, nil))))),
+    "0:0:1:a|0:1:1:c|0:2:2:b|0:4:1:a")
+  let fails = fails + ck_str("same start: later wins",
+    fmt(syntax.merge_runs(cons(a, cons(d, nil)))), "0:0:2:d|0:2:3:a")
+  let fails = fails + ck_str("other lines are independent",
+    fmt(syntax.merge_runs(cons(a, cons(SynRun(1, 0, 3, "z"), nil)))),
+    "0:0:5:a|1:0:3:z")
+
+  // ---- 4. degradation: threshold, reasons, no language ----
+  let fails = fails + ck_int("line over cap is rejected", syntax.too_long("abc", 2), 1)
+  let fails = fails + ck_int("line at cap is accepted", syntax.too_long("abc", 3), 0)
+  let fails = fails + ck_int("empty line is accepted", syntax.too_long("", 0), 0)
+  let fails = fails + ck_int("file over size gate is rejected", syntax.too_big(4194305, 4194304), 1)
+  let fails = fails + ck_int("1MB file is inside the size gate", syntax.too_big(1048576, 4194304), 0)
+  let fails = fails + ck_str("no parser reason", syntax.reason("err|no_so|dlopen"), "missing parser")
+  let fails = fails + ck_str("no query reason", syntax.reason("err|query_read|open"), "missing query")
+  let fails = fails + ck_str("bad query reason", syntax.reason("err|query_compile|offset 1"), "bad query")
+  let fails = fails + ck_str("abi reason", syntax.reason("err|abi|12"), "abi mismatch")
+  let fails = fails + ck_str("unmatched file has no language", syntax.detect(def, "x.bin", "\x00\x01"), "")
+  let fails = fails + ck_int("frame over budget drops runs", syntax.over_budget(17), 1)
+  let fails = fails + ck_int("frame at budget keeps runs", syntax.over_budget(16), 0)
+
+  // ---- 5. bounded upward context (a structure opened above the viewport) ----
+  let fails = fails + ck_str("first screen: window starts at 0",
+    fmt_win(syntax.context_window(0, 20, 64)), "0:64:0")
+  let fails = fails + ck_str("bug shape: comment opener stays in window",
+    fmt_win(syntax.context_window(39, 20, 64)), "0:64:0")
+  let fails = fails + ck_str("deep: context takes the full 512-line cap",
+    fmt_win(syntax.context_window(5000, 20, 6000)), "4508:512:1")
+  let fails = fails + ck_str("file end: window never runs past EOF",
+    fmt_win(syntax.context_window(980, 20, 1000)), "488:512:1")
+  let deep = syntax.context_window(5000, 24, 6000)
+  let fails = fails + ck_int("deep window starts above 0", if syntax.win_start(deep) > 0 { 1 } else { 0 }, 1)
+  let deep_fr = syntax.frame(on_cfg(), "/tmp/deep.json", "{\n", deep_ctx(), deep, 5000, 6000, 80, 24)
+  let fails = fails + ck_nonempty("clipped context still yields visible runs", syntax.runs_of_frame(deep_fr))
+  let fails = ck_frame_at(0, fails)
+  let fails = ck_frame_at(200, fails)
+  let h = fixture_ts()
+
+  let text = "{\"a\": \"bcdef\"}"
+  let fails = fails + ck_str("start-filter keeps old ts.captures semantics",
+    list.nth(str.split(ts.captures(h, text, 8, 10), "|"), 2), "")
+  let fails = fails + ck_str("overlap query keeps a capture opened before from",
+    list.nth(str.split(ts.captures_overlap(h, text, 8, 10), "|"), 2), "6,13,string")
+  let fails = fails + ck_str("context captures before the viewport are filtered",
+    fmt(syntax.visible_runs(from_visible("4,7,A",
+      cons("pre", cons("vis", nil)), 9, 80), 10)), "10:0:3:A")
+  let fails = fails + ck_str("context query merges only visible runs",
+    fmt(syntax.runs_from_context("0,3,A;4,7,B",
+      cons("vis", nil), 4, 3, 10, 80)), "10:0:3:B")
+  let fails = fails + ck_str("a capture spanning into the viewport is kept",
+    fmt(syntax.runs_from_context("0,7,M",
+      cons("vis", nil), 4, 3, 10, 80)), "10:0:3:M")
+  // The line-major sweep builds its own byte->column table; keep it honest on
+  // wide chars and on out-of-order captures (which take the fallback sweep).
+  let fails = fails + ck_str("visible sweep keeps CJK display columns",
+    fmt(syntax.runs_from_context("0,3,W;3,4,L",
+      cons("你a", nil), 0, 4, 7, 80)), "7:0:2:W|7:2:1:L")
+  let fails = fails + ck_str("out-of-order captures still later-wins",
+    fmt(syntax.runs_from_context("2,4,B;0,6,A",
+      cons("abcdef", nil), 0, 6, 10, 80)), "10:0:6:A")
+
+  if fails == 0 { print("PASS") } else { print("FAIL") }
+  fails
+}

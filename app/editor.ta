@@ -70,6 +70,7 @@ import "github.com/tiancaiamao/adme:app/fileio"
 import "github.com/tiancaiamao/adme:app/input"
 import "github.com/tiancaiamao/adme:app/leader"
 import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/syntax"
 import "github.com/tiancaiamao/adme:app/view"
 import "github.com/tiancaiamao/adme:app/win"
 import "tinyactor:lib/str"
@@ -254,7 +255,14 @@ type Editor {
 // Spawn the editor actor driving `buf` and reporting Screens to `snk`.
 // crlf: 0/1 file line endings; rows/cols: fixed geometry (no Resize in M0).
 pub fn start(buf, snk, path, crlf, rows, cols) {
-  spawn(fn { ed_loop(init_st(buf, snk, path, crlf, rows, cols)) })
+  start_syntax(buf, snk, path, crlf, rows, cols, syntax.off())
+}
+
+// C3b: only main's real-tty path passes an enabled syntax config. Every other
+// caller (replay, virtual, headless, collect, all existing tests) keeps the
+// exact old entry point and therefore gets zero syntax runs.
+pub fn start_syntax(buf, snk, path, crlf, rows, cols, syn) {
+  spawn(fn { ed_loop(syn, init_st(buf, snk, path, crlf, rows, cols)) })
 }
 
 fn init_st(buf, snk, path, crlf, rows, cols) {
@@ -276,125 +284,125 @@ fn init_st(buf, snk, path, crlf, rows, cols) {
 // While an Esc is pending, arm the 40ms disambiguation timer; otherwise
 // block on recv. ed_step consumes the result and tails the loop.
 
-fn ed_loop(st) {
+fn ed_loop(syn, st) {
   if str.eq(mode_of(st), "quit") {
     nil
   } else {
     let arm = input.pending(ist_of(st))
     let r = if arm { recv_after(input.ESC_TIMEOUT_MS) } else { recv() }
-    ed_step(st, r)
+    ed_step(syn, st, r)
   }
 }
 
-fn ed_step(st, r) {
+fn ed_step(syn, st, r) {
   if null?(r) {
     // timer fired: pending Esc becomes Esc key (or a no-op flush)
     match input.flush(ist_of(st)) {
-      Decoded(ist2, evs) -> ed_loop(settle(feed(set_ist(st, ist2), evs)))
-      DReq(_, _) -> ed_loop(st)
-      DBad(_, _) -> ed_loop(st)
+      Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), evs)))
+      DReq(_, _) -> ed_loop(syn, st)
+      DBad(_, _) -> ed_loop(syn, st)
     }
   } else {
     match r {
       Bytes(bt) -> {
         match input.decode(ist_of(st), bt) {
-          Decoded(ist2, evs) -> ed_loop(settle(feed(set_ist(st, ist2), evs)))
-          DReq(_, _) -> ed_loop(st)
-          DBad(_, _) -> ed_loop(st)
+          Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), evs)))
+          DReq(_, _) -> ed_loop(syn, st)
+          DBad(_, _) -> ed_loop(syn, st)
         }
       }
-      BViewOk(lines, ep2) -> ed_loop(view_ok(st, lines, ep2))
+      BViewOk(lines, ep2) -> ed_loop(syn, view_ok(syn, st, lines, ep2))
       // T5c internal resize event from the term watcher (never decoded, so it
       // does not occupy a §5.1 key). Same dispatch gate as EdOutput: a frame
       // in flight drains it before applying, never mutating its snapshot.
-      Resize(rr, rc) -> ed_loop(settle(feed(st, cons(Resize(rr, rc), nil))))
+      Resize(rr, rc) -> ed_loop(syn, settle(feed(st, cons(Resize(rr, rc), nil))))
       EdLayout(from) -> {
         let _s = send(from, layout_dump(st))
-        ed_loop(st)
+        ed_loop(syn, st)
       }
       // M3-T3: read-only snapshot / per-window body routing. These answer
       // immediately and never request a frame.
       EdSnapshot(from) -> {
         let _s = send(from, fs_snapshot(st))
-        ed_loop(st)
+        ed_loop(syn, st)
       }
       EdBody(wid, from) -> {
         let _s = send(from, fs_body(st, wid))
-        ed_loop(st)
+        ed_loop(syn, st)
       }
       EdAddrGet(from) -> {
         let _s = send(from, fs_addr_reply(st))
-        ed_loop(st)
+        ed_loop(syn, st)
       }
       // M3-T3 writes. Only fs_data_set / fs_ctl (get/put/del) can request a
       // frame; addr/tag writes are register-only and answer with ZERO frames.
       EdAddrSet(wid, expr, from) -> {
         match fs_addr_set(st, wid, expr) {
-          FsDone(st2, rep) -> { let _s = send(from, rep); ed_loop(st2) }
+          FsDone(st2, rep) -> { let _s = send(from, rep); ed_loop(syn, st2) }
         }
       }
       EdDataSet(wid, data, from) -> {
         match fs_data_set(st, wid, data) {
           FsDone(st2, rep) -> {
             let _s = send(from, rep)
-            ed_loop(if cg_of(st2) == 1 { settle(st2) } else { st2 })
+            ed_loop(syn, if cg_of(st2) == 1 { settle(st2) } else { st2 })
           }
         }
       }
       EdTagSet(wid, tag, from) -> {
         match fs_tag_set(st, wid, tag) {
-          FsDone(st2, rep) -> { let _s = send(from, rep); ed_loop(st2) }
+          FsDone(st2, rep) -> { let _s = send(from, rep); ed_loop(syn, st2) }
         }
       }
       EdCtl(cmd, from) -> {
         match fs_ctl(st, cmd) {
           FsDone(st2, rep) -> {
             let _s = send(from, rep)
-            ed_loop(if cg_of(st2) == 1 { settle(st2) } else { st2 })
+            ed_loop(syn, if cg_of(st2) == 1 { settle(st2) } else { st2 })
           }
         }
       }
       // M3-T4: watch mirror is state-only — no frame, no dispatch-event feed,
       // no buffer mutation. It lands before the next key from the same sender.
-      EdEventListen(wid, from, count) -> ed_loop(watch_set(st, wid, from, count))
-      EdWatchSync(from) -> { let _s = send(from, 1); ed_loop(st) }
+      EdEventListen(wid, from, count) -> ed_loop(syn, watch_set(st, wid, from, count))
+      EdWatchSync(from) -> { let _s = send(from, 1); ed_loop(syn, st) }
 
       // an internal `+output` append (spec §2.6): it goes through the SAME
       // dispatch gate as input, so while a frame is in flight it is queued and
       // applied in stream order by that frame's drain — the editor never
       // mutates state the in-flight snapshot was requested for.
-            EdOutput(txt) -> ed_loop(settle(feed(st, cons(EdOutput(txt), nil))))
+            EdOutput(txt) -> ed_loop(syn, settle(feed(st, cons(EdOutput(txt), nil))))
       // M1-T1b: the link and the request enter through the same gate (below,
       // `_` is an idle no-op, so they MUST be named here to be handled at all).
-      EdExecLink(p) -> ed_loop(settle(feed(st, cons(EdExecLink(p), nil))))
-      EdExec(script) -> ed_loop(settle(feed(st, cons(EdExec(script), nil))))
-      EdStartupMsg(txt) -> ed_loop(settle(feed(st, cons(EdStartupMsg(txt), nil))))
+      EdExecLink(p) -> ed_loop(syn, settle(feed(st, cons(EdExecLink(p), nil))))
+      EdExec(script) -> ed_loop(syn, settle(feed(st, cons(EdExec(script), nil))))
+      EdStartupMsg(txt) -> ed_loop(syn, settle(feed(st, cons(EdStartupMsg(txt), nil))))
 
       // M1-T1b: the exec actor's notes enter through the SAME gate as input
       // (they are just events), so a chunk that lands while a frame is in
       // flight is drained by that frame — never into the state the in-flight
       // snapshot was requested for.
-            ExecOut(txt) -> ed_loop(settle(feed(st, cons(ExecOut(txt), nil))))
-      ExecExit(code) -> ed_loop(settle(feed(st, cons(ExecExit(code), nil))))
-      ExecErr(why) -> ed_loop(settle(feed(st, cons(ExecErr(why), nil))))
+            ExecOut(txt) -> ed_loop(syn, settle(feed(st, cons(ExecOut(txt), nil))))
+      ExecExit(code) -> ed_loop(syn, settle(feed(st, cons(ExecExit(code), nil))))
+      ExecErr(why) -> ed_loop(syn, settle(feed(st, cons(ExecErr(why), nil))))
       // M1-T4: a replace child's stderr — the same gate as the other exec
       // notes (a chunk that lands while a frame is in flight is drained by
       // that frame, never applied to the in-flight snapshot's state).
-      ExecErrMsg(txt) -> ed_loop(settle(feed(st, cons(ExecErrMsg(txt), nil))))
+      ExecErrMsg(txt) -> ed_loop(syn, settle(feed(st, cons(ExecErrMsg(txt), nil))))
       // acks may leave chg=1 (header/dirty/message changed) — settle them
       // now, not on the next keystroke
-      BSaved(pth) -> ed_loop(settle(saved_ev(st, pth)))
-      BUndone(ops, pos, dr) -> ed_loop(settle(undone_ev(st, ops, pos, dr)))
-      BRedoned(ops, pos, dr) -> ed_loop(settle(redone_ev(st, ops, pos, dr)))
+      BSaved(pth) -> ed_loop(syn, settle(saved_ev(st, pth)))
+      BUndone(ops, pos, dr) -> ed_loop(syn, settle(undone_ev(st, ops, pos, dr)))
+      BRedoned(ops, pos, dr) -> ed_loop(syn, settle(redone_ev(st, ops, pos, dr)))
       // B5: the buffer is the sole owner of the dot record; its ack carries
       // forward ops (or nil for "nothing to repeat") and the new dot.
-      BDotRepeated(pos, ops) -> ed_loop(settle(dot_ack(st, pos, ops)))
+      BDotRepeated(pos, ops) -> ed_loop(syn, settle(dot_ack(st, pos, ops)))
 
       // fs9p's Decoded constructors share the global constructor namespace;
       // name them so a test importing both modules keeps ed_step exhaustive.
-      DReq(_, _) -> ed_loop(st)
-      DBad(_, _) -> ed_loop(st)
-      _ -> ed_loop(st)
+      DReq(_, _) -> ed_loop(syn, st)
+      DBad(_, _) -> ed_loop(syn, st)
+      _ -> ed_loop(syn, st)
     }
   }
 }
@@ -577,7 +585,7 @@ fn tail_follow_top(top, ntot0, ntot1, h) {
 }
 
 // BViewOk: epoch-checked snapshot -> Screen -> drain pending -> settle.
-fn view_ok(st, lines, ep2) {
+fn view_ok(syn, st, lines, ep2) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if ep2 == ep {
@@ -604,10 +612,21 @@ fn view_ok(st, lines, ep2) {
         }
         let pw = screen.leaf_w(rw, cc, tr, fw)
         let gw = screen.gutter_width(nl2, pw)
+                                                // C3b: parse the visible rows plus bounded context from above, so a
+        // block comment / string opened off-screen keeps its structure. A cut
+        // above the visible rows still keeps highlighting on deep files.
+        let w = syntax.context_window(t2, h, nl2)
+        let ctx = view.visible(lines, syntax.win_start(w), syntax.win_count(w))
+        let first_line = match lines { nil -> ""; cons(hd, _) -> hd }
+        let fr = syntax.frame(syn, pa, first_line, ctx, w, t2, str.length(body2), pw - gw, h)
+
+        let syn_runs = syntax.runs_of_frame(fr)
+        let syn_msg = syntax.msg_of_frame(fr)
+        let ms2 = if str.eq(syn_msg, "") { ms } else { syn_msg }
         let col2 = view.col_of_byte(snapshot_line(lines, l2), cb2)
         let lf2 = view.scroll_lft(win.tree_lft(tr, fw), col2, pw - gw)
         let tr2 = win.put(tr, fw, Win(fw, bufs, out_mirror(lines, wio), dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2, str.length(body2)))
-        let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
+        let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms2, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
         // B2/B4: a pending NORMAL prefix (count digits, and the single
         // f/F/t/T char-wait) is echoed on the same command line as `:`/`/`.
         let cmdline = if str.eq(m, "cmd") { ci } else {
@@ -622,10 +641,10 @@ fn view_ok(st, lines, ep2) {
         // from the dot VALUE actually being rendered (dot2 = the pending-dot
         // clamped cursor) — so the caret and the inverse run can never disagree.
         let spans = sel_spans(body2, dot_of(dot2, sl))
-        let scr = screen.build_panes_sel(rw, cc, header_of(st), panes_of(st_lf, lines, t2, nl2),
-          tr2, fw, l2, cb2, cmdline, ms, mr, nil, m, spans)
+        let scr = screen.build_panes_sel_syn(rw, cc, header_of(st), panes_of(st_lf, lines, t2, nl2),
+          tr2, fw, l2, cb2, cmdline, ms2, mr, nil, m, spans, syn_runs)
         send(sn, scr)
-        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
+        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms2, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
         settle(feed(st2, q))
       } else {
         st

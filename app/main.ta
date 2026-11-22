@@ -61,6 +61,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/term"
 import "tinyactor:lib/text"
 import "github.com/tiancaiamao/adme:app/theme"
+import "github.com/tiancaiamao/adme:app/syntax"
 import "github.com/tiancaiamao/adme:app/vterm"
 import "tinyactor:lib/unixsock"
 
@@ -353,7 +354,10 @@ fn go(buf, path, crlf, rows, cols, md, rec, np) {
   let th = if str.eq(md, "term") { theme.load() } else { theme.default_loaded() }
   let sch = theme.scheme_of_loaded(th)
   let snk = if null?(rec) { vterm.start(md, nil, sch) } else { vterm.start("replay", rec, sch) }
-  let ed = editor.start(buf, snk, path, crlf, rows, cols)
+  // C3b: same md=="term" gate as C2. virtual / replay / collect get no config
+  // and no runs, so their frames stay byte-identical by construction.
+  let syn = if str.eq(md, "term") { syntax.load() } else { syntax.off() }
+  let ed = editor.start_syntax(buf, snk, path, crlf, rows, cols, syn)
   let first = theme.first_error(th)
   let _em = if str.eq(first, "") { false } else { let _s = send(ed, EdStartupMsg(str.concat("theme: ", first))); true }
   // T5c: only the real term branch gets a SIGWINCH watcher. virtual/replay

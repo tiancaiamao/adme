@@ -13,6 +13,7 @@
 // Long lines truncate to `cols` display columns (no soft wrap, §4.8); a
 // wide char never straddles the cut (if the next char doesn't fit, stop).
 
+import "github.com/tiancaiamao/adme:app/syntax"
 import "github.com/tiancaiamao/adme:app/view"
 import "github.com/tiancaiamao/adme:app/win"
 import "tinyactor:lib/str"
@@ -494,8 +495,56 @@ fn ins_run(r, rs) {
   }
 }
 
-fn runs_of(hits, sel, abs, line_str, cols) {
-  sort_runs(list.append(collect_runs(hits, abs, line_str, cols), collect_sel(sel, abs, line_str, cols)))
+pub fn runs_of(hits, sel, abs, line_str, cols) {
+  runs_of_syn(hits, sel, nil, abs, line_str, cols)
+}
+
+// Syntax is the BOTTOM layer: search / dot / error runs are computed first,
+// then every part of a syntax run that they cover is removed. That subtraction
+// is required (sorting is not enough): the renderer takes the FIRST covering
+// run, so an earlier syntax run would otherwise mask a later search run.
+fn runs_of_syn(hits, sel, syn, abs, line_str, cols) {
+  let upper = sort_runs(list.append(collect_runs(hits, abs, line_str, cols), collect_sel(sel, abs, line_str, cols)))
+  sort_runs(list.append(upper, below_runs(syn_runs(syn, abs, cols), upper)))
+}
+
+fn syn_runs(syn, abs, cols) {
+  match syn {
+    nil -> nil
+    cons(SynRun(ln, c, l, tag), t) -> {
+      let rest = syn_runs(t, abs, cols)
+      if ln != abs { rest } else {
+        let c2 = if c < 0 { 0 } else { c }
+        let e2 = if c2 + l > cols { cols } else { c2 + l }
+        if e2 <= c2 { rest } else { cons(StyleRun(c2, e2 - c2, tag), rest) }
+      }
+    }
+  }
+}
+
+fn below_runs(base, upper) {
+  match upper {
+    nil -> base
+    cons(StyleRun(c, l, _), t) -> below_runs(sub_run_span(base, c, c + l), t)
+  }
+}
+
+fn sub_run_span(rs, lo, hi) {
+  match rs {
+    nil -> nil
+    cons(StyleRun(c, l, tag), t) -> {
+      let e = c + l
+      let left = if c < lo {
+        let le = if e < lo { e } else { lo }
+        if le > c { cons(StyleRun(c, le - c, tag), nil) } else { nil }
+      } else { nil }
+      let right = if e > hi {
+        let rc = if c > hi { c } else { hi }
+        if e > rc { cons(StyleRun(rc, e - rc, tag), nil) } else { nil }
+      } else { nil }
+      list.append(list.append(left, right), sub_run_span(t, lo, hi))
+    }
+  }
 }
 
 // one selection span -> at most one inverse run on line `abs`
@@ -628,9 +677,17 @@ pub type Pane {
 // selection, a list of SelSpan) draws inverse in the focus pane only;
 // `sel = nil` is byte for byte the pre-T2 frame.
 pub fn build_panes_sel(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel) {
+  build_panes_sel_syn(rows, cols, header, panes, t, fw, cur_line, cur_byte,
+    cmdline, message, msg_err, hits, mode, sel, nil)
+}
+
+// C3b entry: `syn` is the focus pane's semantic runs for this frame. nil keeps
+// the pre-C3b path byte for byte (virtual / replay / collect never call this
+// with runs).
+pub fn build_panes_sel_syn(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   match t {
-    LLeaf(_) -> build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel)
-    _ -> build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel)
+    LLeaf(_) -> build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn)
+    _ -> build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn)
   }
 }
 
@@ -719,26 +776,26 @@ fn clip_runs(rs, lo, hi) {
   }
 }
 
-fn make_body_g(bl, abs, cols, gw, lf, hits, sel) {
+fn make_body_g(bl, abs, cols, gw, lf, hits, sel, syn) {
   match bl {
     nil -> nil
     cons(h, t) -> {
       let w = cols - gw
-      let rs = clip_runs(shift_runs(runs_of(hits, sel, abs, h, w + lf), gw - lf), gw, gw + w)
+      let rs = clip_runs(shift_runs(runs_of_syn(hits, sel, syn, abs, h, w + lf), gw - lf), gw, gw + w)
       cons(Row(str.concat(num_prefix(abs + 1, gw), slice_cols(h, lf, w)), rs),
-        make_body_g(t, abs + 1, cols, gw, lf, hits, sel))
+        make_body_g(t, abs + 1, cols, gw, lf, hits, sel, syn))
     }
   }
 }
 
-fn pane_rows_g(panes, bh, cols, hits, sel, acc) {
+fn pane_rows_g(panes, bh, cols, hits, sel, syn, acc) {
   match panes {
     nil -> acc
     cons(p, t) -> {
       let ls = pane_lines(p)
       let gw = gutter_width(pane_ntot(p), cols)
       let lf = lft_of_pane(p)
-      list.append(acc, make_body_g(view.visible(ls, top_of(p), bh), top_of(p), cols, gw, lf, hits, sel))
+      list.append(acc, make_body_g(view.visible(ls, top_of(p), bh), top_of(p), cols, gw, lf, hits, sel, syn))
     }
   }
 }
@@ -761,7 +818,7 @@ fn place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline,
   }
 }
 
-fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel) {
+fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   let bh = body_h(rows)
   let p0 = pane_idx(panes, 0)
   let plines = pane_lines(p0)
@@ -778,13 +835,13 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
   let gcur = place_cursor_g(rows, cols, 0, cols, bh, 1, top_of(p0), cur_line, cur_byte, cmd, plines, gw, lft_of_pane(p0))
   let lcur = place_cursor(rows, cols, 0, cols, bh, 1, top_of(p0), cur_line, cur_byte, cmd, plines)
   Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, lcur, hdr, Row(mtxt, mruns), mode,
-    Disp(pane_rows_g(panes, bh, cols, hits, sel, nil), gcur))
+    Disp(pane_rows_g(panes, bh, cols, hits, sel, syn, nil), gcur))
 }
 
 // the 2D path (design §4.7.8): solve, collect separator cells, compose one
 // Row per screen row from the cells covering it, park the caret inside the
 // focus rectangle.
-fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel) {
+fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   let rects = geo(rows, cols, t)
   let sp = seps(rows, cols, t, fw, panes)
   let srws = car(sp)
@@ -794,7 +851,7 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   let vis0 = vis_strip_all(vis)
   let bh = body_h(rows)
   let body = rows2(1, bh, rects, vis0, srws, scls, fi, hits, sel, nil)
-  let dbody = rows2_g(1, bh, rects, vis, srws, scls, fi, hits, sel, nil)
+  let dbody = rows2_g(1, bh, rects, vis, srws, scls, fi, hits, sel, syn, nil)
   let fp = pane_idx(panes, fi)
   let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
   let cmd = truncate(cmdline, cols)
@@ -876,14 +933,14 @@ fn rows2(y, bh, rects, vis, srws, scls, fi, hits, sel, acc) {
 }
 
 // The gutter/lft counterpart of rows2 (display-only; never dumped).
-fn rows2_g(y, bh, rects, vis, srws, scls, fi, hits, sel, acc) {
+fn rows2_g(y, bh, rects, vis, srws, scls, fi, hits, sel, syn, acc) {
   if y > bh {
     list.reverse(acc)
   } else {
     let cells = sort_cells(list.append(
-      leaf_cells_g(y, rects, vis, fi, hits, sel, nil),
+      leaf_cells_g(y, rects, vis, fi, hits, sel, syn, nil),
       sep_cells_at(y, srws, scls, nil)))
-    rows2_g(y + 1, bh, rects, vis, srws, scls, fi, hits, sel,
+    rows2_g(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, syn,
       cons(if null?(cells) { Row("", nil) } else { compose_row(cells, 0, "", nil) }, acc))
   }
 }
@@ -936,7 +993,7 @@ fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
 // (T5b-FIX1): every cell emits its style runs in ROW-ABSOLUTE columns at
 // CONSTRUCTION time (leaf: shift_runs(..., rx) here; separators: they already
 // know their x). compose_row only concatenates — it never translates a run.
-fn leaf_cells_g(y, rects, vis, fi, hits, sel, acc) {
+fn leaf_cells_g(y, rects, vis, fi, hits, sel, syn, acc) {
   match rects {
     nil -> acc
     cons(Geo(ry, rx, rh, rw2), rt) ->
@@ -950,21 +1007,21 @@ fn leaf_cells_g(y, rects, vis, fi, hits, sel, acc) {
           let oy = y - ry
           if oy >= 0 && oy < rh {
             match nth_line_p(lines, oy) {
-              nil -> leaf_cells_g(y, rt, vt, fi - 1, hits, sel, acc)
+              nil -> leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn, acc)
               cons(ln, _) -> {
                 let tw = rw2 - gw
                 let runs = if fi == 0 {
-                  clip_runs(shift_runs(runs_of(hits, sel, tp + oy, ln, tw + lf), rx + gw - lf), rx + gw, rx + rw2)
+                  clip_runs(shift_runs(runs_of_syn(hits, sel, syn, tp + oy, ln, tw + lf), rx + gw - lf), rx + gw, rx + rw2)
                 } else {
                   nil
                 }
                 let sruns = if gw > 0 { cons(StyleRun(rx, gw, "signcol"), nil) } else { nil }
-                leaf_cells_g(y, rt, vt, fi - 1, hits, sel,
+                leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn,
                   cons(cons(rx, cons(rw2, cons(str.concat(num_prefix(tp + oy + 1, gw), slice_cols(ln, lf, tw)), cons(list.append(sruns, runs), nil)))), acc))
               }
             }
           } else {
-            leaf_cells_g(y, rt, vt, fi - 1, hits, sel, acc)
+            leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn, acc)
           }
         }
       }

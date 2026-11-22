@@ -1,5 +1,5 @@
 /*
- * src/ts.c — C3a tree-sitter bridge (two Ta functions, no editor coupling).
+ * src/ts.c — C3b tree-sitter bridge (three Ta functions, no editor coupling).
  *
  * libtree-sitter is linked STATICALLY into this dylib: `otool -L lib/ts.dylib`
  * must not list any libtree-sitter*.dylib. Grammar `.so` files and query files
@@ -305,7 +305,7 @@ static Val ts_open(VM *vm, Val *args, int nargs) {
     return ok_handle(p, g_count);
 }
 
-static Val ts_captures(VM *vm, Val *args, int nargs) {
+static Val ts_captures_impl(VM *vm, Val *args, int nargs, int overlap) {
     (void)vm;
     (void)nargs;
     Proc *p = tls_current_proc;
@@ -387,7 +387,7 @@ static Val ts_captures(VM *vm, Val *args, int nargs) {
         uint32_t eb = ts_node_end_byte(node);
         uint32_t namelen = 0;
         const char *name;
-        if (sb < from || sb >= to) /* set_byte_range alone is not precise enough */
+        if (overlap ? (eb <= from || sb >= to) : (sb < from || sb >= to))
             continue;
         name = ts_query_capture_name_for_id(h->query, match.captures[idx].index, &namelen);
         if (!name)
@@ -414,10 +414,19 @@ static Val ts_captures(VM *vm, Val *args, int nargs) {
     }
 }
 
+static Val ts_captures(VM *vm, Val *args, int nargs) {
+    return ts_captures_impl(vm, args, nargs, 0);
+}
+
+static Val ts_captures_overlap(VM *vm, Val *args, int nargs) {
+    return ts_captures_impl(vm, args, nargs, 1);
+}
+
 TaFunc ts_funcs[] = {
     {"open", ts_open, 3},
     {"captures", ts_captures, 4},
+    {"captures_overlap", ts_captures_overlap, 4},
     {NULL, NULL, 0},
 };
 
-void vm_load_self(VM *vm) { vm_register_module(vm, "ts", ts_funcs, 2); }
+void vm_load_self(VM *vm) { vm_register_module(vm, "ts", ts_funcs, 3); }

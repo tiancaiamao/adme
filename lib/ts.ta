@@ -11,6 +11,9 @@
 //   ts.open(so, lang, query)  -> "ok|<handle>"  | "err|<code>|<detail>"
 //   ts.captures(h, text, from, to)
 //                             -> "ok|<has_error 0|1>|<caps>" | "err|<code>|<detail>"
+//   ts.captures_overlap(h, text, from, to)
+//                             -> same shape; reports captures that OVERLAP
+//                                [from,to), including ones opened before from
 //   <caps> = "<start>,<end>,<name>;..." (byte offsets, empty when no captures)
 // Error codes: bad_lang, no_so, no_symbol, abi, query_read, query_compile,
 //              bad_handle.
@@ -20,3 +23,4 @@
 
 external fn ts.open(string, string, string) -> string
 external fn ts.captures(string, string, int, int) -> string
+external fn ts.captures_overlap(string, string, int, int) -> string
