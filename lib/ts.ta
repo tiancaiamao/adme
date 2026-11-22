@@ -1,0 +1,22 @@
+// lib/ts.ta — External declarations for the tree-sitter C module (src/ts.c).
+// Same reachability rule as lib/text.ta / lib/term.ta / lib/unixsock.ta: the
+// module name must stay exactly `ts` (the externals decide
+// dlopen("lib/ts.<ext>")), and this declaration must be linked into the
+// toolchain view via Makefile's TOOLCHAIN_VIEW_LIBS so the verbatim `ts.*`
+// spelling resolves (design §4.6, tinyactor issue #433). Callers:
+//
+//   import "tinyactor:lib/ts"
+//
+// Result encoding (all failures are strings; no process exit, no nil sentinel):
+//   ts.open(so, lang, query)  -> "ok|<handle>"  | "err|<code>|<detail>"
+//   ts.captures(h, text, from, to)
+//                             -> "ok|<has_error 0|1>|<caps>" | "err|<code>|<detail>"
+//   <caps> = "<start>,<end>,<name>;..." (byte offsets, empty when no captures)
+// Error codes: bad_lang, no_so, no_symbol, abi, query_read, query_compile,
+//              bad_handle.
+//
+// libtree-sitter is linked statically into lib/ts.<ext>; parser `.so` files
+// and query files are caller-owned paths, never synthesized by the module.
+
+external fn ts.open(string, string, string) -> string
+external fn ts.captures(string, string, int, int) -> string

@@ -229,9 +229,13 @@ ta_gate() { TA_DETAIL=$$(mktemp "$${TMPDIR:-/tmp}/adme-tastat.XXXXXX") || TA_DET
 endef
 
 
-CFLAGS := -Wall -Wextra -std=c99 -O2 -I$(TA_ROOT)
+TS_PREFIX := /opt/homebrew/opt/tree-sitter@0.25
+TS_INCLUDE := $(TS_PREFIX)/include
+TS_STATIC := $(TS_PREFIX)/lib/libtree-sitter.a
 
-MODS := text term unixsock
+CFLAGS := -Wall -Wextra -std=c99 -O2 -I$(TA_ROOT) -I$(TS_INCLUDE)
+
+MODS := text term unixsock ts
 DYLIBS := $(MODS:%=lib/%.$(EXT))
 IMAGE := app/main.tabc
 # 镜像的「源码集合清单」（R2-FIX / BLOCKER-1）：mtime 只能看出“变新”，看不出
@@ -271,7 +275,7 @@ TA_SRCS := $(shell find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name 
 # 指向同一份源码时是两个身份（前缀不同），混用会立刻炸出一堆 E0004 —— 所以全仓
 # 一律写 `tinyactor:…`。
 TOOLCHAIN_VIEW := .build/tinyactor-view
-TOOLCHAIN_VIEW_LIBS := $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta $(CURDIR)/lib/unixsock.ta
+TOOLCHAIN_VIEW_LIBS := $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta $(CURDIR)/lib/unixsock.ta $(CURDIR)/lib/ts.ta
 # 镜像输入 2/2：工具链（tavm / CLI / 编译半程种子）+ 发行版 stdlib 声明
 # （$tree/lib **递归** *.ta，剪 *.dSYM 调试包体 —— 与 image_srcs 同集合）
 TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc $(shell find $(TA_ROOT)/lib \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -print 2>/dev/null | sed 's/ /\\ /g')
@@ -317,10 +321,16 @@ vendor: | ta-gate
 # 「目录项增/删/改名」（`src/foo.c` 加进来、`src/text.c` 被改名/删掉），与
 # scripts/adme 里 `-path src -o -path "$tree"` 的两个起点同口径（同一份判定，
 # 两端依赖集合逐项一致：见 design §4.6 的依赖集合表）。
+TS_EXTRA :=
+TS_PRECHECK = :
+lib/ts.$(EXT): TS_EXTRA := $(TS_STATIC)
+lib/ts.$(EXT): TS_PRECHECK = [ -f "$(TS_STATIC)" ] && [ -f "$(TS_INCLUDE)/tree_sitter/api.h" ] || { echo "make: ERROR tree-sitter 0.25 dev files missing under $(TS_PREFIX); install with: brew install tree-sitter@0.25" >&2; exit 1; }
+
 lib/%.$(EXT): src/%.c $(TA_ROOT)/ta.h $(TA_ROOT)/ta_inline.h src $(TA_ROOT) | ta-gate
 	@echo "  CC    $@"
+	@$(TS_PRECHECK)
 	@tmp=lib/$*.tmp.$$$$.$(EXT); \
-	if $(CC) $(CFLAGS) -fPIC -shared $(SHARED_FLAGS) -o "$$tmp" $<; then \
+	if $(CC) $(CFLAGS) -fPIC -shared $(SHARED_FLAGS) -o "$$tmp" $< $(TS_EXTRA); then \
 		mv -f "$$tmp" $@; \
 	else \
 		rm -f "$$tmp"; exit 1; \

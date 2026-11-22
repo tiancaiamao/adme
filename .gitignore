@@ -7,3 +7,6 @@
 *.tabc
 # vendor/ 整棵是生成物（tinyactor.deps 是真相，见 Makefile「vendor/ = 派生树」）
 vendor/
+# 例外：tree-sitter grammar fixture 是**二进制资产**（ad 编译好的 parser，来源与 sha256 见
+# design §4.7.13 与 .pge/gen-c3a-report.md）；测试要能离线跑，所以必须进仓库。
+!test/fixtures/ts/*.so

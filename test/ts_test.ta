@@ -1,0 +1,136 @@
+// test/ts_test.ta — C3a acceptance for the tree-sitter C bridge (src/ts.c).
+//
+// The bridge is deliberately dumb: it opens a (so, lang, query) triple, keeps
+// the handle alive, parses a byte string, and returns every capture whose
+// start_byte is inside [from, to). All failures are strings, never crashes.
+// This test exercises the exact triple encoding, handle reuse, syntax-error
+// flag, byte-range edges, and five distinguishable error paths. Fixtures are
+// in-repo (test/fixtures/ts/); no user asset is required. The optional
+// ~/.adme tinyactor asset is read (never written) when present.
+//
+// Expected: "ok - ..." for every check, then PASS.
+// expect: PASS
+import "tinyactor:lib/ts"
+import "tinyactor:lib/file"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+const SO     = "test/fixtures/ts/json.so"
+const QUERY  = "test/fixtures/ts/highlights.scm"
+const PREDQ  = "test/fixtures/ts/pred_query.scm"
+const SAMPLE = "test/fixtures/ts/sample.json"
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", name)); 1
+  }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want)))))); 1
+  }
+}
+fn field(s, n) { list.nth(str.split(s, "|"), n) }
+fn ne(a, b) { if str.eq(a, b) { false } else { true } }
+fn is_ok(s) { str.eq(field(s, 0), "ok") }
+
+fn is_err(s, code) { str.eq(field(s, 0), "err") && str.eq(field(s, 1), code) }
+fn cap_count(r) {
+  let body = field(r, 2)
+  if str.eq(body, "") { 0 } else { list.length(str.split(body, ";")) }
+}
+fn cap_at(r, n) { list.nth(str.split(field(r, 2), ";"), n) }
+
+
+fn main() {
+  let fails = 0
+  let src = file.read(SAMPLE)
+
+  // ---- open / reuse ----
+  let r1 = ts.open(SO, "json", QUERY)
+  let fails = fails + ck("open fixture (json.so + highlights.scm)", is_ok(r1))
+
+
+  let h = if is_ok(r1) { field(r1, 1) } else { "" }
+  let fails = fails + ck("same triple returns the same handle", str.eq(ts.open(SO, "json", QUERY), r1))
+  let rpred = ts.open(SO, "json", PREDQ)
+  let fails = fails + ck("different query gets a different handle",
+        is_ok(rpred) && ne(field(rpred, 1), h))
+
+  // ---- exact (start_byte, end_byte, name) triples ----
+  let narrow = "ok|0|22,25,property;25,26,punctuation.delimiter;27,29,number;29,30,punctuation.delimiter"
+  let fails = fails + ck_str("narrow byte range yields exact capture triples",
+    ts.captures(h, src, 20, 32), narrow)
+  let full = ts.captures(h, src, 0, str.length(src))
+  let fails = fails + ck_str("full range has all 17 captures", str.from_int(cap_count(full)), "17")
+  let fails = fails + ck_str("full range starts at the first bracket", cap_at(full, 0), "0,1,punctuation.bracket")
+
+  // ---- syntax error is a flag, not a failure ----
+  let mal = ts.captures(h, "{ \"a\": }", 0, 8)
+  let fails = fails + ck_str("has_error is exposed as a flag", str.concat(field(mal, 0), str.concat("|", field(mal, 1))), "ok|1")
+  let fails = fails + ck("captures are still returned on syntax error", cap_count(mal) > 0)
+
+  // ---- reuse has no side effects ----
+  let fails = fails + ck_str("repeated call on same handle is identical", ts.captures(h, src, 20, 32), narrow)
+  let fails = fails + ck_str("same text, different range still exact",
+    ts.captures(h, src, 0, 11), "ok|0|0,1,punctuation.bracket;4,10,property;10,11,punctuation.delimiter")
+
+  // ---- unsupported predicates must not crash ----
+  let pcaps = ts.captures(field(rpred, 1), src, 0, str.length(src))
+  let fails = fails + ck("query predicates are compiled but not evaluated", is_ok(pcaps) && cap_count(pcaps) > 0)
+
+  // ---- buffer edges: never crash, deterministic results ----
+  let fails = fails + ck_str("empty text", ts.captures(h, "", 0, 0), "ok|0|")
+  let fails = fails + ck_str("from == to", ts.captures(h, src, 10, 10), "ok|0|")
+  let fails = fails + ck_str("to past end is clamped", ts.captures(h, src, 55, 9999),
+    "ok|0|59,60,punctuation.bracket")
+  let fails = fails + ck_str("reversed range is normalized", ts.captures(h, src, 32, 20), narrow)
+  let fails = fails + ck_str("bad numeric handle", ts.captures("9999", src, 0, 1), "err|bad_handle|9999")
+  let fails = fails + ck_str("bad non-numeric handle", ts.captures("abc", src, 0, 1), "err|bad_handle|abc")
+
+  // ---- distinguishable load failures ----
+  let fails = fails + ck("missing .so", is_err(ts.open("test/fixtures/ts/no-such.so", "json", QUERY), "no_so"))
+  let fails = fails + ck("symbol not found", is_err(ts.open("lib/text.dylib", "json", QUERY), "no_symbol"))
+  let fails = fails + ck("query read failure", is_err(ts.open(SO, "json", "test/fixtures/ts/missing.scm"), "query_read"))
+  let fails = fails + ck_str("query compile failure carries enum and offset",
+    ts.open(SO, "json", "test/fixtures/ts/bad_query.scm"), "err|query_compile|1:2")
+  let fails = fails + ck("bad language name", is_err(ts.open(SO, "bad-lang!", QUERY), "bad_lang"))
+  print("skip - ABI mismatch is not constructible from the in-repo fixtures; the C check is present")
+  let home = match os.getenv("HOME") {
+    Some(x) -> x
+    None -> ""
+  }
+
+  let fails = fails + real_asset_checks(home)
+
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}
+
+// Kept in a function so a branch-local `let` cannot shadow main's `fails`.
+fn real_asset_checks(home) {
+  if str.eq(home, "") {
+    print("skip - HOME unset; fixture-only run (no HOME writes)")
+    0
+  } else {
+    let rso = str.concat(home, "/.adme/tree-sitter/parsers/tinyactor.so")
+    let rq = str.concat(home, "/.adme/tree-sitter/queries/tinyactor/highlights.scm")
+    if file.exists(rso) != 1 || file.exists(rq) != 1 {
+      print("skip - ~/.adme tinyactor assets absent; fixture-only run (no HOME writes)")
+      0
+    } else {
+      let real = ts.open(rso, "tinyactor", rq)
+      let f = ck("optional real asset opens", is_ok(real))
+      if is_ok(real) {
+        let rsrc = file.read("app/editor.ta")
+        let rcaps = ts.captures(field(real, 1), rsrc, 0, str.length(rsrc))
+        f + ck("optional real asset enumerates captures", is_ok(rcaps) && cap_count(rcaps) > 0)
+      } else {
+        f
+      }
+    }
+  }
+}

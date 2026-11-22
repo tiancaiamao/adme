@@ -45,7 +45,7 @@ case "$(uname -s)" in
 Darwin) ext=dylib ;;
 *) ext=so ;;
 esac
-mods="text term unixsock"
+mods="text term unixsock ts"
 
 # image_srcs — 打印「生成 app/main.tabc 的源码集合」，每行一个路径。
 # 本文件是这份集合的**唯一定义**：Makefile 用 `--print-image-srcs` 让这里
