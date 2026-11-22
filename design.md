@@ -1354,6 +1354,104 @@ tag 是语义，RGB 是呈现——把 RGB 挡在 renderer 里面，`--no-color`
 `RawColorScheme::default()` 的数值逐字照抄（`bg #1B1720` / `fg #E6D29E` / `bar_bg #4E415C` /
 `signcol_fg #544863` / `minibuffer_hl #3E3549` / `dot bg #336677` / …），C2 起才允许文件覆盖。
 
+### 4.7.12 配色文件（C2：`~/.adme/config.toml` —— 机制给全，配色归用户）
+
+C1 把"颜色"变成了一件可以整体替换的东西：renderer 收一份 `color.ColorScheme`，Screen/dump/replay
+只带 tag。C2 就做一件事——**让这份 scheme 来自用户的文件**，默认值仍是编译进来的 ad 默认表。
+所以：**没有文件 ⇒ 行为与 C1 逐字节相同**；有文件 ⇒ 换一份 scheme 传进同一个 renderer，别的层一行不动。
+
+**一句话用法**：把 ad 的 `[colorscheme]` 段搬进 `~/.adme/config.toml`（或指向一个 ad 的 colorscheme 文件），
+重启 adme。想回默认就删掉这个文件。**adme 不会自己去读 `~/.ad/config.toml`**（那是 ad 的配置，
+自动继承会在"改 ad 的键位/文件类型"时把 adme 一起改坏；用户显式搬一次，语义才清楚）。
+
+**两种形状**（都在 `$HOME/.adme/config.toml` 里，二选一）：
+
+```toml
+# A) 内联：ad 的用户配置里 [colorscheme] 段就是这个形状（5 个全局键 + [colorscheme.syntax]）
+[colorscheme]
+bg = "#272822"
+fg = "#F8F8F3"
+bar_bg = "#4E415C"
+signcol_fg = "#544863"
+minibuffer_hl = "#3E3549"
+
+[colorscheme.syntax]
+default = { fg = "#F8F8F2", bg = "#272822" }
+dot     = { fg = "#F8F8F2", bg = "#408080" }
+search  = { fg = "#272822", bg = "#E6DB74" }   # 可选，只有我们认
+error   = { fg = "#F92672", bold = true }      # 可选，同上
+```
+
+```toml
+# B) 指向一个独立的 colorscheme 文件（ad 的 ~/.ad/colorschemes/*.toml 就是这个形状：顶层 5 键 + [syntax]）
+colorscheme = "~/.ad/colorschemes/default_dark.toml"
+```
+
+路径规则与 ad 的 `PathOrStruct` 一致：`~/` 展开成 `$HOME`；相对路径**相对配置文件所在目录**
+（不是 cwd）。B 形状下如果那个文件里还有 `[colorscheme]` 前缀是错的——它必须是**顶层** 5 键 + `[syntax]`，
+这正是 ad `data/colorschemes/*.toml` 的形状（`test/fixtures/theme/` 里那几份是 ad@`14a2a7a` 的原文件，
+只在首行加了一条 `# copied verbatim from ad@14a2a7a` 的出处注释，其余逐字节相同）。
+
+**解析管线**（三段，每段都纯）：
+
+| 段 | 文件 | 职责 |
+|---|---|---|
+| 词法/语法 | `app/toml.ta` | TOML 子集 → `TomlDoc(entries, errors)`；每条 entry 带完整点分路径，**错误全收集**（不是遇错即停） |
+| 语义 | `app/theme.ta` | 找 `colorscheme` → 内联表或路径 → 按 ad 的规则解析成 `color.ColorScheme`；同样全收集 |
+| 呈现 | `app/vterm.ta` / `app/color.ta` | C1 不变：`styles_for(tag)` 解析 → truecolor SGR |
+
+TOML 子集**够用就停**：注释（引号内不算）、`[table]`、点分键、带引号的键（`"markup.link.url"`、
+`"function.macro"`——键段内的点不切分）、单行内联表（一层）、数组、字符串/整数/布尔、CRLF。
+**不支持**：多行字符串、多行数组、`[[array of tables]]`、嵌套内联表——这些不是"猜着解析"，而是
+**报一条带行号的错**然后走回退。判据是 `test/toml_test.ta` 里那条断言：**用户真机上那份 8.8KB 的
+`~/.ad/config.toml`（含 `[keys.normal]`/`[filetypes.*]/lsp.*`）整篇解析 0 错误**——ad 写的配置我们读得下，
+只是除了 `[colorscheme]` 之外一概不看。
+
+**取值规则**（逐条照抄 ad，`src/config/raw.rs`）：
+
+1. `palette` 是名字→颜色的间接层：键值先查 `[colorscheme.palette]`，**命中就赢**，否则把字符串当
+   `#RRGGBB`（`#` 可省）解析。这条对全局 5 键和 `syntax.*` 的 fg/bg 一致适用。
+2. `syntax` 条目里**缺 `fg`/`bg` ⇒ 继承全局 `fg`/`bg`**（ad `raw.rs:83-86`）。所以 `variable = { }`
+   是合法的整条继承，`constant = { fg = "#FD971F" }` 只改前景、背景跟着全局走。
+3. tag 查找：精确命中 → **逐级去掉点号后缀**（`markup.link.url` → `markup.link` → `markup`）→ 落到
+   `default`（§4.7.11 的表）。`search`/`error` 是我们多认的两个键，没写就回退，不报错。
+4. `bar`/`signcol`/`sep` 三个 tag **不是配置项**，从 5 个全局键派生（§4.7.11）——这是 ad 的
+   `~/.ad/colorschemes/*.toml` 能直接拿来用的原因。
+
+**出错怎么办（与 ad 的明确偏离，故意的）**：ad 在加载配置时就把配色当强类型反序列化，坏值会当场失败；
+adme 的规矩是**配色永远不能挡住启动**：
+
+- 所有错误**全收集**（缺键、坏 hex、坏 palette 引用、坏 TOML 行、指到的文件不存在……），逐键回退到默认表；
+- 启动后消息行显示**一行** `theme: <第一个错误>`（后续错误不刷屏，但在 `theme_test.ta` 里逐个断言过）；
+- 完全没有文件 / 文件里没有 `colorscheme` / `HOME` 取不到 ⇒ **静默**用默认（这是正常情况，不算错误）；
+- 不认识的小节（`[keys]`、`[filetypes]`）一律静默忽略——这样"把 ad 的整份配置贴过来"也不会报错。
+
+**作用域：只有真 tty 读文件。** `main.ta` 里 `md == "term"` 才 `theme.load()`，virtual/collect/replay
+一律 `theme.default_loaded()`。这不是偷懒——`test/golden/*.txt` 与 replay 录制都吃**默认 scheme**，
+于是"C2 只改真 tty 的观感，golden/replay 字节零变化"成了力学结果，而不是靠改断言维持的约定。
+代价是：任何 golden 都验证不到自定义配色，所以 C2 另有一条**真 tty** 的门禁（见下）。
+
+**测试怎么咬住它**：
+
+- `test/toml_test.ta`、`test/theme_test.ta`（纯函数，无文件系统依赖）：palette 优先、继承、
+  点分 tag 回退、错误收集条数、ad 三个原文件的兼容性。
+- `test/tty_c2_theme.sh`（起真二进制进 term 模式）：`HOME=<临时目录>` 造一份冲突配色（如
+  `bg = "#123456"`），断言帧里的 `48;2;18;52;86` 真出现、默认色真消失；再造一份坏配置，断言
+  **仍能进编辑器**且消息行有 `theme: ` 前缀。
+- `test/lib/tty_home.sh`：**每个起真二进制的 tty 脚本自己**把 `HOME` 指向自己的临时目录（挂在该脚本
+  已有的 `trap EXIT` 上）。理由是一次真实的教训：隔离若只写在 `run_all.sh` 里，`make test` 是绿的，
+  而用户单独跑 `sh test/tty_m1_exec.sh` 会读到开发机真的 `~/.adme/config.toml` ⇒ 断言全红但代码没错。
+  **测试的可信度不能依赖于"谁调用了它"。** 顺带一条纪律：测试与验证**绝不往真 `$HOME` 写任何东西**。
+
+**怎么换配色（用户视角，三步）**：
+
+1. `~/.adme/config.toml` 里放形状 A 或 B（上面两段可直接抄）；
+2. 改值 → 重启 adme 看效果（本阶段没有热重载；`ConfigUpdated` 那条路留给 C4/之后）；
+3. 想撤回内置默认：删文件，或注释掉整个 `[colorscheme]` 段。
+
+C3 起 tree-sitter 把 capture 名（`keyword`/`string`/`comment`/…）直接当 tag 用，所以今天写在
+`[colorscheme.syntax]` 里的那些键，**语法高亮一上线就自动生效**，不需要第二套配置口径。
+
 ## 5. 验收场景（P0）
 
 ### 5.1 M0 键位清单（审查 M6；R3 起：**清单是权威，spec 是它的可执行化**）
