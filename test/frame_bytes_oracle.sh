@@ -17,6 +17,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/tty_home.sh
 
 # 前置检查（B3-fix1 A）：缺 python3 / 驱动器不在位 ⇒ 一条可照抄的 SKIP 原因 + rc 77。
 # 77 不是洗绿：run_all.sh 的 case_sh 把 77 记成 FAIL（未验证的部分绝不允许看起来是绿的），
@@ -33,6 +34,7 @@ ROWS=24
 COLS=80
 d=$(mktemp -d /tmp/adme-frames.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
+tty_home_init "$d"
 
 ESC=$(printf '\033')
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"

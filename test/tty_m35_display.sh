@@ -19,17 +19,12 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/tty_home.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
     exit 77
 fi
-TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
-if [ ! -x "$TINYACTOR" ]; then
-    echo "SKIP: tinyactor not found or not executable: $TINYACTOR"
-    exit 77
-fi
-
 ROWS=24
 COLS=80
 L20=$(printf 'l%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20)
@@ -40,6 +35,11 @@ bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m35display.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
+tty_home_init "$d"
+if [ ! -x "$TINYACTOR" ]; then
+    echo "SKIP: tinyactor not found or not executable: $TINYACTOR"
+    exit 77
+fi
 
 ESC=$(printf '\033')
 

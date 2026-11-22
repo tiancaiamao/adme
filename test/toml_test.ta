@@ -1,0 +1,135 @@
+// test/toml_test.ta — C2: the TOML subset parser (app/toml.ta). Comments,
+// CRLF, quoted/dotted keys, escapes, bool/int/array/inline tables, and
+// all-errors-not-first-error behaviour on bad input.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/toml"
+import "tinyactor:lib/file"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    1
+  }
+}
+fn ck_int(name, got, want) {
+  if got == want { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(" | want ", str.from_int(want)))))))
+    1
+  }
+}
+
+fn main() {
+  let fails = 0
+  let t = "# leading\r\n\r\n[a.b]\r\nq = \"a\\\"b\\\\c\\n\\t#\\u0041\" # trailing\r\nflag = true\nn = -4\r\narr = [\"x\", \"y\",]\r\n\"q.k\" = \"v\"\r\nr = { k = 1, }\r\ndotted.k = { }\r\n"
+  let doc = toml.parse(t)
+  let fails = fails + ck_int("CRLF/comments/strings/bool/int/array/trailing commas: 0 errors", nerr(doc), 0)
+  let fails = fails + ck_str("quoted escapes + '#' inside a string", val_str(find(doc, "a.b.q")), "a\"b\\c\n\t#A")
+  let fails = fails + ck_str("boolean true", val_str(find(doc, "a.b.flag")), "true")
+  let fails = fails + ck_str("negative integer", val_str(find(doc, "a.b.n")), "-4")
+  let fails = fails + ck_str("array skipped without error", val_str(find(doc, "a.b.arr")), "array")
+  let fails = fails + ck_str("inline table with trailing comma", val_str(find(doc, "a.b.r")), "table:k=1")
+  let fails = fails + ck_str("empty inline table", val_str(find(doc, "a.b.dotted.k")), "table:empty")
+  let fails = fails + ck_str("quoted key is one segment", val_str(find(doc, "a.b.q.k")), "v")
+  let fails = fails + ck_int("quoted key keeps one dot inside its segment", seg_count(path(find_entry(doc, "a.b.q.k"))), 3)
+
+  // ad's inline config: quoted keys with spaces, [keys.normal] arrays,
+  // [filetypes.*] dotted keys — parse them all, error-free.
+  let ad = toml.parse(file.read("test/fixtures/theme/config.toml"))
+  let fails = fails + ck_int("whole ad config.toml parses with 0 errors", nerr(ad), 0)
+  let fails = fails + ck_str("ad tabstop as int", val_str(find(ad, "editor.tabstop")), "4")
+  let fails = fails + ck_str("ad quoted syntax key", val_str(find(ad, "colorscheme.syntax.function.macro")), "table:fg=#FFA066")
+  let fails = fails + ck_str("ad keys.normal quoted run key", val_str(find(ad, "keys.normal.<space> F")), "table:run=fmt")
+
+  // Each unsupported construct adds an error; none stops the walk.
+  let bad = toml.parse("x = \"unterminated\n[y]\nz = 1.5\nw = { a = { b = 1 } }\n????\nok = 1\n")
+  let fails = fails + ck_int("four bad lines: four collected errors", nerr(bad), 4)
+  let fails = fails + ck_str("good line after bad lines still parsed", val_str(find(bad, "y.ok")), "1")
+  let fails = fails + ck("garbage bytes: errors, no crash", nerr(toml.parse(file.read("test/fixtures/theme/garbage.toml"))) > 0)
+  let fails = fails + ck_int("empty file: 0 errors", nerr(toml.parse(file.read("test/fixtures/theme/empty.toml"))), 0)
+
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}
+
+fn nerr(d) { count(toml.doc_errors(d)) }
+fn count(xs) {
+  match xs {
+    nil -> 0
+    cons(_, rest) -> 1 + count(rest)
+  }
+}
+fn path(o) {
+  match o {
+    None -> None
+    Some(e) -> Some(toml.entry_path(e))
+  }
+}
+fn find_entry(d, target) { find_entry_in(toml.entries(d), target) }
+fn find_entry_in(es, target) {
+  match es {
+    nil -> None
+    cons(e, rest) -> if str.eq(path_of(toml.entry_path(e)), target) { Some(e) } else { find_entry_in(rest, target) }
+  }
+}
+fn path_str(o) {
+  match o {
+    None -> "<missing>"
+    Some(p) -> path_of(p)
+  }
+}
+fn path_of(p) {
+  match p {
+    nil -> ""
+    cons(x, nil) -> x
+    cons(x, rest) -> str.concat(x, str.concat(".", path_of(rest)))
+  }
+}
+fn seg_count(o) {
+  match o {
+    None -> 0
+    Some(p) -> segs(p)
+  }
+}
+fn segs(p) {
+  match p {
+    nil -> 0
+    cons(_, rest) -> 1 + segs(rest)
+  }
+}
+fn find(d, target) {
+  find_in(toml.entries(d), target)
+}
+fn find_in(es, target) {
+  match es {
+    nil -> None
+    cons(e, rest) -> if str.eq(path_of(toml.entry_path(e)), target) { Some(toml.entry_val(e)) } else { find_in(rest, target) }
+  }
+}
+fn val_str(o) {
+  match o {
+    None -> "<missing>"
+    Some(v) -> val_of(v)
+  }
+}
+fn val_of(v) {
+  match v {
+    VStr(s) -> s
+    VBool(b) -> if b == 1 { "true" } else { "false" }
+    VInt(n) -> str.from_int(n)
+    VTable(fs) -> table_of(fs)
+    VArray(xs) -> "array"
+  }
+}
+fn table_of(fs) {
+  match fs {
+    nil -> "table:empty"
+    cons(f, _) -> str.concat("table:", str.concat(toml.field_key(f), str.concat("=", val_of(toml.field_val(f)))))
+  }
+}

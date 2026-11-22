@@ -1,0 +1,7 @@
+bg = "#123456"
+fg = "#654321"
+bar_bg = "#111111"
+signcol_fg = "#222222"
+minibuffer_hl = "#333333"
+[syntax]
+default = { fg = "#654321", bg = "#123456" }

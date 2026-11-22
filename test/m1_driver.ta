@@ -30,6 +30,7 @@
 // flattened (lib/term.ta -> process.run), and a local `run` would be unified
 // with process.run's signature. app/main.ta dodges this with run_virt/run_term.
 import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/color"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
 import "tinyactor:lib/file"
@@ -111,7 +112,7 @@ fn open_go(path, rows, cols, inj, xsc) {
 }
 
 fn go(buf, path, crlf, rows, cols, inj, xsc) {
-  let snk = vterm.start("term", nil)
+  let snk = vterm.start("term", nil, color.default_scheme())
   let ed = editor.start(buf, snk, path, crlf, rows, cols)
   // T5c: same watcher assembly as app/main.ta's run_term branch. The pty test
   // needs the REAL signal path (TIOCSWINSZ -> SIGWINCH -> wait_resize -> Resize),

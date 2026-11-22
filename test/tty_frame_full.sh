@@ -29,6 +29,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/tty_home.sh
 
 # 前置检查（B3-fix1 A）：缺 python3 / 驱动器不在位 ⇒ 一条可照抄的 SKIP 原因 + rc 77。
 # 77 不是洗绿：run_all.sh 的 case_sh 把 77 记成 FAIL（未验证的部分绝不允许看起来是绿的），
@@ -48,6 +49,7 @@ LEAVE="${ESC}[?2004l${ESC}[?25h${ESC}[?1049l${ESC}[0 q"
 
 d=$(mktemp -d /tmp/adme-ttyfull.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
+tty_home_init "$d"
 printf '%s' "$ENTER" > "$d/enter.seq"
 printf '%s' "$LEAVE" > "$d/leave.seq"
 n_enter=$(wc -c < "$d/enter.seq" | tr -d ' ')

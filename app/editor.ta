@@ -118,6 +118,9 @@ pub type EdMsg {
   // No frame, no state change: its only job is to be handled AFTER the
   // EdEventListen(count=0) messages sent just before it.
   EdWatchSync(reply: Pid)
+  // C2: one-shot startup status line (e.g. a theme load error), sent by main
+  // right after start. No key, no command; it only replaces the message row.
+  EdStartupMsg(txt: string)
 }
 
 // M3-T3 replies are plain lists (the module boundary cannot pattern-match
@@ -365,6 +368,8 @@ fn ed_step(st, r) {
       // `_` is an idle no-op, so they MUST be named here to be handled at all).
       EdExecLink(p) -> ed_loop(settle(feed(st, cons(EdExecLink(p), nil))))
       EdExec(script) -> ed_loop(settle(feed(st, cons(EdExec(script), nil))))
+      EdStartupMsg(txt) -> ed_loop(settle(feed(st, cons(EdStartupMsg(txt), nil))))
+
       // M1-T1b: the exec actor's notes enter through the SAME gate as input
       // (they are just events), so a chunk that lands while a frame is in
       // flight is drained by that frame — never into the state the in-flight
@@ -420,6 +425,8 @@ fn handle_ev(st, ev) {
     EdOutput(txt) -> output_ev(st, txt)
     EdExecLink(p) -> x_link(st, p)
     EdExec(script) -> x_request(st, script)
+    EdStartupMsg(txt) -> ed_msg(st, txt)
+
     ExecOut(txt) -> x_out(st, txt)
     ExecErrMsg(txt) -> output_ev(st, txt)
     ExecExit(code) -> x_exit(st, code)

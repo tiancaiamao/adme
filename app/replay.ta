@@ -81,6 +81,7 @@
 // (key . JV) pair lists; parse errors are nil.
 
 import "tinyactor:lib/bool"
+import "github.com/tiancaiamao/adme:app/color"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
@@ -1026,7 +1027,7 @@ fn open_sess(path, bs) {
         let txt = fileio.fd_text(fd)
         send(buf, BLoad(txt))
         let b2 = Bs(on, st0, str.length(txt), nil, lats, opens, fc, fexp)
-        let snk = vterm.start("replay", self())
+        let snk = vterm.start("replay", self(), color.default_scheme())
         let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
         // M1-T5b: assemble the ONE exec actor and link it, exactly like
         // main.go() does for the tty/virtual/record paths. Without this the

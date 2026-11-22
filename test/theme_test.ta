@@ -1,0 +1,173 @@
+// test/theme_test.ta — C2 acceptance for app/theme.ta: ad's inline config and
+// standalone colorscheme files verbatim, palette/hex precedence, all-errors
+// collection with per-field fallback, path rules, malformed input, truncation,
+// and the three derived tags following the loaded scheme.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/color"
+import "github.com/tiancaiamao/adme:app/theme"
+import "tinyactor:lib/file"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    1
+  }
+}
+fn ck_int(name, got, want) {
+  if got == want { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(" | want ", str.from_int(want)))))))
+    1
+  }
+}
+
+fn main() {
+  let fails = 0
+
+  // 1. ad's data/config.toml, whole file, inline [colorscheme]. The unrelated
+  // [editor]/[keys]/[filetypes] sections must parse as data and stay silent.
+  let inline = theme.config_scheme_from_text(file.read("test/fixtures/theme/config.toml"), "/tmp/home", "/tmp/base")
+  let fails = fails + ck_int("ad inline config.toml: 0 errors", err_count(inline), 0)
+  let fails = fails + ck_str("inline default", sty(theme.scheme_of_loaded(inline), "default"), "#E6D29E/#1B1720/0/0/0")
+  let fails = fails + ck_str("inline dot", sty(theme.scheme_of_loaded(inline), "dot"), "#E6D29E/#336677/0/0/0")
+  let fails = fails + ck_str("inline load", sty(theme.scheme_of_loaded(inline), "load"), "#E6D29E/#957FB8/0/0/0")
+  let fails = fails + ck_str("inline exec", sty(theme.scheme_of_loaded(inline), "exec"), "#E6D29E/#BF616A/0/0/0")
+  let fails = fails + ck_str("inline quoted capture key", sty(theme.scheme_of_loaded(inline), "function.macro"), "#FFA066/#1B1720/0/0/0")
+
+  // 2/3. ad's standalone files: palette indirection, inherited syntax colors,
+  // empty inline table, and a different file really means a different scheme.
+  let dark = theme.scheme_from_text(file.read("test/fixtures/theme/default_dark.toml"))
+  let fails = fails + ck_int("ad default_dark.toml: 0 errors", err_count(dark), 0)
+  let fails = fails + ck_str("dark dot.bg = palette sea-blue", sty(theme.scheme_of_loaded(dark), "dot"), "#E6D29E/#336677/0/0/0")
+  let fails = fails + ck_str("dark variable = { } inherits fg/bg", sty(theme.scheme_of_loaded(dark), "variable"), "#E6D29E/#1B1720/0/0/0")
+  let fails = fails + ck_str("dark derived signcol", sty(theme.scheme_of_loaded(dark), "signcol"), "#544863/#1B1720/0/0/0")
+  let fails = fails + ck_str("dark derived sep", sty(theme.scheme_of_loaded(dark), "sep"), "#3E3549/#1B1720/0/0/0")
+  let light = theme.scheme_from_text(file.read("test/fixtures/theme/default_light.toml"))
+  let fails = fails + ck_int("ad default_light.toml: 0 errors", err_count(light), 0)
+  let fails = fails + ck_str("light dot.bg = palette bg2", sty(theme.scheme_of_loaded(light), "dot"), "#644855/#DED0A4/0/0/0")
+  let fails = fails + ck_str("light default", sty(theme.scheme_of_loaded(light), "default"), "#644855/#EBDBB2/0/0/0")
+  let fails = fails + ck_str("light derived bar", sty(theme.scheme_of_loaded(light), "bar"), "#644855/#83A598/0/0/0")
+
+  // 4. palette lookup wins over hex parsing, even for a '#RRGGBB' palette key.
+  let pal = theme.scheme_from_text("bg = \"#000000\"\nfg = \"fg\"\nbar_bg = \"#010101\"\nsigncol_fg = \"#020202\"\nminibuffer_hl = \"#030303\"\n[palette]\n\"#000000\" = \"#010203\"\nbg = \"#010203\"\nfg = \"#040506\"\n[syntax]\ndefault = { fg = \"fg\", bg = \"bg\", bold = true }\n")
+  let fails = fails + ck_int("palette priority: 0 errors", err_count(pal), 0)
+  let fails = fails + ck_str("palette key that looks like hex wins", sty(theme.scheme_of_loaded(pal), "default"), "#040506/#010203/1/0/0")
+
+  // 5. Bad values: every error is collected, the bad fields fall back, and the
+  // good fields (including syntax entries and derived tags) still take effect.
+  let bad = theme.scheme_from_text("bg = \"nope\"\nfg = \"bad\"\nbar_bg = 123\nsigncol_fg = \"#GGGGGG\"\nminibuffer_hl = \"#AABBCC\"\n[syntax]\ndefault = { fg = \"#111111\", bg = \"#222222\" }\ndot = { fg = \"zzz\", bg = \"#333333\" }\n")
+  let fails = fails + ck_int("five bad fields: five collected errors", err_count(bad), 5)
+  let fails = fails + ck_str("bad bg falls back, good syntax survives", sty(theme.scheme_of_loaded(bad), "default"), "#111111/#222222/0/0/0")
+  let fails = fails + ck_str("bad dot fg falls back to global fg", sty(theme.scheme_of_loaded(bad), "dot"), "#E6D29E/#333333/0/0/0")
+  let fails = fails + ck_str("bad bar_bg falls back", sty(theme.scheme_of_loaded(bad), "bar"), "#E6D29E/#4E415C/0/0/0")
+  let fails = fails + ck_str("good minibuffer_hl drives sep", sty(theme.scheme_of_loaded(bad), "sep"), "#AABBCC/#1B1720/0/0/0")
+  let fails = fails + ck_str("first_error reports the first problem", theme.first_error(bad), "bg: invalid color 'nope'")
+
+  // 6. ad files have no search/error capture; C1's fallback-to-default stays.
+  let small = theme.scheme_from_text("bg = \"#111111\"\nfg = \"#222222\"\nbar_bg = \"#333333\"\nsigncol_fg = \"#444444\"\nminibuffer_hl = \"#555555\"\n[syntax]\ndefault = { fg = \"#AABBCC\", bg = \"#DDEEFF\" }\n")
+  let fails = fails + ck_str("missing search falls back to default", sty(theme.scheme_of_loaded(small), "search"), "#AABBCC/#DDEEFF/0/0/0")
+  let fails = fails + ck_str("missing error falls back to default", sty(theme.scheme_of_loaded(small), "error"), "#AABBCC/#DDEEFF/0/0/0")
+
+  // 7. Derived tags read the user's scheme, not compiled-in defaults.
+  let user = theme.scheme_from_text("bg = \"#010101\"\nfg = \"#020202\"\nbar_bg = \"#030303\"\nsigncol_fg = \"#040404\"\nminibuffer_hl = \"#050505\"\n[syntax]\ndefault = { fg = \"fg\", bg = \"bg\" }\n")
+  let fails = fails + ck_str("user bar", sty(theme.scheme_of_loaded(user), "bar"), "#020202/#030303/0/0/0")
+  let fails = fails + ck_str("user signcol", sty(theme.scheme_of_loaded(user), "signcol"), "#040404/#010101/0/0/0")
+  let fails = fails + ck_str("user sep", sty(theme.scheme_of_loaded(user), "sep"), "#050505/#010101/0/0/0")
+
+  // 8. ad's path rules, without depending on the developer's real $HOME.
+  let fails = fails + ck_str("~/ expands to HOME", theme.resolve_path("~/x.toml", "/tmp/home", "/tmp/base"), "/tmp/home/x.toml")
+  let fails = fails + ck_str("relative resolves against config dir", theme.resolve_path("x.toml", "/tmp/home", "/tmp/base"), "/tmp/base/x.toml")
+  let fails = fails + ck_str("absolute stays absolute", theme.resolve_path("/tmp/x.toml", "/tmp/home", "/tmp/base"), "/tmp/x.toml")
+  let fails = fails + ck_str("config_dir", theme.config_dir("/a/b/c.toml"), "/a/b")
+
+  // 9. Both path spellings, using real fixture files under a fake HOME.
+  let rel = theme.config_scheme_from_text("colorscheme = \"../../default_dark.toml\"\n[editor]\ntabstop = 4\n", "/tmp/home", "test/fixtures/theme/tilde/.adme")
+  let fails = fails + ck_int("relative colorscheme path: 0 errors", err_count(rel), 0)
+  let fails = fails + ck_str("relative path loads ad dark file", sty(theme.scheme_of_loaded(rel), "dot"), "#E6D29E/#336677/0/0/0")
+  let tilde = theme.config_scheme_from_text("colorscheme = \"~/.adme/scheme.toml\"\n", "test/fixtures/theme/tilde", "/tmp/base")
+  let fails = fails + ck_int("~/ colorscheme path: 0 errors", err_count(tilde), 0)
+  let fails = fails + ck_str("~/ path loads scheme under fake HOME", sty(theme.scheme_of_loaded(tilde), "default"), "#654321/#123456/0/0/0")
+  let fails = fails + ck_str("~/ path loads its derived bar", sty(theme.scheme_of_loaded(tilde), "bar"), "#654321/#111111/0/0/0")
+
+  // 10. Missing config / missing target / empty / garbage: default scheme, at
+  // most one line of message, no crash.
+  let missing = theme.load_from("/tmp/adme-c2-no-such-dir/config.toml", "/tmp/home")
+  let fails = fails + ck_int("missing config: 0 errors", err_count(missing), 0)
+  let fails = fails + ck_str("missing config: built-in default", sty(theme.scheme_of_loaded(missing), "default"), "#E6D29E/#1B1720/0/0/0")
+  let no_target = theme.config_scheme_from_text("colorscheme = \"nope.toml\"\n", "/tmp/home", "/tmp/base")
+  let fails = fails + ck_int("missing colorscheme file: one error", err_count(no_target), 1)
+  let fails = fails + ck_str("missing colorscheme file: default", sty(theme.scheme_of_loaded(no_target), "bar"), "#E6D29E/#4E415C/0/0/0")
+  let bad_sub = theme.config_scheme_from_text("colorscheme = \"garbage.toml\"\n", "/tmp/home", "test/fixtures/theme")
+  let fails = fails + ck_int("parse errors in a referenced file are collected", err_count(bad_sub), 7)
+  let fails = fails + ck_str("bad referenced file: default", sty(theme.scheme_of_loaded(bad_sub), "default"), "#E6D29E/#1B1720/0/0/0")
+  let empty = theme.load_from("test/fixtures/theme/empty.toml", "/tmp/home")
+  let fails = fails + ck_int("empty config: 0 errors", err_count(empty), 0)
+  let fails = fails + ck_str("empty config: default", sty(theme.scheme_of_loaded(empty), "default"), "#E6D29E/#1B1720/0/0/0")
+  let junk = theme.load_from("test/fixtures/theme/garbage.toml", "/tmp/home")
+  let fails = fails + ck("garbage config: errors, no crash", err_count(junk) > 0)
+  let fails = fails + ck_str("garbage config: default", sty(theme.scheme_of_loaded(junk), "default"), "#E6D29E/#1B1720/0/0/0")
+  let fails = fails + ck("garbage first_error is one line", str.length(theme.first_error(junk)) > 0 && no_nl(theme.first_error(junk)))
+  let nl = theme.scheme_from_text("bg = \"bad\ncolor\"\nfg = \"#010101\"\nbar_bg = \"#020202\"\nsigncol_fg = \"#030303\"\nminibuffer_hl = \"#040404\"\n")
+  let fails = fails + ck("newline in bad value cannot split the message", no_nl(theme.first_error(nl)))
+
+  // 11. Byte-cut prefixes of a legal file: parsing must always terminate.
+  let dark_text = file.read("test/fixtures/theme/default_dark.toml")
+  let fails = fails + ck("legal file truncated at 0,37,74,... bytes: no crash", trunc_ok(dark_text, 0, 37))
+  let fails = fails + ck("legal file truncated at 1,2,4,8,16,32 bytes: no crash", trunc_ok(dark_text, 1, 64))
+
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}
+
+fn err_count(l) {
+  match l {
+    Loaded(_, es) -> len(es)
+  }
+}
+fn len(xs) {
+  match xs {
+    nil -> 0
+    cons(_, rest) -> 1 + len(rest)
+  }
+}
+fn no_nl(s) { no_nl_at(s, 0) }
+fn no_nl_at(s, i) {
+  if i >= str.length(s) {
+    true
+  } else {
+    let c = str.char_at(s, i)
+    if c == 10 || c == 13 { false } else { no_nl_at(s, i + 1) }
+  }
+}
+fn trunc_ok(txt, i, step) {
+  if i >= str.length(txt) {
+    true
+  } else {
+    let a = theme.scheme_from_text(str.substr(txt, 0, i))
+    let b = theme.config_scheme_from_text(str.concat("colorscheme = \"x.toml\"\n", str.substr(txt, 0, i)), "/tmp/home", "/tmp/base")
+    if err_count(a) < 0 || err_count(b) < 0 {
+      false
+    } else {
+      trunc_ok(txt, i + step, step)
+    }
+  }
+}
+fn sty(sc, tag) {
+  match color.styles_for(sc, tag) {
+    Styles(fg, bg, bold, italic, underline) -> str.concat(hx(fg), str.concat("/", str.concat(hx(bg),
+      str.concat("/", str.concat(bit(bold), str.concat("/", str.concat(bit(italic), str.concat("/", bit(underline)))))))))
+  }
+}
+fn hx(o) {
+  match o {
+    None -> "<none>"
+    Some(c) -> color.to_hex(c)
+  }
+}
+fn bit(b) { if b { "1" } else { "0" } }

@@ -38,6 +38,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/tty_home.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -53,6 +54,7 @@ bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-tab.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
+tty_home_init "$d"
 
 ESC=$(printf '\033')
 ENTER="${ESC}[?1049h${ESC}[?25l${ESC}[?2004h"

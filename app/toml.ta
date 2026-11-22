@@ -1,0 +1,552 @@
+// app/toml.ta — the small TOML subset C2 needs (design §4.7.11 / task C2).
+// Pure parser: text in, flat entries + ALL errors out. No IO, no editor types.
+// Unknown sections are parsed as data and never acted upon.
+
+import "tinyactor:lib/str"
+
+pub type Val {
+  VStr(string)
+  VBool(int)
+  VInt(int)
+  VTable(list)
+  VArray(list)
+}
+
+pub type Field { Field(key: string, val: Val) }
+pub type Entry { Entry(path: list, val: Val) }
+pub type TomlDoc { TomlDoc(entries: list, errors: list) }
+
+type C2PV {
+  C2Ok(val: Val, next: int)
+  C2Err(msg: string, next: int)
+}
+type C2KP {
+  C2KP(path: list, err: string)
+}
+type C2Res {
+  C2Res(entries: list, errors: list)
+}
+type C2US {
+  C2US(val: string, err: string)
+}
+
+// parse: normalize CRLF, walk lines, keep a table-header prefix. Each entry
+// carries its full dotted path; inline tables stay as VTable values.
+pub fn parse(text) {
+  let lines = str.split(str.replace(text, "\r\n", "\n"), "\n")
+  let r = walk(lines, 1, nil, nil, nil)
+  match r {
+    C2Res(es, errs) -> TomlDoc(rev_entries(es), rev_strs(errs))
+  }
+}
+
+fn walk(xs, no, prefix, acc, errs) {
+  if null?(xs) {
+    C2Res(acc, errs)
+  } else {
+    let txt = str.trim(strip_comment(str.trim(car(xs)), 0, 0, 0))
+    let nno = no + 1
+    if str.eq(txt, "") {
+      walk(cdr(xs), nno, prefix, acc, errs)
+    } else {
+      if str.char_at(txt, 0) == 91 {
+        header(txt, no, prefix, acc, errs, cdr(xs), nno)
+      } else {
+        assign(txt, no, prefix, acc, errs, cdr(xs), nno)
+      }
+    }
+  }
+}
+
+// '#' is a comment only outside a quoted string.
+fn strip_comment(s, i, inq, esc) {
+  if i >= str.length(s) {
+    s
+  } else {
+    let c = str.char_at(s, i)
+    if inq == 1 {
+      if esc == 1 { strip_comment(s, i + 1, 1, 0) }
+      else if c == 92 { strip_comment(s, i + 1, 1, 1) }
+      else if c == 34 { strip_comment(s, i + 1, 0, 0) }
+      else { strip_comment(s, i + 1, 1, 0) }
+    } else {
+      if c == 34 { strip_comment(s, i + 1, 1, 0) }
+      else if c == 35 { str.substr(s, 0, i) }
+      else { strip_comment(s, i + 1, 0, 0) }
+    }
+  }
+}
+
+fn header(txt, no, prefix, acc, errs, rest, nno) {
+  let n = str.length(txt)
+  if n < 3 || str.char_at(txt, 0) != 91 || str.char_at(txt, n - 1) != 93 {
+    walk(rest, nno, prefix, acc, err_at(no, "invalid table header", errs))
+  } else {
+    match key_path(str.substr(txt, 1, n - 2)) {
+      C2KP(path, kerr) -> {
+        if not_empty(kerr) {
+          walk(rest, nno, prefix, acc, err_at(no, kerr, errs))
+        } else {
+          walk(rest, nno, path, acc, errs)
+        }
+      }
+    }
+  }
+}
+
+fn assign(txt, no, prefix, acc, errs, rest, nno) {
+  let eq = find_eq(txt, 0, 0, 0)
+  if eq < 0 {
+    walk(rest, nno, prefix, acc, err_at(no, "expected key = value", errs))
+  } else {
+    match key_path(str.trim(str.substr(txt, 0, eq))) {
+      C2KP(path, kerr) -> {
+        if not_empty(kerr) {
+          walk(rest, nno, prefix, acc, err_at(no, kerr, errs))
+        } else {
+          let right = str.trim(str.substr(txt, eq + 1, str.length(txt) - eq - 1))
+          let pv = parse_value(right, 0, 1)
+          match pv {
+            C2Err(msg, _) -> walk(rest, nno, prefix, acc, err_at(no, msg, errs))
+            C2Ok(v, next) -> {
+              let tail = str.trim(str.substr(right, next, str.length(right) - next))
+              if not_empty(tail) {
+                walk(rest, nno, prefix, acc, err_at(no, "trailing junk after value", errs))
+              } else {
+                walk(rest, nno, prefix, cons(Entry(path_cat(prefix, path), v), acc), errs)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn err_at(no, msg, errs) {
+  cons(str.concat("line ", str.concat(str.from_int(no), str.concat(": ", msg))), errs)
+}
+
+fn not_empty(s) { str.length(s) > 0 }
+
+// find_eq: the FIRST '=' outside quotes and brackets (the key/value split).
+fn find_eq(s, i, inq, depth) {
+  if i >= str.length(s) {
+    -1
+  } else {
+    let c = str.char_at(s, i)
+    if inq == 1 {
+      if c == 92 { find_eq(s, i + 2, 1, depth) }
+      else if c == 34 { find_eq(s, i + 1, 0, depth) }
+      else { find_eq(s, i + 1, 1, depth) }
+    } else {
+      if c == 34 { find_eq(s, i + 1, 1, depth) }
+      else if c == 91 || c == 123 { find_eq(s, i + 1, 0, depth + 1) }
+      else if c == 93 || c == 125 { find_eq(s, i + 1, 0, depth - 1) }
+      else if c == 61 && depth == 0 { i }
+      else { find_eq(s, i + 1, 0, depth) }
+    }
+  }
+}
+
+// key_path: split on '.' outside quotes; quoted segments may contain dots,
+// spaces, '#' and '=' (ad's "function.macro" / "<space> w /" keys).
+fn key_path(s) { key_path_from(s, 0, 0, 0, nil, "") }
+
+fn key_path_from(s, i, start, inq, acc, err) {
+  if not_empty(err) {
+    C2KP(acc, err)
+  } else {
+    let n = str.length(s)
+    if i >= n {
+      finish_key(str.trim(str.substr(s, start, n - start)), acc, "")
+    } else {
+      let c = str.char_at(s, i)
+      if inq == 1 {
+        if c == 92 { key_path_from(s, i + 2, start, 1, acc, "") }
+        else if c == 34 { key_path_from(s, i + 1, start, 0, acc, "") }
+        else { key_path_from(s, i + 1, start, 1, acc, "") }
+      } else {
+        if c == 34 { key_path_from(s, i + 1, start, 1, acc, "") }
+        else if c == 46 {
+          let seg = str.trim(str.substr(s, start, i - start))
+          match unquote(seg) {
+            C2US(uval, uerr) -> {
+              if not_empty(uerr) { C2KP(acc, uerr) }
+              else { key_path_from(s, i + 1, i + 1, 0, path_cat(acc, cons(uval, nil)), "") }
+            }
+          }
+        } else { key_path_from(s, i + 1, start, 0, acc, "") }
+      }
+    }
+  }
+}
+
+fn finish_key(seg, acc, err) {
+  if not_empty(err) {
+    C2KP(acc, err)
+  } else {
+    if str.eq(seg, "") {
+      C2KP(acc, "empty key")
+    } else {
+      match unquote(seg) {
+        C2US(uval, uerr) -> {
+          if not_empty(uerr) { C2KP(acc, uerr) } else { C2KP(path_cat(acc, cons(uval, nil)), "") }
+        }
+      }
+    }
+  }
+}
+
+fn unquote(seg) {
+  if str.char_at(seg, 0) == 34 {
+    match parse_string(seg, 0) {
+      C2Err(msg, _) -> C2US("", msg)
+      C2Ok(v, next) -> {
+        let tail = str.trim(str.substr(seg, next, str.length(seg) - next))
+        if not_empty(tail) { C2US("", "bad quoted key") } else {
+          match v {
+            VStr(s) -> C2US(s, "")
+            _ -> C2US("", "bad quoted key")
+          }
+        }
+      }
+    }
+  } else {
+    if bare_ok(seg) { C2US(seg, "") } else { C2US("", str.concat("invalid bare key '", str.concat(seg, "'"))) }
+  }
+}
+
+fn bare_ok(s) {
+  if str.eq(s, "") { false } else { bare_chars(s, 0) }
+}
+
+fn bare_chars(s, i) {
+  if i >= str.length(s) {
+    true
+  } else {
+    let c = str.char_at(s, i)
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 45 {
+      bare_chars(s, i + 1)
+    } else {
+      false
+    }
+  }
+}
+
+fn skip_ws(s, i) {
+  if i < str.length(s) && is_ws(str.char_at(s, i)) { skip_ws(s, i + 1) } else { i }
+}
+
+fn is_ws(c) { c == 32 || c == 9 }
+
+fn parse_value(s, start, allow_inline) {
+  let i = skip_ws(s, start)
+  if i >= str.length(s) {
+    C2Err("missing value", i)
+  } else {
+    let c = str.char_at(s, i)
+    if c == 34 { parse_string(s, i) }
+    else if c == 91 { parse_array(s, i) }
+    else if c == 123 {
+      if allow_inline == 1 { parse_inline(s, i) }
+      else { C2Err("nested inline table not supported", i + 1) }
+    }
+    else if c == 116 && str.eq(str.substr(s, i, 4), "true") { C2Ok(VBool(1), i + 4) }
+    else if c == 102 && str.eq(str.substr(s, i, 5), "false") { C2Ok(VBool(0), i + 5) }
+    else { parse_int(s, i) }
+  }
+}
+
+fn parse_string(s, start) { parse_string_into(s, start + 1, "") }
+
+fn parse_string_into(s, i, acc) {
+  if i >= str.length(s) {
+    C2Err("unterminated string", str.length(s))
+  } else {
+    let c = str.char_at(s, i)
+    if c == 34 {
+      C2Ok(VStr(acc), i + 1)
+    } else {
+      if c == 92 { escaped(s, i, acc) }
+      else { parse_string_into(s, i + 1, str.concat(acc, str.chr(c))) }
+    }
+  }
+}
+
+fn escaped(s, i, acc) {
+  if i + 1 >= str.length(s) {
+    C2Err("unterminated escape", str.length(s))
+  } else {
+    let c = str.char_at(s, i + 1)
+    if c == 34 { parse_string_into(s, i + 2, str.concat(acc, "\"")) }
+    else if c == 92 { parse_string_into(s, i + 2, str.concat(acc, "\\")) }
+    else if c == 110 { parse_string_into(s, i + 2, str.concat(acc, "\n")) }
+    else if c == 114 { parse_string_into(s, i + 2, str.concat(acc, "\r")) }
+    else if c == 116 { parse_string_into(s, i + 2, str.concat(acc, "\t")) }
+    else if c == 117 { unicode_escape(s, i, acc) }
+    else { C2Err("unknown escape", i + 1) }
+  }
+}
+
+fn unicode_escape(s, i, acc) {
+  if i + 5 >= str.length(s) {
+    C2Err("bad \\u escape", str.length(s))
+  } else {
+    let ds = str.substr(s, i + 2, 4)
+    let a = hexd(str.char_at(ds, 0))
+    let b = hexd(str.char_at(ds, 1))
+    let c = hexd(str.char_at(ds, 2))
+    let d = hexd(str.char_at(ds, 3))
+    if a < 0 || b < 0 || c < 0 || d < 0 {
+      C2Err("bad \\u escape", i + 6)
+    } else {
+      parse_string_into(s, i + 6, str.concat(acc, utf8(a * 4096 + b * 256 + c * 16 + d)))
+    }
+  }
+}
+
+fn utf8(n) {
+  if n < 128 { str.chr(n) }
+  else if n < 2048 { str.concat(str.chr(192 + n / 64), str.chr(128 + n % 64)) }
+  else { str.concat(str.chr(224 + n / 4096), str.concat(str.chr(128 + (n / 64) % 64), str.chr(128 + n % 64))) }
+}
+
+fn hexd(c) {
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else if c >= 65 && c <= 70 { c - 55 }
+  else { -1 }
+}
+
+fn parse_int(s, i) {
+  let neg = str.char_at(s, i) == 45
+  let j = if neg || str.char_at(s, i) == 43 { i + 1 } else { i }
+  let k = digits(s, j)
+  if k == j {
+    C2Err("unsupported value", j)
+  } else {
+    let n = str.to_int(str.substr(s, j, k - j))
+    C2Ok(VInt(if neg { 0 - n } else { n }), k)
+  }
+}
+
+fn digits(s, i) {
+  if i < str.length(s) && str.char_at(s, i) >= 48 && str.char_at(s, i) <= 57 { digits(s, i + 1) } else { i }
+}
+
+fn parse_inline(s, start) {
+  let i = skip_ws(s, start + 1)
+  if i < str.length(s) && str.char_at(s, i) == 125 {
+    C2Ok(VTable(nil), i + 1)
+  } else {
+    inline_fields(s, i, nil)
+  }
+}
+
+fn inline_fields(s, i0, acc) {
+  let i = skip_ws(s, i0)
+  if i < str.length(s) && str.char_at(s, i) == 125 {
+    C2Ok(VTable(rev_fields(acc)), i + 1)
+  } else {
+    inline_fields_next(s, i, acc)
+  }
+}
+
+fn inline_fields_next(s, i, acc) {
+  let eq = field_eq(s, i, 0, 0)
+  if eq < 0 {
+    C2Err("expected '=' in inline table", str.length(s))
+  } else {
+    match key_path(str.trim(str.substr(s, i, eq - i))) {
+      C2KP(path, kerr) -> {
+        if not_empty(kerr) {
+          C2Err(kerr, eq + 1)
+        } else {
+          let pv = parse_value(s, eq + 1, 0)
+          match pv {
+            C2Err(msg, next) -> C2Err(msg, next)
+            C2Ok(v, next) -> {
+              let fs = cons(Field(join_path(path), v), acc)
+              let j = skip_ws(s, next)
+              if j >= str.length(s) {
+                C2Err("unterminated inline table", j)
+              } else {
+                let c = str.char_at(s, j)
+                if c == 125 { C2Ok(VTable(rev_fields(fs)), j + 1) }
+                else if c == 44 { inline_fields(s, skip_ws(s, j + 1), fs) }
+                else { C2Err("expected ',' or '}' in inline table", j) }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn field_eq(s, i, inq, esc) {
+  if i >= str.length(s) {
+    -1
+  } else {
+    let c = str.char_at(s, i)
+    if inq == 1 {
+      if esc == 1 { field_eq(s, i + 1, 1, 0) }
+      else if c == 92 { field_eq(s, i + 1, 1, 1) }
+      else if c == 34 { field_eq(s, i + 1, 0, 0) }
+      else { field_eq(s, i + 1, 1, 0) }
+    } else {
+      if c == 34 { field_eq(s, i + 1, 1, 0) }
+      else if c == 61 { i }
+      else if c == 44 || c == 125 { -1 }
+      else { field_eq(s, i + 1, 0, 0) }
+    }
+  }
+}
+
+fn join_path(p) {
+  match p {
+    nil -> ""
+    cons(x, nil) -> x
+    cons(x, rest) -> str.concat(x, str.concat(".", join_path(rest)))
+  }
+}
+
+fn parse_array(s, start) {
+  let i = skip_ws(s, start + 1)
+  if i < str.length(s) && str.char_at(s, i) == 93 {
+    C2Ok(VArray(nil), i + 1)
+  } else {
+    array_items(s, i, nil)
+  }
+}
+
+fn array_items(s, i0, acc) {
+  let i = skip_ws(s, i0)
+  if i < str.length(s) && str.char_at(s, i) == 93 {
+    C2Ok(VArray(rev_vals(acc)), i + 1)
+  } else {
+    array_items_next(s, i, acc)
+  }
+}
+
+fn array_items_next(s, i, acc) {
+  let pv = parse_value(s, i, 0)
+  match pv {
+    C2Err(msg, next) -> C2Err(msg, next)
+    C2Ok(v, next) -> {
+      let j = skip_ws(s, next)
+      if j >= str.length(s) {
+        C2Err("unterminated array", j)
+      } else {
+        let c = str.char_at(s, j)
+        if c == 93 { C2Ok(VArray(rev_vals(cons(v, acc))), j + 1) }
+        else if c == 44 { array_items(s, skip_ws(s, j + 1), cons(v, acc)) }
+        else { C2Err("expected ',' or ']' in array", j) }
+      }
+    }
+  }
+}
+
+// The typechecker instantiates library list functions per symbol, so the
+// four element types here get their own tiny reverse helpers.
+fn rev_entries(xs) { rev_entries_into(xs, nil) }
+fn rev_entries_into(xs, acc) {
+  match xs {
+    nil -> acc
+    cons(x, rest) -> rev_entries_into(rest, cons(x, acc))
+  }
+}
+fn rev_strs(xs) { rev_strs_into(xs, nil) }
+fn rev_strs_into(xs, acc) {
+  match xs {
+    nil -> acc
+    cons(x, rest) -> rev_strs_into(rest, cons(x, acc))
+  }
+}
+fn rev_fields(xs) { rev_fields_into(xs, nil) }
+fn rev_fields_into(xs, acc) {
+  match xs {
+    nil -> acc
+    cons(x, rest) -> rev_fields_into(rest, cons(x, acc))
+  }
+}
+fn rev_vals(xs) { rev_vals_into(xs, nil) }
+fn rev_vals_into(xs, acc) {
+  match xs {
+    nil -> acc
+    cons(x, rest) -> rev_vals_into(rest, cons(x, acc))
+  }
+}
+fn path_cat(a, b) {
+  match a {
+    nil -> b
+    cons(x, rest) -> cons(x, path_cat(rest, b))
+  }
+}
+
+// ---- readers (used by theme.ta / tests; no editor types here) ------------
+
+pub fn doc_errors(doc) {
+  match doc {
+    TomlDoc(_, errs) -> errs
+  }
+}
+
+pub fn entries(doc) {
+  match doc {
+    TomlDoc(es, _) -> es
+  }
+}
+
+pub fn entry_path(e) {
+  match e {
+    Entry(p, _) -> p
+  }
+}
+
+pub fn entry_val(e) {
+  match e {
+    Entry(_, v) -> v
+  }
+}
+
+pub fn table_fields(v) {
+  match v {
+    VTable(fs) -> fs
+    _ -> nil
+  }
+}
+
+pub fn field_key(f) {
+  match f {
+    Field(k, _) -> k
+  }
+}
+
+pub fn field_val(f) {
+  match f {
+    Field(_, v) -> v
+  }
+}
+
+pub fn as_str(v) {
+  match v {
+    VStr(s) -> Some(s)
+    _ -> None
+  }
+}
+
+pub fn as_bool(v) {
+  match v {
+    VBool(b) -> Some(b)
+    _ -> None
+  }
+}
+
+pub fn as_table(v) {
+  match v {
+    VTable(fs) -> Some(fs)
+    _ -> None
+  }
+}

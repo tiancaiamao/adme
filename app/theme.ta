@@ -1,0 +1,402 @@
+// app/theme.ta — C2: turn ~/.adme/config.toml (or an ad-style colorscheme
+// file it points at) into app/color.ColorScheme. Parsing/validation are pure;
+// only load/load_from touch the filesystem. Unknown sections are ignored.
+
+import "github.com/tiancaiamao/adme:app/color"
+import "github.com/tiancaiamao/adme:app/toml"
+import "tinyactor:lib/file"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+pub type Loaded {
+  Loaded(scheme: ColorScheme, errors: list)
+}
+
+type C2CR { C2CR(c: Color, errors: list) }
+type C2BR { C2BR(b: int, errors: list) }
+type C2SR { C2SR(syn: list, errors: list) }
+type C2StR { C2StR(st: Styles, errors: list) }
+
+// The only production entry point: a missing config is a quiet no-op.
+pub fn default_loaded() { Loaded(color.default_scheme(), nil) }
+
+pub fn scheme_of_loaded(l) {
+  match l {
+    Loaded(sc, _) -> sc
+  }
+}
+
+pub fn first_error(l) {
+  match l {
+    Loaded(_, errs) -> {
+      match errs {
+        nil -> ""
+        cons(e, _) -> str.replace(str.replace(e, "\r", " "), "\n", " ")
+      }
+    }
+  }
+}
+
+
+pub fn load() {
+  match os.getenv("HOME") {
+    None -> Loaded(color.default_scheme(), nil)
+    Some(home) -> load_from(str.concat(home, "/.adme/config.toml"), home)
+  }
+}
+
+// load_from: read config_path, then either use [colorscheme] inline or follow
+// colorscheme = "<path>" (ad's PathOrStruct). All problems are collected.
+pub fn load_from(config_path, home) {
+  if file.exists(config_path) != 1 {
+    Loaded(color.default_scheme(), nil)
+  } else {
+    let doc = toml.parse(file.read(config_path))
+    let perrs = toml.doc_errors(doc)
+    let es = toml.entries(doc)
+    match find_value(es, cons("colorscheme", nil)) {
+      None -> {
+        if has_prefix(es, cons("colorscheme", nil)) {
+          scheme_of(doc, cons("colorscheme", nil))
+        } else {
+          Loaded(color.default_scheme(), perrs)
+        }
+      }
+      Some(v) -> {
+        match v {
+          VStr(p) -> {
+            let full = resolve_path(p, home, config_dir(config_path))
+            if file.exists(full) != 1 {
+              Loaded(color.default_scheme(), err_add(perrs, str.concat("cannot read colorscheme '", str.concat(full, "'"))))
+            } else {
+              let sub = toml.parse(file.read(full))
+              match scheme_of(sub, nil) {
+                Loaded(sc, errs) -> Loaded(sc, list_cat(perrs, list_cat(toml.doc_errors(sub), errs)))
+              }
+            }
+          }
+          VTable(_) -> {
+            match scheme_of(doc, cons("colorscheme", nil)) {
+              Loaded(sc, errs) -> Loaded(sc, list_cat(perrs, errs))
+            }
+          }
+          _ -> Loaded(color.default_scheme(), err_add(perrs, "colorscheme must be a table or a path"))
+        }
+      }
+    }
+  }
+}
+
+// scheme_from_text: the pure inline form (root = colorscheme table). Tests
+// feed ad's whole colorscheme files here without any filesystem dependency.
+pub fn scheme_from_text(text) { scheme_of(toml.parse(text), nil) }
+
+// config_scheme_from_text: pure part of the config path except for a string
+// colorscheme, which needs a file read (hence the explicit base directory).
+pub fn config_scheme_from_text(text, home, base) {
+  let doc = toml.parse(text)
+  let perrs = toml.doc_errors(doc)
+  let es = toml.entries(doc)
+  match find_value(es, cons("colorscheme", nil)) {
+    None -> {
+      if has_prefix(es, cons("colorscheme", nil)) {
+        scheme_of(doc, cons("colorscheme", nil))
+      } else {
+        Loaded(color.default_scheme(), perrs)
+      }
+    }
+    Some(v) -> {
+      match v {
+        VStr(p) -> {
+          let full = resolve_path(p, home, base)
+          if file.exists(full) != 1 {
+            Loaded(color.default_scheme(), err_add(perrs, str.concat("cannot read colorscheme '", str.concat(full, "'"))))
+          } else {
+            let sub = toml.parse(file.read(full))
+            match scheme_of(sub, nil) {
+              Loaded(sc, errs) -> Loaded(sc, list_cat(perrs, list_cat(toml.doc_errors(sub), errs)))
+            }
+          }
+        }
+        VTable(_) -> {
+          match scheme_of(doc, cons("colorscheme", nil)) {
+            Loaded(sc, errs) -> Loaded(sc, list_cat(perrs, errs))
+          }
+        }
+        _ -> Loaded(color.default_scheme(), err_add(perrs, "colorscheme must be a table or a path"))
+      }
+    }
+  }
+}
+
+// scheme_of: `prefix` is nil for a standalone ad colorscheme file and
+// ["colorscheme"] for the inline form. Everything else in the document is
+// simply never queried (so [editor]/[keys]/[filetypes] are silent).
+pub fn scheme_of(doc, prefix) {
+  let es = toml.entries(doc)
+  let direct = collect_fields(es, prefix)
+  let pal = collect_fields(es, path_cat(prefix, cons("palette", nil)))
+  let syn = collect_fields(es, path_cat(prefix, cons("syntax", nil)))
+  let d = color.default_scheme()
+  match d {
+    ColorScheme(dbg, dfg, dbar, dsign, dmini, dsyn) -> {
+      match color_field("bg", direct, pal, dbg, nil) {
+        C2CR(bg, e1) -> {
+          match color_field("fg", direct, pal, dfg, e1) {
+            C2CR(fg, e2) -> {
+              match color_field("bar_bg", direct, pal, dbar, e2) {
+                C2CR(barbg, e3) -> {
+                  match color_field("signcol_fg", direct, pal, dsign, e3) {
+                    C2CR(signfg, e4) -> {
+                      match color_field("minibuffer_hl", direct, pal, dmini, e4) {
+                        C2CR(minihl, e5) -> {
+                          match build_syntax(syn, pal, fg, bg, e5) {
+                            C2SR(syntax, all) -> {
+                              let chosen = if null?(syn) { dsyn } else { syntax }
+                              Loaded(ColorScheme(bg, fg, barbg, signfg, minihl, chosen), all)
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn color_field(name, fields, pal, fallback, errs) {
+  match find_field(fields, name) {
+    None -> C2CR(fallback, err_add(errs, str.concat(name, ": missing color")))
+    Some(v) -> {
+      match v {
+        VStr(s) -> resolve_color(name, s, pal, fallback, errs)
+        _ -> C2CR(fallback, err_add(errs, str.concat(name, ": expected a color string")))
+      }
+    }
+  }
+}
+
+// ad's rule: palette name wins over hex; palette values are themselves hex.
+fn resolve_color(name, s, pal, fallback, errs) {
+  match find_field(pal, s) {
+    Some(v) -> {
+      match v {
+        VStr(raw) -> {
+          match color.from_hex(raw) {
+            Some(c) -> C2CR(c, errs)
+            None -> C2CR(fallback, err_add(errs, str.concat(name, str.concat(": invalid palette color '", str.concat(raw, "'")))))
+          }
+        }
+        _ -> C2CR(fallback, err_add(errs, str.concat(name, str.concat(": invalid palette entry '", str.concat(s, "'")))))
+      }
+    }
+    None -> {
+      match color.from_hex(s) {
+        Some(c) -> C2CR(c, errs)
+        None -> C2CR(fallback, err_add(errs, str.concat(name, str.concat(": invalid color '", str.concat(s, "'")))))
+      }
+    }
+  }
+}
+
+fn build_syntax(fields, pal, global_fg, global_bg, errs) {
+  match fields {
+    nil -> C2SR(nil, errs)
+    cons(f, rest) -> {
+      match build_one_syntax(f, pal, global_fg, global_bg, errs) {
+        C2SR(first, e2) -> {
+          match build_syntax(rest, pal, global_fg, global_bg, e2) {
+            C2SR(more, e3) -> C2SR(list_cat(first, more), e3)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn build_one_syntax(f, pal, global_fg, global_bg, errs) {
+  match f {
+    Field(tag, v) -> {
+      match v {
+        VTable(fs) -> {
+          match syntax_color("fg", fs, pal, global_fg, errs) {
+            C2CR(fg, e2) -> {
+              match syntax_color("bg", fs, pal, global_bg, e2) {
+                C2CR(bg, e3) -> {
+                  match bool_field("bold", fs, e3) {
+                    C2BR(bold, e4) -> {
+                      match bool_field("italic", fs, e4) {
+                        C2BR(ital, e5) -> {
+                          match bool_field("underline", fs, e5) {
+                            C2BR(under, e6) -> C2SR(cons(Syn(tag, Styles(Some(fg), Some(bg), bool_eq(bold), bool_eq(ital), bool_eq(under))), nil), e6)
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        _ -> C2SR(nil, err_add(errs, str.concat("syntax.", str.concat(tag, ": expected an inline table"))))
+      }
+    }
+  }
+}
+
+// Missing fg/bg inherit the schema's globals (ad config/mod.rs:83-86), and
+// `variable = { }` is therefore a valid, fully inherited entry.
+fn syntax_color(key, fs, pal, fallback, errs) {
+  match find_field(fs, key) {
+    None -> C2CR(fallback, errs)
+    Some(v) -> {
+      match v {
+        VStr(s) -> resolve_color(str.concat("syntax.", key), s, pal, fallback, errs)
+        _ -> C2CR(fallback, err_add(errs, str.concat(key, ": expected a color string")))
+      }
+    }
+  }
+}
+
+fn bool_field(key, fs, errs) {
+  match find_field(fs, key) {
+    None -> C2BR(0, errs)
+    Some(v) -> {
+      match toml.as_bool(v) {
+        None -> C2BR(0, err_add(errs, str.concat(key, ": expected a boolean")))
+        Some(b) -> C2BR(b, errs)
+      }
+    }
+  }
+}
+
+fn bool_eq(b) { if b == 1 { true } else { false } }
+
+// ---- flat-entry helpers --------------------------------------------------
+
+fn find_value(es, path) {
+  match es {
+    nil -> None
+    cons(Entry(p, v), rest) -> if path_eq(p, path) { Some(v) } else { find_value(rest, path) }
+  }
+}
+
+fn err_add(errs, msg) {
+  match errs {
+    nil -> cons(msg, nil)
+    cons(x, rest) -> cons(x, err_add(rest, msg))
+  }
+}
+
+fn has_prefix(es, base) {
+  match es {
+    nil -> false
+    cons(Entry(p, _), rest) -> {
+      match strip_prefix(p, base) {
+        Some(_) -> true
+        None -> has_prefix(rest, base)
+      }
+    }
+  }
+}
+
+fn find_field(fs, key) {
+  match fs {
+    nil -> None
+    cons(Field(k, v), rest) -> if str.eq(k, key) { Some(v) } else { find_field(rest, key) }
+  }
+}
+
+fn collect_fields(es, base) {
+  match es {
+    nil -> nil
+    cons(Entry(p, v), rest) -> {
+      match strip_prefix(p, base) {
+        Some(rem) -> {
+          match rem {
+            cons(k, nil) -> cons(Field(k, v), collect_fields(rest, base))
+            _ -> collect_fields(rest, base)
+          }
+        }
+        None -> collect_fields(rest, base)
+      }
+    }
+  }
+}
+
+fn strip_prefix(path, base) {
+  match base {
+    nil -> Some(path)
+    cons(b, br) -> {
+      match path {
+        nil -> None
+        cons(p, pr) -> if str.eq(p, b) { strip_prefix(pr, br) } else { None }
+      }
+    }
+  }
+}
+
+fn path_eq(a, b) {
+  match a {
+    nil -> {
+      match b {
+        nil -> true
+        _ -> false
+      }
+    }
+    cons(x, xr) -> {
+      match b {
+        nil -> false
+        cons(y, yr) -> if str.eq(x, y) { path_eq(xr, yr) } else { false }
+      }
+    }
+  }
+}
+
+fn path_cat(a, b) {
+  match a {
+    nil -> b
+    cons(x, rest) -> cons(x, path_cat(rest, b))
+  }
+}
+
+fn list_cat(a, b) {
+  match a {
+    nil -> b
+    cons(x, rest) -> cons(x, list_cat(rest, b))
+  }
+}
+
+// ---- path rules (ad src/config/raw.rs:353-369) ---------------------------
+
+pub fn resolve_path(p, home, base) {
+  if str.eq(str.substr(p, 0, 2), "~/") {
+    str.concat(home, str.substr(p, 1, str.length(p) - 1))
+  } else {
+    if str.length(p) > 0 && str.char_at(p, 0) == 47 {
+      p
+    } else {
+      str.concat(base, str.concat("/", p))
+    }
+  }
+}
+
+pub fn config_dir(path) {
+  let i = last_slash(path, str.length(path) - 1)
+  if i < 0 { "." } else { str.substr(path, 0, i) }
+}
+
+fn last_slash(s, i) {
+  if i < 0 {
+    -1
+  } else {
+    if str.char_at(s, i) == 47 { i } else { last_slash(s, i - 1) }
+  }
+}

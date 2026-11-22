@@ -27,12 +27,14 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/tty_home.sh
 
 fail=0
 say() { printf '%s\n' "$*"; }
 
 d=$(mktemp -d /tmp/adme-uo.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
+tty_home_init "$d"
 printf 'alpha\nbeta\ngamma\n' > "$d/want.txt" || exit 1
 
 # ---------------------------------------------------------------- part 1 ----

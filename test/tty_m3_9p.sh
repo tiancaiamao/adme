@@ -8,23 +8,23 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/tty_home.sh
 
 if ! reason=$(pty_available); then
   echo "SKIP: $reason"
   exit 77
 fi
-TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
-if [ ! -x "$TINYACTOR" ]; then
-  echo "SKIP: tinyactor not found or not executable: $TINYACTOR"
-  exit 77
-fi
-
 fail=0
 ok() { printf 'PASS %s\n' "$*"; }
 bad() { printf 'FAIL %s\n' "$*"; fail=1; }
 check() { if [ "$1" -eq 0 ]; then ok "$2"; else bad "$2"; fi; }
 d=$(mktemp -d /tmp/adme-m3t5.XXXXXX) || exit 1
-trap "echo KEEP_DIR=$d" EXIT
+trap "rm -rf \"$d/home\"; echo KEEP_DIR=$d" EXIT
+tty_home_init "$d"
+if [ ! -x "$TINYACTOR" ]; then
+  echo "SKIP: tinyactor not found or not executable: $TINYACTOR"
+  exit 77
+fi
 
 fixture="$d/m3t5.txt"
 printf 'echo warm\necho M3RULE ping\n' > "$fixture"

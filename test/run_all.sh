@@ -35,6 +35,13 @@ cd "$ROOT" || exit 1
 # 默认工具链 = 钉住的 pin worktree（与 Makefile 的 TA_PIN_DIR、scripts/adme **三处同源**，
 # 改一处必须同步另两处）；活树 ~/project/tinyactor 不再是默认，对照用 make ta-canary。
 TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
+# C2: tty cases get an empty HOME (below), so resolve the toolchain against the
+# real HOME first and make it absolute before that override takes effect.
+case "$TINYACTOR" in
+    /*) ;;
+    *) TINYACTOR=$(CDPATH= cd -- "$(dirname -- "$TINYACTOR")" && pwd)/$(basename -- "$TINYACTOR") ;;
+esac
+export TINYACTOR
 if [ ! -x "$TINYACTOR" ]; then
     echo "error: tinyactor not found or not executable: $TINYACTOR" >&2
     echo "hint:  TINYACTOR=/path/to/tinyactor sh test/run_all.sh $*" >&2
@@ -267,7 +274,7 @@ if selected tty; then
              tty_b4_pan.sh tty_m1_win.sh tty_m1_t1b.sh tty_m1_sel.sh \
              tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh \
                                                     tty_m1_sel_ops.sh tty_m2_t2.sh tty_m2_t3.sh tty_m2_t4.sh \
-                                                    tty_m2_t5.sh tty_m3_9p.sh tty_m35_display.sh; do
+                                                    tty_m2_t5.sh tty_m3_9p.sh tty_m35_display.sh tty_c2_theme.sh; do
         echo "== test/$s"
         case_sh_tmo "test/$s" "tty:test/$s"
     done

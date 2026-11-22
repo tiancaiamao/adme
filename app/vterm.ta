@@ -86,17 +86,17 @@ pub fn read() { term.read() }
 
 // Spawn the sink actor; mode is "term" (write through), "collect" (dump on
 // EdExit) or "replay" (forward each frame to drv as VFrame).
-pub fn start(mode, drv) {
-  spawn(fn { sink(mode, drv, nil) })
+pub fn start(mode, drv, scheme) {
+  spawn(fn { sink(mode, drv, scheme, nil) })
 }
 
-// Sink loop. State: frames (rendered strings, oldest first).
+// Sink loop. State: scheme (used by renderer.render_with) and frames.
 // The editor sends Screen... Screen EdExit; a driver may send Snap.
-fn sink(mode, drv, frames) {
+fn sink(mode, drv, scheme, frames) {
   match recv() {
     Snap(rp) -> {
       send(rp, frames)
-      sink(mode, drv, frames)
+      sink(mode, drv, scheme, frames)
     }
     EdExit -> {
       end_ev(mode, frames)
@@ -105,17 +105,17 @@ fn sink(mode, drv, frames) {
       if str.eq(mode, "replay") {
         // forward structure + write stamp; nothing accumulated here
         send(drv, VFrame(screen.dump(scr), term.stamp_t1()))
-        sink(mode, drv, frames)
+        sink(mode, drv, scheme, frames)
             } else {
-        let fr = renderer.render(scr)
+        let fr = renderer.render_with(scr, scheme)
         if str.eq(mode, "term") {
           // real tty: write through and keep NOTHING — a long session must
           // not grow an unbounded frames list (the frames() probe is a
           // collect-mode tool)
           let _w = term.write(fr)
-          sink(mode, drv, frames)
+          sink(mode, drv, scheme, frames)
         } else {
-          sink(mode, drv, list_append(frames, fr))
+          sink(mode, drv, scheme, list_append(frames, fr))
         }
       }
     }

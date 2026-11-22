@@ -19,6 +19,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/tty_home.sh
 
 # 前置检查（B3-fix1 A）：缺 python3 / 驱动器不在位 ⇒ 一条可照抄的 SKIP 原因 + rc 77。
 # 77 不是洗绿：run_all.sh 的 case_sh 把 77 记成 FAIL（未验证的部分绝不允许看起来是绿的），
@@ -28,10 +29,6 @@ if ! reason=$(pty_available); then
     echo "SKIP: $reason"
     exit 77
 fi
-# 默认工具链 = 钉住的 pin worktree（与 Makefile 的 TA_PIN_DIR、scripts/adme **三处同源**，
-# 改一处必须同步另两处）；活树 ~/project/tinyactor 不再是默认，对照用 make ta-canary。
-TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
-
 fail=0
 say() { printf '%s\n' "$*"; }
 
@@ -64,6 +61,7 @@ tr_len=$(wc -c < /tmp/adme-term.tr | tr -d ' ')
 # ---- 1. normal exit: termios + alt-screen + cursor, restore last ---------
 d=$(mktemp -d /tmp/adme-tr.XXXXXX) || exit 1
 trap 'rm -rf "$d" /tmp/adme-term.tr /tmp/adme-term-panic' EXIT
+tty_home_init "$d"
 printf 'hello t9\n' > "$d/f.txt"
 # The keystroke leaves only after the readiness handshake (alt-screen + raw mode
 # + first frame drawn), which replaces the old fixed `sleep 4`: a cold start

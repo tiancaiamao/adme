@@ -49,17 +49,10 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/tty_home.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
-    exit 77
-fi
-
-# 默认工具链 = 钉住的 pin worktree（与 Makefile 的 TA_PIN_DIR、scripts/adme **三处同源**，
-# 改一处必须同步另两处）；活树 ~/project/tinyactor 不再是默认，对照用 make ta-canary。
-TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
-if [ ! -x "$TINYACTOR" ]; then
-    echo "SKIP: tinyactor not found or not executable: $TINYACTOR (TINYACTOR=/path/to/tinyactor)"
     exit 77
 fi
 
@@ -76,6 +69,11 @@ d="/tmp/t3exec.$$"
 rm -rf "$d"
 mkdir -p "$d" || exit 1
 trap 'rm -rf "$d"' EXIT
+tty_home_init "$d"
+if [ ! -x "$TINYACTOR" ]; then
+    echo "SKIP: tinyactor not found or not executable: $TINYACTOR (TINYACTOR=/path/to/tinyactor)"
+    exit 77
+fi
 
 ESC=$(printf '\033')
 RST="${ESC}[0m"

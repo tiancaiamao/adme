@@ -60,6 +60,7 @@ import "github.com/tiancaiamao/adme:app/rules"
 import "tinyactor:lib/str"
 import "tinyactor:lib/term"
 import "tinyactor:lib/text"
+import "github.com/tiancaiamao/adme:app/theme"
 import "github.com/tiancaiamao/adme:app/vterm"
 import "tinyactor:lib/unixsock"
 
@@ -347,8 +348,14 @@ fn go(buf, path, crlf, rows, cols, md, rec, np) {
       fd
     }
   }
-  let snk = if null?(rec) { vterm.start(md, nil) } else { vterm.start("replay", rec) }
+  // C2: only a real tty picks up ~/.adme/config.toml. Virtual/collect and
+  // replay keep the built-in scheme, so golden/replay bytes are untouched.
+  let th = if str.eq(md, "term") { theme.load() } else { theme.default_loaded() }
+  let sch = theme.scheme_of_loaded(th)
+  let snk = if null?(rec) { vterm.start(md, nil, sch) } else { vterm.start("replay", rec, sch) }
   let ed = editor.start(buf, snk, path, crlf, rows, cols)
+  let first = theme.first_error(th)
+  let _em = if str.eq(first, "") { false } else { let _s = send(ed, EdStartupMsg(str.concat("theme: ", first))); true }
   // T5c: only the real term branch gets a SIGWINCH watcher. virtual/replay
   // keep their fixed 24x80 geometry (the vterm contract), and every child is
   // a pipe with no pty size to propagate.
