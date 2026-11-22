@@ -1452,6 +1452,76 @@ adme 的规矩是**配色永远不能挡住启动**：
 C3 起 tree-sitter 把 capture 名（`keyword`/`string`/`comment`/…）直接当 tag 用，所以今天写在
 `[colorscheme.syntax]` 里的那些键，**语法高亮一上线就自动生效**，不需要第二套配置口径。
 
+### 4.7.13 tree-sitter C 桥（C3a：运行时静态链、grammar 走 dlopen）
+
+用户 2026-11-22 定：**不自建 grammar、不自己编 parser**。机器上 ad 已经装好的
+`~/.ad/tree-sitter/parsers/*.so` 与 `~/.ad/tree-sitter/queries/<lang>/highlights.scm`
+就是产品形态——拷到 `~/.adme/tree-sitter/` 即可用；第一批语言 = ad 已有 parser 的那 7 个
+（`c`/`go`/`json`/`markdown`/`rust`/`scheme`/`tinyactor`）。
+
+**形态照抄 ad（`~/project/ad/src/syntax/ts.rs`），只有链接方式因语言不同而不同**：
+
+| 环节 | ad（Rust） | 本仓（Ta + C） |
+|---|---|---|
+| 运行时 | `tree-sitter` crate 的 `build.rs` 用 cc 编 C runtime，**静态链进二进制** | `lib/ts.dylib` 静态链 brew 的 `libtree-sitter.a`（0.25）。`otool -L` 只有 `libSystem`，**无 `libtree-sitter*.dylib`** |
+| grammar | `libloading` dlopen `<parser_dir>/<lang>.so`，取 `tree_sitter_<lang>` | 同：`dlopen(RTLD_NOW\|RTLD_LOCAL)` + `dlsym`；`.so` 后缀在 macOS 上也**不改** |
+| ABI 闸 | `abi_version() < MIN_COMPATIBLE_LANGUAGE_VERSION` ⇒ 报错 | 同，区间 `[13,15]`，错误里带**实际版本与区间** |
+| query | 读 `<query_dir>/<lang>/highlights.scm` | 同 |
+| 取哪段 capture | `ts_query_cursor_set_byte_range(可见区)` | 同 + 再按 `from <= start_byte < to` 二次过滤（cursor 的 byte range 单独用不够精确） |
+| 增量 | `ts_tree_edit` + 复用旧树 | **第一批不做**：按「文本逐字节相等」缓存上一棵树，编辑后才重 parse。增量是 C3b/之后的优化项 |
+
+**接口（只两个函数，失败一律是字符串，不许退出进程）**：
+
+```
+ts.open(so, lang, query)          -> "ok|<handle>"            | "err|<code>|<detail>"
+ts.captures(handle, text, from, to) -> "ok|<has_error>|<caps>" | "err|<code>|<detail>"
+<caps> = "<start_byte>,<end_byte>,<capture_name>;..."        // 只有字节偏移，行/列换算归 Ta 侧
+```
+
+- 错误码：`bad_args` `oom` `bad_lang` `no_so` `no_symbol` `abi` `set_language` `query_read`
+  `query_compile`（带 `TSQueryError` 与字节偏移）`bad_handle` `parse_failed`。
+- `<handle>` 是进程生命周期注册表里的整数 token：**同一个 `(so, lang, query)` 三元组复用**
+  （不重复 dlopen、不悬空）；`dlopen` 句柄**永不 close**，与 ad 的 `_lib` 字段同构。
+- `has_error` 来自 `ts_node_has_error(root)`：**有语法错照常返回 capture**，高亮不因半截代码熄灭。
+- `from/to` 先夹到 `[0, len]`，反向区间自动交换；空文本、`from==to`、越界都只是"返回更少的 capture"。
+- **谓词不求值**：`#eq?`/`#match?` 能编译、枚举不崩，但没有上下文可求值——与 ad 的
+  `SUPPORTED_PREDICATES = []` 同口径，求值留给接入方（本阶段不接）。
+- **为什么在句柄里缓存 parse**：C3b 会对**同一快照的多个可见窗口**反复查询；按文本逐字节
+  相等命中，多窗口只 parse 一次，编辑后自然失效。另一个候选（一次返回全量 capture、Ta 侧筛）
+  会把整份 capture 列表编码成大字符串再逐窗口重扫，不划算。
+
+**与 §4.7.10 的两处有意差异（记录在案，不是遗忘）**：
+
+1. §4.7.10 写「grammar 缺失 ⇒ 正则兜底（ad 的 `re.rs`）」；**本阶段不做 regex 兜底**，
+   降级终点是"这篇不高亮"。理由：用户这一批语言都有真 grammar，兜底表没有验证对象，
+   先按 §4.7.10 的性能闸口径走最简降级。
+2. §4.7.10 写「`ts_tree_edit` 增量 + 只重解析可见区」；**本阶段先按"缓存整棵树 + 编辑后全量
+   reparse"**，因为实测（下表）100KB 以内还在交互预算内。增量是否必要，由 C3b 接进事件循环后
+   的按键延迟实测决定。
+
+**性能（raw runtime，`tinyactor` grammar + `tinyactor/highlights.scm`，同机）**：
+
+| 输入 | parse | parse + 全树 query |
+|---|---:|---:|
+| `test/replay/burst-1k.jsonl`（21 KB，json） | 2.1 ms | 3.9 ms |
+| 合成 100 KB | 5.2 ms | 9.3 ms |
+| `app/editor.ta`（239 KB，仓内最大） | 11.1–12.8 ms | 18.4–20.9 ms |
+| 合成 1 MB | 48–54 ms | 80–95 ms |
+
+结论直接决定 C3b 的形状：**≤100KB 可以每帧全量重算；239KB 已破 §8 L2-12 的 16ms 按键预算；
+1MB 必须降级**。所以接线时"可见区裁剪 + 缓存 + 超阈值降级无高亮"是硬要求，不是优化项。
+
+**测试怎么咬住它**（`test/ts_test.ta`，纯 Ta，不依赖用户机器资产）：
+
+- fixture 进仓库：最小 parser `test/fixtures/ts/json.so`（34KB，来自 `~/.ad/tree-sitter/parsers/`，
+  sha256 记在报告里）+ 它的 `highlights.scm` + 一个 61 字节 `.json` 样本；另有坏 query、
+  带谓词的 query 各一份。
+- 断言**精确三元组**（窄区间 `[20,32)` 的 4 条 capture 的字节区间与名字），不是"颜色好像变了"。
+- 错误路径逐条：无 `.so`、找不到符号、query 读不到、`query_compile` 带偏移、坏语言名、坏 handle。
+- 边界：空文本、`from==to`、`to` 越界、反向区间、同一句柄重复调用结果一致。
+- 未覆盖（明写在测试输出与报告里）：**ABI 不符**在本仓 fixture 里构造不出来（只保留 C 侧检查）；
+  `~/.adme/tree-sitter/` 真实资产不存在时那条测试显式 SKIP。
+
 ## 5. 验收场景（P0）
 
 ### 5.1 M0 键位清单（审查 M6；R3 起：**清单是权威，spec 是它的可执行化**）
