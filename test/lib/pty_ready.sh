@@ -5,6 +5,8 @@
 # 讲清了为什么不能用 `script(1)` 的日志轮询）。本文件只做两件事：定位它、检查依赖。
 # 用法：`cd` 到仓库根后 `. test/lib/pty_ready.sh`，然后调用 `pty_drive ...`。
 ADME_PTY_DRIVER=${ADME_PTY_DRIVER:-test/lib/pty_drive.py}
+: "${TA_COMPILE_HEAP:=268435456}"
+export TA_COMPILE_HEAP
 
 # pty_available：0 = 可用；非 0 = 不可用（原因打到 stdout，供调用方写 SKIP 行）。
 # 七个 pty 脚本一律在前置检查里用它：

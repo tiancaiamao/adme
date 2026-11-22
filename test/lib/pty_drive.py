@@ -119,8 +119,8 @@ def unescape(s):
 
 def parse_args(argv):
     opt = {"log": None, "shell": None, "rows": 24, "cols": 80,
-           "ready_timeout": 30.0,
-           "ready_max": float(os.environ.get("ADME_PTY_READY_MAX", "120") or 120),
+           "ready_timeout": float(os.environ.get("ADME_PTY_READY_TIMEOUT", "60") or 60),
+           "ready_max": float(os.environ.get("ADME_PTY_READY_MAX", "180") or 180),
            "step_timeout": 20.0,
            "session_timeout": 120.0,
            "retries": int(os.environ.get("ADME_PTY_RETRIES", "2") or 2)}
