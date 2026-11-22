@@ -1522,6 +1522,66 @@ ts.captures(handle, text, from, to) -> "ok|<has_error>|<caps>" | "err|<code>|<de
 - 未覆盖（明写在测试输出与报告里）：**ABI 不符**在本仓 fixture 里构造不出来（只保留 C 侧检查）；
   `~/.adme/tree-sitter/` 真实资产不存在时那条测试显式 SKIP。
 
+### 4.7.14 高亮接线（C3b：每帧只喂「可视行 + 上方有界上下文」）
+
+C3a 的桥只有 parse + query 两个原语，没有编辑器耦合；C3b 决定"每帧 parse 哪段、capture 怎么落到
+24 行屏幕上"。结论：**永远不 parse 全文**，也不做增量树——每帧喂一个有界窗口，成本与文件大小解耦。
+
+**窗口与三个闸**（`app/syntax.ta`，常量集中在文件头）
+
+| 名字 | 值 | 作用 |
+|---|---:|---|
+| `CTX_LINES` | 512 | 窗口总行数 = 可视行 + 上方上下文行（`min(可视行数, …)` 兜底：可视区比它高时取可视行数） |
+| `CTX_BYTES` | 32768 | 窗口拼接后的字节上限，超了本帧不喂 parser |
+| `LINE_CAP` / `FILE_CAP` | 4096 / 4 MB | 单行超长 / 文件过大 ⇒ 本帧无高亮（一行 4MB 的 minified 文件不值得 parse） |
+| `FRAME_BUDGET_MS` | 16 | 兜底：整帧超预算就返回空 runs，宁可无色也不拖慢按键 |
+
+**为什么需要"上方上下文"**：从 `/*` 块中部开始一屏时，可见行本身不含任何 opener，
+只看可见区会把它 parse 成垃圾（实测：40 行块注释从中段起屏，会冒出 4 种以上颜色）。
+所以窗口向上取 `CTX_LINES - 可视行` 行；**parse 的是整窗，进 Ta 的是只与可视区相交的 capture**。
+
+**overlap 语义不是可选项**：`ts.captures_overlap()`（`src/ts.c`）比 `ts.captures()` 多一条判定
+`eb <= from || sb >= to ⇒ skip`——**起点在 from 之前、终点跨过 from 的节点（块注释/多行字符串）
+必须算命中**，否则上一条的修法等于没修。`ts_query_cursor_set_byte_range` 单独用不够精确
+（它按节点起终点筛，会漏掉这类跨边界节点），二次过滤是硬要求。
+
+**每帧的 5 步**（`syntax.frame_query`）：`detect` → `ts.open`（进程级注册表，非每帧成本）→
+`captures_overlap(整窗文本, 可视区字节区间)` → 只把跨可视行的 capture 换算成 `SynRun(line, col, len, tag)`
+→ `merge_runs` 把语法 run 排到最底层。屏幕上是一条 run 列表，语法层与 search/选区/dot 的合并规则见 §4.7.11。
+
+**性能（同机、真资产、`tinyactor` grammar，`app/editor.ta` 5628 行 / 240 KB，21 行 × 80 列，1000 帧）**
+
+| 滚动位置 | p50 | p95 | runs 非空 |
+|---|---:|---:|---:|
+| 首屏 | 1.0 ms | 1.0 ms | 1000/1000 |
+| 25% | 1.0 ms | 1.0 ms | 1000/1000 |
+| 50% | 1.0 ms | 1.0 ms | 1000/1000 |
+| EOF | 0.9 ms | 0.95 ms | 1000/1000 |
+
+1 MB 合成文件同量级（0.9–1.1 ms）；100 KB 也是 1.0 ms 一档。**帧成本与文件大小无关**，
+因为窗口恒定 512 行 / ≤32 KB，而 `ts.captures_overlap` 按文本逐字节缓存上一棵树，
+按键时窗口文本变了就重 parse **一窗**（不是一文件）。
+
+**踩过的坑（写在这里免得后人再踩）**：第一版把「可视区」算成"整个窗口"（`skip=0` 时两者等价），
+于是 512 行窗口回吐 1500+ capture，而 capture→run 的换算对每个 capture 都走完 512 行 ⇒
+O(capture × 上下文行) ≈ 70 万步 ⇒ **首屏 630 ms 后触发预算闸，整帧静默无色**（不报错、不降级提示）。
+小文件测试全绿（整窗==可视区，走不到这条慢路径），只有拿 240 KB 真文件在首屏才炸。
+现在的形状：capture 的取用范围 = 可视行字节区间（不是窗口），行span/列游标每帧只算一次，
+成本 = O(触及可视行的 capture × 可视行数)。**回归测试**：`test/syntax_test.ta` 的
+`large frame has runs at top=0/200`（512 行 ctx / 21 行可视，断言 runs 非空 + 耗时 < 8 ms）、
+`test/tty_c3_hl.sh` 的 `large file first screen / middle / EOF keeps syntax colour`（生成 ≥3000 行文件）。
+
+**开关与降级**：`md=="term"`（真 TTY）才 `syntax.load()`，其它入口（`--virtual`/`--replay`/`--headless`）
+走 `syntax.off()`——所以既有 84 个非 tty 用例的帧逐字节不变（golden/replay 全绿是这条的直接证据）。
+`parser_dir`/`query_dir` 默认 `~/.adme/tree-sitter/{parsers,queries}`，由 `~/.adme/config.toml` 覆盖（§4.7.12）。
+资产缺失时只有**显式配置**的语言报一行 `syntax: <lang>: <reason>`，内建默认表静默跳过（不许因为
+用户没装 parser 就把编辑器变吵）。
+
+**未覆盖（明写）**：① 增量 parse（`ts_tree_edit` + 复用旧树）没做——第一个 ☰ 键就会让窗口文本变、
+缓存全失效，收益要等"大窗口 + 逐键"实测再定；② ABI 不符的 parser `.so` 在本仓 fixture 造不出来
+（C 侧检查在，只有真实资产能触发）；③ 用户自定义 `[filetypes.*]` 新增语言的端到端 tty 用例只覆盖
+内建 7 个 + 配置覆盖路径（单测里覆盖）。
+
 ## 5. 验收场景（P0）
 
 ### 5.1 M0 键位清单（审查 M6；R3 起：**清单是权威，spec 是它的可执行化**）
