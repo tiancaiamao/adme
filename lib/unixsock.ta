@@ -8,6 +8,8 @@
 // 只有监听原语；I/O 复用 tinyactor:lib/net 的 accept/read/write/close。
 // listen 的负值错误码互不相同（见 src/unixsock.c 头注释）：
 external fn unixsock.listen(String) -> Int
+// B3-1: blocking AF_UNIX client connection (>0 fd, or a negative error code).
+external fn unixsock.connect(String) -> Int
 external fn unixsock.unlink(String) -> Int
 external fn unixsock.errno() -> Int
 external fn unixsock.takeovers() -> Int

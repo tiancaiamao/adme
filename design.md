@@ -1179,9 +1179,16 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 - 不做：`Tauth`、`Tcreate`、`Tremove`、`Twstat`（后者回 `Rerror "9p: unsupported: wstat"`）。
 - qid 只要 `{type, version=0, path=<稳定小整数>}`；`walk` 只从根逐段解析，不支持 `..`。
 
-**A3 客户端模型：v1 单客户端**
-- 第二连接 `accept` 后立即关闭 + `log` 写一行 `9p: single client only`（协议层还没 attach，不发 Rerror）。
-- fid ≤ 64；超出 `Rerror "9p: too many fids"`。多客户端以后按"每连接一套 fid 表 + editor 消息带 client-id"扩，协议不变。
+**A3 客户端模型：最多 8 条并发连接（B3-1 定稿；替代原 v1 单客户端）**
+- 每个连接从 `fs9p.fresh(8192)` 得到一套独立 fid/pend 表；router 持有全部连接的 `(fd, pid, state)`，
+  每帧处理前用共享 `/log` 的最新文本刷新该连接的日志字段，处理后再把结果日志发布回所有连接。
+  第 9 条连接在读任何 9p 帧之前关闭，并在共享 `/log` 留 `9p: too many clients`。
+- 连接/断开分别在共享 `/log` 留 `9p: client connected` / `9p: client disconnected`，不再写
+  `9p: single client only`。fid ≤ 64；超出 `Rerror "9p: too many fids"`。
+- 所有树操作仍经同一个 editor actor 邮箱串行化（`ask(ed, …)` 逐个进入同一 mailbox）；router 只是
+  把「该窗此刻所有连接的挂起 event 读总数」聚合成一条 `EdEventListen(wid, router, count)` 再镜像给
+  editor，所以多客户端不会把单一窗口的 watcher 互相清掉，也不会让一次事件重复投递。
+- 协议报文形状不变；扩展只发生在连接数与 editor 侧的消息口径上。
 
 **A4 文件树与读写语义（含与 acme 的差异）**
 
@@ -1193,6 +1200,7 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 | `/<win>/body` | **只读**：整份正文原始字节 | 拒（`9p: readonly: body`） |
 | `/<win>/addr` | 当前地址区间文本（默认 `1,$`） | 地址表达式（复用 `app/addr.ta` 语法） |
 | `/<win>/data` | **addr 区间**的文本（无 addr ⇒ 整份） | 替换 addr 区间，**一个 undo 事务**，写后 dot = 写入末字节之后 |
+| `/<win>/xdata` | **只读**：dot 选区的原始字节，与 addr 寄存器无关（`SelNone` ⇒ 空串） | 拒（`9p: readonly: xdata`，B3-1） |
 | `/<win>/tag` | tag 行（文件名 + 标记） | 只接受改文件名部分；非法 ⇒ `9p: bad tag`（非法集见 A4.1） |
 | `/<win>/event` | 只读、**每次 Tread 阻塞一条事件**、可 `Tflush` 取消（A6 载荷） | 拒 |
 
@@ -1224,8 +1232,25 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 - 校验要放在**写入生效之前**（先算新 tag 串、验完再落），不许「先改再看」。
 
 **A5 `ctl` 命令面**：`dot=addr`（用 addr 文件当前区间定位 dot）、`addr=<addr>`（兼容别名，等价写 addr 文件）、
-`get`（从磁盘重读）、`put`（保存）、`del`（关窗，走既有 `win_close` 路径 —— **不是 `:kill`**：`:kill` 是杀 exec 子进程，§4.7.4）。其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
+`get`（从磁盘重读）、`put`（保存）、`del`（关窗，走既有 `win_close` 路径 —— **不是 `:kill`**：`:kill` 是杀 exec 子进程，§4.7.4）。
+**B3-1 增补**：`open <path>`、`new`、`echo <msg>` 也走同一条 `EdCtl` 门（`fs9pedge.ctl_write` →
+`editor.EdCtl`），不另开消息类型；`open` 把 `open ` 之后的整段余文当路径（首尾空白去掉），`~` 展开，
+按编辑器进程 cwd 解析，目录/不可读文件回 `Rerror` 带原因，已显示的同一路径只切换焦点、不新开窗；
+`new` 开空 unnamed buffer + 新窗口并聚焦；`echo <msg>` 写一条一次性状态行消息。
+**`open` 绝不走 `:` 命令解析器**（design §计划 1 裁定：`:` 只装 sam 文本命令语言）。
+其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
 一律 `Rerror "9p: unsupported: <cmd>"` —— **`spawn` 永不实现**：进程只由 exec actor 起（§4.7.2）。
+
+**B3-1 客户端 CLI（`adme -9p read|write`，对标 `ad -9p`）**：短命进程，完整走
+`Tversion/Tattach/Twalk/Topen/Tread|Twrite…/Tclunk`，复用 `fs9p.ta` 的请求构造与 reply 解码；
+写入按 ≤8KB 帧分块。`read <path>` 把 Rread 数据原样写 stdout，rc=0；Rerror 写 stderr 一行，rc=1。
+`write <path>` 从 stdin 读到 EOF（脚本直传参数时也接受最后一个位置参数作为数据，tty 测试用这条路径），
+`ctl` 写入先做 `trim_nl`。socket 发现顺序：**显式 `-9p=<path>` / `--9p=<path>` > env `ADME_9P_PATH`**；
+都为假时 stderr 精确写 `adme: 9p: no socket (set ADME_9P_PATH or pass -9p=<path>)` 并 rc=1。
+**消歧规则**：先把裸 `-9p` / `--9p` 在 `norm9p()` 里改写成 `-9p=` / `--9p=`（这样它绝不吞掉下一个 token）；
+随后仅当「出现显式 9p token」且「`arg.positionals()` 的第 1 项是 `read` 或 `write` 且还有第 2 项」时进入
+客户端模式；其余形态（含 `-9p=<sock>` 后跟普通文件名、或没有 9p token）维持编辑器语义。
+客户端的 `reply` pid 是它自己，router 通过同一个 socket 回帧；没有额外 actor 或后台轮询。
 
 - **`/ctl` 在 A4 表里是「可写」的**（写 = A5 命令面）。T2 交付的 wire golden `write_ctl` / `OWRITE /ctl` 钉的是
   **`t2_provider` 这个测试桩**的拒绝串（`9p: readonly: ctl`），**不是生产语义** —— 生产桥把 `Twrite /ctl` 解释成命令。

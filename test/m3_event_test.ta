@@ -460,6 +460,33 @@ fn main() {
   let bC1 = body_after(ed, snk, 187, 25)
   let c45 = check_str("E12 clunk => builtin | really replaces body", bC1, want_up)
   let c46 = check_int("E12 clunk => no event", match eCnone { EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  keys(ed, "u")
+  let z9 = quiesce(snk, 250)
+
+  // ---- B3-1: the router's aggregate watch_sync must mirror counts verbatim
+  // fanout() consumes a delivered event without going through step(), so this
+  // primitive is the only thing that can install and clear editor EvWatch for
+  // a router connection. Window "0" is int 0: skipping 0 or wid==0 silently
+  // disables the external event channel for the common single-window case.
+  let _wr_on = fs9pedge.watch_sync(ed, 0, 1)
+  let _wr_bar1 = send(ed, EdWatchSync(self()))
+  let eWRbar1 = recv_after(5000)
+  let _sr2 = reselect(ed, snk)
+  keys(ed, "|tr a-z A-Z\r")
+  let eWRon = recv_after(5000)
+  let c47 = check_int("B3-1 watch_sync(1) installs watch", match eWRon { EdEventPush(_, _) -> 1; _ -> 0 }, 1)
+  let c48 = check_str("B3-1 watched | leaves body to the client", body_now(ed, 188, 26), body)
+  let _wr_off = fs9pedge.watch_sync(ed, 0, 0)
+  let _wr_bar2 = send(ed, EdWatchSync(self()))
+  let eWRbar2 = recv_after(5000)
+  let _sr3 = reselect(ed, snk)
+  keys(ed, "|tr a-z A-Z\r")
+  let eWRnone = recv_after(150)
+  let bWR = body_after(ed, snk, 189, 27)
+  let c49 = check_int("B3-1 watch_sync(0) clears the watch", match eWRnone { EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  let c50 = check_str("B3-1 watch_sync(0) keeps builtin |", bWR, want_up)
+  keys(ed, "u")
+  let zWR = quiesce(snk, 250)
 
   // ---- keep the watcher quiet for the rest of the session ---------------
   let off = send(ed, EdEventListen(0, self(), 0))
@@ -509,7 +536,11 @@ fn main() {
     cons(c43,
     cons(c44,
     cons(c45,
-        cons(c46, nil)))))))))))))))))))))))))))))))))))))))))))))
+        cons(c46,
+        cons(c47,
+        cons(c48,
+        cons(c49,
+        cons(c50, nil)))))))))))))))))))))))))))))))))))))))))))))))))
 
   let total = len_of(rs, 0)
   let fails = fails_of(rs, 0)

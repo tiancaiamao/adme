@@ -25,8 +25,22 @@ const BODY_LINES = 1000000
 
 fn ask(pid, msg) {
   let _s = send(pid, msg)
-  recv_after(10000)
+  // Router mail (FsFrame/FsDrop/EdEventPush) may land between request and
+  // reply. A plain recv_after would steal it and the router would then lose
+  // that client frame forever. Selective receive leaves it queued.
+  receive {
+    m when pair?(m) -> m
+  }
 }
+
+// EdWatchSync is the one editor answer that is an int, not a reply list.
+fn ask_sync(pid, msg) {
+  let _s = send(pid, msg)
+  receive {
+    n when int?(n) -> n
+  }
+}
+
 
 // snapshot = (focus, wins, body); win row = (wid,path,dirty,bufs,ae,dot,lines,isout,cf)
 fn snap_focus(s) { car(s) }
@@ -212,7 +226,8 @@ fn read_data(ed, snap, logtext, path, off, n) {
         cons(w, _) -> FReadOk(clip(tag_text(w), off, n))
         _ -> FReadErr("9p: no such file")
       }
-    } else {
+    } else if str.eq(leaf, "xdata") { xdata_data(ed, str.to_int(wid), off, n) }
+    else {
       let body = body_of(ed, snap, wid)
       if str.eq(leaf, "addr") {
         match info_of(snap, wid) {
@@ -238,9 +253,23 @@ fn reply_data(ed, msg, okmsg) {
   }
 }
 
+fn xdata_data(ed, wid, off, n) {
+  match ask(ed, EdXData(wid, self())) {
+    cons("xdata", cons(txt, _)) -> FReadOk(clip(txt, off, n))
+    _ -> FReadErr("9p: xdata failed")
+  }
+}
+
+fn ctl_prefix(c, prefix) {
+  if str.length(c) < str.length(prefix) { false }
+  else { str.eq(str.substr(c, 0, str.length(prefix)), prefix) }
+}
+
 fn ctl_write(ed, data) {
   let c = trim_nl(data)
   if str.eq(c, "put") || str.eq(c, "get") || str.eq(c, "del") || str.eq(c, "dot=addr") {
+    reply_data(ed, EdCtl(c, self()), c)
+  } else if str.eq(c, "new") || ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "echo ") {
     reply_data(ed, EdCtl(c, self()), c)
   } else {
     match str.split(c, "=") {
@@ -305,7 +334,7 @@ fn write_data(ed, snap, path, data) {
     let wid = win_part(path)
     let leaf = leaf_part(path)
     if is_num(wid) {
-      if str.eq(leaf, "body") || str.eq(leaf, "event") { readonly(leaf) }
+      if str.eq(leaf, "body") || str.eq(leaf, "event") || str.eq(leaf, "xdata") { readonly(leaf) }
       else if str.eq(leaf, "addr") { reply_data(ed, EdAddrSet(str.to_int(wid), trim_nl(data), self()), data) }
       else if str.eq(leaf, "data") { reply_data(ed, EdDataSet(str.to_int(wid), data, self()), data) }
       else if str.eq(leaf, "tag") {
@@ -327,7 +356,7 @@ fn stat_data(ed, snap, path) {
     if is_num(wid) {
       if str.eq(leaf, "tag") {
         match info_of(snap, wid) { cons(w, _) -> str.length(tag_text(w)); _ -> 0 }
-      } else if str.eq(leaf, "event") { 0 }
+      } else if str.eq(leaf, "event") || str.eq(leaf, "xdata") { 0 }
       else {
         let body = body_of(ed, snap, wid)
         match info_of(snap, wid) {
@@ -401,10 +430,20 @@ fn sync_watch(ed, oldst, newst) {
 // only after the EdEventListen messages above, so when a client observes the
 // socket EOF (server closes only after this returns), the next key already
 // sees count=0 and takes the built-in path — no stale watch window.
+// B3-1: one aggregate watch count from the router (the sole owner of all
+// client read states), followed by the same editor-mailbox barrier as step().
+pub fn watch_sync(ed, wid, count) {
+  // Mirror EVERY count, including 0 and wid 0. fanout() clears the last
+  // suspended read without going through step()/sync_watch, so skipping either
+  // leaves a stale watcher (or no watcher at all) in the editor.
+  let _s = send(ed, EdEventListen(wid, self(), count))
+  0
+}
+
 pub fn disconnect(ed, fsst) {
   let newst = fs9p.drop_client(fsst)
   let _s = sync_watch(ed, fsst, newst)
-  let _a = ask(ed, EdWatchSync(self()))
+  let _a = ask_sync(ed, EdWatchSync(self()))
   newst
 }
 
@@ -420,7 +459,7 @@ pub fn step(ed, fsst, frame) {
   // Editor-mailbox barrier: the client's next reply byte is emitted only after
   // the watch count above is visible to ed_step, so an input key that follows
   // that reply cannot take the built-in fallback by racing the EdEventListen.
-  let _a = ask(ed, EdWatchSync(self()))
+  let _a = ask_sync(ed, EdWatchSync(self()))
   out
 }
 

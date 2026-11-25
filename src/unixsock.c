@@ -204,6 +204,51 @@ static Val unixsock_listen(VM *vm, Val *args, int nargs) {
     return val_int(fd);
 }
 
+/* B3-1 client primitive: a BLOCKING AF_UNIX stream fd. The CLI is a single
+ * short-lived actor and wants net.read/net.write to park in the scheduler's
+ * poller only when the peer is slow; O_NONBLOCK is reserved for the listener
+ * and accepted server sockets. Errors reuse listen's classification. */
+static Val unixsock_connect(VM *vm, Val *args, int nargs) {
+    (void)vm;
+    last_errno = 0;
+    if (nargs != 1 || !val_is_string(args[0])) {
+        last_errno = EINVAL;
+        return val_int(UNIXSOCK_ERR_GENERIC);
+    }
+    HeapString *sp = val_get_string(args[0]);
+    char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int copied = copy_path(sp, path, sizeof(path));
+    if (copied == 0) {
+        last_errno = EINVAL;
+        return val_int(UNIXSOCK_ERR_BADPATH);
+    }
+    if (copied < 0) {
+        last_errno = -copied;
+        return val_int(UNIXSOCK_ERR_PATH);
+    }
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        last_errno = errno;
+        return val_int(classify(last_errno));
+    }
+    if (fd == 0) { /* contract: usable descriptors are > 0 */
+        close(fd);
+        last_errno = EBADF;
+        return val_int(UNIXSOCK_ERR_GENERIC);
+    }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, path, strlen(path) + 1);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        last_errno = errno;
+        close(fd);
+        return val_int(classify(last_errno));
+    }
+    return val_int(fd);
+}
+
 static Val unixsock_unlink(VM *vm, Val *args, int nargs) {
     (void)vm;
     last_errno = 0;
@@ -261,6 +306,7 @@ static Val unixsock_uid(VM *vm, Val *args, int nargs) {
 
 TaFunc unixsock_funcs[] = {
     {"listen", unixsock_listen, 1},
+    {"connect", unixsock_connect, 1},
     {"unlink", unixsock_unlink, 1},
     {"errno", unixsock_errno, 0},
     {"takeovers", unixsock_takeovers, 0},
@@ -270,5 +316,5 @@ TaFunc unixsock_funcs[] = {
 };
 
 void vm_load_self(VM *vm) {
-    vm_register_module(vm, "unixsock", unixsock_funcs, 6);
+    vm_register_module(vm, "unixsock", unixsock_funcs, 7);
 }

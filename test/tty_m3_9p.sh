@@ -3,8 +3,8 @@
 #
 # The pty runs the real CLI; the external client is a child of the same pty
 # session so its phase markers are observable by pty_drive --wait (no fixed
-# sleeps for readiness). Separately: A7 path/permission/failure cases, A3
-# single client, L8 disconnect fallback, signal cleanup, parked CPU, golden.
+# sleeps for readiness). Separately: B3-1 multi-client/ctl/CLI/xdata cases,
+# A7 path/permission/failure cases, L8 disconnect fallback, signal cleanup, golden.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
@@ -28,11 +28,13 @@ fi
 
 fixture="$d/m3t5.txt"
 printf 'echo warm\necho M3RULE ping\n' > "$fixture"
+fixture2="$d/b3fixture.txt"
+printf 'alpha\nbeta\ngamma\n' > "$fixture2"
 sock="$d/s.sock"
 mkdir -p "$d/client"
 
 # ---- main pty session -----------------------------------------------------
-client_cmd="python3 test/m3_t5_client.py '$d/client' '$sock' '$d/pty.log' >&2 & sh ./scripts/adme -9p='$sock' '$fixture'; echo ADME-RC=\$? > '$d/rc'"
+client_cmd="python3 test/m3_t5_client.py '$d/client' '$sock' '$d/pty.log' '$fixture2' >&2 & sh ./scripts/adme -9p='$sock' '$fixture'; echo ADME-RC=\$? > '$d/rc'"
 # The rule is fed by ExecOut, so it must be triggered BEFORE any listener/arm:
 # addressed `:n,n!` runs the fixture line itself (the editor's `!` takes no
 # inline argument). Line 1 creates +output; line 2 emits "M3RULE ping" from
@@ -45,6 +47,10 @@ pty_drive --log "$d/pty.log" --rows 24 --cols 80 --shell "$client_cmd" \
   --send ':2,2!\r' --wait 'm3rule-hit' \
   --wait 'M3T5ARMED' \
   --send 'jV@' --wait 'M3T5EVENT' \
+  --wait 'M3T5MULTI' \
+  --wait 'M3T5CLI' \
+  --wait 'M3T5XDATAARMED' \
+  --send 'ggVj@' --wait 'M3T5XDATADONE' \
   --wait 'M3T5NET' \
   --wait 'M3T5DISCONNECTED' \
   --send ':q\r' > "$d/pty.drive.log" 2>&1

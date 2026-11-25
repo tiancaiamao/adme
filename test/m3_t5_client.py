@@ -5,7 +5,9 @@ Runs INSIDE the pty session (backgrounded by the shell) so its phase markers
 are visible to pty_drive's --wait steps. It speaks the already-shipped 9P2000
 subset over the AF_UNIX socket; no editor internals and no fixed-sleep sync.
 """
+import errno
 import os
+import select
 import socket
 import stat
 import struct
@@ -14,7 +16,8 @@ import sys
 import time
 import traceback
 
-BASE, SOCK, LOG = sys.argv[1:4]
+BASE, SOCK, LOG, FIXTURE2 = sys.argv[1:5]
+
 
 
 def marker(name, value="1"):
@@ -23,7 +26,19 @@ def marker(name, value="1"):
 
 
 def say(tag):
-    print(tag, flush=True)
+    # The editor puts the shared pty in raw/nonblocking mode before the client
+    # starts, so print(flush=True) can raise EAGAIN when the pty buffer is
+    # briefly full under suite load. Wait for writability instead of sleeping.
+    data = (tag + "\n").encode()
+    fd = sys.stdout.fileno()
+    while data:
+        try:
+            data = data[os.write(fd, data):]
+        except OSError as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                raise
+            if not select.select([], [fd], [], 10.0)[1]:
+                raise TimeoutError("pty stdout not writable for phase marker " + tag)
 
 
 def u32(n):
@@ -103,6 +118,45 @@ def read_log(sock):
     return read_path(sock, 16, ["log"], 60).decode(errors="replace")
 
 
+def handshake(s):
+    rpc(s, 100, 1, u32(8192) + pstr("9P2000"))
+    rpc(s, 104, 2, u32(1) + u32(0xffffffff) + pstr("") + pstr(""))
+
+
+def cli(*args, env=None):
+    return subprocess.run(["./scripts/adme"] + list(args),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, timeout=30, env=env)
+
+
+def index_rows(text):
+    rows = []
+    for line in text.splitlines():
+        parts = line.split(" ")
+        if len(parts) >= 4:
+            rows.append((parts[0], parts[1], parts[2], parts[3]))
+    return rows
+
+
+def focus_wid(text):
+    for line in text.splitlines():
+        if line.startswith("focus "):
+            return line.split(" ")[1]
+    raise RuntimeError("no focus line in /ctl: %r" % text)
+
+
+def event_reply(sock, tag):
+    t, got, raw = recv_frame(sock)
+    if t != 117 or got != tag:
+        raise RuntimeError("bad event reply: type=%d tag=%d want=%d" % (t, got, tag))
+    return read_data(raw).decode()
+
+
+def fixture_text(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def wait_log(needle, timeout=15):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -117,7 +171,9 @@ def wait_log(needle, timeout=15):
 
 
 def main():
-    end = time.monotonic() + 30
+    # A cold `scripts/adme` rebuild can take >30s before bind(2); wait for the
+    # editor's own ready marker rather than racing the build with a short cap.
+    end = time.monotonic() + 120
     while not os.path.exists(SOCK) and time.monotonic() < end:
         time.sleep(0.02)
     if not os.path.exists(SOCK):
@@ -167,25 +223,103 @@ def main():
         raise RuntimeError("client write-back did not land")
     say("M3T5EVENT")
 
-    # A3 + A7/L4 while the first client is live.
+    # B3-1: multiple live connections. A second client gets its own fid table
+    # and can write ctl; the first connection keeps serving throughout.
+    # /index renders the tag renamed by the arming step, so /ctl is the stable
+    # proof that a second live connection is served.
     second = connect()
-    second.settimeout(5)
-    if second.recv(16) != b"":
-        raise RuntimeError("second client was not closed")
-    second.close()
-    if "9p: single client only" not in read_log(s):
-        raise RuntimeError("single-client log line missing")
-    # /index renders the window tag, which this client just renamed to
-    # M3T5ARMED; /0/body is the stable proof that the live conn still serves.
-    if read_path(s, 11, ["0", "body"], 22).decode() != full_body:
-        raise RuntimeError("first client stopped serving after rejection")
+    handshake(second)
+    if "focus " not in read_path(second, 20, ["ctl"], 70).decode():
+        raise RuntimeError("second client cannot read /ctl")
+    write_path(second, 21, ["ctl"], b"echo M3T5MULTI", 71)
+    if read_path(s, 11, ["0", "body"], 72).decode() != full_body:
+        raise RuntimeError("first client stopped serving after second connected")
+    say("M3T5MULTI")
+
+    # Sequential short-lived clients are all served (no single-client gate).
+    for i in range(3):
+        c = connect()
+        handshake(c)
+        if "focus " not in read_path(c, 10, ["ctl"], 80 + i).decode():
+            raise RuntimeError("short-lived client %d was refused" % i)
+        c.close()
+    log = read_log(s)
+    if "9p: single client only" in log or log.count("9p: client connected") < 5:
+        raise RuntimeError("shared log missing multi-client traces: %r" % log)
+
+    # CLI: explicit socket wins; bare -9p must not eat the read/write verb.
+    env_no = os.environ.copy()
+    env_no.pop("ADME_9P_PATH", None)
+    p = cli("-9p=", "read", "/ctl", env=env_no)
+    if p.returncode != 1 or p.stderr.decode(errors="replace").strip() != \
+            "adme: 9p: no socket (set ADME_9P_PATH or pass -9p=<path>)":
+        raise RuntimeError("no-socket CLI error wrong: rc=%d err=%r" %
+                           (p.returncode, p.stderr))
+    p = cli("-9p=" + SOCK, "read", "/ctl")
+    if p.returncode != 0 or b"focus " not in p.stdout:
+        raise RuntimeError("cli read /ctl failed: rc=%d out=%r err=%r" %
+                           (p.returncode, p.stdout, p.stderr))
+    p = cli("-9p=" + SOCK, "write", "ctl", "echo M3T5CLI")
+    if p.returncode != 0:
+        raise RuntimeError("cli echo failed: rc=%d err=%r" % (p.returncode, p.stderr))
+    wait_log("M3T5CLI")
+    say("M3T5CLI")
+
+    # External shell opens a fixture via ctl: real editor window, no `:` parser.
+    fx = fixture_text(FIXTURE2)
+    p = cli("-9p=" + SOCK, "write", "ctl", "open " + FIXTURE2)
+    if p.returncode != 0:
+        raise RuntimeError("cli open failed: rc=%d err=%r" % (p.returncode, p.stderr))
+    idx = read_path(s, 10, ["index"], 90).decode()
+    rows = index_rows(idx)
+    opened = [r for r in rows if r[1] == FIXTURE2]
+    if len(opened) != 1:
+        raise RuntimeError("open did not create one window: %r" % idx)
+    wid = focus_wid(read_path(s, 10, ["ctl"], 91).decode())
+    if wid != opened[0][0]:
+        raise RuntimeError("open did not focus the new window: %r %r" % (wid, idx))
+    if read_path(s, 22, [wid, "body"], 92) != fx:
+        raise RuntimeError("open body mismatch: %r" % read_path(s, 22, [wid, "body"], 92))
+    p = cli("-9p=" + SOCK, "write", "ctl", "open " + FIXTURE2)
+    if p.returncode != 0:
+        raise RuntimeError("second cli open failed: rc=%d err=%r" % (p.returncode, p.stderr))
+    idx2 = read_path(s, 10, ["index"], 93).decode()
+    if len(index_rows(idx2)) != len(rows) or focus_wid(read_path(s, 10, ["ctl"], 94).decode()) != wid:
+        raise RuntimeError("re-open created a duplicate window: %r" % idx2)
+    p = cli("-9p=" + SOCK, "write", "ctl", "open " + FIXTURE2 + ".missing")
+    if p.returncode == 0 or b"cannot open" not in p.stderr:
+        raise RuntimeError("missing file open should fail: rc=%d err=%r" %
+                           (p.returncode, p.stderr))
+
+    # xdata = dot selection, independent of the addr register. Arm an event
+    # read first: the pty's ggVj@ is the barrier that proves the selection is
+    # in place before the byte-for-byte read below.
+    walk_open(s, 30, [wid, "event"], 0)
+    s.sendall(frame(116, 95, u32(30) + u64(0) + u32(8192)))
+    # This ctl write doubles as the editor-mailbox barrier and as proof that
+    # xdata must ignore addr (the selection spans two lines).
+    write_path(s, 31, ["ctl"], b"addr=1,1", 96)
+    say("M3T5XDATAARMED")
+    payload = event_reply(s, 95)
+    if not payload.startswith("execute "):
+        raise RuntimeError("xdata event payload wrong: %r" % payload)
+    wanted = b"alpha\nbeta\n"
+    got = read_path(s, 32, [wid, "xdata"], 97)
+    if got != wanted:
+        raise RuntimeError("xdata mismatch: %r != %r" % (got, wanted))
+    adata = read_path(s, 33, [wid, "data"], 98)
+    if adata != b"alpha\n":
+        raise RuntimeError("addr write-back did not land: " + repr(adata))
+    say("M3T5XDATADONE")
+
+    # A second server launch at the same socket is still refused by bind(2).
     p = subprocess.run(["./scripts/adme", "--virtual", "-9p=" + SOCK],
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, timeout=20)
     err = p.stderr.decode(errors="replace")
     if p.returncode == 0 or SOCK not in err or not os.path.exists(SOCK):
         raise RuntimeError("live-occupancy refusal wrong: rc=%d err=%r" % (p.returncode, err))
-    if read_path(s, 11, ["0", "body"], 24).decode() != full_body:
+    if read_path(s, 11, ["0", "body"], 99).decode() != full_body:
         raise RuntimeError("live server died after a refused second listen")
     say("M3T5NET")
 

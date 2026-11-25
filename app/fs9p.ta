@@ -485,6 +485,7 @@ fn leaf_index(name) {
   else if str.eq(name, "data") { 2 }
   else if str.eq(name, "tag") { 3 }
   else if str.eq(name, "event") { 4 }
+  else if str.eq(name, "xdata") { 5 }
   else { -1 }
 }
 
@@ -615,6 +616,49 @@ pub fn log_append(st, line) {
 pub fn log_read(st, off, n) {
   match st {
     FsState(_, _, log, _) -> clip(log, off, n)
+  }
+}
+
+// B3-1: replace only the shared-log field, keeping every fid/pend untouched.
+// The router uses this to seed each connection's state from the one shared
+// ring before a step and to publish the resulting log back to all clients.
+pub fn log_set(st, text) {
+  match st {
+    FsState(m, fids, _, pend) -> FsState(m, fids, text, pend)
+  }
+}
+
+// B3-1: decode a SERVER reply for the short-lived CLI. Requests use the
+// private ADT builders above; replies are deliberately plain lists because
+// the CLI lives in another module and cannot match imported constructors.
+pub fn reply(frame) {
+  let len = str.length(frame)
+  if len < 7 || u32_at(frame, 0) != len {
+    cons("err", cons("9p: bad frame", nil))
+  } else {
+    let typ = str.char_at(frame, 4)
+    if typ == RERROR {
+      match take_string(frame, 7, len) {
+        SBad -> cons("err", cons("9p: bad error", nil))
+        SOk(msg, end) -> if end != len {
+          cons("err", cons("9p: bad error", nil))
+        } else { cons("err", cons(msg, nil)) }
+      }
+    } else if typ == RREAD {
+      if len < 11 { cons("err", cons("9p: bad read", nil)) } else {
+        let n = u32_at(frame, 7)
+        if 11 + n != len { cons("err", cons("9p: bad read", nil)) }
+        else { cons("data", cons(str.substr(frame, 11, n), nil)) }
+      }
+    } else if typ == RWRITE {
+      if len != 11 { cons("err", cons("9p: bad write", nil)) }
+      else { cons("count", cons(str.from_int(u32_at(frame, 7)), nil)) }
+    } else if typ == RVERSION || typ == RATTACH || typ == RWALK || typ == ROPEN ||
+              typ == RCLUNK || typ == RSTAT || typ == RFLUSH {
+      cons("ok", nil)
+    } else {
+      cons("err", cons("9p: unexpected reply", nil))
+    }
   }
 }
 

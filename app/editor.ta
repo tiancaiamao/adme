@@ -73,9 +73,9 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/syntax"
 import "github.com/tiancaiamao/adme:app/view"
 import "github.com/tiancaiamao/adme:app/win"
+import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
-
 // messages the editor receives
 pub type EdMsg {
   Bytes(b: string) // raw input bytes from the terminal layer
@@ -109,6 +109,9 @@ pub type EdMsg {
   EdDataSet(wid: int, data: string, reply: Pid)
   EdTagSet(wid: int, tag: string, reply: Pid)
   EdCtl(cmd: string, reply: Pid)
+  // B3-1: read-only dot selection of one window, independent of the addr
+  // register. Plain-list reply: cons("xdata", cons(bytes, nil)).
+  EdXData(wid: int, reply: Pid)
   // M3-T4: the bridge mirrors which windows have a suspended /event read.
   // The editor uses this ONLY to choose external vs. builtin execution; it
   // never draws a frame for it. `from` is the bridge pid that owns the read.
@@ -362,6 +365,12 @@ fn ed_step(syn, st, r) {
           }
         }
       }
+          EdXData(wid, from) -> {
+        let _s = send(from, cons("xdata", cons(fs_xdata(st, wid), nil)))
+        ed_loop(syn, st)
+      }
+
+
       // M3-T4: watch mirror is state-only — no frame, no dispatch-event feed,
       // no buffer mutation. It lands before the next key from the same sender.
       EdEventListen(wid, from, count) -> ed_loop(syn, watch_set(st, wid, from, count))
@@ -3857,6 +3866,7 @@ pub fn msg_kind(m) {
     EdDataSet(_, _, _) -> "dataset"
     EdTagSet(_, _, _) -> "tagset"
     EdCtl(_, _) -> "ctl"
+    EdXData(_, _) -> "xdata"
     _ -> "other"
   }
 }
@@ -3907,6 +3917,40 @@ fn fs_addr_reply(st) {
         cons(lo, cons(hi, _)) -> cons(lo, cons(hi, nil))
         _ -> err_reply("9p: bad addr")
       }
+  }
+}
+
+// B3-1: /<win>/xdata = the raw dot selection, never the addr range. SelNone
+// (a bare cursor) has no selection, so it answers empty bytes, not one char.
+fn fs_xdata(st, wid) {
+  match st {
+    Ed(_, Doc(b, d, _, _, _, _, _, _, _, _, _), Wins(tr, fw, _, _, _, _), _, _) ->
+      if wid == fw {
+        xdata_of(b, d, sel_of_state(st))
+      } else {
+        match win.get(tr, wid) {
+          cons(Win(_, _, ls, wd, _, _, io, _, _, _, sl, _, _, _), _) ->
+            xdata_of(str.join(out_display(ls, io), "\n"), wd, sl)
+          _ -> ""
+        }
+      }
+  }
+}
+
+fn sel_of_state(st) {
+  // Doc fields: body dot top path crlf dirty isout buf anchor sel ae.
+  match st { Ed(_, Doc(_, _, _, _, _, _, _, _, _, sl, _), _, _, _) -> sl }
+}
+
+fn xdata_of(b, d, sl) {
+  match dot_of(d, sl) {
+    Cur(_) -> ""
+    Range(_, _, _) -> {
+      let dt = dot_of(d, sl)
+      let lo = sel_lo(b, dt)
+      let hi = sel_hi(b, dt)
+      if lo < 0 || hi <= lo { "" } else { str.substr(b, lo, hi - lo) }
+    }
   }
 }
 
@@ -4094,15 +4138,108 @@ fn fs_set_cf(st, cf2) {
   }
 }
 
+// B3-1: open/new/echo join the existing five verbs on the SAME EdCtl door.
+// `open` is deliberately NOT routed through the ':' command parser: that
+// parser is reserved for sam text commands (design §计划 1).
 fn fs_ctl(st, cmd) {
   let c = str.trim(cmd)
   if str.eq(c, "dot=addr") { fs_dot_addr(st) }
   else if str.eq(c, "get") { fs_get(st) }
   else if str.eq(c, "put") { fs_put(st) }
-  else if str.eq(c, "del") { FsDone(win_close(st), ok_reply()) } else {
+  else if str.eq(c, "del") { FsDone(win_close(st), ok_reply()) }
+  else if str.eq(c, "new") { fs_open_new(st, "", "", 0) }
+  else if str.eq(c, "echo") || starts_with(c, "echo ") { FsDone(ed_msg(st, after_first_word(c)), ok_reply()) }
+  else if str.eq(c, "open") || starts_with(c, "open ") { fs_open(st, after_first_word(c)) }
+  else {
     match str.split(c, "=") {
       cons("addr", cons(expr, _)) -> fs_addr_set(st, focus_of(st), expr)
       _ -> FsDone(st, err_reply(str.concat("9p: unsupported: ", first_word(c))))
+    }
+  }
+}
+
+fn starts_with(s, prefix) {
+  if str.length(s) < str.length(prefix) { false }
+  else { str.eq(str.substr(s, 0, str.length(prefix)), prefix) }
+}
+
+fn after_first_word(s) {
+  let i = str.index_of(s, " ")
+  if i < 0 { "" } else { str.trim(str.substr(s, i + 1, str.length(s) - i - 1)) }
+}
+
+fn expand_home(p) {
+  if str.eq(p, "~") { home_dir("") }
+  else if str.length(p) > 1 && str.char_at(p, 0) == 126 && str.char_at(p, 1) == 47 {
+    home_dir(str.substr(p, 1, str.length(p) - 1))
+  } else { p }
+}
+
+fn home_dir(rest) {
+  match os.getenv("HOME") {
+    Some(h) -> str.concat(home_prefix(h), rest)
+    None -> str.concat("~", rest)
+  }
+}
+
+fn home_prefix(h) {
+  if str.eq(h, "/") { "" }
+  else if str.length(h) > 0 && str.char_at(h, str.length(h) - 1) == 47 {
+    str.substr(h, 0, str.length(h) - 1)
+  } else { h }
+}
+
+fn find_path_win(ws, path) {
+  match ws {
+    nil -> -1
+    cons(w, t) -> match w {
+      Win(wid, _, _, _, _, _, _, nm, _, _, _, _, _, _) ->
+        if str.eq(nm, path) { wid } else { find_path_win(t, path) }
+      _ -> find_path_win(t, path)
+    }
+  }
+}
+
+// Focus an already displayed window without building a second view. The old
+// focus is written to its leaf first — the same discipline as SPC w w.
+fn focus_window(st, wid) {
+  match st {
+    Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), ms, io) ->
+      if wid == fw { st } else {
+        let cw = win_refresh(tr, fw, bufs, out_mirror(str.split(b, "\n"), wio), d, t, wio, pa, dy, cf, sl, ae)
+        apply_focus(st, win.put(tr, fw, cw), wid)
+      }
+  }
+}
+
+fn fs_open(st, raw) {
+  let path = expand_home(raw)
+  if str.length(path) == 0 {
+    FsDone(st, err_reply("9p: open: missing path"))
+  } else {
+    match find_path_win(pane_list0(st), path) {
+      wid -> if wid >= 0 { FsDone(focus_window(st, wid), ok_reply()) }
+        else {
+          let fd = fileio.open_file(path)
+          let e = fileio.fd_err(fd)
+          if str.length(e) > 0 { FsDone(st, err_reply(e)) }
+          else { fs_open_new(st, path, fileio.fd_text(fd), fileio.fd_crlf(fd)) }
+        }
+    }
+  }
+}
+
+// One new buffer + one new window below the focus, then focus it. BLoad is a
+// load (not an edit), so the new buffer's undo log starts empty.
+fn fs_open_new(st, path, txt, cf) {
+  match st {
+    Ed(cm, Doc(b, d, t, pa, cf0, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx), msg, io) -> {
+      let nb = buffer.start()
+      let _l = send(nb, BLoad(txt))
+      let nw = win.win_new(nx, nb, str.split(txt, "\n"), 0, 0, 0, 0, path, 0, cf, SelNone, "1,$")
+      let cw = win_refresh(tr, fw, bufs, out_mirror(str.split(b, "\n"), wio), d, t, wio, pa, dy, cf0, sl, ae)
+      let tr2 = win.split_at(win.put(tr, fw, cw), fw, 0, nw)
+      FsDone(apply_focus(st, tr2, nx), ok_reply())
     }
   }
 }

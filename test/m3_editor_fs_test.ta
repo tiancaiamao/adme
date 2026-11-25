@@ -130,13 +130,35 @@ fn quiesce(snk, idle) {
 
 // Forwards everything unchanged (reply pids are embedded in the messages, so
 // the editor answers the bridge directly). Counts EdSnapshot and EdBody only.
-fn proxy(real, nb, ns) {
+fn proxy(real, nb, ns) { proxy_mode(real, nb, ns, 0) }
+
+// B3-1: a noisy proxy injects an unrelated actor message into the bridge's
+// mailbox BEFORE the editor's real snapshot reply. Multi-client routers can
+// see FsFrame / EdEventPush while an ask is in flight; those must not be
+// mistaken for the editor reply.
+fn noisy_proxy(real, nb, ns) { proxy_mode(real, nb, ns, 1) }
+
+fn proxy_mode(real, nb, ns, noise) {
   match recv() {
-    cons('body, fp) -> { send(fp, nb); proxy(real, nb, ns) }
-    cons('snap, fp) -> { send(fp, ns); proxy(real, nb, ns) }
-    EdBody(wid, from) -> { let _s = send(real, EdBody(wid, from)); proxy(real, nb + 1, ns) }
-    EdSnapshot(from) -> { let _s = send(real, EdSnapshot(from)); proxy(real, nb, ns + 1) }
-    m -> { let _s = send(real, m); proxy(real, nb, ns) }
+    cons('body, fp) -> { send(fp, nb); proxy_mode(real, nb, ns, noise) }
+    cons('snap, fp) -> { send(fp, ns); proxy_mode(real, nb, ns, noise) }
+    EdBody(wid, from) -> { let _s = send(real, EdBody(wid, from)); proxy_mode(real, nb + 1, ns, noise) }
+        EdSnapshot(from) -> {
+      if noise == 1 {
+        // Own the reply first so the noise is GUARANTEED to be ahead of it in
+        // the bridge's mailbox (different senders have no ordering contract).
+        let _s = send(real, EdSnapshot(self()))
+        let snap = recv()
+        let _n = send(from, EdExit)
+        let _r = send(from, snap)
+        proxy_mode(real, nb, ns + 1, noise)
+      } else {
+        let _s = send(real, EdSnapshot(from))
+        proxy_mode(real, nb, ns + 1, noise)
+      }
+    }
+
+    m -> { let _s = send(real, m); proxy_mode(real, nb, ns, noise) }
   }
 }
 
@@ -529,6 +551,20 @@ fn main() {
   let ebd2 = check_int("E7/B after get cleared dirty, :q exits", ex2, 1)
   let ebd3 = check_int("B ctl get on the dirty editor succeeded", resp_type(cr), 119)
 
+  // B3-1: the bridge must skip unrelated mail while waiting for an editor
+  // reply; the first connection's log read after three short-lived peers
+  // used to time out when a router message was taken as a reply.
+  let npx = spawn(fn { noisy_proxy(ed, 0, 0) })
+  let nr = step(npx, fs0(), fs9p.request(1, fs9p.version_req(4096, "9P2000")))
+    let eNoise = check_int("B3-1 bridge ignores non-reply mail while asking editor",
+    resp_type(out_of(nr)), 101)
+  // The skipped message must survive in the mailbox for the router loop; a
+  // recv_after that stole it as the editor reply leaves nothing here.
+  let leftover = recv_after(1000)
+  let survived = match leftover { EdExit -> 1; _ -> 0 }
+  let eNoiseLeft = check_int("B3-1 unrelated mail stays queued for the router", survived, 1)
+
+
   let rs0 = nil
   let rs1 = cons(e1a, rs0)
   let rs2 = cons(e1b, rs1)
@@ -593,7 +629,10 @@ fn main() {
   let rs44 = cons(e9c, rs43)
   let rs45 = cons(ebd1, rs44)
   let rs46 = cons(ebd2, rs45)
-  let rsFinal = cons(ebd3, rs46)
+    let rs47 = cons(ebd3, rs46)
+  let rs48 = cons(eNoise, rs47)
+  let rsFinal = cons(eNoiseLeft, rs48)
+
   let total = len_of(rsFinal, 0)
   let fails = fails_of(rsFinal, 0)
   let _r1 = fs.remove(fpath)

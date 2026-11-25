@@ -52,6 +52,7 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/fs9psrv"
+import "github.com/tiancaiamao/adme:app/fs9pcli"
 import "tinyactor:lib/file"
 import "github.com/tiancaiamao/adme:app/fileio"
 import "tinyactor:lib/os"
@@ -82,19 +83,37 @@ fn main() {
     Err(m) -> fail(str.concat(str.concat("adme: ", m), str.concat("\n", USAGE)), 2)
     Ok(p) -> {
       let want9p = has_9p_token(raw)
-      let np = np_path(p, want9p)
-      check_np_combo(p, np)
-      let e1 = selfcheck()
       let pos = arg.positionals(p)
-      let path = if null?(pos) { "" } else { car(pos) }
-      // pos is nil when no positional was given, and the current tavm makes
-      // cdr(nil) a hard error (upstream #236 strictness) — guard it so a bare
-      // `adme` / `adme --virtual --replay f` still reaches start().
-      let more = if null?(pos) { nil } else { cdr(pos) }
-      if null?(more) {
-        start(p, path, np)
+      // B3-1 disambiguation: only with an explicit 9p token AND a leading
+      // read/write positional plus a path does this become client mode.
+      // norm9p() leaves the following token as a positional, so both the bare
+      // and the = form land here; every other shape keeps the editor path.
+      if want9p == 1 && null?(cli_verb(pos)) == false {
+        let sock = cli_socket(raw)
+        if str.length(sock) == 0 {
+          fail("adme: 9p: no socket (set ADME_9P_PATH or pass -9p=<path>)", 1)
+        } else {
+          let verb = car(cli_verb(pos))
+          let rest = cdr(cli_verb(pos))
+          let target = car(rest)
+          let args = cdr(rest)
+          let data = str.join(args, " ")
+          os.exit(fs9pcli.run(sock, verb, target, data))
+        }
       } else {
-        fail(str.concat("adme: unexpected arguments after file\n", USAGE), 2)
+        let np = np_path(p, want9p)
+        check_np_combo(p, np)
+        let e1 = selfcheck()
+        let path = if null?(pos) { "" } else { car(pos) }
+        // pos is nil when no positional was given, and the current tavm makes
+        // cdr(nil) a hard error (upstream #236 strictness) — guard it so a bare
+        // `adme` / `adme --virtual --replay f` still reaches start().
+        let more = if null?(pos) { nil } else { cdr(pos) }
+        if null?(more) {
+          start(p, path, np)
+        } else {
+          fail(str.concat("adme: unexpected arguments after file\n", USAGE), 2)
+        }
       }
     }
   }
@@ -109,6 +128,42 @@ fn norm9p(ts) {
     cons(h, t) -> cons(
       if str.eq(h, "-9p") { "-9p=" } else { if str.eq(h, "--9p") { "--9p=" } else { h } },
       norm9p(t))
+  }
+}
+
+fn cli_verb(pos) {
+  if null?(pos) { nil } else {
+    let v = car(pos)
+    if (str.eq(v, "read") || str.eq(v, "write")) && null?(cdr(pos)) == false {
+      // Return the whole positional tail: the caller needs the verb AND the
+      // path/data that follow it.
+      pos
+    } else { nil }
+  }
+}
+
+
+// Explicit -9p=<path> / --9p=<path> wins; a bare -9p (normalized to "-9p=")
+// falls through to ADME_9P_PATH. Absence of both is handled by main().
+fn cli_socket(ts) {
+  let ex = explicit_9p(ts)
+  if str.length(ex) > 0 { ex } else {
+    match os.getenv("ADME_9P_PATH") {
+      Some(v) -> v
+      None -> ""
+    }
+  }
+}
+
+fn explicit_9p(ts) {
+  match ts {
+    nil -> ""
+    cons(h, t) ->
+      if str.eq(h, "-9p=") || str.eq(h, "--9p=") { "" }
+      else if ninep_eq(h) {
+        let pre = if str.eq(str.substr(h, 0, 4), "-9p=") { "-9p=" } else { "--9p=" }
+        str.substr(h, str.length(pre), str.length(h) - str.length(pre))
+      } else { explicit_9p(t) }
   }
 }
 

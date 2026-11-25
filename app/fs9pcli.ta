@@ -1,0 +1,191 @@
+// app/fs9pcli.ta — B3-1 short-lived 9P2000 client for `adme -9p read|write`.
+//
+// It reuses fs9p's request builders and reply decoder: no second codec, no
+// wire-shape change. The socket fd is BLOCKING (unixsock.connect), so a slow
+// peer parks the actor in net.read/net.write's poller instead of being
+// polled by TA code. No actor is spawned: main() stays in this call until the
+// whole command has finished and then exits with its status.
+import "github.com/tiancaiamao/adme:app/fs9p"
+import "tinyactor:lib/file"
+import "tinyactor:lib/list"
+import "tinyactor:lib/net"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+const MSIZE = 8192
+const CHUNK = 8000 // Twrite frame = 23 bytes header + data; stay under msize
+const NOFID = 4294967295
+
+type Reply {
+  Reply(fd: int, tag: int, kind: string, value: string)
+}
+
+pub fn run(path, verb, target, argdata) {
+  let fd = unixsock.connect(path)
+  if fd <= 0 {
+    err_line(str.concat("adme: 9p: cannot connect ", str.concat(path,
+      str.concat(" (errno=", str.concat(str.from_int(unixsock.errno()), ")")))))
+  } else {
+    match handshake(fd) {
+      Reply(f, _, "err", msg) -> { let _c = net.close(f); err_line(msg) }
+      Reply(f, _, _, _) -> {
+        let names = path_names(target)
+        match if null?(names) {
+          io(f, 1, verb, payload(argdata))
+        } else {
+          match rpc(f, 3, fs9p.walk_req(1, 2, names)) {
+            Reply(_, _, "err", msg) -> Reply(f, 3, "err", msg)
+            Reply(_, _, _, _) -> io(f, 2, verb, payload(argdata))
+          }
+        } {
+          Reply(c, t, "err", msg) -> {
+            let fid = if null?(names) { 1 } else { 2 }
+            let _cl = rpc(c, 7, fs9p.clunk_req(fid))
+            let _x = net.close(c)
+            err_line(msg)
+          }
+          Reply(c, t, kind, txt) -> {
+            let fid = if null?(names) { 1 } else { 2 }
+            let _cl = rpc(c, 7, fs9p.clunk_req(fid))
+            let _x = net.close(c)
+            if str.eq(kind, "text") {
+              let _w = file.write("/dev/stdout", txt)
+              0
+            } else { 0 }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn payload(argdata) {
+  if str.length(argdata) > 0 { argdata } else { stdin_all("") }
+}
+
+fn stdin_all(acc) {
+  match net.read(0, MSIZE) {
+    'eof -> acc
+    -1 -> acc
+    nil -> { let _t = recv_after(5); stdin_all(acc) }
+    chunk -> stdin_all(str.concat(acc, chunk))
+  }
+}
+
+fn handshake(fd) {
+  match rpc(fd, 1, fs9p.version_req(MSIZE, "9P2000")) {
+    Reply(f, _, "err", msg) -> Reply(f, 1, "err", msg)
+    Reply(f, _, _, _) -> match rpc(f, 2, fs9p.attach_req(1, "", "")) {
+      Reply(g, _, "err", msg) -> Reply(g, 2, "err", msg)
+      Reply(g, _, _, _) -> Reply(g, 2, "ok", "")
+    }
+  }
+}
+
+fn io(fd, fid, verb, data) {
+  let mode = if str.eq(verb, "write") { 1 } else { 0 }
+  match rpc(fd, 4, fs9p.open_req(fid, mode)) {
+    Reply(f, _, "err", msg) -> Reply(f, 4, "err", msg)
+    Reply(f, _, _, _) ->
+      if str.eq(verb, "read") {
+        read_all(f, fid, 0, "")
+      } else {
+        write_data(f, fid, data, 0)
+      }
+  }
+}
+
+fn read_all(fd, fid, off, acc) {
+  match rpc(fd, 5, fs9p.read_req(fid, off, MSIZE)) {
+    Reply(f, _, "err", msg) -> Reply(f, 5, "err", msg)
+    Reply(f, _, "data", "") -> Reply(f, 5, "text", acc)
+    Reply(f, _, "data", chunk) -> read_all(f, fid, off + str.length(chunk), str.concat(acc, chunk))
+    Reply(f, _, _, _) -> Reply(f, 5, "err", "9p: bad read reply")
+  }
+}
+
+fn write_data(fd, fid, data, off) {
+  if off >= str.length(data) {
+    Reply(fd, 6, "ok", "")
+  } else {
+    let n = if str.length(data) - off > CHUNK { CHUNK } else { str.length(data) - off }
+    match rpc(fd, 6, fs9p.write_req(fid, off, str.substr(data, off, n))) {
+      Reply(f, _, "err", msg) -> Reply(f, 6, "err", msg)
+      Reply(f, _, _, _) -> write_data(f, fid, data, off + n)
+    }
+  }
+}
+
+// One request, one reply frame. A blocking fd means net.read only yields on
+// EAGAIN, which cannot happen here; the nil arms are a defensive retry.
+fn rpc(fd, tag, req) {
+  let _w = write_bytes(fd, fs9p.request(tag, req), 0)
+  match recv_frame(fd, "") {
+    nil -> Reply(fd, tag, "err", "9p: socket EOF")
+    cons(frame, _) -> match fs9p.reply(frame) {
+      cons("err", cons(msg, _)) -> Reply(fd, tag, "err", msg)
+      cons("data", cons(txt, _)) -> Reply(fd, tag, "data", txt)
+      cons("count", cons(n, _)) -> Reply(fd, tag, "ok", n)
+      _ -> Reply(fd, tag, "ok", "")
+    }
+  }
+}
+
+fn recv_frame(fd, pending) {
+  let buf = if str.length(pending) > 0 { pending } else {
+    match net.read(fd, MSIZE) {
+      nil -> { let _t = recv_after(5); "" }
+      'eof -> ""
+      -1 -> ""
+      "" -> ""
+      chunk -> chunk
+    }
+  }
+  if str.length(buf) < 4 { nil } else {
+    let n = fs9p.frame_size(buf)
+    if n < 7 || str.length(buf) < n {
+      match net.read(fd, MSIZE) {
+        nil -> { let _t = recv_after(5); recv_frame(fd, buf) }
+        'eof -> nil
+        -1 -> nil
+        "" -> nil
+        chunk -> recv_frame(fd, str.concat(buf, chunk))
+      }
+    } else {
+      cons(fs9p.frame1(buf), cons(fs9p.frame_rest(buf), nil))
+    }
+  }
+}
+
+fn write_bytes(fd, s, off) {
+  if str.length(s) <= off { 1 } else {
+    match net.write(fd, str.substr(s, off, str.length(s) - off)) {
+      0 -> 0
+      -1 -> 0
+      nil -> { let _t = recv_after(5); write_bytes(fd, s, off) }
+      n -> write_bytes(fd, s, off + n)
+    }
+  }
+}
+
+// "/0/data" -> ("0","data"); "ctl" -> ("ctl"). Leading/trailing slashes and
+// repeated separators are ignored; the walk always starts at the root fid.
+fn path_names(path) {
+  match str.split(path, "/") {
+    nil -> nil
+    cons(h, t) -> if str.length(h) == 0 { path_names2(t, nil) } else { path_names2(cons(h, t), nil) }
+  }
+}
+
+fn path_names2(xs, acc) {
+  match xs {
+    nil -> list.reverse(acc)
+    cons(h, t) -> if str.length(h) == 0 { path_names2(t, acc) } else { path_names2(t, cons(h, acc)) }
+    _ -> list.reverse(acc)
+  }
+}
+
+fn err_line(msg) {
+  let _w = file.write("/dev/stderr", str.concat(msg, "\n"))
+  1
+}
