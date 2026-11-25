@@ -886,9 +886,10 @@ undo 片段」（`settle_outs`）在 UI 上**唯一**可达的路径（一次长
   字节。收尾重定向与 `|` 同构（外层 wrapper 的 stderr 丢弃、`2>&1` 留在子进程自己的 shell 里）。
 - 参照：ad 把 kill 做成**额外命令**而非窗口键 —— 我们照此（不做 `SPC` 绑定）。
 
-**按键可配置（M2 设计项，不在 M1.1）**：现在是 `key_id()` 封闭清单。用户 2026-10-21 要求方向是
+**按键可配置（M2 设计项；B3-2 已落地第一版）**：现在是 `key_id()` 封闭清单。用户 2026-10-21 要求方向是
 **emacs 式「灵活性留给用户」** ⇒ 键表外置（配置文件 / `:(un)map` 式命令）取代封闭清单，§5.1 的清单
-届时退化为**默认键表**（仍是权威，只是可被覆盖）。
+届时退化为**默认键表**（仍是权威，只是可被覆盖）。B3-2 落的是 `~/.adme/config.toml` 的
+`[keys.normal]` 只读启动配置（run/send_keys 两种动作），`:(un)map` 仍未做；完整文法与优先级见 §4.7.15。
 
 **undo 现状与后续**：M1/M1.1 是**线性事务栈**（一条命令 = 一个事务，§4.2）。用户 2026-10-21 指出这块
 「比较复杂」，要对标 vim（undo tree / undo 块 / 持久 undo）与 emacs（undo list、redo = undo 的 undo、
@@ -1607,7 +1608,81 @@ O(capture × 上下文行) ≈ 70 万步 ⇒ **首屏 630 ms 后触发预算闸�
 （C 侧检查在，只有真实资产能触发）；③ 用户自定义 `[filetypes.*]` 新增语言的端到端 tty 用例只覆盖
 内建 7 个 + 配置覆盖路径（单测里覆盖）。
 
+### 4.7.15 用户键位与两个内建 leader 命令（B3-2）
+
+本节是 §5.1 清单的**可执行扩展口径**：清单仍是默认键位的唯一权威；用户只能**覆盖**，不能新增清单外
+的内建键。配置只在真 TTY（`md=="term"`）启动时读一次，虚拟/replay/collect 完全不读，所以既有
+golden/replay 帧逐字节不变（同 §4.7.11/§4.7.13 的 `md` 闸）。
+
+**文件与文法**：`~/.adme/config.toml` 的 `[keys.normal]`，键是 TOML 带引号字符串，值是内联表。
+键串按 ASCII 空格分 token：
+
+- 首 token 为 `<space>` ⇒ leader 序列，后面的 token 依次是路径；`"<space> f f"` ⇒ 表行
+  path=`f`、key=`f`（任意深度，沿用 §2.1.6 的数据表语义，没有二层限制）。
+- 单个可打印字符（`N`、`>`、`<`、UTF-8 单字）⇒ NORMAL 直接键覆盖。
+- `C-<x>`（`x` 为 ASCII 字母）⇒ 解码成 `input.Ctrl(code)`，与 `C-f` 等既有控制键同命名空间。
+- 特殊键名 `<enter>` `<tab>` `<bspace>` `<esc>` `<up>` `<down>` `<left>` `<right>` `<home>` `<end>`
+  `<pgup>` `<pgdn>` `<del>` `<backtab>` 与 `<space>` 由 `app/input.ta` 的**同一张名字表**解码
+  （`named`/`event_name`）；`<page-up>`/`<page-down>` 是 `<pgup>`/`<pgdn>` 的别名。表外的名字 ⇒
+  该条跳过 + 启动状态行一条 `keys: ...` 提示，不崩。所有坏条目（以及可能的 theme 错误）合并成
+  **一条单行** `EdStartupMsg`，条目间用 ` | ` 分隔、裸 `\n` 一律替换掉——状态行的模型是「Row 是一行」，
+  不能让消息把屏幕上滚、顶掉 header；每条消息的全文仍在字符串里，单测逐条核对。
+
+值二选一：`{ run = "<program>" }` 或 `{ send_keys = "<key…>" }`。`send_keys` 的值按同一文法再解码：
+`<...>`/`C-x` 各算一键，裸可打印串按 UTF-8 码点逐字展开（`gg` = 两次 `g`），空格分 token；
+全是不可识别名字的值 ⇒ 跳过并提示。既不是字符串、`run`/`send_keys` 同时存在或都没有 ⇒ 跳过并提示。
+沿用 §4.7.12 的容错：坏条目跳过，其余条目照常生效，编辑器照常起。
+
+**优先级与分发形状**：用户绑定先查（单键走 `handle_key` 的一层查表，leader 走同一张表的
+`user_leader_step`），命中即不再进 `normal_ev`/`leader_table()`；未命中才走原封闭清单。所以
+`SPC f f` / `SPC o t` 被用户重绑时内建让位，且大分发器不为这两键增加 `if`。
+
+**动作语义**：
+
+- `run` = 把 `<program>` 交给唯一的 exec actor（`ExecReq(XAppend)`，`sh -c`、异步、串行、无看门狗、
+   child 自己的 shell 内 `exec 2>&1`），stdout+stderr 一起流进 `+output`；编辑器只发消息，不轮询、
+  不等待。cwd = 编辑器 cwd。
+- `send_keys` = 解码后的 `input.Event` 一次性喂回 `feed()`（与 replay/虚拟键同一入口），可以拼出
+  leader 序列。深度封顶 1：展开出的键若又命中另一条 `send_keys` 绑定，该次展开被忽略并写状态行，
+  防止自环；命中 `run` 绑定仍允许执行。
+
+**env 传递（无 `os.setenv`）**：`scripts/adme` 在 exec 编辑器前把自己的绝对路径 export 成
+`ADME_CLI_CMD`；main 把 `ADME_9P_PATH`（9p opt-in 时非空）与读到的 `ADME_CLI_CMD` 交给编辑器，
+编辑器在每个 `run` 前拼 `export NAME='…'; ` 前缀（POSIX 单引号转义）交给 `sh -c`，因此 run 出来的
+脚本及其子进程都能用 `"$ADME_CLI_CMD" -9p write /ctl`。**tmux popup 是例外**：真 tmux 只把 server env
+白名单传给 popup 命令，这两个自定义变量到不了 popup 的 bash；所以 `SPC f f` 把同样的 `export` 前缀
+（与 `env_prefix` 同一套单引号转义）**嵌进 `bash -c` 的程序文本**里，整个程序文本再作为一个单引号
+转义的 argv 项交给 tmux。裸 tinyactor 启动时两个 env 都可能缺，run 机制照常，只是依赖它们的两个内建按
+下面规则降级。回写只有 9p ctl `open` 一条通道。
+
+**内建 `SPC f f`（找文件）**：条件 = `$TMUX` 非空、`ADME_CLI_CMD` 非空且 9p 已开。程序形状
+（tmux 收到的 argv）为：
+
+```
+argv:    display-popup -E -d "$PWD" bash -c <program>
+program: export ADME_9P_PATH='…'; export ADME_CLI_CMD='…'; p=; read -e -p "open file> " p || exit 0; [ -n "$p" ] || exit 0; printf "open %s\n" "$p" | "$ADME_CLI_CMD" -9p write /ctl
+```
+
+`<program>` 是一个 POSIX 单引号转义后的 argv 项（外层再转义一次，路径含空格/`'` 也安全）。
+`$PWD` 在 editor 的 `sh -c` 里展开成编辑器 cwd；**不再**有「popup 里的 bash 从继承 env 拿到变量」
+这回事（真机白名单会丢掉它们）。空输入或 `read` 失败（取消）⇒ 不写 ctl、零副作用。
+
+任一前置不满足 ⇒ 状态行 `SPC f f: needs tmux / run via scripts/adme with -9p`，零副作用。
+
+**内建 `SPC o t`（选区 → 新终端）**：条件 = `$TMUX` 非空。dot 必须是字符/行选区（`v`/`V`），
+裸光标与空选区 ⇒ 状态行 `SPC o t: no selection (v or V first)`，零副作用（与 `@` 同屋规）。
+选区文本按 POSIX 单引号规则转义后作为 `sh -c` 的**一个参数**传给：
+
+```
+new-window -c "$PWD" -- sh -c '<选区单引号转义后的原文>'
+```
+
+`top`、`cargo run`、带空格/单引号的命令都不被二次解释；无 tmux ⇒ 状态行
+`SPC o t: needs tmux`，零副作用。
+
 ## 5. 验收场景（P0）
+
+
 
 ### 5.1 M0 键位清单（审查 M6；R3 起：**清单是权威，spec 是它的可执行化**）
 
@@ -1622,7 +1697,9 @@ O(capture × 上下文行) ≈ 70 万步 ⇒ **首屏 630 ms 后触发预算闸�
   **`p`** 粘贴最近一次删除；**`o`** 在光标行下方开新行并进 INSERT、**`O`** 在光标行上方开新行并进 INSERT（**B1 新增**，语义见下）；**`ctrl+e` `ctrl+y`** 视口下/上滚一行、
   **`ctrl+d` `ctrl+u`** 视口下/上翻半屏、**`ctrl+f` `ctrl+b`** 视口下/上翻一屏（B4 新增，语义见下）；
     **`@`** 执行 dot（**M1 新增**，语义见下与 §4.7.1）；**`|`** dot 喂 stdin + stdout 替换 dot（**M1 新增**，§4.7.2）；
-  **`v`**（charwise 选择）/ **`V`**（linewise 选择，即**选行**）/ **`*`**（ExpandDot）（**M1 新增**，§4.7.3）；
+      **`v`**（charwise 选择）/ **`V`**（linewise 选择，即**选行**）/ **`*`**（ExpandDot）（**M1 新增**，§4.7.3）；
+  **`SPC f f`**（tmux popup 找文件，经 9p ctl `open`；**B3-2 新增**，§4.7.15）、
+  **`SPC o t`**（选区文本进 `tmux new-window` 执行；**B3-2 新增**，§4.7.15）；
   行号列与水平滚动是**显示层**行为，不新增键位（`0` 兼做 `lft` 归零，§4.8）；
     **`d`** / **`c`** / **`x`** 在**非空选区**下 = 删除 / 删除并进 INSERT / 删除（`x` 是 `d` 的别名）（**M1.1 新增**，§4.7.4；空选区下 `d` 删一个字符、`c` 改一个字符（= vim 的 `s`，**不单设** `s` 键））；**`SPC w c`** 关闭焦点窗（**M1.1 新增**，见下）
 - **INSERT**：可打印字符（含 `d` `p` `o`——模式决定语义，INSERT 里它们永远是普通字符）、
@@ -1635,8 +1712,8 @@ O(capture × 上下文行) ≈ 70 万步 ⇒ **首屏 630 ms 后触发预算闸�
 - 清单外一律 backlog（B4 后仍未做：`yy`、多 buffer、`? N`、OSC 52 剪贴板、
   `ctrl+o`/`ctrl+i` 跳转表与 `zz` 系列、`}`/`{` 段移动；**M1 后仍未做**：窗口菜单其余项
   `SPC w s`（分割）/`SPC w h l`（左右窗）、which-key 提示、`SPC b` 多 buffer 菜单；
-  **用户自定义键位（emacs 式 `define-key` 那一档）列为 M2 设计项** —— 本清单仍是唯一权威，
-  但方向是把 `key_id()` 的封闭清单换成可配置键表，见 §4.7.4「按键可配置」）
+      **用户自定义键位（emacs 式 `define-key` 那一档）已在 B3-2 落地**：`[keys.normal]` 的默认键表仍由本节权威给出，用户绑定只做「查表在先」的覆盖，见 §4.7.15）
+
 - ESC 与转义序列消歧超时 **40ms**（input.ta 状态机参数）
 
 **R3 新增键位语义**（用户可见行为，逐条可测；实现在 `app/editor.ta`）

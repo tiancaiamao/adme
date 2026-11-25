@@ -1,4 +1,8 @@
+import "tinyactor:lib/list"
+import "tinyactor:lib/str"
+
 // app/input.ta — terminal input byte stream → Event decoding state machine
+
 // (P1-T3, task .pge/tasks/task-p1-t3.md).
 //
 // Pure functions + explicit state: no actors, no clock, no terminal I/O.
@@ -405,5 +409,108 @@ fn between(c, lo, hi) {
     } else {
       true
     }
+  }
+}
+
+// ---- B3-2: the ONE name table, shared with [keys.normal] ------------------
+// The decoder emits the canonical Event names below; configuration text uses
+// the `<...>` spellings. Keeping both directions here is what makes a config
+// token and a decoded key compare equal without a second hand-written table.
+const LOWER_ABC = "abcdefghijklmnopqrstuvwxyz"
+const UPPER_ABC = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// named(token) -> the Event a config token names, or nil when the name is
+// outside the shared table. Printable single characters (including UTF-8) are
+// KeyCh; `C-x` is the same Ctrl namespace the decoder uses.
+pub fn named(tok) {
+  if str.length(tok) == 0 {
+    nil
+  } else {
+    if str.eq(tok, "<space>") {
+      KeyCh(" ")
+    } else {
+      if str.char_at(tok, 0) == 60 {
+        named_angle(tok)
+      } else {
+        if str.length(tok) >= 3 && str.eq(str.substr(tok, 0, 2), "C-") {
+          named_ctrl(str.substr(tok, 2, str.length(tok) - 2))
+        } else {
+          if char_count(tok, 0) == 1 { KeyCh(tok) } else { nil }
+        }
+      }
+    }
+  }
+}
+
+// Angle aliases share the decoder's canonical names; <page-down> and
+// <pgdn> are both spellings of the same Key("pgdn").
+fn named_angle(tok) {
+  match angle_lookup(angle_pairs(), tok) {
+    Some(nm) -> Key(nm)
+    None -> nil
+  }
+}
+
+fn angle_pairs() {
+  cons(cons("<enter>", "enter"), cons(cons("<cr>", "enter"),
+  cons(cons("<return>", "enter"), cons(cons("<tab>", "tab"),
+  cons(cons("<bspace>", "bspace"), cons(cons("<bs>", "bspace"),
+  cons(cons("<backspace>", "bspace"), cons(cons("<esc>", "esc"),
+  cons(cons("<up>", "up"), cons(cons("<down>", "down"),
+  cons(cons("<left>", "left"), cons(cons("<right>", "right"),
+  cons(cons("<home>", "home"), cons(cons("<end>", "end"),
+  cons(cons("<pgup>", "pgup"), cons(cons("<page-up>", "pgup"),
+  cons(cons("<pgdn>", "pgdn"), cons(cons("<page-down>", "pgdn"),
+  cons(cons("<del>", "del"), cons(cons("<backtab>", "backtab"), nil))))))))))))))))))))
+}
+
+fn angle_lookup(xs, tok) {
+  match xs {
+    nil -> None
+    cons(pair, rest) -> {
+      match pair {
+        cons(spelling, nm) -> if str.eq(tok, spelling) { Some(nm) } else { angle_lookup(rest, tok) }
+        _ -> angle_lookup(rest, tok)
+      }
+    }
+  }
+}
+
+fn named_ctrl(ch) {
+  if str.length(ch) != 1 {
+    nil
+  } else {
+    let lo = str.index_of(LOWER_ABC, ch)
+    if lo >= 0 {
+      Ctrl(lo + 1)
+    } else {
+      let up = str.index_of(UPPER_ABC, ch)
+      if up >= 0 { Ctrl(up + 1) } else { nil }
+    }
+  }
+}
+
+fn char_count(s, i) {
+  if i >= str.length(s) {
+    0
+  } else {
+    let b = str.char_at(s, i)
+    let step = if b >= 128 && b <= 191 { 0 } else { 1 }
+    step + char_count(s, i + 1)
+  }
+}
+
+// event_name is the inverse spelling used by the leader table: "f", "C-f",
+// "pgdn", "space" for a bare space. Non-key events answer "" (never a binding).
+pub fn event_name(ev) {
+  match ev {
+    KeyCh(ch) -> if str.eq(ch, " ") { "space" } else { ch }
+    Key(nm) -> nm
+    Ctrl(code) -> if code >= 1 && code <= 26 {
+                    str.concat("C-", str.substr(LOWER_ABC, code - 1, 1))
+                  } else if code >= 28 && code <= 31 {
+                    str.concat("C-", str.substr("4567", code - 28, 1))
+                  } else { "" }
+    _ -> ""
   }
 }

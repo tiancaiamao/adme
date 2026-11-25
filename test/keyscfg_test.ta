@@ -1,0 +1,101 @@
+// test/keyscfg_test.ta — B3-2: [keys.normal] grammar + merged lookup primitives.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/keyscfg"
+import "github.com/tiancaiamao/adme:app/input"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    1
+  }
+}
+fn ck_int(name, got, want) {
+  if got == want { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(" | want ", str.from_int(want)))))))
+    1
+  }
+}
+fn len(xs) {
+  match xs {
+    nil -> 0
+    cons(_, t) -> 1 + len(t)
+  }
+}
+fn tok_str(xs) {
+  match xs {
+    nil -> ""
+    cons(x, nil) -> x
+    cons(x, t) -> str.concat(x, str.concat(" ", tok_str(t)))
+  }
+}
+
+fn main() {
+  let text = "[keys.normal]\r\n\"<space> f f\" = { run = \"open\" }\n\"N\" = { send_keys = \"gg\" }\n\"C-f\" = { run = \"forward\" }\n\"<space> x y\" = { send_keys = \"<page-down>\" }\n\">\" = { run = \"indent\" }\n\"<space> bad\" = { run = \"\" }\n\"?\" = { bogus = \"x\" }\n\"<nope>\" = { run = \"x\" }\n\"!\" = { run = 1, send_keys = \"gg\" }\n"
+  let c = keyscfg.from_text(text)
+  let fails = 0
+  let fails = fails + ck_int("five good bindings", len(keyscfg.bindings(c)), 5)
+  let fails = fails + ck_int("four bad entries skipped with messages", len(keyscfg.errors(c)), 4)
+  let fails = fails + ck("first error names the bad key", contains(car(keyscfg.errors(c)), "<space> bad"))
+
+  let bff = keyscfg.match_path(c, cons("f", cons("f", nil)))
+  let fails = fails + ck("built-in path is overridable by data", present(bff))
+  let fails = fails + ck_str("leader binding keeps its token path", tok_str(keyscfg.bind_tokens(bff)), "space f f")
+  let fails = fails + ck_str("leader action is run", keyscfg.bind_kind(bff), "run")
+  let fails = fails + ck_str("leader payload", keyscfg.bind_payload(bff), "open")
+  let fails = fails + ck("leader prefix stays pending", keyscfg.has_group(c, cons("x", nil)))
+
+  let bn = keyscfg.match_single(c, KeyCh("N"))
+  let fails = fails + ck_str("single printable key overrides", keyscfg.bind_kind(bn), "send")
+  let fails = fails + ck_str("send payload", keyscfg.bind_payload(bn), "gg")
+  let bc = keyscfg.match_single(c, Ctrl(6))
+  let fails = fails + ck("C-f decodes to control byte 6", present(bc))
+  let fails = fails + ck_str("control key payload", keyscfg.bind_payload(bc), "forward")
+  let fails = fails + ck_str("control event name is shared", input.event_name(Ctrl(6)), "C-f")
+  let fails = fails + ck_str("page-down is in the shared name table", input.event_name(input.named("<page-down>")), "pgdn")
+  let fails = fails + ck("unknown name decodes to nil", null?(input.named("<nope>")))
+  let fails = fails + ck_int("send_keys tokenises into two events", len(keyscfg.decode_keys("gg")), 2)
+  let fails = fails + ck_int("special name tokenises into one event", len(keyscfg.decode_keys("<page-down>")), 1)
+  let fails = fails + ck_int("bad send value decodes to zero events", len(keyscfg.decode_keys("<nope>")), 0)
+
+  let empty = keyscfg.from_text("# nothing\n")
+  let fails = fails + ck_int("no config: no bindings", len(keyscfg.bindings(empty)), 0)
+  let fails = fails + ck_int("no config: no errors", len(keyscfg.errors(empty)), 0)
+  let fails = fails + ck("no config: no match", null?(keyscfg.match_single(empty, KeyCh("N"))))
+  let fails = fails + ck_str("run env prefix is shell quoted", keyscfg.env_prefix("/tmp/s.sock", "/a/adme"),
+    "export ADME_9P_PATH='/tmp/s.sock'; export ADME_CLI_CMD='/a/adme'; ")
+  let fails = fails + ck_str("missing env values are omitted", keyscfg.env_prefix("", ""), "")
+  let fails = fails + ck_str("run env prefix quotes spaces and apostrophes", keyscfg.env_prefix("/tmp/a'b c", ""),
+    "export ADME_9P_PATH='/tmp/a'\\''b c'; ")
+
+  // B3-2 review: the startup status line is ONE row. Every bad entry must
+  // remain checkable, but no bare newline may reach the renderer.
+  let st = keyscfg.status_join(keyscfg.errors(c))
+  let fails = fails + ck("status keeps the first bad entry", contains(st, "keys: <space> bad: unsupported binding"))
+  let fails = fails + ck("status keeps the last bad entry", contains(st, "keys: !: unsupported binding"))
+  let fails = fails + ck("status uses one-line separators", contains(st, "binding | keys:"))
+  let fails = fails + ck("status has no bare newline", absent(st, "\n"))
+
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}
+
+fn present(x) { if null?(x) { false } else { true } }
+fn absent(txt, sub) { if contains(txt, sub) { false } else { true } }
+
+fn contains(txt, sub) { contains_at(txt, sub, 0) }
+fn contains_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
+    }
+  }
+}

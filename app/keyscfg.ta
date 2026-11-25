@@ -1,0 +1,389 @@
+// app/keyscfg.ta — B3-2: the [keys.normal] subset of ~/.adme/config.toml.
+//
+// Pure parse + lookup of the user's key table. No actor, no IO except the
+// optional load() of the fixture/real HOME file. TOML parsing is app/toml.ta's
+// job; name decoding is app/input.ta's ONE table (named/event_name), so a
+// config token and a decoded key use the same spelling.
+//
+// Bad entries are skipped individually: the errors list carries one message
+// per bad entry and the editor starts with a status line, never a crash.
+
+import "github.com/tiancaiamao/adme:app/input"
+import "github.com/tiancaiamao/adme:app/toml"
+import "tinyactor:lib/file"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+pub type Bind {
+  Bind(tokens: list, kind: string, payload: string)
+}
+
+pub type Config {
+  Config(bindings: list, errors: list)
+}
+
+pub fn empty() { Config(nil, nil) }
+
+pub fn bindings(c) {
+  match c {
+    Config(bs, _) -> bs
+  }
+}
+
+pub fn errors(c) {
+  match c {
+    Config(_, es) -> es
+  }
+}
+
+pub fn bind_tokens(b) {
+  match b {
+    Bind(ts, _, _) -> ts
+  }
+}
+
+pub fn bind_kind(b) {
+  match b {
+    Bind(_, k, _) -> k
+  }
+}
+
+pub fn bind_payload(b) {
+  match b {
+    Bind(_, _, p) -> p
+  }
+}
+
+// load: the real entry point. A missing file is a quiet no-op (same contract
+// as theme.load); the caller gates it to md=="term".
+pub fn load() {
+  match os.getenv("HOME") {
+    None -> empty()
+    Some(home) -> {
+      let p = str.concat(home, "/.adme/config.toml")
+      if file.exists(p) != 1 { empty() } else { from_text(file.read(p)) }
+    }
+  }
+}
+
+// from_text: keep only [keys.normal] entries. TOML-level syntax errors are
+// folded in as messages too, so one malformed line never hides the others.
+pub fn from_text(text) {
+  let doc = toml.parse(text)
+  match doc {
+    TomlDoc(es, errs) -> build(es, errs, nil, nil)
+  }
+}
+
+fn build(es, errs, acc, bad) {
+  match es {
+    nil -> Config(list_rev(acc), list_rev(errs))
+    cons(e, rest) -> {
+      match normal_key(e) {
+        None -> build(rest, errs, acc, bad)
+        Some(key) -> {
+          match make_bind(key, toml.entry_val(e)) {
+            Some(b) -> build(rest, errs, cons(b, acc), bad)
+            None -> build(rest, cons(str.concat("keys: ", str.concat(key, ": unsupported binding")), errs), acc, bad)
+          }
+        }
+      }
+    }
+  }
+}
+
+// normal_key: the third path segment of [keys.normal]; any deeper path is
+// not part of this grammar (and is silently ignored like other TOML keys).
+fn normal_key(e) {
+  match toml.entry_path(e) {
+    cons(a, cons(b, cons(k, nil))) ->
+      if str.eq(a, "keys") && str.eq(b, "normal") { Some(k) } else { None }
+    _ -> None
+  }
+}
+
+fn make_bind(key, val) {
+  let raw = split_tokens(key)
+  match raw {
+    nil -> None
+    cons(first, tail) -> {
+      let cs = canon_tokens(raw)
+      match cs {
+        nil -> None
+        _ -> {
+          if str.eq(first, "<space>") {
+            if null?(tail) { None } else { make_action(cs, val) }
+          } else {
+            if null?(tail) { make_action(cs, val) } else { None }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn make_action(ts, val) {
+  let fs = toml.table_fields(val)
+  if bad_field(fs, "run") || bad_field(fs, "send_keys") { None } else {
+    make_action2(ts, fs)
+  }
+}
+
+fn make_action2(ts, fs) {
+  let rf = find_field(fs, "run")
+  let sf = find_field(fs, "send_keys")
+  match rf {
+    Some(prog) -> {
+      match sf {
+        None -> if str.eq(prog, "") { None } else { Some(Bind(ts, "run", prog)) }
+        Some(_) -> None
+      }
+    }
+    None -> match sf {
+      Some(seq) -> {
+        if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { None } else { Some(Bind(ts, "send", seq)) }
+      }
+      None -> None
+    }
+  }
+}
+
+// A field that exists but is not a string invalidates the whole entry; it
+// must not silently fall through to the other action.
+fn bad_field(fs, name) {
+  match fs {
+    nil -> false
+    cons(f, rest) -> if str.eq(toml.field_key(f), name) {
+                       match toml.as_str(toml.field_val(f)) {
+                         Some(_) -> false
+                         None -> true
+                       }
+                     } else { bad_field(rest, name) }
+  }
+}
+
+fn find_field(fs, name) {
+  match fs {
+    nil -> None
+    cons(f, rest) -> if str.eq(toml.field_key(f), name) {
+                       match toml.as_str(toml.field_val(f)) {
+                         Some(s) -> Some(s)
+                         None -> None
+                       }
+                     } else { find_field(rest, name) }
+  }
+}
+
+fn present(x) { if null?(x) { false } else { true } }
+
+// split_tokens: ASCII space separated; empty segments from repeated spaces
+// are dropped so `"<space>  f f"` still reads as three tokens.
+fn split_tokens(s) {
+  let ws = str.split(s, " ")
+  compact(ws, nil)
+}
+
+fn compact(xs, acc) {
+  match xs {
+    nil -> list_rev(acc)
+    cons(x, rest) -> if str.eq(x, "") { compact(rest, acc) } else { compact(rest, cons(x, acc)) }
+  }
+}
+
+fn list_rev(xs) { rev_into(xs, nil) }
+fn rev_into(xs, acc) {
+  match xs {
+    nil -> acc
+    cons(x, rest) -> rev_into(rest, cons(x, acc))
+  }
+}
+
+// canon_tokens: every token must be in input.ta's name table; the canonical
+// spelling is what leader paths and incoming events are compared by.
+fn canon_tokens(xs) {
+  match xs {
+    nil -> nil
+    cons(x, rest) -> {
+      match input.named(x) {
+        nil -> nil
+        ev -> {
+          let nm = input.event_name(ev)
+          if str.eq(nm, "") { nil } else { cons(nm, canon_tokens(rest)) }
+        }
+      }
+    }
+  }
+}
+
+// decode_keys: send_keys values go through the same token grammar. Bare
+// character runs (`gg`) are one key per codepoint; `<name>` and `C-x` stay
+// whole. Unknown names are dropped (the binding already rejects all-unknown
+// values at parse time).
+pub fn decode_keys(s) { decode_tokens(split_tokens(s)) }
+
+fn decode_tokens(xs) {
+  match xs {
+    nil -> nil
+    cons(x, rest) -> {
+            if str.length(x) > 1 && (str.char_at(x, 0) == 60 || starts_ctrl(x)) {
+        match input.named(x) {
+          nil -> decode_tokens(rest)
+          ev -> cons(ev, decode_tokens(rest))
+        }
+      } else {
+        decode_chars(x, 0, decode_tokens(rest))
+      }
+    }
+  }
+}
+
+fn starts_ctrl(x) {
+  str.length(x) >= 2 && str.char_at(x, 0) == 67 && str.char_at(x, 1) == 45
+}
+
+// decode_chars: one codepoint per event, so "gg" is two g presses.
+fn decode_chars(s, i, tail) {
+  if i >= str.length(s) {
+    tail
+  } else {
+    let b = str.char_at(s, i)
+    let w = if b < 128 { 1 } else { if b < 224 { 2 } else { if b < 240 { 3 } else { 4 } } }
+    let piece = str.substr(s, i, w)
+    match input.named(piece) {
+      nil -> decode_chars(s, i + w, tail)
+      ev -> cons(ev, decode_chars(s, i + w, tail))
+    }
+  }
+}
+
+
+// ---- lookup: the one "check the user table first" layer ------------------
+// match_single: a direct NORMAL key (tokens = [name]).
+pub fn match_single(c, ev) {
+  let nm = input.event_name(ev)
+  if str.eq(nm, "") { nil } else { find_single(bindings(c), nm) }
+}
+
+fn find_single(bs, nm) {
+  match bs {
+    nil -> nil
+    cons(b, rest) -> {
+      match b {
+        Bind(ts, _, _) -> if tokens_eq(ts, cons(nm, nil)) { b } else { find_single(rest, nm) }
+      }
+    }
+  }
+}
+
+
+// match_path: the leader tail AFTER `<space>` (path tokens + this key).
+pub fn match_path(c, tail) { find_exact(bindings(c), tail) }
+
+fn find_exact(bs, want) {
+  match bs {
+    nil -> nil
+    cons(b, rest) -> {
+      match b {
+        Bind(ts, _, _) -> if tokens_eq(ks_cdr(ts), want) { b } else { find_exact(rest, want) }
+      }
+    }
+  }
+}
+
+// has_group: is `prefix` an incomplete leader path (a longer binding starts
+// with it)? The editor keeps the sequence pending instead of cancelling it.
+pub fn has_group(c, prefix) { group_scan(bindings(c), prefix) }
+
+fn group_scan(bs, prefix) {
+  match bs {
+    nil -> false
+    cons(b, rest) -> {
+      match b {
+        Bind(ts, _, _) -> {
+          let tail = ks_cdr(ts)
+          if str.eq(ks_car(ts), "space") && longer_prefix(tail, prefix) {
+            true
+          } else { group_scan(rest, prefix) }
+        }
+      }
+    }
+  }
+}
+
+fn longer_prefix(tail, prefix) {
+  if tokens_eq(tail, prefix) {
+    false
+  } else {
+    starts_with(tail, prefix)
+  }
+}
+
+fn starts_with(xs, ys) {
+  match ys {
+    nil -> true
+    cons(y, rest) -> {
+      match xs {
+        nil -> false
+        cons(x, xrest) -> if str.eq(x, y) { starts_with(xrest, rest) } else { false }
+      }
+    }
+  }
+}
+
+fn tokens_eq(xs, ys) {
+  match xs {
+    nil -> null?(ys)
+    cons(x, rest) -> {
+      match ys {
+        nil -> false
+        cons(y, yrest) -> if str.eq(x, y) { tokens_eq(rest, yrest) } else { false }
+      }
+    }
+  }
+}
+
+fn ks_cdr(xs) {
+  match xs {
+    nil -> nil
+    cons(_, rest) -> rest
+  }
+}
+
+fn ks_car(xs) {
+  match xs {
+    nil -> ""
+    cons(x, _) -> x
+  }
+}
+
+// status_join: startup errors go into a ONE-row status line. Keep every
+// message checkable, but separate with a visible inline marker instead of a
+// bare newline (which the terminal renderer treats as a screen scroll).
+pub fn status_join(es) { join_status(es, "") }
+
+fn join_status(es, acc) {
+  match es {
+    nil -> acc
+    cons(e, rest) -> if str.eq(acc, "") {
+                       join_status(rest, e)
+                     } else {
+                       join_status(rest, str.concat(acc, str.concat(" | ", e)))
+                     }
+  }
+}
+
+// env_prefix: tinyactor has no setenv, so each run script gets POSIX exports
+// in front of the user's program. Absent values are omitted, never set empty.
+pub fn env_prefix(np, cli) {
+  let a = if str.eq(np, "") { "" } else {
+    str.concat("export ADME_9P_PATH=", str.concat(sh_quote(np), "; "))
+  }
+  let b = if str.eq(cli, "") { "" } else {
+    str.concat("export ADME_CLI_CMD=", str.concat(sh_quote(cli), "; "))
+  }
+  str.concat(a, b)
+}
+
+fn sh_quote(s) {
+  str.concat("'", str.concat(str.replace(s, "'", "'\\''"), "'"))
+}

@@ -21,6 +21,10 @@
 #   dirname 当树根。两种形态都可用；都不是 ⇒ 可读错误（runtime not found）。
 #   给 make 传的永远是规范化后的树根（下面 make 调用处传 TINYACTOR="$tree"）。
 set -eu
+# B3-2: hand the editor (and every `run` child) a usable absolute CLI path.
+# Bare tinyactor invocations simply have no ADME_CLI_CMD.
+ADME_CLI_CMD=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+export ADME_CLI_CMD
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 

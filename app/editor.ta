@@ -68,6 +68,7 @@ import "github.com/tiancaiamao/adme:app/cmd"
 import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/fileio"
 import "github.com/tiancaiamao/adme:app/input"
+import "github.com/tiancaiamao/adme:app/keyscfg"
 import "github.com/tiancaiamao/adme:app/leader"
 import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/syntax"
@@ -245,6 +246,13 @@ type IoState {
   Io(snk, ist, epoch, infl, chg, queue, xp, xq, ws)
 }
 
+// B3-2: `ist` still holds the input decoder state, but wrapped with the
+// startup-only key table, the inherited env and the send_keys depth guard.
+// All existing callers keep their arity; the editor reads the extras here.
+type EdIst {
+  EdIst(decoder, cfg, np, cli, depth)
+}
+
 // M3-T4: one watcher per listening window. `ws` is nil until a client has a
 // suspended Tread; the editor checks it at the @/| decision point only.
 type EvWatch {
@@ -268,7 +276,17 @@ pub fn start_syntax(buf, snk, path, crlf, rows, cols, syn) {
   spawn(fn { ed_loop(syn, init_st(buf, snk, path, crlf, rows, cols)) })
 }
 
+// B3-2: only main's real-tty path passes [keys.normal] and the inherited
+// environment. Every other caller keeps the old entry point and an empty table.
+pub fn start_syntax_cfg(buf, snk, path, crlf, rows, cols, syn, cfg, np, cli) {
+  spawn(fn { ed_loop(syn, init_st_cfg(buf, snk, path, crlf, rows, cols, cfg, np, cli)) })
+}
+
 fn init_st(buf, snk, path, crlf, rows, cols) {
+  init_st_cfg(buf, snk, path, crlf, rows, cols, keyscfg.empty(), "", "")
+}
+
+fn init_st_cfg(buf, snk, path, crlf, rows, cols, cfg, np, cli) {
   // M2-T5 tail: the focus IS the only window (a single-leaf tree, focus wid 0,
   // the dispenser hands out 1 next), no leader sequence is open, and the focus
   // is a file window — `+output` is created lazily, on the first EdOutput
@@ -279,7 +297,7 @@ fn init_st(buf, snk, path, crlf, rows, cols) {
   // M1-T1b: xp (the exec actor's link) is nil until EdExecLink arrives and xq
   // (the exec queue) is empty — an editor that was never linked simply refuses
   // an EdExec with a status line, which is what every pre-T1b test sees.
-  request(Ed(Cmd("normal", "", "", wld, "", 0), Doc("", 0, 0, path, crlf, 0, wio, buf, -1, SelNone, "1,$"), Wins(tree, 0, rows, cols, nil, 1), Msg("", 0, RegNone), Io(snk, input.new(), 0, 0, 0, nil, nil, nil, nil)))
+  request(Ed(Cmd("normal", "", "", wld, "", 0), Doc("", 0, 0, path, crlf, 0, wio, buf, -1, SelNone, "1,$"), Wins(tree, 0, rows, cols, nil, 1), Msg("", 0, RegNone), Io(snk, EdIst(input.new(), cfg, np, cli, 0), 0, 0, 0, nil, nil, nil, nil)))
 }
 
 // ---- main loop ------------------------------------------------------------
@@ -460,7 +478,10 @@ fn handle_ev(st, ev) {
 fn handle_key(st, ev) {
   if str.eq(mode_of(st), "normal") {
     if null?(lead_of(st)) {
-      normal_ev(st, ev)
+      // B3-2: ONE lookup layer in front of the closed dispatcher. A user
+      // binding consumes the key; everything else keeps the old path.
+      let ub = keyscfg.match_single(cfg_of(st), ev)
+      if null?(ub) { normal_ev(st, ev) } else { apply_bind(st, ub) }
     } else {
       leader_ev(st, ev)
     }
@@ -2491,7 +2512,13 @@ fn quit_now(st) {
 // geometric left/right (h/l), splits (s = below, v = right) and the T5c
 // resize keys (`+`/`-` height, `>`/`<` width, `=` equalize this split).
 fn leader_table() {
-  cons(LGroup("", "w"),
+  // B3-2 built-ins are DATA rows, like every other leader key. A user binding
+  // on the same path wins in leader_step(), before this table is consulted.
+  cons(LGroup("", "f"),
+    cons(LCommand("f", "f", "open_file"),
+      cons(LGroup("", "o"),
+        cons(LCommand("o", "t", "sel_to_term"),
+        cons(LGroup("", "w"),
     cons(LCommand("w", "w", "win_next"),
     cons(LCommand("w", "k", "win_up"),
       cons(LCommand("w", "j", "win_down"),
@@ -2505,14 +2532,16 @@ fn leader_table() {
                       cons(LCommand("w", "<", "win_shrink_w"),
                         cons(LCommand("w", "=", "win_equalize"),
                           cons(LCommand("w", "c", "win_close"),
-                            nil))))))))))))))
+                            nil))))))))))))))))))
 }
 
 
 // name -> handler, same shape (a handler is `fn(st) -> st`; a closure is a value,
 // so the table is plain data). apply_named below walks it.
 fn leader_handlers() {
-  cons(LHandler("win_next", fn(st) { win_move(st, 2) }),
+  cons(LHandler("open_file", fn(st) { builtin_open_file(st) }),
+    cons(LHandler("sel_to_term", fn(st) { builtin_sel_to_term(st) }),
+      cons(LHandler("win_next", fn(st) { win_move(st, 2) }),
     cons(LHandler("win_up", fn(st) { win_move(st, 0) }),
       cons(LHandler("win_down", fn(st) { win_move(st, 1) }),
         cons(LHandler("win_left", fn(st) { win_move(st, 3) }),
@@ -2525,7 +2554,79 @@ fn leader_handlers() {
                       cons(LHandler("win_shrink_w", fn(st) { win_resize(st, 1, -1, 0) }),
                         cons(LHandler("win_equalize", fn(st) { win_resize(st, -1, 0, 1) }),
                           cons(LHandler("win_close", fn(st) { win_close(st) }),
-                            nil)))))))))))))
+                            nil)))))))))))))))
+}
+
+// ---- B3-2: user actions and the two built-in leader commands ------------
+
+// One place turns a parsed binding into work. `run` reuses x_request, so the
+// single exec actor's serial/async/+output contract is untouched. `send` is
+// fed through the same decode/dispatch path as real keys.
+fn apply_bind(st, b) {
+  if str.eq(keyscfg.bind_kind(b), "run") {
+    x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), keyscfg.bind_payload(b)))
+  } else {
+    if str.eq(keyscfg.bind_kind(b), "send") { send_bindings(st, keyscfg.bind_payload(b)) } else { st }
+  }
+}
+
+fn send_bindings(st, seq) {
+  // Depth 1 means these events came from a previous send_keys: a second
+  // send_keys binding is ignored here, so no config can make an event loop.
+  if depth_of(st) == 1 {
+    ed_msg(st, "send_keys: nested binding ignored")
+  } else {
+    let evs = keyscfg.decode_keys(seq)
+    let st1 = set_depth(st, 1)
+    let st2 = feed(st1, evs)
+    set_depth(st2, 0)
+  }
+}
+
+fn env_s(name) {
+  match os.getenv(name) {
+    Some(v) -> v
+    None -> ""
+  }
+}
+
+// SPC f f: tmux popup, bash reads a path with completion, and the ONLY
+// writeback is 9p ctl `open` through the same CLI the editor inherited.
+fn builtin_open_file(st) {
+  if str.eq(env_s("TMUX"), "") || str.eq(cli_of(st), "") || str.eq(np_of(st), "") {
+    ed_msg(st, "SPC f f: needs tmux / run via scripts/adme with -9p")
+  } else {
+        // tmux hands popups only its server env whitelist, so the editor's
+    // exported ADME_* never reach this bash. Embed the values (same sh_quote
+    // spelling as env_prefix) into the program text instead.
+    let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; printf \"open %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
+    let inner = str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), body)
+    let script = str.concat("tmux display-popup -E -d \"$PWD\" bash -c ", argv_quote(inner))
+
+    x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), script))
+  }
+}
+
+// SPC o t: dot must be a real v/V selection. One shell argument (POSIX
+// quoted) keeps quotes and spaces in `top`, `cargo run`, ... intact.
+fn builtin_sel_to_term(st) {
+  if str.eq(env_s("TMUX"), "") {
+    ed_msg(st, "SPC o t: needs tmux")
+  } else {
+    let txt = selection_text(st)
+    if str.eq(txt, "") {
+      ed_msg(st, "SPC o t: no selection (v or V first)")
+    } else {
+      let script = str.concat("tmux new-window -c \"$PWD\" -- sh -c ", argv_quote(txt))
+      x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), script))
+    }
+  }
+}
+
+fn selection_text(st) {
+  match st {
+    Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, _), _, _, _) -> xdata_of(b, d, sl)
+  }
 }
 
 type LHandler {
@@ -2570,6 +2671,26 @@ fn leader_ev(st, ev) {
 }
 
 fn leader_step(st, key) {
+  // The user table is checked first on every leader step. `tail` is the
+  // complete path INCLUDING this key, so `<space> f f` and `<space> x y`
+  // compare against the same spelling the parser stored.
+  let p = car(lead_of(st))
+  let tail = if str.eq(p, "") { cons(key, nil) } else { cons(p, cons(key, nil)) }
+  let tail_s = if str.eq(p, "") { key } else { str.concat(p, str.concat(" ", key)) }
+  let ub = keyscfg.match_path(cfg_of(st), tail)
+  if null?(ub) {
+    if keyscfg.has_group(cfg_of(st), tail) {
+      // A longer user binding owns this prefix: keep the sequence pending.
+      leader_set(st, cons(tail_s, nil))
+    } else {
+      builtin_leader_step(st, key)
+    }
+  } else {
+    apply_bind(leader_set(st, nil), ub)
+  }
+}
+
+fn builtin_leader_step(st, key) {
   match leader.step(leader_table(), car(lead_of(st)), key) {
     // a sub-table was entered: stay pending, one level deeper
     LMore(p2) -> leader_set(st, cons(p2, nil))
@@ -4431,7 +4552,38 @@ fn dy_of(st) {
 
 fn ist_of(st) {
   match st {
-    Ed(_, _, _, _, Io(_, ist, _, _, _, _, xp, xq, ws)) -> ist
+    Ed(_, _, _, _, Io(_, EdIst(dec, _, _, _, _), _, _, _, _, _, _, _)) -> dec
+  }
+}
+
+fn cfg_of(st) {
+  match st {
+    Ed(_, _, _, _, Io(_, EdIst(_, cfg, _, _, _), _, _, _, _, _, _, _)) -> cfg
+  }
+}
+
+fn np_of(st) {
+  match st {
+    Ed(_, _, _, _, Io(_, EdIst(_, _, np, _, _), _, _, _, _, _, _, _)) -> np
+  }
+}
+
+fn cli_of(st) {
+  match st {
+    Ed(_, _, _, _, Io(_, EdIst(_, _, _, cli, _), _, _, _, _, _, _, _)) -> cli
+  }
+}
+
+fn depth_of(st) {
+  match st {
+    Ed(_, _, _, _, Io(_, EdIst(_, _, _, _, depth), _, _, _, _, _, _, _)) -> depth
+  }
+}
+
+fn set_depth(st, depth) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, EdIst(dec, cfg, np, cli, _), ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, EdIst(dec, cfg, np, cli, depth), ep, fl, cg, q, xp, xq, ws))
   }
 }
 
@@ -4441,10 +4593,10 @@ fn infl_of(st) {
   }
 }
 
-fn set_ist(st, ist) {
+fn set_ist(st, dec) {
   match st {
-    Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, _, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
+    Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, EdIst(_, cfg, np, cli, depth), ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, EdIst(dec, cfg, np, cli, depth), ep, fl, cg, q, xp, xq, ws))
   }
 }
 

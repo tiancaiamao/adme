@@ -55,6 +55,7 @@ import "github.com/tiancaiamao/adme:app/fs9psrv"
 import "github.com/tiancaiamao/adme:app/fs9pcli"
 import "tinyactor:lib/file"
 import "github.com/tiancaiamao/adme:app/fileio"
+import "github.com/tiancaiamao/adme:app/keyscfg"
 import "tinyactor:lib/os"
 import "github.com/tiancaiamao/adme:app/replay"
 import "github.com/tiancaiamao/adme:app/rules"
@@ -385,6 +386,22 @@ fn open_and_go(path, rows, cols, md, rec, np) {
   }
 }
 
+// EdStartupMsg is a ONE-row status message: join every bad entry inline and
+// scrub any surviving newline so the renderer cannot scroll the header away.
+// The full per-entry text is still present (and unit-asserted), just
+// separated by " | " instead of a bare "\n".
+fn keys_startup_msg(theme_err, key_errs) {
+  let ks = keyscfg.status_join(key_errs)
+  let raw = if str.eq(theme_err, "") {
+    ks
+  } else {
+    let head = str.concat("theme: ", theme_err)
+    if str.eq(ks, "") { head } else { str.concat(head, str.concat(" | ", ks)) }
+  }
+  str.replace(raw, "\n", " | ")
+}
+
+
 // go: sink -> editor -> input loop. Order matters: the sink must exist
 // before the editor (its initial frame goes to snk), and main stays
 // runnable until every stdin byte is queued to the editor — then waits
@@ -412,9 +429,18 @@ fn go(buf, path, crlf, rows, cols, md, rec, np) {
   // C3b: same md=="term" gate as C2. virtual / replay / collect get no config
   // and no runs, so their frames stay byte-identical by construction.
   let syn = if str.eq(md, "term") { syntax.load() } else { syntax.off() }
-  let ed = editor.start_syntax(buf, snk, path, crlf, rows, cols, syn)
-  let first = theme.first_error(th)
-  let _em = if str.eq(first, "") { false } else { let _s = send(ed, EdStartupMsg(str.concat("theme: ", first))); true }
+  // B3-2: key config is the same md gate as theme/syntax — replay/golden
+  // frames never see it. The CLI path exports ADME_CLI_CMD, so every run
+  // child inherits it via the editor's sh prefix.
+  let kc = if str.eq(md, "term") { keyscfg.load() } else { keyscfg.empty() }
+  let cli = match os.getenv("ADME_CLI_CMD") {
+    Some(v) -> v
+    None -> ""
+  }
+  let ed = editor.start_syntax_cfg(buf, snk, path, crlf, rows, cols, syn, kc, np, cli)
+    let startup = keys_startup_msg(theme.first_error(th), keyscfg.errors(kc))
+  let _em = if str.eq(startup, "") { false } else { let _s = send(ed, EdStartupMsg(startup)); true }
+
   // T5c: only the real term branch gets a SIGWINCH watcher. virtual/replay
   // keep their fixed 24x80 geometry (the vterm contract), and every child is
   // a pipe with no pty size to propagate.
