@@ -143,27 +143,49 @@ fn make_bind(key, val) {
 
 fn make_action(ts, val) {
   let fs = toml.table_fields(val)
-  if bad_field(fs, "run") || bad_field(fs, "send_keys") { None } else {
+  if bad_field(fs, "run") || bad_field(fs, "send_keys") || bad_field(fs, "builtin") { None } else {
     make_action2(ts, fs)
   }
 }
 
+// B3-5: third action verb. `builtin = "plumb"|"open-file"|"sel-to-term"` moves
+// one of the editor's built-in actions onto any key path. Exactly one action
+// field per entry (builtin + run/send_keys = skipped, same unsupported-binding
+// error as every other bad entry); an unknown verb name is skipped the same way.
 fn make_action2(ts, fs) {
   let rf = find_field(fs, "run")
   let sf = find_field(fs, "send_keys")
-  match rf {
-    Some(prog) -> {
-      match sf {
-        None -> if str.eq(prog, "") { None } else { Some(Bind(ts, "run", prog)) }
+  let bf = find_field(fs, "builtin")
+  match bf {
+    Some(verb) -> {
+      match rf {
+        None -> match sf {
+          None -> if builtin_verb(verb) { Some(Bind(ts, "builtin", verb)) } else { None }
+          Some(_) -> None
+        }
         Some(_) -> None
       }
     }
-    None -> match sf {
-      Some(seq) -> {
-        if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { None } else { Some(Bind(ts, "send", seq)) }
+    None -> match rf {
+      Some(prog) -> {
+        match sf {
+          None -> if str.eq(prog, "") { None } else { Some(Bind(ts, "run", prog)) }
+          Some(_) -> None
+        }
       }
-      None -> None
+      None -> match sf {
+        Some(seq) -> {
+          if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { None } else { Some(Bind(ts, "send", seq)) }
+        }
+        None -> None
+      }
     }
+  }
+}
+
+fn builtin_verb(v) {
+  if str.eq(v, "plumb") { true } else {
+    if str.eq(v, "open-file") { true } else { str.eq(v, "sel-to-term") }
   }
 }
 

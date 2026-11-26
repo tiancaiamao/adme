@@ -1648,10 +1648,9 @@ golden/replay 帧逐字节不变（同 §4.7.11/§4.7.13 的 `md` 闸）。
   **一条单行** `EdStartupMsg`，条目间用 ` | ` 分隔、裸 `\n` 一律替换掉——状态行的模型是「Row 是一行」，
   不能让消息把屏幕上滚、顶掉 header；每条消息的全文仍在字符串里，单测逐条核对。
 
-值二选一：`{ run = "<program>" }` 或 `{ send_keys = "<key…>" }`。`send_keys` 的值按同一文法再解码：
+值三选一：`{ run = "<program>" }`、`{ send_keys = "<key…>" }`，或 `{ builtin = "<动词>" }`（**B3-5 新增**：把内建动作挪到任意键路径。动词首批三个，字符串精确匹配：`"plumb"` = `K` 的 do_plumb（§4.7.16）、`"open-file"` = `SPC f f` 的内建找文件、`"sel-to-term"` = `SPC o t` 的内建选区进终端；只挪键位，三个动作本身的语义零改动）。`send_keys` 的值按同一文法再解码：
 `<...>`/`C-x` 各算一键，裸可打印串按 UTF-8 码点逐字展开（`gg` = 两次 `g`），空格分 token；
-全是不可识别名字的值 ⇒ 跳过并提示。既不是字符串、`run`/`send_keys` 同时存在或都没有 ⇒ 跳过并提示。
-沿用 §4.7.12 的容错：坏条目跳过，其余条目照常生效，编辑器照常起。
+全是不可识别名字的值 ⇒ 跳过并提示。既不是字符串、`run`/`send_keys`/`builtin` 同时出现两个或以上、或都没有、或 `builtin` 的值不在动词集合内 ⇒ 跳过并提示（同一 `keys: <键>: unsupported binding` 型单行消息）。沿用 §4.7.12 的容错：坏条目跳过，其余条目照常生效，编辑器照常起。
 
 **优先级与分发形状**：用户绑定先查（单键走 `handle_key` 的一层查表，leader 走同一张表的
 `user_leader_step`），命中即不再进 `normal_ev`/`leader_table()`；未命中才走原封闭清单。所以
@@ -1665,6 +1664,11 @@ golden/replay 帧逐字节不变（同 §4.7.11/§4.7.13 的 `md` 闸）。
 - `send_keys` = 解码后的 `input.Event` 一次性喂回 `feed()`（与 replay/虚拟键同一入口），可以拼出
   leader 序列。深度封顶 1：展开出的键若又命中另一条 `send_keys` 绑定，该次展开被忽略并写状态行，
   防止自环；命中 `run` 绑定仍允许执行。
+- `builtin`（**B3-5 新增**）= 调用与默认键完全相同的内建 handler（`plumb` ⇒ `do_plumb`、
+  `open-file` ⇒ `builtin_open_file`、`sel-to-term` ⇒ `builtin_sel_to_term`），所以重绑只挪键位。
+  嵌套守卫沿用 `send_keys` 的深度封顶语义：`send_keys` 展开出的键（depth == 1）若命中一条
+  `builtin` 绑定，该次触发被忽略并写状态行（`builtin: nested binding ignored`）——builtin 动作
+  不得经注入事件循环触发；真键（depth 0）不受影响。
 
 **env 传递（无 `os.setenv`）**：`scripts/adme` 在 exec 编辑器前把自己的绝对路径 export 成
 `ADME_CLI_CMD`；main 把 `ADME_9P_PATH`（9p opt-in 时非空）与读到的 `ADME_CLI_CMD` 交给编辑器，
@@ -1778,6 +1782,9 @@ cwd 与 buffer 目录由编辑器在调用 `choose` 时直接给出（§4.7.16 �
   **`K`**（plumb 光标下的词 / 非空选区；**B3-3 新增**，§4.7.16）；
   **`SPC f f`**（tmux popup 找文件，经 9p ctl `open`；**B3-2 新增**，§4.7.15）、
   **`SPC o t`**（选区文本进 `tmux new-window` 执行；**B3-2 新增**，§4.7.15）；
+  上面三键都是**默认键**：`[keys.normal]` 的 `{ builtin = "plumb" | "open-file" | "sel-to-term" }`
+  （**B3-5 新增**，§4.7.15）可把各自的内建动作重绑到任意键序——默认键保持不变，用户绑定
+  查表在先；显式重绑同一键（如 `"K"`）才覆盖默认。
   行号列与水平滚动是**显示层**行为，不新增键位（`0` 兼做 `lft` 归零，§4.8）；
     **`d`** / **`c`** / **`x`** 在**非空选区**下 = 删除 / 删除并进 INSERT / 删除（`x` 是 `d` 的别名）（**M1.1 新增**，§4.7.4；空选区下 `d` 删一个字符、`c` 改一个字符（= vim 的 `s`，**不单设** `s` 键））；**`SPC w c`** 关闭焦点窗（**M1.1 新增**，见下）
 - **INSERT**：可打印字符（含 `d` `p` `o`——模式决定语义，INSERT 里它们永远是普通字符）、

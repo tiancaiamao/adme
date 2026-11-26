@@ -2641,12 +2641,37 @@ fn leader_handlers() {
 
 // One place turns a parsed binding into work. `run` reuses x_request, so the
 // single exec actor's serial/async/+output contract is untouched. `send` is
-// fed through the same decode/dispatch path as real keys.
+// fed through the same decode/dispatch path as real keys. `builtin` (B3-5)
+// calls the SAME handler the closed dispatcher uses for the default key, so
+// rebinding moves only the key, never the semantics.
 fn apply_bind(st, b) {
   if str.eq(keyscfg.bind_kind(b), "run") {
     x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), keyscfg.bind_payload(b)))
   } else {
-    if str.eq(keyscfg.bind_kind(b), "send") { send_bindings(st, keyscfg.bind_payload(b)) } else { st }
+    if str.eq(keyscfg.bind_kind(b), "send") {
+      send_bindings(st, keyscfg.bind_payload(b))
+    } else {
+      if str.eq(keyscfg.bind_kind(b), "builtin") { builtin_bind(st, keyscfg.bind_payload(b)) } else { st }
+    }
+  }
+}
+
+// B3-5: a user builtin binding hit by send_keys-injected events is ignored at
+// depth 1 (send_bindings' existing cap), so no config can build a loop through
+// a builtin action either. Depth 0 (a real key press) always applies.
+fn builtin_bind(st, verb) {
+  if depth_of(st) == 1 {
+    ed_msg(st, "builtin: nested binding ignored")
+  } else {
+    if str.eq(verb, "plumb") {
+      do_plumb(st)
+    } else {
+      if str.eq(verb, "open-file") {
+        builtin_open_file(st)
+      } else {
+        if str.eq(verb, "sel-to-term") { builtin_sel_to_term(st) } else { st }
+      }
+    }
   }
 }
 
