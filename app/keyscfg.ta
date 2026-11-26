@@ -148,10 +148,11 @@ fn make_action(ts, val) {
   }
 }
 
-// B3-5: third action verb. `builtin = "plumb"|"open-file"|"sel-to-term"` moves
-// one of the editor's built-in actions onto any key path. Exactly one action
-// field per entry (builtin + run/send_keys = skipped, same unsupported-binding
-// error as every other bad entry); an unknown verb name is skipped the same way.
+// B3-5: third action verb; B3-6 widens it to every built-in leader handler
+// (see builtin_verb). Moves one of the editor's built-in actions onto any key
+// path. Exactly one action field per entry (builtin + run/send_keys = skipped,
+// same unsupported-binding error as every other bad entry); an unknown verb
+// name is skipped the same way.
 fn make_action2(ts, fs) {
   let rf = find_field(fs, "run")
   let sf = find_field(fs, "send_keys")
@@ -183,9 +184,50 @@ fn make_action2(ts, fs) {
   }
 }
 
+// B3-6: the builtin verb whitelist is EVERY built-in leader handler — the
+// win_* family, open_file, sel_to_term (editor.leader_handlers()), plus
+// plumb. The canonical spelling is the handler name (`_`); `-` normalizes
+// to `_`, so `win-split-h` binds the same handler as `win_split_h`. The
+// B3-5 kebab names (`plumb|open-file|sel-to-term`) keep working unchanged.
+// Keep this list in sync with editor.leader_handlers() (two pure-data lists,
+// same reason the leader table and its design.md §5.1 rows are twins).
 fn builtin_verb(v) {
+  verb_hit(str.replace(v, "-", "_"))
+}
+
+fn verb_hit(v) {
   if str.eq(v, "plumb") { true } else {
-    if str.eq(v, "open-file") { true } else { str.eq(v, "sel-to-term") }
+    if str.eq(v, "open_file") { true } else {
+      if str.eq(v, "sel_to_term") { true } else { win_verb(v) }
+    }
+  }
+}
+
+fn win_verb(v) {
+  if str.eq(v, "win_next") { true } else {
+    if str.eq(v, "win_up") { true } else {
+      if str.eq(v, "win_down") { true } else {
+        if str.eq(v, "win_left") { true } else {
+          if str.eq(v, "win_right") { true } else {
+            if str.eq(v, "win_split_h") { true } else {
+              if str.eq(v, "win_split_v") { true } else {
+                if str.eq(v, "win_grow_h") { true } else {
+                  if str.eq(v, "win_shrink_h") { true } else {
+                    if str.eq(v, "win_grow_w") { true } else {
+                      if str.eq(v, "win_shrink_w") { true } else {
+                        if str.eq(v, "win_equalize") { true } else {
+                          str.eq(v, "win_close")
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }
 

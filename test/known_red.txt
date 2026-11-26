@@ -23,7 +23,9 @@
 # rest of the B3 evidence: .pge/eval-b3.md.
 #
 # Measured 2026-10-18 on HEAD 8928044 (full suite; 4 reds, 0 others):
-ta:test/input_test.ta                     # tinyactor E0005 typecheck error, exit 1
+# (input_test.ta's line was cleared in B3-6: its E0005 non-exhaustive-match
+# typecheck was fixed by adding the (unreachable) nil arms in
+# test/input_test.ta evs_of/state_of; the case now passes — INFO line gone.)
 ta:test/term_test.ta                      # "FAIL - stty state restored after leave" (1 of 29 checks):
                                           # that check diffs the caller tty's `stty -g` dump before
                                           # term.enter() against the dump after term.leave(), so it is

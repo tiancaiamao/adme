@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# contrib/adme-ai-send — send the current dot selection to the bound AI
+# process (port of ad's ~/.ad/bin/ai-send; task B3-6). Non-interactive: the
+# editor's `run` action streams its stdout into the `+output` window, so the
+# AI reply lands there.
+#
+# Differences from the ad original:
+#   - the selection is read over 9p: `<wid>` is the focus=1 row of /index,
+#     the text is /<wid>/xdata (ad: bufRead $AD_BUFID dot).
+#   - the instance key is the adme 9p socket path (ADME_9P_PATH) instead of
+#     ad's AD_PID; bindings live in ~/.adme/bindings/.
+#   - status feedback goes through `adme -9p write /ctl "echo ..."` (ad:
+#     adCtl). Errors print to stderr (they stream into +output too).
+#
+# Dependencies: bash + jq + ai on PATH, plus ADME_9P_PATH / ADME_CLI_CMD
+# (or the --sock/--cli flags — the editor exports both into every run).
+set -u
+
+usage() {
+  echo "usage: adme-ai-send [--sock PATH] [--cli CMD]" >&2
+  echo "  --sock  9p socket path of the adme instance (default \$ADME_9P_PATH)" >&2
+  echo "  --cli   adme CLI command (default \$ADME_CLI_CMD)" >&2
+}
+
+SOCK=""
+CLI=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sock) SOCK="${2:-}"; shift 2 ;;
+    --cli)  CLI="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+SOCK="${SOCK:-${ADME_9P_PATH:-}}"
+CLI="${CLI:-${ADME_CLI_CMD:-}}"
+
+err() { echo "adme-ai-send: $*" >&2; exit 1; }
+
+[ -n "$SOCK" ] || err "no 9p socket (pass --sock or export ADME_9P_PATH)"
+[ -n "$CLI" ] || err "no adme CLI (pass --cli or export ADME_CLI_CMD)"
+
+command -v jq >/dev/null 2>&1 || err "missing dependency: jq"
+command -v ai >/dev/null 2>&1 || err "missing dependency: ai"
+
+# The CLI reads the socket from the env (the bare `-9p read /path` form), so
+# make the resolved value visible to every call below.
+export ADME_9P_PATH="$SOCK"
+
+# wid of the FOCUS window: the /index row whose focus column is 1.
+wid="$("$CLI" -9p read /index 2>/dev/null | awk '$4 == 1 { print $1; exit }')"
+if [ -z "$wid" ]; then
+  err "cannot read the focus window from /index (is the editor running on $SOCK?)"
+fi
+
+# dot selection = the focus window's xdata; empty means "nothing selected".
+dot="$("$CLI" -9p read "/$wid/xdata" 2>/dev/null)"
+if [ -z "$dot" ]; then
+  err "no text selected. Press 'v' to enter visual mode, then select text with hjkl"
+fi
+
+flat="$(printf '%s' "$SOCK" | sed -e 's|^/||' -e 's|/|_|g')"
+BOUND_FILE="$HOME/.adme/bindings/$flat"
+
+if [ ! -f "$BOUND_FILE" ]; then
+  err "no bound AI found. Use '<space> a b' first"
+fi
+
+AI_ID="$(jq -r '.ai_id' "$BOUND_FILE" 2>/dev/null)"
+if [ -z "$AI_ID" ] || [ "$AI_ID" = "null" ]; then
+  err "invalid bound file: cannot read ai_id from $BOUND_FILE"
+fi
+
+send_err_file="$(mktemp "/tmp/adme-ai-send.err.XXXXXX")"
+if ! printf "%s\n" "$dot" | ai send --id "$AI_ID" >/dev/null 2>"$send_err_file"; then
+  err_msg="$(tr '\n' ' ' < "$send_err_file" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+  rm -f "$send_err_file"
+  if [ -z "$err_msg" ]; then
+    err_msg="unknown error"
+  fi
+  err "failed to send to AI ($AI_ID): $err_msg"
+fi
+rm -f "$send_err_file"
+
+AI_NAME="$(jq -r '.ai_name // "unnamed"' "$BOUND_FILE")"
+printf 'echo Sent to AI: %s (%s)' "$AI_NAME" "$SOCK" | "$CLI" -9p write /ctl

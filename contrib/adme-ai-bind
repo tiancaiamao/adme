@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# contrib/adme-ai-bind — bind the current adme editor instance to an AI
+# process (port of ad's ~/.ad/bin/ai-bind; task B3-6).
+#
+# Differences from the ad original (everything else is the same shape):
+#   - the instance key is the adme 9p socket path (ADME_9P_PATH) instead of
+#     ad's AD_PID; bindings live in ~/.adme/bindings/<socket-path-flattened>.
+#   - selection text / status feedback go through the 9p filesystem
+#     (`adme -9p read /<wid>/xdata`, `adme -9p write /ctl "echo ..."`)
+#     instead of ad's bufRead/adCtl.
+#
+# Dependencies: bash + jq + fzf + ai on PATH, plus a running adme whose
+# ADME_9P_PATH / ADME_CLI_CMD this script can see. The editor does NOT pass
+# its env through tmux popups (tmux only forwards a server env whitelist),
+# so callers expand the values on the tmux command line — see
+# contrib/README.md. Called from a plain terminal, the two env vars (or the
+# --sock/--cli flags) work as usual.
+set -u
+
+usage() {
+  echo "usage: adme-ai-bind [--sock PATH] [--cli CMD]" >&2
+  echo "  --sock  9p socket path of the adme instance (default \$ADME_9P_PATH)" >&2
+  echo "  --cli   adme CLI command (default \$ADME_CLI_CMD)" >&2
+}
+
+SOCK=""
+CLI=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sock) SOCK="${2:-}"; shift 2 ;;
+    --cli)  CLI="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+SOCK="${SOCK:-${ADME_9P_PATH:-}}"
+CLI="${CLI:-${ADME_CLI_CMD:-}}"
+
+err() { echo "adme-ai-bind: $*" >&2; exit 1; }
+
+[ -n "$SOCK" ] || err "no 9p socket (pass --sock or export ADME_9P_PATH)"
+[ -n "$CLI" ] || err "no adme CLI (pass --cli or export ADME_CLI_CMD)"
+
+# The CLI reads the socket from the env (the bare `-9p write /ctl` form).
+export ADME_9P_PATH="$SOCK"
+
+for cmd in ai jq fzf; do
+  command -v "$cmd" >/dev/null 2>&1 || err "missing dependency: $cmd"
+done
+
+# Bindings are per adme INSTANCE (identified by its socket path), not per
+# directory — same rationale as ad's per-AD_PID bindings.
+flat="$(printf '%s' "$SOCK" | sed -e 's|^/||' -e 's|/|_|g')"
+BIND_DIR="$HOME/.adme/bindings"
+mkdir -p "$BIND_DIR"
+BOUND_FILE="$BIND_DIR/$flat"
+
+AI_LIST="$(ai ls --json 2>/dev/null || echo '[]')"
+
+if ! echo "$AI_LIST" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
+  err "no running AI instances found. Please start 'ai serve' first"
+fi
+
+tmpdir="$(mktemp -d "/tmp/adme-ai-bind.XXXXXX")"
+display_file="$tmpdir/display.tsv"
+selection_file="$tmpdir/selection.txt"
+selector_script="$tmpdir/selector.sh"
+
+cleanup() { rm -rf "$tmpdir"; }
+trap cleanup EXIT
+
+{
+  printf "ID\tSTATUS\tCWD\tAGE\n"
+  echo "$AI_LIST" | jq -r '.[] | [.id, .status, .cwd, .age] | @tsv' | while IFS="$(printf '\t')" read -r id status cwd age; do
+    case "$status" in
+      running) status="$(printf '\033[32mrunning\033[0m')" ;;
+      done)    status="$(printf '\033[90mdone\033[0m')" ;;
+      failed)  status="$(printf '\033[31mfailed\033[0m')" ;;
+      killed)  status="$(printf '\033[33mkilled\033[0m')" ;;
+    esac
+    printf "%s\t%s\t%s\t%s\n" "$id" "$status" "$cwd" "$age"
+  done
+} > "$display_file"
+
+cat > "$selector_script" << EOS
+#!/usr/bin/env bash
+set -u
+selection=\$(fzf --header-lines=1 --ansi --delimiter=\$'\t' --prompt='Select AI instance to bind: ' --header='Use arrows + Enter' < "$display_file" || true)
+if [[ -n "\$selection" ]]; then
+  printf '%s\n' "\$selection" > "$selection_file"
+else
+  : > "$selection_file"
+fi
+EOS
+chmod +x "$selector_script"
+
+# The fzf UI needs a popup inside tmux (never steal the editor's alt screen).
+# tmux only forwards a server env whitelist to popups, so the CALLER must
+# expand ADME_9P_PATH / ADME_CLI_CMD on the tmux command line (see
+# contrib/README.md); this script only decides where fzf runs.
+if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
+  sync_chan="adme-ai-bind-$PPID-$$-$(date +%s)"
+  cat >> "$selector_script" << EOS
+
+tmux wait-for -S "$sync_chan"
+EOS
+  tmux display-popup -E "$selector_script"
+  tmux wait-for "$sync_chan"
+else
+  "$selector_script"
+fi
+
+if [ ! -s "$selection_file" ]; then
+  err "no AI instance selected"
+fi
+
+selected_line="$(cat "$selection_file")"
+selected_id="$(printf '%s' "$selected_line" | cut -f1)"
+
+if [ -z "$selected_id" ]; then
+  err "failed to parse selected AI ID"
+fi
+
+AI_INFO="$(echo "$AI_LIST" | jq -e --arg id "$selected_id" '.[] | select(.id == $id)' 2>/dev/null || true)"
+if [ -z "$AI_INFO" ]; then
+  err "selected AI instance not found: $selected_id"
+fi
+
+AI_NAME="$(echo "$AI_INFO" | jq -r '.name // "unnamed"')"
+AI_CWD="$(echo "$AI_INFO" | jq -r '.cwd // "unknown"')"
+
+jq -n \
+  --arg ai_id "$selected_id" \
+  --arg ai_name "$AI_NAME" \
+  --arg ai_cwd "$AI_CWD" \
+  --arg bound_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg bound_by "$(whoami)" \
+  --arg bound_adme_sock "${SOCK}" \
+  '{ai_id:$ai_id, ai_name:$ai_name, ai_cwd:$ai_cwd, bound_at:$bound_at, bound_by:$bound_by, bound_adme_sock:$bound_adme_sock}' \
+  > "$BOUND_FILE"
+
+# Status feedback lands in the editor's one-row message line.
+printf 'echo Bound to AI: %s (%s in %s)' "$selected_id" "$AI_NAME" "$AI_CWD" | "$CLI" -9p write /ctl

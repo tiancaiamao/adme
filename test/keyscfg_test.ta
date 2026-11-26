@@ -101,10 +101,32 @@ fn main() {
   let bx = keyscfg.from_text("[keys.normal]\n\"?\" = { builtin = \"plumb\", run = \"x\" }\n\"!\" = { builtin = \"plumb\", send_keys = \"gg\" }\n\"@\" = { builtin = \"nope\" }\n")
   let fails = fails + ck_int("builtin mixed with run/send_keys are all skipped", len(keyscfg.bindings(bx)), 0)
   let fails = fails + ck_int("three bad builtin entries reported", len(keyscfg.errors(bx)), 3)
-  let stx = keyscfg.status_join(keyscfg.errors(bx))
+    let stx = keyscfg.status_join(keyscfg.errors(bx))
   let fails = fails + ck("bad verb names its key", contains(stx, "keys: @: unsupported binding"))
   let fails = fails + ck("builtin+run names its key", contains(stx, "keys: ?: unsupported binding"))
   let fails = fails + ck("builtin+send_keys names its key", contains(stx, "keys: !: unsupported binding"))
+
+  // B3-6: the builtin verb set is EVERY leader handler. Canonical `_` names
+  // and kebab aliases both parse to the same payload; unknown names keep the
+  // B3-5 single-line unsupported-binding error.
+  let b6 = keyscfg.from_text("[keys.normal]\n\"<space> m\" = { builtin = \"win_split_h\" }\n\"<space> n\" = { builtin = \"win-split-h\" }\n\"<space> e\" = { builtin = \"win_equalize\" }\n\"<space> W\" = { builtin = \"win_grow_w\" }\n\"<space> F\" = { builtin = \"open_file\" }\n\"<space> T\" = { builtin = \"sel_to_term\" }\n\"<space> z\" = { builtin = \"win-no-such-handler\" }\n")
+  let fails = fails + ck_int("six full-name/kebab builtin bindings parsed", len(keyscfg.bindings(b6)), 6)
+  let fails = fails + ck_int("only the unknown verb is an error", len(keyscfg.errors(b6)), 1)
+  let st6 = keyscfg.status_join(keyscfg.errors(b6))
+    let fails = fails + ck_str("unknown handler keeps the single-line format", st6, "keys: <space> z: unsupported binding")
+  let bm = keyscfg.match_path(b6, cons("m", nil))
+  let fails = fails + ck_str("underscore name payload", keyscfg.bind_payload(bm), "win_split_h")
+  let bmn = keyscfg.match_path(b6, cons("n", nil))
+  let fails = fails + ck_str("kebab alias payload", keyscfg.bind_payload(bmn), "win-split-h")
+  let beq = keyscfg.match_path(b6, cons("e", nil))
+  let fails = fails + ck_str("win_equalize verb parses", keyscfg.bind_payload(beq), "win_equalize")
+  let bof6 = keyscfg.match_path(b6, cons("F", nil))
+  let fails = fails + ck_str("underscore open_file parses", keyscfg.bind_payload(bof6), "open_file")
+
+  // B3-6 compat: the three published B3-5 kebab names are untouched.
+  let b5c = keyscfg.from_text("[keys.normal]\n\"K\" = { builtin = \"plumb\" }\n\"<space> F\" = { builtin = \"open-file\" }\n\"<space> o t\" = { builtin = \"sel-to-term\" }\n")
+  let fails = fails + ck_int("B3-5 kebab names still parse", len(keyscfg.bindings(b5c)), 3)
+  let fails = fails + ck_int("B3-5 kebab names still error-free", len(keyscfg.errors(b5c)), 0)
 
   if fails == 0 { print("PASS") } else {
     print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))

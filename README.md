@@ -161,8 +161,11 @@
 ## 9p 控制面（`-9p`）
 
 `adme -9p` / `adme -9p=<path>` 在启动时监听一个 AF_UNIX 9P2000 子集 socket；
-**9p 是 opt-in**：不传 `-9p`/`--9p` 且 `ADME_9P_PATH` 为空时完全不监听、不打印
-任何路径行，行为与 M2 逐字节相同。成功时 **stderr** 打印一行 `ADME_9P_PATH=<path>`，stdout 不因此多一个字节。
+**9p 默认开（B3-6，2026-11-26 翻转原 opt-in 裁决）**：真 tty 编辑器启动即监听（路径取默认值
+`$TMPDIR/adme-<pid>.sock`，无 TMPDIR 则 `/tmp/adme-<uid>-<pid>.sock`）；`--no-9p`（/`-no-9p`）显式关闭；
+显式 `-9p` 与 `--no-9p` 同给 ⇒ 报错退出。`--virtual` / `--headless` / `--replay` / `--record` / `--bench`
+等非真-tty 路径默认**不**监听（设计边界，不是降级；显式 `-9p` 撞上后三者仍报错退出）。成功时
+**stderr** 打印一行 `ADME_9P_PATH=<path>`，stdout 不因此多一个字节。
 
 路径优先级：`-9p=<path>` > `ADME_9P_PATH` > `$TMPDIR/adme-<pid>.sock` >
 `/tmp/adme-<uid>-<pid>.sock`。裸 `-9p` 不吞后面的文件名。父目录 `0700`、

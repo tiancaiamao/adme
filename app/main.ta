@@ -67,10 +67,11 @@ import "github.com/tiancaiamao/adme:app/syntax"
 import "github.com/tiancaiamao/adme:app/vterm"
 import "tinyactor:lib/unixsock"
 
-const USAGE = "usage: adme [-9p[=<path>]] [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
+const USAGE = "usage: adme [-9p[=<path>]] [--no-9p] [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
 
 fn main() {
   let spec = [Flag("9p", "string", "", "listen 9p on PATH (bare form uses the default path)"),
+              Flag("no-9p", "bool", false, "disable 9p (B3-6: a real tty turns it ON by default)"),
               Flag("virtual", "bool", false, "VirtualTerm: no real tty"),
               Flag("headless", "bool", false, "no tty at all (implies --virtual)"),
               Flag("replay", "string", "", "replay an event fixture (T9)"),
@@ -84,6 +85,13 @@ fn main() {
     Err(m) -> fail(str.concat(str.concat("adme: ", m), str.concat("\n", USAGE)), 2)
     Ok(p) -> {
       let want9p = has_9p_token(raw)
+            // B3-6: an explicit -9p together with --no-9p must not be resolved
+      // silently — refuse instead of picking one ("失败必须响"). env +
+      // --no-9p is NOT an error: --no-9p simply wins (the env value is a
+      // default, not a request).
+      if want9p == 1 && flag_bool(p, "no-9p") {
+        fail("adme: -9p and --no-9p are mutually exclusive", 2)
+      } else {
       let pos = arg.positionals(p)
       // B3-1 disambiguation: only with an explicit 9p token AND a leading
       // read/write positional plus a path does this become client mode.
@@ -115,6 +123,7 @@ fn main() {
         } else {
           fail(str.concat("adme: unexpected arguments after file\n", USAGE), 2)
         }
+      }
       }
     }
   }
@@ -187,25 +196,41 @@ fn ninep_eq(s) {
   (str.length(s) >= 5 && str.eq(str.substr(s, 0, 5), "--9p="))
 }
 
-// A7 opt-in: 9p exists ONLY when the user asks for it (a `-9p`/`--9p`
-// token, or a non-empty ADME_9P_PATH). With neither, np is "" and the
-// session is byte-for-byte the M2 path: no socket, no stderr line, no actor.
-// When requested, priority is -9p=<path> > ADME_9P_PATH > TMPDIR > /tmp.
+// B3-6 (ruling flips M3-T5's opt-in): a REAL-tty editor run listens on 9p BY
+// DEFAULT — path priority unchanged (-9p=<path> > ADME_9P_PATH > TMPDIR >
+// /tmp). --no-9p turns it off. Virtual/record/replay/bench keep 9p ABSENT by
+// default (a design boundary, not degradation); an explicit -9p there still
+// hits check_np_combo's hard error. The default-on predicate below is the
+// SAME real-tty condition start() uses to pick run_term / read the user
+// config (C2) — one gate, not a second one.
 fn np_path(p, want9p) {
   let cli = flag_str(p, "9p")
   let envp = match os.getenv("ADME_9P_PATH") {
     Some(v) -> v
     None -> ""
   }
-  if want9p == 0 {
-    envp
+  if flag_bool(p, "no-9p") {
+    ""
   } else if str.length(cli) > 0 {
     cli
   } else if str.length(envp) > 0 {
     envp
-  } else {
+  } else if want9p == 1 {
     np_default()
+  } else if real_tty_flags(p) {
+    np_default()
+  } else {
+    ""
   }
+}
+
+// The C2 real-tty predicate, as flags: start() reaches run_term (md=="term",
+// the branch that reads ~/.adme/config.toml) exactly when none of these hold.
+// bench is not listed: bench implies --replay, and a non-empty np with
+// --replay/--record/--bench already fails loudly in check_np_combo.
+fn real_tty_flags(p) -> bool {
+  bool.not(flag_bool(p, "virtual")) && bool.not(flag_bool(p, "headless")) &&
+  str.eq(flag_str(p, "replay"), "") && str.eq(flag_str(p, "record"), "")
 }
 
 

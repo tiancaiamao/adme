@@ -2604,15 +2604,20 @@ fn leader_table() {
       cons(LCommand("w", "j", "win_down"),
         cons(LCommand("w", "h", "win_left"),
           cons(LCommand("w", "l", "win_right"),
-            cons(LCommand("w", "s", "win_split_h"),
+                        cons(LCommand("w", "s", "win_split_h"),
               cons(LCommand("w", "v", "win_split_v"),
-                cons(LCommand("w", "+", "win_grow_h"),
-                  cons(LCommand("w", "-", "win_shrink_h"),
-                    cons(LCommand("w", ">", "win_grow_w"),
-                      cons(LCommand("w", "<", "win_shrink_w"),
-                        cons(LCommand("w", "=", "win_equalize"),
-                          cons(LCommand("w", "c", "win_close"),
-                            nil))))))))))))))))))
+            // B3-6 (ad alignment): `-` = horizontal split, `/` = vertical
+            // split (ad's new-window / new-column); the height shrink moves
+            // to `_` (shift-minus, still "less height"). `s`/`v` stay on.
+                cons(LCommand("w", "_", "win_shrink_h"),
+                  cons(LCommand("w", "+", "win_grow_h"),
+                    cons(LCommand("w", "-", "win_split_h"),
+                      cons(LCommand("w", "/", "win_split_v"),
+                        cons(LCommand("w", ">", "win_grow_w"),
+                          cons(LCommand("w", "<", "win_shrink_w"),
+                            cons(LCommand("w", "=", "win_equalize"),
+                              cons(LCommand("w", "c", "win_close"),
+                                nil))))))))))))))))))))
 }
 
 
@@ -2659,18 +2664,19 @@ fn apply_bind(st, b) {
 // B3-5: a user builtin binding hit by send_keys-injected events is ignored at
 // depth 1 (send_bindings' existing cap), so no config can build a loop through
 // a builtin action either. Depth 0 (a real key press) always applies.
+// B3-6: the verb set is EVERY leader handler (keyscfg.builtin_verb parses the
+// same whitelist; `-` normalizes to `_`), and dispatch is the SAME named
+// handler the closed leader table uses — only the key moves, never the
+// semantics. B3-5's three kebab names keep working unchanged.
 fn builtin_bind(st, verb) {
   if depth_of(st) == 1 {
     ed_msg(st, "builtin: nested binding ignored")
   } else {
-    if str.eq(verb, "plumb") {
+    let nm = str.replace(verb, "-", "_")
+    if str.eq(nm, "plumb") {
       do_plumb(st)
     } else {
-      if str.eq(verb, "open-file") {
-        builtin_open_file(st)
-      } else {
-        if str.eq(verb, "sel-to-term") { builtin_sel_to_term(st) } else { st }
-      }
+      apply_named(leader_handlers(), nm, st)
     }
   }
 }

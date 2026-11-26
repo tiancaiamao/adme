@@ -97,15 +97,19 @@ fn cons_all(add, acc) {
 }
 
 // Rendered events of a fresh decoder fed the chunks, in stream order.
+// feed() always returns a cons cell; the nil arms exist only because the
+// pinned toolchain's typecheck (#236 strictness) demands exhaustive matches.
 fn evs_of(chunks) {
   match feed(input.new(), chunks, nil) {
     cons(st, evs) -> join_evs(list.reverse(evs))
+    nil -> ""
   }
 }
 
 fn state_of(chunks) {
   match feed(input.new(), chunks, nil) {
     cons(st, evs) -> st
+    nil -> input.new()
   }
 }
 
