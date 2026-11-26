@@ -1769,6 +1769,28 @@ action = "exec %s"       # open | open-line | exec <cmd>（<cmd> 里每个 %s �
 ad 的 `src`/`dst`/`attrs`/`wdir`/`cur` 消息头与变量替换也不搬到 adme：`K` 的载荷只有文本，
 cwd 与 buffer 目录由编辑器在调用 `choose` 时直接给出（§4.7.16 配置文法不含这些字段）。
 
+### 4.7.17 Bracketed paste：事件派发位置与三模式语义（B3-7）
+
+输入解码属 `app/input.ta`（既有 `ESC[200~ … ESC[201~` → `Event::Paste(text)`，大粘贴分块，
+体内裸 ESC 不成键），本节的裁定只在编辑器侧：**Paste 是数据，不是按键**。
+
+**派发位置**：`app/editor.ta` 的 `handle_ev`（非 key 事件入口）在 `handle_key` 之前匹配
+`Paste(txt)` → `paste_ev`。因此粘贴负载不进 `keyscfg.match_single` / leader / `key_id`：
+用户绑定、leader 与被粘贴的 `i`、`:`、`ESC` 等字节互不干扰；input.ta 的解码语义与
+B3-2 键位表均未改。
+
+| 模式 | 语义 |
+|---|---|
+| INSERT | `BInsert(d, payload)` 逐字插在光标处；光标落在插入字节**之后**（`d + len`）；保持 INSERT |
+| NORMAL | 同样逐字插入（**不执行 vim 命令**）；光标落在插入字节之后，保持 NORMAL（后续分块自然续接）；不进选区操作 |
+| CMD | 原样 append 到命令行缓冲 `ci`，保持 CMD（`ESC` 不退出命令行）；文档零改动 |
+
+空负载是 no-op；`+output` 焦点窗拒绝文本变更（走既有 `ro_refuse`），与其他写入同源。
+分块到达的粘贴按 `input.ta` 的每块一个 `Paste` 事件逐块插入，编辑器不按字节重解释，
+不合并、不解码、不丢字节（含换行/制表/UTF-8/裸 ESC）。验证：`test/paste_test.ta`
+（三模式 + 特殊字节 + 10240 字节分块）与真 pty `test/tty_b3_7.sh`（fixture HOME、
+`:w` 后逐字节比对，NORMAL 下的 `i` 绑定 tripwire）。
+
 ## 5. 验收场景（P0）
 
 

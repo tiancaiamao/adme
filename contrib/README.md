@@ -21,31 +21,34 @@ default; `--no-9p` turns it off).
 
 ## Config (two lines in `~/.adme/config.toml`)
 
-The editor exports `ADME_9P_PATH` / `ADME_CLI_CMD` into every `run`'s
-`sh -c`, so the outer shell expands them — but tmux popups only get a
-server env whitelist, so the values must be expanded ON THE tmux COMMAND
-LINE (the scripts accept `--sock`/`--cli` for exactly this):
+The editor exports `ADME_9P_PATH` / `ADME_CLI_CMD` into every `run` shell,
+so both scripts work with **no arguments**. `adme-ai-bind` opens its own
+`tmux display-popup -E` when inside tmux (and guards against recursion);
+`adme-ai-send` stays non-interactive.
 
 ```toml
 [keys.normal]
-"<space> a b" = { run = "tmux display-popup -E sh \"$HOME/.adme/contrib/adme-ai-bind\" --sock \"$ADME_9P_PATH\" --cli \"$ADME_CLI_CMD\"" }
-"<space> a i" = { run = "sh \"$HOME/.adme/contrib/adme-ai-send\" --sock \"$ADME_9P_PATH\" --cli \"$ADME_CLI_CMD\"" }
+"<space> a b" = { run = "sh ~/.adme/contrib/adme-ai-bind" }
+"<space> a i" = { run = "sh ~/.adme/contrib/adme-ai-send" }
 ```
+
+Optional: put the scripts on `PATH`, then drop the `sh ~/.adme/contrib/`
+prefix: `run = "adme-ai-bind"` / `run = "adme-ai-send"` — ad style.
 
 (Copy the two scripts somewhere on your machine first, e.g.
 `mkdir -p ~/.adme/contrib && cp contrib/adme-ai-* ~/.adme/contrib/`.)
 
-- `<space> a b` opens the fzf picker in a `tmux display-popup -E` (the
-  script re-wraps it when already inside tmux; from a plain terminal it
-  runs fzf in place).
-- `<space> a i` is non-interactive: select text with `v` first (an empty
-  selection is an error that says so), then the reply streams into
+- `<space> a b` picks an AI instance in the popup (in a plain terminal fzf
+  runs in place). `<space> a i` selects text with `v` first — an empty
+  selection is an error that says so — then streams the reply into
   `+output`.
+- Explicit `--sock PATH` / `--cli CMD` still work when calling the scripts
+  outside the editor (or from a shell without the exports).
 
 ## Notes
 
-- The scripts never assume they inherit the editor's env: pass
-  `--sock`/`--cli` (as above) or export `ADME_9P_PATH` / `ADME_CLI_CMD`
-  yourself.
+- Dependencies: `jq`, `fzf` (bind only), `ai` on PATH, plus a running adme
+  (B3-6: a real-tty `sh scripts/adme <file>` starts the 9p listener by
+  default; `--no-9p` turns it off).
 - Bindings are per adme instance (socket path), like ad's per-PID model;
   nothing in the default key table calls these scripts.

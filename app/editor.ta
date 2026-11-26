@@ -457,8 +457,11 @@ fn dispatch1(st, ev) {
 
 // handle_ev: everything that is not a key lands here (EdOutput is a buffer
 // append, EdExec a request to the exec actor — neither is a §5.1 key).
+// B3-7: Paste is DATA, dispatched here BEFORE the key path so neither the
+// user binding table nor the leader table can ever see its payload.
 fn handle_ev(st, ev) {
   match ev {
+    Paste(txt) -> paste_ev(st, txt)
     EdOutput(txt) -> output_ev(st, txt)
     EdExecLink(p) -> x_link(st, p)
     EdExec(script) -> x_request(st, script)
@@ -470,6 +473,34 @@ fn handle_ev(st, ev) {
     ExecErr(why) -> x_err(st, why)
     Resize(rr, rc) -> resize_ev(st, rr, rc)
     _ -> handle_key(st, ev)
+  }
+}
+
+// B3-7: bracketed paste is inserted verbatim in every mode: one BInsert
+// per Paste event (input.ta's bulk path may deliver one event per chunk),
+// no byte of the payload is ever re-decoded as a key. INSERT and NORMAL
+// both leave the caret just after the inserted text (so later chunks of the
+// same paste append at the right place); the mode is untouched. CMDLINE
+// appends to the same buffer a KeyCh would fill. An empty payload is a
+// no-op; a +output window refuses the edit like any other text mutation.
+fn paste_ev(st, txt) {
+  if str.length(txt) == 0 {
+    st
+  } else {
+    match st {
+      Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+        if str.eq(m, "cmd") {
+          Ed(Cmd(m, str.concat(ci, txt), pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        } else {
+          if isout_of(st) == 1 {
+            ro_refuse(st)
+          } else {
+            send(bufs, BInsert(d, txt))
+            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, txt), d + str.length(txt), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          }
+        }
+      }
+    }
   }
 }
 

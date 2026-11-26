@@ -1,0 +1,174 @@
+// test/paste_test.ta — B3-7 bracketed paste end-to-end at the editor seam.
+//
+// input.ta already decodes ESC[200~ ... ESC[201~ into Event::Paste; these
+// tests pin the EDITOR side: the payload is inserted byte-for-byte in all
+// three modes, never reinterpreted as keys (or as a user binding), and a
+// payload that arrives in several Bytes chunks still lands as one payload.
+//
+// Handle exclusivity: all buffer access goes through BufMsg, as in
+// test/editor_test.ta. Every check prints "ok - <label>" or "FAIL - ...";
+// PASS only when all checks passed.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+// ---- actor helpers (same shape as test/editor_test.ta) -------------------
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+
+fn quiesce(snk, idle) {
+  let c1 = scount(snk)
+  let w1 = recv_after(idle)
+  let c2 = scount(snk)
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, 0, self()))
+  let bar = recv_after(5000)
+  bar
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  let r = recv_after(5000)
+  match r {
+    BViewOk(lines, _e) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+fn mkpair(txt) {
+  let buf = buffer.start()
+  let s0 = seed(buf, txt)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "f.txt", 0, 12, 40)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+
+fn keys(ed, s) { send(ed, Bytes(s)) }
+
+fn paste(ed, text) {
+  keys(ed, str.concat("\x1b[200~", str.concat(text, "\x1b[201~")))
+}
+
+fn contains(txt, sub) { contains_at(txt, sub, 0) }
+
+fn contains_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass { print(str.concat("ok - ", label)) } else {
+        print(str.concat("FAIL - ", str.concat(label, str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]")))))))
+  }
+  if pass { 1 } else { 0 }
+}
+
+fn check_true(label, pass) {
+  if pass { print(str.concat("ok - ", label)) } else { print(str.concat("FAIL - ", label)) }
+  if pass { 1 } else { 0 }
+}
+
+// byte-doubling instead of a deep recursion: 10240 bytes for the bulk path.
+fn grow(n, s) {
+  if n == 0 { s } else { grow(n - 1, str.concat(s, s)) }
+}
+
+fn main() {
+  let payload = "i:\n\t\x1bZ中文"
+  let base = "AB\n"
+  let want = str.concat(payload, base)
+
+  // ---- 1. INSERT: verbatim payload, mode and landing cursor -------------
+  let p1 = mkpair(base)
+  let e1 = p_ed(p1)
+  let s1 = p_snk(p1)
+  let q0 = quiesce(s1, 120)
+  keys(e1, "i")
+  let q1 = quiesce(s1, 120)
+  paste(e1, payload)
+  let q2 = quiesce(s1, 200)
+  let n1 = check_str("1: INSERT payload inserted verbatim", whole(p_buf(p1)), want)
+  let d1 = sdump(s1)
+  let n2 = check_true("1: INSERT mode kept (payload 'i:' was not a key)", contains(d1, "header \"INSERT f.txt"))
+  let n3 = check_true("1: cursor lands just after the payload", contains(d1, "cursor 2 14"))
+
+  // ---- 2. NORMAL: insert, do not execute; stay NORMAL -------------------
+  let p2 = mkpair(base)
+  let e2 = p_ed(p2)
+  let s2 = p_snk(p2)
+  let q3 = quiesce(s2, 120)
+  paste(e2, payload)
+  let q4 = quiesce(s2, 200)
+  let n4 = check_str("2: NORMAL payload inserted verbatim", whole(p_buf(p2)), want)
+  let d2 = sdump(s2)
+  let n5 = check_true("2: NORMAL mode kept (no command executed)", contains(d2, "header \"NORMAL f.txt"))
+  let n6 = check_true("2: NORMAL cursor lands just after the payload", contains(d2, "cursor 2 14"))
+
+  // ---- 3. CMDLINE: verbatim into the buffer, no key handler -------------
+  let p3 = mkpair(base)
+  let e3 = p_ed(p3)
+  let s3 = p_snk(p3)
+  let q5 = quiesce(s3, 120)
+  keys(e3, ":")
+  let q6 = quiesce(s3, 120)
+  paste(e3, "i:\x1bZcmdpaste")
+  let q7 = quiesce(s3, 200)
+  let d3 = sdump(s3)
+  let n7 = check_true("3: payload is in the cmdline buffer", contains(d3, "cmdline \":i:\x1bZcmdpaste\""))
+  let n8 = check_true("3: still in CMD mode (ESC in payload did not exit)", contains(d3, "header \"CMD f.txt"))
+  let n9 = check_str("3: document untouched by the cmdline paste", whole(p_buf(p3)), base)
+
+  // ---- 4. large payload arriving in chunks (terminator split too) ------
+  let big = grow(10, "0123456789")
+  let p4 = mkpair("")
+  let e4 = p_ed(p4)
+  let s4 = p_snk(p4)
+  let q8 = quiesce(s4, 120)
+  keys(e4, str.concat("\x1b[200~", str.substr(big, 0, 5120)))
+  keys(e4, str.concat(str.substr(big, 5120, 5120), "\x1b[20"))
+  keys(e4, "1~")
+  let q9 = quiesce(s4, 300)
+  let n10 = check_str("4: chunked 10240-byte bulk paste is byte-exact", whole(p_buf(p4)), big)
+
+  if n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8 + n9 + n10 == 10 {
+    print("PASS")
+    os.exit(0)
+  } else {
+    os.exit(1)
+  }
+}

@@ -10,11 +10,10 @@
 #     instead of ad's bufRead/adCtl.
 #
 # Dependencies: bash + jq + fzf + ai on PATH, plus a running adme whose
-# ADME_9P_PATH / ADME_CLI_CMD this script can see. The editor does NOT pass
-# its env through tmux popups (tmux only forwards a server env whitelist),
-# so callers expand the values on the tmux command line — see
-# contrib/README.md. Called from a plain terminal, the two env vars (or the
-# --sock/--cli flags) work as usual.
+# ADME_9P_PATH / ADME_CLI_CMD this script can see (the editor exports both
+# into every `run` shell). With no args the whole picker self-popups in tmux
+# — the script re-executes itself with the resolved sock/cli and an inner
+# marker so the popup never recurses. In a plain terminal fzf runs in place.
 set -u
 
 usage() {
@@ -43,6 +42,21 @@ err() { echo "adme-ai-bind: $*" >&2; exit 1; }
 
 # The CLI reads the socket from the env (the bare `-9p write /ctl` form).
 export ADME_9P_PATH="$SOCK"
+
+# tmux popups only inherit a server env whitelist, not the editor's run
+# environment: wrap the WHOLE script in one popup, carrying the resolved
+# values explicitly. ADME_AI_BIND_INNER is both the recursion guard and the
+# signal that the picker below should run inside this popup (no second one).
+if [ -n "${TMUX:-}" ] && [ -z "${ADME_AI_BIND_INNER:-}" ] && command -v tmux >/dev/null 2>&1; then
+  shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+  case "$0" in
+    /*) self="$0" ;;
+    */*) self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" ;;
+    *) self="$(command -v "$0" 2>/dev/null || printf '%s' "$0")" ;;
+  esac
+  popup="export ADME_AI_BIND_INNER=1; exec sh $(shell_quote "$self") --sock $(shell_quote "$SOCK") --cli $(shell_quote "$CLI")"
+  exec tmux display-popup -E "$popup"
+fi
 
 for cmd in ai jq fzf; do
   command -v "$cmd" >/dev/null 2>&1 || err "missing dependency: $cmd"
@@ -94,21 +108,10 @@ fi
 EOS
 chmod +x "$selector_script"
 
-# The fzf UI needs a popup inside tmux (never steal the editor's alt screen).
-# tmux only forwards a server env whitelist to popups, so the CALLER must
-# expand ADME_9P_PATH / ADME_CLI_CMD on the tmux command line (see
-# contrib/README.md); this script only decides where fzf runs.
-if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
-  sync_chan="adme-ai-bind-$PPID-$$-$(date +%s)"
-  cat >> "$selector_script" << EOS
-
-tmux wait-for -S "$sync_chan"
-EOS
-  tmux display-popup -E "$selector_script"
-  tmux wait-for "$sync_chan"
-else
-  "$selector_script"
-fi
+# Inside tmux we are already in the outer popup, so fzf runs in place
+# (never a second popup, never the editor's alt screen). External callers
+# that opened their own popup can set ADME_AI_BIND_INNER=1 too.
+"$selector_script"
 
 if [ ! -s "$selection_file" ]; then
   err "no AI instance selected"
