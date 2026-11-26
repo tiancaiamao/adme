@@ -70,6 +70,7 @@ import "github.com/tiancaiamao/adme:app/fileio"
 import "github.com/tiancaiamao/adme:app/input"
 import "github.com/tiancaiamao/adme:app/keyscfg"
 import "github.com/tiancaiamao/adme:app/leader"
+import "github.com/tiancaiamao/adme:app/plumber"
 import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/syntax"
 import "github.com/tiancaiamao/adme:app/view"
@@ -1122,7 +1123,8 @@ fn normal_ch(st, ch, n) {
         47 -> do_para(st, 0, k)
         48 -> do_para(st, 1, k)
         49 -> do_dot(st, k)
-        50 -> do_search_back(st, k)
+                50 -> do_search_back(st, k)
+        51 -> do_plumb(st)
         _ -> st
       }
     }
@@ -1171,6 +1173,78 @@ fn do_search_back(st, n) {
         }
       }
     }
+  }
+}
+
+// `K` = plumb the non-empty selection, or (with a bare cursor) the same
+// word/path token `*` would expand. The rule engine is pure; the editor owns
+// the three effects: `open` reuses the ctl `open` door, `open-line` adds the
+// existing numeric-address step, and `exec` goes through the one exec actor.
+fn do_plumb(st) {
+  let payload = plumb_payload(st)
+  if str.eq(payload, "") {
+    ed_msg(st, "plumb: empty dot")
+  } else {
+    let pc = keyscfg.plumb_config(cfg_of(st))
+    let cwd = match os.getenv("PWD") { Some(x) -> x; None -> "" }
+    let act = plumber.choose(pc, payload, cwd, path_dir_of(st))
+    let kind = plumber.action_kind(act)
+    if str.eq(kind, "open") {
+      fs_state(fs_open(st, plumber.action_path(act)))
+    } else if str.eq(kind, "open-line") {
+      plumb_open_line(st, plumber.action_path(act), plumber.action_line(act))
+    } else if str.eq(kind, "exec") {
+      x_request(st, plumber.action_script(act))
+    } else {
+      ed_msg(st, plumber.no_rule_msg(payload))
+    }
+  }
+}
+
+fn plumb_payload(st) {
+  match st {
+    Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, _), _, _, _) -> {
+      let raw = match sl {
+        SelNone -> match expand_sel(b, d) {
+          Exp(a, e) -> xdata_of(b, e, SelChar(a))
+          ExpNone -> ""
+        }
+        _ -> xdata_of(b, d, sl)
+      }
+      str.trim(raw)
+    }
+  }
+}
+
+fn plumb_open_line(st, path, line) {
+  let st1 = fs_state(fs_open(st, path))
+  match st1 {
+    Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
+      match fs_range(line, b, d) {
+        cons(lo, cons(_hi, _)) -> fs_set_dot(fs_set_ae(st1, line), lo)
+        _ -> ed_msg(st1, str.concat("plumb: bad line: ", line))
+      }
+  }
+}
+
+fn fs_state(done) {
+  match done {
+    FsDone(st2, _) -> st2
+  }
+}
+
+fn path_dir_of(st) {
+  match st {
+    Ed(_, Doc(_, _, _, pa, _, _, _, _, _, _, _), _, _, _) -> {
+      let i = last_slash(pa, str.length(pa) - 1)
+      if i <= 0 { "" } else { str.substr(pa, 0, i) }
+    }
+  }
+}
+
+fn last_slash(p, i) {
+  if i < 0 { -1 } else {
+    if str.char_at(p, i) == 47 { i } else { last_slash(p, i - 1) }
   }
 }
 
@@ -4882,8 +4956,11 @@ fn key_id(ch) {
                                                                                           // B5: appended ids 49/50 — `.` (repeat the last text
                                                                                           // change) and `N` (reverse search). 1..48 keep their ids
                                                                                           // and meanings; `.` is a mutation, `N` is a motion.
-                                                                                          if str.eq(ch, ".") { 49 } else {
-                                                                                            if str.eq(ch, "N") { 50 } else { 0 }
+                                                                                                                                                                                    if str.eq(ch, ".") { 49 } else {
+                                                                                            if str.eq(ch, "N") { 50 } else {
+                                                                                              // B3-3: appended id 51 — `K` (plumb the word/selection under dot).
+                                                                                              if str.eq(ch, "K") { 51 } else { 0 }
+                                                                                            }
                                                                                           }
                                                                                         }
                                                                                       }

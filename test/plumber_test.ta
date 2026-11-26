@@ -1,0 +1,125 @@
+// test/plumber_test.ta — B3-3: in-process plumber rules, actions and config.
+// expect: PASS
+//
+// Fixtures live in a fresh /tmp dir (vm.time_us suffix); no repo/HOME files
+// are touched. TDD RED for B3-3: this test is written before app/plumber.ta.
+import "github.com/tiancaiamao/adme:app/keyscfg"
+import "github.com/tiancaiamao/adme:app/plumber"
+import "tinyactor:lib/file"
+import "tinyactor:lib/os"
+import "tinyactor:lib/path"
+import "tinyactor:lib/str"
+import "tinyactor:lib/vm"
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    1
+  }
+}
+fn ck_int(name, got, want) {
+  if got == want { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(" | want ", str.from_int(want)))))))
+    1
+  }
+}
+fn ck_act(name, got, want) { ck_str(name, plumber.action_str(got), want) }
+fn cat(a, b) { str.concat(a, b) }
+fn len(xs) {
+  match xs {
+    nil -> 0
+    cons(_, t) -> 1 + len(t)
+  }
+}
+fn err_join(es, acc) {
+  match es {
+    nil -> acc
+    cons(e, t) -> err_join(t, if str.eq(acc, "") { e } else { cat(cat(acc, " | "), e) })
+  }
+}
+fn contains(txt, sub) { contains_at(txt, sub, 0) }
+fn contains_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true }
+  else if i + ls > lt { false }
+  else if str.eq(str.substr(txt, i, ls), sub) { true }
+  else { contains_at(txt, sub, i + 1) }
+}
+
+fn main() {
+  let root = cat("/tmp/adme_plumber_", str.from_int(vm.time_us()))
+  let _m0 = file.mkdir_p(root)
+  let buf = path.join(root, "buf")
+  let _m1 = file.mkdir_p(buf)
+  let cwd = path.join(root, "cwd")
+  let _m2 = file.mkdir_p(cwd)
+  let target = path.join(buf, "target.txt")
+  let _w0 = file.write(target, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\n")
+  let dup_buf = path.join(buf, "dup.txt")
+  let dup_cwd = path.join(cwd, "dup.txt")
+  let _w1 = file.write(dup_buf, "from buffer dir\n")
+  let _w2 = file.write(dup_cwd, "from cwd\n")
+
+  let def = plumber.empty()
+  let fails = 0
+  let fails = fails + ck_act("built-in URL -> exec open %s",
+    plumber.choose(def, "https://example.com/a", "", ""), "exec:open 'https://example.com/a'")
+  let fails = fails + ck_act("built-in mailto -> exec open %s",
+    plumber.choose(def, "mailto:a@b.c", "", ""), "exec:open 'mailto:a@b.c'")
+  let fails = fails + ck_act("path:line resolves relative to the buffer directory",
+    plumber.choose(def, "target.txt:12", "/no/such/cwd", buf), cat(cat("openline:", target), ":12"))
+  let fails = fails + ck_act("existing path prefers cwd over buffer dir",
+    plumber.choose(def, "dup.txt", cwd, buf), cat("open:", dup_cwd))
+  let fails = fails + ck_act("existing path falls back to buffer dir",
+    plumber.choose(def, "dup.txt", "/no/such/cwd", buf), cat("open:", dup_buf))
+  let fails = fails + ck_act("no rule is a distinct action",
+    plumber.choose(def, "zzz???", "", ""), "none")
+  let fails = fails + ck_str("no-rule message reports a bounded prefix",
+    plumber.no_rule_msg("abcdefghijklmnopqrstuvwxyz012345"),
+    "plumb: no rule for abcdefghijklmnopqrstuvwx")
+  let fails = fails + ck_str("%s is shell-quoted at every occurrence",
+    plumber.subst("echo %s && echo %s", "a'b c"), "echo 'a'\\''b c' && echo 'a'\\''b c'")
+
+  let text = "[plumber]\nopen_cmd = \"xdg-open\"\n\n[plumber.rule.user]\npattern = \"^zzz\"\naction = \"exec echo %s\"\n\n[plumber.rule.badpat]\npattern = \"*\"\naction = \"open\"\n\n[plumber.rule.badact]\npattern = \"^bad\"\naction = \"jump\"\n"
+  let c = plumber.from_text(text)
+  let errors = err_join(plumber.errors(c), "")
+  let fails = fails + ck_int("two bad rule entries are skipped", len(plumber.errors(c)), 2)
+  let fails = fails + ck("bad pattern names its rule", contains(errors, "plumber: badpat: bad pattern"))
+  let fails = fails + ck("bad action names its rule", contains(errors, "plumber: badact: bad action"))
+  let fails = fails + ck_act("user rule wins over built-ins",
+    plumber.choose(c, "zzz thing", "", ""), "exec:echo 'zzz thing'")
+  let fails = fails + ck_act("URL command is configurable",
+    plumber.choose(c, "https://x/y", "", ""), "exec:xdg-open 'https://x/y'")
+  let off = plumber.from_text("[plumber]\ndefaults = false\n")
+  let fails = fails + ck_act("defaults=false turns built-ins off",
+    plumber.choose(off, "https://x/y", "", ""), "none")
+
+  // keyscfg loads one config file; the plumber table travels in the same Config.
+  let kc = keyscfg.from_text("[keys.normal]\n\"N\" = { run = \"echo hi\" }\n[plumber.rule.user]\npattern = \"^hi\"\naction = \"exec echo %s\"\n")
+  let fails = fails + ck_int("key bindings still parse", len(keyscfg.bindings(kc)), 1)
+  let fails = fails + ck_int("no error from the good plumber rule", len(keyscfg.errors(kc)), 0)
+      let fails = fails + ck_act("keyscfg carries the plumber table",
+        plumber.choose(keyscfg.plumb_config(kc), "hi there", "", ""), "exec:echo 'hi there'")
+
+  // The editor consumes actions through these accessors: imported ADT
+  // constructors cannot be pattern-matched across the module boundary.
+  let line_act = plumber.choose(def, "target.txt:12", "/no/such/cwd", buf)
+  let exec_act = plumber.choose(def, "https://x/y", "", "")
+  let fails = fails + ck_str("action kind: open-line", plumber.action_kind(line_act), "open-line")
+  let fails = fails + ck_str("action path: open-line", plumber.action_path(line_act), target)
+  let fails = fails + ck_str("action line: open-line", plumber.action_line(line_act), "12")
+  let fails = fails + ck_str("action kind: exec", plumber.action_kind(exec_act), "exec")
+  let fails = fails + ck_str("action script: exec", plumber.action_script(exec_act), "open 'https://x/y'")
+
+  let _r0 = file.remove(target)
+  let _r1 = file.remove(dup_buf)
+  let _r2 = file.remove(dup_cwd)
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}

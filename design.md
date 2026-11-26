@@ -149,7 +149,7 @@ re      ::= { 任意字节 }                           // 只认类外的 '/' �
 
 - NORMAL / INSERT 两档起步（ad 成熟模型），命令行 `:` 与 `/` 是 minibuffer 式覆盖层
 - **`@` = ExecuteDot**（ad 的既有绑定，`src/mode/normal.rs:235`；用户日常肌肉记忆优先）。vim 里 `@` 是宏寄存器，但宏使用频率低，冲突可接受
-- `K` 保留给 look/plumb 光标下词（plumb 那期才做；用户 2026-11-18 定：plumb 不急）——恰好对应 vim `K` 的"查词"原生语义，与 `@`（执行）形成干净分工
+- `K` 保留给 look/plumb 光标下词（**B3-3 已做**，§4.7.16；用户 2026-11-18 定：plumb 不急）——恰好对应 vim `K` 的"查词"原生语义，与 `@`（执行）形成干净分工
 
 ---
 
@@ -671,7 +671,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 | **M3 可编程（9p）** | fs actor（unix socket 9p：ctl/body/addr/data/event/rdsel/wrsel 子集）；`adme -9p` CLI；**把 M1 的 exec 协议按 `ExecuteBody`/`ExecuteScratch` 形状暴露到 9p**（§4.7.1「执行协议与 9p 同形」）；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器（含：**外部客户端替编辑器执行 dot**）+ 9p golden 测试全绿 |
 | **M3.5 基础打磨**（用户 2026-11-18 定优先级：先把手感与「buffer 里跑命令」打磨到能用，plumb/9p 后续） | ①**行号列**（每窗左侧一列，宽度随总行数而定，默认开；列宽在**行构造时**进绝对列换算，与 §6 的样式 run 同一套）②**水平滚动**（仍不软换行；视口多一个左偏移 `lft`，光标越界即跟随，`0` 归零；§4.8）③**`e` 词尾**（§5.1 R3；与 `w`/`b` 共用同一份字符分类）④`$`/`l` 在超宽行的落点与视口跟随（§4.8）⑤两个执行链路 bug：**同一 buffer 第二次 `*`+`@` 无输出**、**新窗出现后 `v` 选区/光标与真实位置偏移** ⑥`+output` 保持只读（用户 2026-11-18 裁定 A，§4.7.1）+ 新增 **`:w <path>` 导出**（只读窗/无名字 buffer 唯一写出路径）⑦`+output` 容量上限（最新 20,000 行 / 2 MiB，丢头按行边界 + 一条一次性标记行）+ **`:oclear`**（清内容与 undo 历史），§4.7.1 | 真 pty：80 列终端打开 200 字符单行，一路 `l` 到行尾每帧新内容都可见（不是停在屏幕右缘）；行号列与文本首列对齐（含 CJK 宽行）；同一 buffer 连续两次 `ls` + `*` + `@` **两次都出结果**；新窗出现后 `v` 的反显区间 = 实际选区字节区间；`+output` 上 `:w /tmp/x` 能落盘且 buffer 仍 `dirty=false`；`make test` 全绿 + `e`/行号/水平滚动新增 case |
 | **M3.6 工具链迁移（独立成期）** | **M3.5 一绿就开工**（用户 2026-11-18 裁定：先打磨完再做迁移）。把 `toolchain.pin` 从 `64d1a4e` 升到当时的 `origin/main`。度量已做（`.pge/gen-ta-canary-report.md`）：pin 之后**紧邻第一个** 提交就构建红（bisect `first bad = 22e7924`）⇒ 没有中间安全点；`4c7ad5f` 全量 **564 条 E 错误**（E0004 401 / E0001 128 / E0005 32 / 其它 3，命中 14 模块 ~11k 行）。四类工作：A 裸构造名加模块前缀（机械、可脚本）；B 类型语义收紧（逐函数）；C 穷尽性 match（逐处）；D/E `external fn` 类型收紧、DOWN 改 `lib/down.ta` 声明 ADT、`.kl` 点对删除 + named records。**迁移只能走 `make ta-pin`**（手改 `toolchain.pin` = 伪造证据）；不允许改测试口径去凑绿 | 迁移后：`toolchain.pin` 由 `make ta-pin` 写入且 `make ta-check` PASS；`make test` 案数与迁移前**逐项对照**（新红 0、`known_red.txt` 内容不动）；金标 13/13 逐字节不变（语言迁移不得改变显示行为）；`test/tty_*` 真 pty 全绿；`make test_bench` 数字不劣于迁移前（不含既有 over-budget 项） |
-| **M4 语法高亮（tree-sitter）** | **直连 libtree-sitter**（`external fn` 到 `ts_parser_*`/`ts_query_*`/`ts_node_*`/`ts_tree_*` 子集）+ 按扩展名加载 `tree_sitter_<lang>` 动态库 + `highlights.scm` 查询 ⇒ 颜色 run；查询/grammar 缺失或 dlopen 失败 ⇒ 退化到 regex 规则表（与 ad `src/syntax/ts.rs` + `src/syntax/re.rs` 同构两层，§4.7.10）；**不做**自写 tokenizer；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题）。**mouse 非目标**、`K` look/plumb 与 session dump 挪出本期 | 打开 `.ta`/`.rs`/`.md` 三种文件，颜色 run 与对应 `highlights.scm` 命中一致；删掉某语言的 grammar 只降级为 regex 高亮、不崩；`make test` 全绿且 `--bench` 按键延迟无回归 |
+| **M4 语法高亮（tree-sitter）** | **直连 libtree-sitter**（`external fn` 到 `ts_parser_*`/`ts_query_*`/`ts_node_*`/`ts_tree_*` 子集）+ 按扩展名加载 `tree_sitter_<lang>` 动态库 + `highlights.scm` 查询 ⇒ 颜色 run；查询/grammar 缺失或 dlopen 失败 ⇒ 退化到 regex 规则表（与 ad `src/syntax/ts.rs` + `src/syntax/re.rs` 同构两层，§4.7.10）；**不做**自写 tokenizer；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题）。**mouse 非目标**（历史里程碑范围；`K` look/plumb 已在 B3-3 落地，§4.7.16；session dump 仍推迟） | 打开 `.ta`/`.rs`/`.md` 三种文件，颜色 run 与对应 `highlights.scm` 命中一致；删掉某语言的 grammar 只降级为 regex 高亮、不崩；`make test` 全绿且 `--bench` 按键延迟无回归 |
 
 ### 4.7.1 「执行」在 acme / ad 里的参照语义（M1 的直接依据）
 
@@ -1680,6 +1680,63 @@ new-window -c "$PWD" -- sh -c '<选区单引号转义后的原文>'
 `top`、`cargo run`、带空格/单引号的命令都不被二次解释；无 tmux ⇒ 状态行
 `SPC o t: needs tmux`，零副作用。
 
+### 4.7.16 Plumber：`K` 的进程内规则引擎（B3-3）
+
+本节是 §5.1 中 `K` 的可执行口径。Plumber 是**进程内纯规则表**：`K` 给一份文本，规则表返回
+一个动作，编辑器自己施加该动作。引擎不起常驻子进程、不轮询；只有 `exec` 动作经 B3-2 的**唯一**
+exec actor 起一条 `sh -c`，异步、stdout/stderr 流式进 `+output`（§4.7.1/§4.7.2）。
+
+**取材**：NORMAL 模式下 dot 选区非空 ⇒ 直接取选区字节；空 ⇒ 走 `expand_sel`（与 `w`/`b`/`*`
+同一套词分类，光标在词中间取所在词，含 `/`、`:` 的路径/URL 按整串取）。载荷 = 取材结果去首尾
+空白后的串；取到空串 ⇒ `plumb: empty dot` 状态提示 + 零副作用（与 `@` 裸光标同屋规）。
+
+**配置文法**（`~/.adme/config.toml`，与 `[keys.normal]` 同一文件、同一次加载；只在真 TTY 读）：
+
+```toml
+[plumber]
+defaults = true          # false = 整组内建默认规则关闭
+open_cmd = "open"        # URL/mailto 内建规则用的命令，可改（如 xdg-open）
+
+[plumber.rule.<名字>]    # 每条规则一个表；名字用于报错定位
+pattern = "^https?://"   # vendored regexp 子集：字面量、. [...] ^ $ | () * + ?
+action = "exec %s"       # open | open-line | exec <cmd>（<cmd> 里每个 %s 都替换）
+```
+
+**不支持 `[[array of tables]]`**（§4.7.12 的 TOML 子集裁定）：多条规则写成多个
+`[plumber.rule.<名字>]`。用户规则**按文件出现顺序**先匹配，内建默认在后，**第一条命中即止**；
+坏条目（pattern 编译失败、缺字段、未知 action、`defaults`/`open_cmd` 类型错）**逐条跳过**并在
+启动消息行汇成 `plumber: <名字>: bad pattern|bad action`（与 §4.7.12 的容错口径同款），不挡启动、不崩。
+
+**动作种类**：
+
+| 动作 | 语义 |
+|---|---|
+| `open` | 复用 B3-1 ctl `open`：路径已在窗 ⇒ 聚焦既有窗，否则新窗；不另起一套 open |
+| `open-line` | `<路径>:<行号>`：按上面语义 open 后，用现有 `addr` 行寻址（`fs_range`/`fs_set_dot`）把 dot 定到该行；行号越界 ⇒ 焦点留在已开/新开窗 + `plumb: bad line: <N>`，不崩 |
+| `exec <cmd>` | 每个 `%s` 换成载荷的 POSIX 单引号安全转义（含 `'` ⇒ `'\\''`）；整条脚本经 exec actor 执行 |
+| 无命中 | `plumb: no rule for <载荷前 24 字节>`，正文/焦点/子进程全部零副作用 |
+
+**内建默认规则**（`defaults = false` 可整体关闭；路径存在性才放行）：
+
+1. `https?://…` / `mailto:…` ⇒ `exec <open_cmd> %s`（默认 `open`，macOS `open`；命令可配）。
+2. `<路径>:<行号>`（行号为 ≥1 的十进制数，路径部分按第 3 条的存在性判）⇒ `open-line`。
+3. 路径形态且存在：先按绝对/`~/` 展开，再相对编辑器 cwd，最后相对当前 buffer 所在目录 ⇒ `open`。
+4. 以上都不命中 ⇒ no rule 状态行。
+
+**与 ad 的对齐表**（ad `src/plumb.rs` + `data/plumbing.rules`，只读参照；ad 共 6 条默认规则）：
+
+| ad 规则 | adme 处置 | 理由 |
+|---|---|---|
+| URL ⇒ `xdg-open` | **取**（内建第 1 条，命令改 `open` 且可配） | 同一路由意图；平台命令不同，用 `open_cmd` 抹平 |
+| `file:line:col` ⇒ edit + `addr` | **取，缩到 `file:line`**（内建第 2 条） | 有意范围裁定：`K` 的定位口径是行，列寻址不进本期；路径存在性判与 addr 行寻址照做 |
+| git commit（`data from git …`） | 不取为内建；用户可用 `exec` 规则自己配 | 机制不适用：ad 依赖 `data from` 把外部命令输出**改写载荷** + `$wdir` 变量，本引擎只做「匹配 → 动作」，不做载荷改写/变量表 |
+| 图片 ⇒ 图片 viewer | 不取为内建；用户可用 `exec open %s` | 有意范围裁定：viewer 归属用户机器，内建只负责 URL 与编辑器内打开 |
+| PDF ⇒ `zathura`/`xdg-open` | 不取为内建；用户可用 `exec` 规则 | 同上；`arg isfile` 判据已由内建路径规则的 `file.exists` 覆盖 |
+| man 索引 `name(section)` ⇒ `data from man …` | 不取 | 机制不适用：依赖 `data from` 生成合成数据 + `action=showdata` 属性，本引擎无属性/合成数据通道 |
+
+ad 的 `src`/`dst`/`attrs`/`wdir`/`cur` 消息头与变量替换也不搬到 adme：`K` 的载荷只有文本，
+cwd 与 buffer 目录由编辑器在调用 `choose` 时直接给出（§4.7.16 配置文法不含这些字段）。
+
 ## 5. 验收场景（P0）
 
 
@@ -1697,7 +1754,8 @@ new-window -c "$PWD" -- sh -c '<选区单引号转义后的原文>'
   **`p`** 粘贴最近一次删除；**`o`** 在光标行下方开新行并进 INSERT、**`O`** 在光标行上方开新行并进 INSERT（**B1 新增**，语义见下）；**`ctrl+e` `ctrl+y`** 视口下/上滚一行、
   **`ctrl+d` `ctrl+u`** 视口下/上翻半屏、**`ctrl+f` `ctrl+b`** 视口下/上翻一屏（B4 新增，语义见下）；
     **`@`** 执行 dot（**M1 新增**，语义见下与 §4.7.1）；**`|`** dot 喂 stdin + stdout 替换 dot（**M1 新增**，§4.7.2）；
-      **`v`**（charwise 选择）/ **`V`**（linewise 选择，即**选行**）/ **`*`**（ExpandDot）（**M1 新增**，§4.7.3）；
+        **`v`**（charwise 选择）/ **`V`**（linewise 选择，即**选行**）/ **`*`**（ExpandDot）（**M1 新增**，§4.7.3）；
+  **`K`**（plumb 光标下的词 / 非空选区；**B3-3 新增**，§4.7.16）；
   **`SPC f f`**（tmux popup 找文件，经 9p ctl `open`；**B3-2 新增**，§4.7.15）、
   **`SPC o t`**（选区文本进 `tmux new-window` 执行；**B3-2 新增**，§4.7.15）；
   行号列与水平滚动是**显示层**行为，不新增键位（`0` 兼做 `lft` 归零，§4.8）；
@@ -1943,7 +2001,7 @@ new-window -c "$PWD" -- sh -c '<选区单引号转义后的原文>'
 | Sam 命令集 | ⏸️ 地址文法+`a/i/d/p` M1；`s///` M2；`x/g/v` 模板推迟（用户反馈驱动） |
 | 3-button chording | ⏸️ non-goal——用户明确键盘优先，且 2026-11-18 再次确认**不要鼠标**；chord 若要则做成 drag-argument 形式 |
 | 500ms tag commit timer / Dump/Load | ⏸️ 推迟（随 plumb/tag 那期；M4 只做语法高亮） |
-| Plumber | ⏸️ 推迟到 plumb 那期（用户 2026-11-18：不急）——届时做成进程内规则引擎（actor 消息，ad plumb.rs 同路线） |
+| Plumber | ✅ B3-3 落地：进程内规则引擎 + `K`（§4.7.16）；ad plumb.rs 同路线，只有 `exec` 动作起子进程 |
 | zerox clones / 全局 seq undo | ⏸️ 单 buffer actor 天然无 clone；多 view 共享一 buffer 在 M2 |
 
 ### ad（模块清单）

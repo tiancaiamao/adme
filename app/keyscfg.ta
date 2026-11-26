@@ -9,6 +9,7 @@
 // per bad entry and the editor starts with a status line, never a crash.
 
 import "github.com/tiancaiamao/adme:app/input"
+import "github.com/tiancaiamao/adme:app/plumber"
 import "github.com/tiancaiamao/adme:app/toml"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
@@ -19,20 +20,27 @@ pub type Bind {
 }
 
 pub type Config {
-  Config(bindings: list, errors: list)
+    Config(bindings: list, errors: list, plumb: plumber.PConfig)
 }
 
-pub fn empty() { Config(nil, nil) }
+pub fn empty() { Config(nil, nil, plumber.empty()) }
 
 pub fn bindings(c) {
   match c {
-    Config(bs, _) -> bs
+    Config(bs, _, _) -> bs
   }
 }
 
 pub fn errors(c) {
   match c {
-    Config(_, es) -> es
+    Config(_, es, _) -> es
+  }
+}
+
+// plumb_config: B3-3's [plumber] table from the SAME file as [keys.normal].
+pub fn plumb_config(c) {
+  match c {
+    Config(_, _, p) -> p
   }
 }
 
@@ -69,15 +77,26 @@ pub fn load() {
 // from_text: keep only [keys.normal] entries. TOML-level syntax errors are
 // folded in as messages too, so one malformed line never hides the others.
 pub fn from_text(text) {
+  let pb = plumber.from_text(text)
   let doc = toml.parse(text)
   match doc {
-    TomlDoc(es, errs) -> build(es, errs, nil, nil)
+    TomlDoc(es, errs) -> {
+      let built = build(es, errs, nil, nil)
+      Config(bindings(built), join_errs(errors(built), plumber.errors(pb)), pb)
+    }
+  }
+}
+
+fn join_errs(base, extra) {
+  match extra {
+    nil -> base
+    cons(e, rest) -> join_errs(cons(e, base), rest)
   }
 }
 
 fn build(es, errs, acc, bad) {
   match es {
-    nil -> Config(list_rev(acc), list_rev(errs))
+    nil -> Config(list_rev(acc), list_rev(errs), plumber.empty())
     cons(e, rest) -> {
       match normal_key(e) {
         None -> build(rest, errs, acc, bad)
