@@ -1,0 +1,7 @@
+// Temporary? No — B3-4 delivery: the VM-wide backpressure counter declaration.
+// Its C side is src/outq.c; only main/exec/editor call it.
+external fn outq.enable() -> int
+external fn outq.sent() -> int
+external fn outq.ack() -> int
+external fn outq.space(window: int) -> int
+external fn outq.outstanding() -> int

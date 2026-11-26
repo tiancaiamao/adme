@@ -78,6 +78,7 @@ import "github.com/tiancaiamao/adme:app/win"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
+import "tinyactor:lib/outq"
 // messages the editor receives
 pub type EdMsg {
   Bytes(b: string) // raw input bytes from the terminal layer
@@ -531,10 +532,14 @@ fn request(st) {
   }
 }
 
+// enqueue: while a frame is in flight, events wait in stream order. The
+// queue is stored NEWEST FIRST so an enqueue is one cons: `list.append` here
+// copied the whole queue on every event (O(N^2) pairs for an output burst).
+// view_ok reverses exactly once before feeding the events.
 fn enqueue(st, ev) {
   match st {
     Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, list.append(q, cons(ev, nil)), xp, xq, ws))
+      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, cons(ev, q), xp, xq, ws))
   }
 }
 
@@ -676,7 +681,8 @@ fn view_ok(syn, st, lines, ep2) {
           tr2, fw, l2, cb2, cmdline, ms2, mr, nil, m, spans, syn_runs)
         send(sn, scr)
         let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx), Msg(ms2, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
-        settle(feed(st2, q))
+        let ordered = list.reverse(q)
+        settle(feed(st2, ordered))
       } else {
         st
       }
@@ -3629,6 +3635,10 @@ fn x_emit(xp, job) {
 // nothing is drawn and nothing lands in any buffer until the child exits
 // (zero self-drawn frames, like `@`; the replacement is one atomic edit).
 fn x_out(st, txt) {
+  // One consumed chunk = one credit returned to exec. Reached from feed() in
+  // view_ok, i.e. only when the chunk is actually applied, never when it is
+  // merely parked in the pending queue. No-op unless main enabled flow control.
+  let _ack = outq.ack()
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match xq {

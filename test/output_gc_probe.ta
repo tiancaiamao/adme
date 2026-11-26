@@ -1,0 +1,53 @@
+// test/output_gc_probe.ta — GC arena account for the exec→editor chunk path.
+//
+// Feeds `seq 1 N` through the REAL app/exec.ta actor, receives every ExecOut
+// chunk and throws it away immediately (only byte/chunk counters survive).
+// Run under a small TA_ACTOR_HEAP: a path that retains one chunk per frame
+// exhausts the arena, while a path whose chunks become garbage after each
+// send stays inside it. This is the counter probe for B3-4's "account before
+// knife" rule — it measures the heap ceiling of the chunk producer itself,
+// independent of the editor's renderer or the C text mirror.
+//
+// usage: tinyactor run test/output_gc_probe.ta <N> <expected_bytes>
+// expect: PASS (plus a `PROBE ...` line with the observed byte/chunk counts).
+import "github.com/tiancaiamao/adme:app/exec"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+fn main() {
+  let args = os.args()
+  let n = str.to_int(car(cdr(args)))
+  let want = str.to_int(car(cdr(cdr(args))))
+  let script = str.concat("seq 1 ", str.from_int(n))
+    let ex = exec.link_pid(exec.start())
+
+  send(ex, ExecReq(script, XAppend, self()))
+  let r = gather(n, 0, 0, 0)
+  let bytes = car(r)
+  let chunks = car(cdr(r))
+  let code = car(cdr(cdr(r)))
+    let s1 = str.concat("PROBE n=", str.from_int(n))
+  let s2 = str.concat(s1, str.concat(" bytes=", str.from_int(bytes)))
+  let s3 = str.concat(s2, str.concat(" expect=", str.from_int(want)))
+  let s4 = str.concat(s3, str.concat(" chunks=", str.from_int(chunks)))
+  let s5 = str.concat(s4, str.concat(" exit=", str.from_int(code)))
+  print(s5)
+
+  if bytes == want && chunks > 0 && code == 0 {
+    print("PASS")
+  } else {
+    print("FAIL")
+    os.exit(1)
+  }
+}
+
+// Drop each chunk after counting it: `last` holds at most the most recent
+// string, never an accumulating copy of the whole output.
+fn gather(n, bytes, chunks, code) {
+  match recv_after(60000) {
+    ExecOut(t) -> gather(n, bytes + str.length(t), chunks + 1, code)
+    ExecExit(c) -> cons(bytes, cons(chunks, cons(c, nil)))
+    ExecErr(w) -> cons(-1, cons(chunks, cons(-2, nil)))
+    _ -> cons(-1, cons(chunks, cons(-3, nil)))
+  }
+}

@@ -453,6 +453,7 @@ fn go(buf, path, crlf, rows, cols, md, rec, np) {
   // with the editor (§4.1's exit handshake below monitors the editor and the
   // sink only).
   let ex = exec.start()
+  let _fo = send(exec.link_pid(ex), ExecFlowOn)
   let _x = send(ed, EdExecLink(ex))
   // M3-T5: the compile-time rule actor listens to exec's existing ExecOut
   // notes. It is always attached — the rule must fire with no 9p client.

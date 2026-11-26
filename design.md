@@ -757,6 +757,26 @@ undo 片段」（`settle_outs`）在 UI 上**唯一**可达的路径（一次长
   —— `:oclear` 是用户显式丢弃，不是编辑。它**不**关窗、不动 `path`/`dirty`、不动外部的
   exec 子进程（那是 `:kill`，§4.7.4）。
 
+**峰值内存口径（B3-4）**：内容上限管的是「留多少行」，峰值 RSS 管的是「为搬运这些字节
+临时吃进多少」。实测账：`test/output_gc_probe.ta` 把 REAL exec 的每 chunk 收下即丢，
+修前 100k/200k/400k/800k 行的最小 actor arena 依次为 1/2/4/8 MiB；1M 行
+（6,888,900 B / 1,682 chunk）在 4 MiB cap 下 `heap=4015 KiB, stack=79872 B` 仍 fatal
+⇒ **每 chunk 约 4.2 KiB 常驻**（一个 4096 B 串 + 约 64 B 调用帧）。根因是 `drain` 的
+`str.length(s) + drain(...)` 把每个 chunk 挂在 exec 栈上直到 EOF，不是 buffer/mirror。
+改成尾递归累加器后，同探针 100k–1M 的最小 arena **恒为 128 KiB**。
+第二笔账在 editor：`enqueue` 用 `list.append` 每来一个事件复制整条队列，N=2500×4 KiB
+在 16 MiB 预编译镜像下 fatal（旧形 ~180 s；新形 ~0.04 s PASS），改成 `cons` + `view_ok`
+一次 `reverse`，顺序逐字节不变。第三笔账是 exec 快于帧 FSM 时，未消费的 ExecOut 堆在
+editor 邮箱/堆里（临时探针：200k 行时 s4k=288、3M 行 s4k=4416，q 只在帧结束时归零）。
+修法是**信用窗口**：`main` 给唯一的 exec 发 `ExecFlowOn`，`src/outq.c` 维护 VM 内计数器，
+exec 每发一个 chunk 记 1，editor 在 `x_out` **真正应用**时还 1，窗口 64（256 KiB）满则
+exec `time.sleep(1)` 再读。测试用的假 caller 不收 `ExecFlowOn`，协议零变化；chunk 边界、
+顺序、丢弃/看门狗/`:oclear` 语义一字未动。pin 未改（GC arena ×2 的放大只是机制，
+不是无 app 侧可修的根因）。
+三档整树 RSS（`test/bench_output_rss.sh`，修信用窗前 → 后）：200k 28,000 → 30,880 KiB；
+900k 77,776 → 32,864 KiB；3M 180,880 → 40,336 KiB（≤200 MiB）；3M−200k
+152,880 → 9,456 KiB（≲40 MiB）；3M 输出结束后 6 s 回落到 33,936 KiB（基线稳态
+132 MiB 未变差）。200k 的 +2.9 MiB 是采样抖动（同档另一次为 26,496 KiB），不影响口径。
 
 **tinyactor 现状约束（M1-T0 spike 实测，2026-10-18；证据 `.pge/m1-t0-spike.md`，独立复核 `.pge/eval-m1-t0.md`；工具链 `~/project/tinyactor@8ac759e`）**：
 

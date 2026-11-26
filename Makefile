@@ -235,7 +235,7 @@ TS_STATIC := $(TS_PREFIX)/lib/libtree-sitter.a
 
 CFLAGS := -Wall -Wextra -std=c99 -O2 -I$(TA_ROOT) -I$(TS_INCLUDE)
 
-MODS := text term unixsock ts
+MODS := text term unixsock ts outq
 DYLIBS := $(MODS:%=lib/%.$(EXT))
 IMAGE := app/main.tabc
 # 镜像的「源码集合清单」（R2-FIX / BLOCKER-1）：mtime 只能看出“变新”，看不出
@@ -275,7 +275,7 @@ TA_SRCS := $(shell find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name 
 # 指向同一份源码时是两个身份（前缀不同），混用会立刻炸出一堆 E0004 —— 所以全仓
 # 一律写 `tinyactor:…`。
 TOOLCHAIN_VIEW := .build/tinyactor-view
-TOOLCHAIN_VIEW_LIBS := $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta $(CURDIR)/lib/unixsock.ta $(CURDIR)/lib/ts.ta
+TOOLCHAIN_VIEW_LIBS := $(TA_ROOT)/lib/*.ta $(CURDIR)/lib/text.ta $(CURDIR)/lib/term.ta $(CURDIR)/lib/unixsock.ta $(CURDIR)/lib/ts.ta $(CURDIR)/lib/outq.ta
 # 镜像输入 2/2：工具链（tavm / CLI / 编译半程种子）+ 发行版 stdlib 声明
 # （$tree/lib **递归** *.ta，剪 *.dSYM 调试包体 —— 与 image_srcs 同集合）
 TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc $(shell find $(TA_ROOT)/lib \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -print 2>/dev/null | sed 's/ /\\ /g')

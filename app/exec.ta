@@ -64,6 +64,8 @@ import "tinyactor:lib/process"
 import "tinyactor:lib/random"
 import "tinyactor:lib/str"
 import "tinyactor:lib/file"
+import "tinyactor:lib/outq"
+import "tinyactor:lib/time"
 
 // Where the child's output goes. §4.7.2 has two rows; M1-T1b implements the
 // append row (`+output`) and only SHAPES the replace row (stdout replaces the
@@ -102,6 +104,9 @@ pub type ExecMsg {
   // M3-T5 narrow addition: an optional rules actor that receives a COPY of
   // every ExecOut chunk. Nil in every pre-T5 test; no wire/UI change.
   ExecRulesLink(rl: Pid)
+  // B3-4: main enables the output credit window on the ONE real exec actor.
+  // Fake callers in tests never send it, so their protocol is unchanged.
+  ExecFlowOn
 }
 
 // What the caller gets back. ExecOut is a raw chunk, not a line: the caller
@@ -176,7 +181,7 @@ pub fn start() {
       Err(_) -> 0
       Ok(p) -> {
         let fd = process.stdout_r(p)
-        let _n = drain(fd, self(), nil)
+        let _n = drain(fd, self(), nil, 0)
         let _c = process.wait(p)
         0
       }
@@ -193,6 +198,10 @@ fn exec_loop(fp, rl) {
   let m = recv()
   match m {
     ExecRulesLink(newrl) -> exec_loop(fp, newrl)
+    ExecFlowOn -> {
+      let _e = outq.enable()
+      exec_loop(fp, rl)
+    }
     ExecReq(script, dest, who) -> {
       run_req(fp, script, dest, who, rl)
       exec_loop(fp, rl)
@@ -356,7 +365,7 @@ fn spawn_sh(fp, script, who, rl) {
     Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
     Ok(p) -> {
       let fd = process.stdout_r(p)
-      let _n = drain(fd, who, rl)
+      let _n = drain(fd, who, rl, 0)
       // 'eof ⇒ the child closed its stdout, i.e. it has exited or is about to:
       // wait() reaps it and returns immediately instead of blocking the worker.
       let code = process.wait(p)
@@ -372,17 +381,32 @@ fn spawn_sh(fp, script, who, rl) {
 // nil = nothing ready ⇒ ask again (the fd poller makes that a yield, not a
 // spin); -1 = hard read error ⇒ stop and let wait report the child's fate.
 // Returns the number of bytes forwarded (informational).
-fn drain(fd, who, rl) {
-  match net.read(fd, 4096) {
-    nil -> drain(fd, who, rl)
-    -1 -> -1
-    'eof -> 0
-    s -> {
-      send(who, ExecOut(s))
-      // M3-T5: same existing ExecOut note, copied to the rules actor when one
-      // is linked. The caller's stream semantics are untouched.
-      if null?(rl) { nil } else { send(rl, ExecOut(s)) }
-      str.length(s) + drain(fd, who, rl)
+// drain: one 4 KiB chunk in, one ExecOut out, in FILE ORDER. The byte count
+// travels in an accumulator and the final call is a TAIL call: the old shape
+// (`str.length(s) + drain(...)`) kept every chunk string alive on this actor's
+// stack until EOF, so the GC arena had to grow with total output. Nothing about
+// the wire — same chunks, same notes, same '-1 error / sum on eof' return.
+fn drain(fd, who, rl, acc) {
+  // B3-4: with the credit window full, park on time.sleep(1) instead of
+  // reading another chunk. sleep leaves this actor's mailbox untouched, so a
+  // later request waits exactly as before. When flow control is not enabled
+  // (test callers), outq.space is always true: the old wire is unchanged.
+  if outq.space(64) == 0 {
+    let _t = time.sleep(1)
+    drain(fd, who, rl, acc)
+  } else {
+    match net.read(fd, 4096) {
+      nil -> drain(fd, who, rl, acc)
+      -1 -> -1
+      'eof -> acc
+      s -> {
+        send(who, ExecOut(s))
+        // M3-T5: same existing ExecOut note, copied to the rules actor when one
+        // is linked. The caller's stream semantics are untouched.
+        if null?(rl) { nil } else { send(rl, ExecOut(s)) }
+        let _o = outq.sent()
+        drain(fd, who, rl, acc + str.length(s))
+      }
     }
   }
 }
@@ -452,7 +476,7 @@ fn spawn_pipe(fp, cmd, input, who, rl) {
       } else {
         0
       }
-      let _n2 = drain(fd, who, rl)
+      let _n2 = drain(fd, who, rl, 0)
       // 'eof ⇒ the child closed its stdout: wait() reaps immediately.
       let code = process.wait(p)
       let errs = file.read(errp)

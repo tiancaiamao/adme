@@ -1,0 +1,84 @@
+// test/output_queue_alloc_test.ta — B3-4 queue-allocation discrimination.
+//
+// A frame is deliberately held in flight (the buffer actor ignores BView), so
+// every EdOutput lands in Io.queue instead of being handled. Before the fix
+// `enqueue` uses `list.append(q, cons(ev, nil))`, which COPIES the whole
+// pending queue on every event: N queued chunks allocate O(N^2) pair objects
+// in the editor arena. After the fix the queue is a reversed stack (O(1)
+// enqueue) and is reversed once at drain, preserving stream order byte for
+// byte.
+//
+// Run with `sh test/bench_output_queue.sh` (16 MiB actor arena, precompiled
+// image): the fixed path passes in ~0.04 s, while `list.append` exhausts the
+// arena (exit 134). Under a raw `tinyactor run` with the default arena the old
+// shape merely crawls (~180 s, RED on the 60 s receive timeout), so the script
+// compiles first and then applies the small arena cap.
+//
+// usage: tinyactor run test/output_queue_alloc_test.ta
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "tinyactor:lib/list"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+const N = 2500
+
+fn main() {
+  let buf = spawn(fn { fake_buf() })
+  let snk = spawn(fn { sink(0) })
+  let ed = editor.start(buf, snk, "f.txt", 0, 24, 80)
+  let chunk = grow("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 6)
+  if str.length(chunk) != 4096 {
+    print("FAIL - chunk size")
+    os.exit(1)
+  }
+  send_n(ed, chunk, N)
+  // The first BView (epoch 1) was never answered by fake_buf. Answer it now,
+  // AFTER all N chunks are queued, so the drain confirms the editor survived.
+  send(ed, BViewOk(cons("", nil), 1))
+  let frames = wait_frames(snk, 0)
+  if frames >= 1 {
+    print("PASS")
+  } else {
+    print("FAIL - no frame after queue drain")
+    os.exit(1)
+  }
+}
+
+fn fake_buf() {
+  let _m = recv()
+  fake_buf()
+}
+
+fn sink(cnt) {
+  match recv_after(60000) {
+    cons('frames, from) -> {
+      send(from, cnt)
+      sink(cnt)
+    }
+    _ -> sink(cnt + 1)
+  }
+}
+
+fn wait_frames(snk, seen) {
+  send(snk, cons('frames, self()))
+  let r = recv_after(60000)
+  if null?(r) {
+    seen
+  } else {
+    if r >= 1 { r } else { wait_frames(snk, r) }
+  }
+}
+
+fn send_n(ed, chunk, n) {
+  if n > 0 {
+    send(ed, EdOutput(chunk))
+    send_n(ed, chunk, n - 1)
+  } else {
+    nil
+  }
+}
+
+fn grow(s, k) {
+  if k > 0 { grow(str.concat(s, s), k - 1) } else { s }
+}
