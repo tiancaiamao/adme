@@ -47,8 +47,15 @@ command -v ai >/dev/null 2>&1 || err "missing dependency: ai"
 # make the resolved value visible to every call below.
 export ADME_9P_PATH="$SOCK"
 
-# wid of the FOCUS window: the /index row whose focus column is 1.
-wid="$("$CLI" -9p read /index 2>/dev/null | awk '$4 == 1 { print $1; exit }')"
+# wid of the FOCUS window: the /index row whose LAST field is 1. The path
+# field is free text (it can be empty for a scratch window or contain spaces
+# like "my file.txt") and the dirty field is a 0/1 that also equals 1, so a
+# fixed `$4 == 1` reads the WRONG column on `0  1 1` and sends to wid 0's
+# neighbour — or finds no focus at all. Read right-to-left instead: the two
+# trailing numeric fields are dirty and focus, and $1 is always the wid.
+wid="$("$CLI" -9p read /index 2>/dev/null | awk '
+  NF >= 3 && $NF == 1 && $1 ~ /^[0-9]+$/ && $(NF-1) ~ /^[0-9]$/ { print $1; exit }
+')"
 if [ -z "$wid" ]; then
   err "cannot read the focus window from /index (is the editor running on $SOCK?)"
 fi

@@ -1,0 +1,309 @@
+// test/yank_test.ta — B3-8 headless acceptance tests for the `y` operator.
+//
+// `y` fills the SAME register `p` reads (RegChar for charwise, RegLine for
+// linewise) without sending any BufMsg: document bytes, undo log and dot are
+// untouched. Assertions read the buffer through BView and prove the register
+// contents by pasting; they never merely check "no error".
+//
+// Covers: yw / yj / y$ / yy / yf / yG / counts / visual v+V / invalid key /
+// Esc cancel / empty target / x+p and V+d+p regression.
+//
+// Expect: "ok - <label>" for every check, then PASS.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/os"
+
+const NCHECKS = 28
+
+fn sink(last, ex, cnt) {
+  match recv() {
+    EdExit -> sink(last, ex + 1, cnt)
+    cons('get, from) -> {
+      send(from, cons(last, cons(cnt, cons(ex, nil))))
+      sink(last, ex, cnt)
+    }
+    scr -> sink(screen.dump(scr), ex, cnt + 1)
+  }
+}
+
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+}
+fn sdump(snk) { car(sget(snk)) }
+
+fn quiesce(snk, idle) {
+  let c1 = car(cdr(sget(snk)))
+  let w1 = recv_after(idle)
+  let c2 = car(cdr(sget(snk)))
+  if c2 == c1 { c2 } else { quiesce(snk, idle) }
+}
+
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+fn txn_count(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    nil -> 0
+    txs -> cnt(txs)
+  }
+}
+fn cnt(txs) {
+  match txs {
+    nil -> 0
+    cons(_, t) -> 1 + cnt(t)
+  }
+}
+
+fn mkpair(txt) {
+  let buf = buffer.start()
+  send(buf, BInsert(0, txt))
+  send(buf, BSlice(0, 0, self()))
+  let bar = recv_after(5000)
+  let snk = spawn(fn { sink("", 0, 0) })
+  let ed = editor.start(buf, snk, "f.txt", 0, 12, 40)
+  cons(buf, cons(ed, cons(snk, nil)))
+}
+fn p_buf(p) { car(p) }
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+fn wait_esc() { recv_after(250) }
+
+fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
+fn cur_walk(ls) {
+  match ls {
+    nil -> cons(-1, cons(-1, nil))
+    cons(h, t) ->
+      if str.length(h) < 7 { cur_walk(t) } else {
+        if str.eq(str.substr(h, 0, 7), "cursor ") {
+          let p = str.split(h, " ")
+          cons(str.to_int(car(cdr(p))), cons(str.to_int(car(cdr(cdr(p)))), nil))
+        } else { cur_walk(t) }
+      }
+  }
+}
+fn contains(txt, sub) { contains_at(txt, sub, 0) }
+fn contains_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+fn check_str(label, got, want) {
+  let pass = str.eq(got, want)
+  if pass { print(str.concat("ok - ", label)) } else {
+    print(str.concat("FAIL - ", label))
+    print(str.concat("  got:  [", got))
+    print(str.concat("  want: [", want))
+  }
+  if pass { 1 } else { 0 }
+}
+fn check_int(label, got, want) {
+  let pass = got == want
+  if pass { print(str.concat("ok - ", label)) } else {
+    print(str.concat("FAIL - ", label))
+    print(str.concat("  got:  ", str.from_int(got)))
+    print(str.concat("  want: ", str.from_int(want)))
+  }
+  if pass { 1 } else { 0 }
+}
+fn check_true(label, pass) {
+  if pass { print(str.concat("ok - ", label)) } else { print(str.concat("FAIL - ", label)) }
+  if pass { 1 } else { 0 }
+}
+
+fn main() {
+  // 1-4: yw — register "one ", document / undo / dot unchanged, p pastes it.
+  let p1 = mkpair("one two\nthree four\n")
+  let b1 = p_buf(p1); let e1 = p_ed(p1); let s1 = p_snk(p1)
+  let t1 = txn_count(b1)
+  let q10 = quiesce(s1, 200)
+  keys(e1, "yw")
+  let q11 = quiesce(s1, 250)
+  let ok1 = check_str("1: yw leaves the document byte-exact", whole(b1), "one two\nthree four\n")
+  let ok2 = check_int("1: yw sends no buffer message (undo count)", txn_count(b1), t1)
+  let c1 = cur_of(sdump(s1))
+  let ok3 = check_int("1: yw leaves dot on the line-1 start column", car(cdr(c1)), 0)
+  keys(e1, "p")
+  let q12 = quiesce(s1, 250)
+  let ok4 = check_str("1: p pastes the yanked word", whole(b1), "one one two\nthree four\n")
+
+  // 5-7: yj — linewise current + next line.
+  let p2 = mkpair("one two\nthree four\n")
+  let b2 = p_buf(p2); let e2 = p_ed(p2); let s2 = p_snk(p2)
+  let t2 = txn_count(b2)
+  let q20 = quiesce(s2, 200)
+  keys(e2, "yj")
+  let q21 = quiesce(s2, 250)
+  let ok5 = check_str("2: yj leaves the document byte-exact", whole(b2), "one two\nthree four\n")
+  let ok6 = check_int("2: yj sends no buffer message", txn_count(b2), t2)
+  keys(e2, "p")
+  let q22 = quiesce(s2, 250)
+  let ok7 = check_str("2: linewise p after yj", whole(b2), "one two\none two\nthree four\nthree four\n")
+
+  // 8-9: y$ — to end of line, charwise.
+  let p3 = mkpair("abc def\nsecond\n")
+  let b3 = p_buf(p3); let e3 = p_ed(p3); let s3 = p_snk(p3)
+  let q30 = quiesce(s3, 200)
+  keys(e3, "llll")
+  let q31 = quiesce(s3, 250)
+  keys(e3, "y$")
+  let q32 = quiesce(s3, 250)
+  let ok8 = check_str("3: y$ leaves the document byte-exact", whole(b3), "abc def\nsecond\n")
+  keys(e3, "p")
+  let q33 = quiesce(s3, 250)
+  let ok9 = check_str("3: p after y$ appends the line tail", whole(b3), "abc defdef\nsecond\n")
+
+  // 10-11: yy — whole current line, linewise.
+  let p4 = mkpair("alpha\nbeta\n")
+  let b4 = p_buf(p4); let e4 = p_ed(p4); let s4 = p_snk(p4)
+  let q40 = quiesce(s4, 200)
+  keys(e4, "yy")
+  let q41 = quiesce(s4, 250)
+  let ok10 = check_str("4: yy leaves the document byte-exact", whole(b4), "alpha\nbeta\n")
+  keys(e4, "p")
+  let q42 = quiesce(s4, 250)
+  let ok11 = check_str("4: linewise p after yy", whole(b4), "alpha\nalpha\nbeta\n")
+
+  // 12-13: visual v + y: charwise selection in the register, document intact.
+  let p5 = mkpair("one two\n")
+  let b5 = p_buf(p5); let e5 = p_ed(p5); let s5 = p_snk(p5)
+  let q50 = quiesce(s5, 200)
+  keys(e5, "vll")
+  let q51 = quiesce(s5, 250)
+  keys(e5, "y")
+  let q52 = quiesce(s5, 250)
+  let ok12 = check_str("5: visual y leaves the document byte-exact", whole(b5), "one two\n")
+  keys(e5, "0p")
+  let q53 = quiesce(s5, 250)
+  let ok13 = check_str("5: visual charwise y then p", whole(b5), "oneone two\n")
+
+  // 14-15: visual V + y: linewise selection with the same d semantics.
+  let p6 = mkpair("one\ntwo\nthree\n")
+  let b6 = p_buf(p6); let e6 = p_ed(p6); let s6 = p_snk(p6)
+  let q60 = quiesce(s6, 200)
+  keys(e6, "Vj")
+  let q61 = quiesce(s6, 250)
+  keys(e6, "y")
+  let q62 = quiesce(s6, 250)
+  let ok14 = check_str("6: visual linewise y leaves the document byte-exact", whole(b6), "one\ntwo\nthree\n")
+  keys(e6, "p")
+  let q63 = quiesce(s6, 250)
+  let ok15 = check_str("6: visual linewise y then p", whole(b6), "one\ntwo\none\ntwo\nthree\n")
+
+  // 16-18: an invalid operator target is swallowed, not executed.
+  let p7 = mkpair("abc\n")
+  let b7 = p_buf(p7); let e7 = p_ed(p7); let s7 = p_snk(p7)
+  let q70 = quiesce(s7, 200)
+  keys(e7, "x")
+  let q71 = quiesce(s7, 250)
+  keys(e7, "yq")
+  let q72 = quiesce(s7, 250)
+  let ok16 = check_str("7: invalid y motion leaves the document", whole(b7), "bc\n")
+  let ok17 = check_true("7: invalid y motion did not enter INSERT", contains(sdump(s7), "NORMAL"))
+  keys(e7, "p")
+  let q73 = quiesce(s7, 250)
+  let ok18 = check_str("7: invalid y motion keeps the old register", whole(b7), "abc\n")
+
+  // 19: Esc cancels a pending y; the following l/x still act as normal keys.
+  let p8 = mkpair("abc\n")
+  let b8 = p_buf(p8); let e8 = p_ed(p8); let s8 = p_snk(p8)
+  let q80 = quiesce(s8, 200)
+  keys(e8, "y")
+  let q81 = quiesce(s8, 200)
+  keys(e8, "\x1b")
+  let w8 = wait_esc()
+  let q82 = quiesce(s8, 200)
+  keys(e8, "lx")
+  let q83 = quiesce(s8, 250)
+  let ok19 = check_str("8: Esc cancels y, then l/x move and delete", whole(b8), "ac\n")
+
+  // 20: count before the operator reaches the motion.
+  let p9 = mkpair("one two three four\n")
+  let b9 = p_buf(p9); let e9 = p_ed(p9); let s9 = p_snk(p9)
+  let q90 = quiesce(s9, 200)
+  keys(e9, "2yw")
+  let q91 = quiesce(s9, 250)
+  let ok20a = check_str("9: 2yw leaves the document byte-exact", whole(b9), "one two three four\n")
+  keys(e9, "p")
+  let q92 = quiesce(s9, 250)
+  let ok20 = check_str("9: 2yw yanks two words", whole(b9), "one two one two three four\n")
+
+  // 21: count with yy yanks that many whole lines.
+  let pa = mkpair("l1\nl2\nl3\n")
+  let ba = p_buf(pa); let ea = p_ed(pa); let sa = p_snk(pa)
+  let qa0 = quiesce(sa, 200)
+  keys(ea, "2yy")
+  let qa1 = quiesce(sa, 250)
+  keys(ea, "p")
+  let qa2 = quiesce(sa, 250)
+  let ok21 = check_str("9: 2yy then p", whole(ba), "l1\nl1\nl2\nl2\nl3\n")
+
+  // 22: empty target (empty buffer, y$) is a no-op — no register, no bytes.
+  let pb = mkpair("")
+  let bb = p_buf(pb); let eb = p_ed(pb); let sb = p_snk(pb)
+  let tb = txn_count(bb)
+  let qb0 = quiesce(sb, 200)
+  keys(eb, "y$p")
+  let qb1 = quiesce(sb, 250)
+  let ok22 = check_str("10: y$ on an empty buffer is a no-op", whole(bb), "")
+  let ok22b = check_int("10: empty y sends no buffer message", txn_count(bb), tb)
+
+  // 23-24: x/p and V d/p keep their pre-y behaviour.
+  let pc = mkpair("abc\n")
+  let bc = p_buf(pc); let ec = p_ed(pc); let sc = p_snk(pc)
+  let qc0 = quiesce(sc, 200)
+  keys(ec, "xp")
+  let qc1 = quiesce(sc, 250)
+  let ok23 = check_str("11: x then p round-trip unchanged", whole(bc), "abc\n")
+  keys(ec, "Vd")
+  let qc2 = quiesce(sc, 250)
+  keys(ec, "p")
+  let qc3 = quiesce(sc, 250)
+  let ok24 = check_str("11: V d then p round-trip unchanged", whole(bc), "abc\n")
+
+  // 25: yf — charwise yank to the found character (inclusive).
+  let pd = mkpair("abc def\n")
+  let bd = p_buf(pd); let ed = p_ed(pd); let sd = p_snk(pd)
+  let qd0 = quiesce(sd, 200)
+  keys(ed, "yfd")
+  let qd1 = quiesce(sd, 250)
+  keys(ed, "p")
+  let qd2 = quiesce(sd, 250)
+  let ok25 = check_str("12: yf then p", whole(bd), "abc dabc def\n")
+
+  // 26: yG — linewise yank from the current line to the last one.
+  let pe = mkpair("a\nb\nc\n")
+  let be = p_buf(pe); let ee = p_ed(pe); let se = p_snk(pe)
+  let qe0 = quiesce(se, 200)
+  keys(ee, "yG")
+  let qe1 = quiesce(se, 250)
+  keys(ee, "p")
+  let qe2 = quiesce(se, 250)
+  let ok26 = check_str("12: yG then p", whole(be), "a\na\nb\nc\nb\nc\n")
+
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
+    ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
+    ok20a + ok21 + ok22 + ok22b + ok23 + ok24 + ok25 + ok26
+  if total == NCHECKS {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/", str.concat(str.from_int(NCHECKS), " checks passed")))))
+    os.exit(1)
+  }
+}

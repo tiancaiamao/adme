@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# contrib/adme-copy — copy the current dot selection to the SYSTEM clipboard.
+# Port of ad's `data/contrib/adme-copy` idea to adme's public 9p seam: the
+# focus window's /<wid>/xdata is piped to `pbcopy` (macOS). No default binding:
+# add `"<space> y" = { run = "sh ~/.adme/contrib/adme-copy" }` to
+# ~/.adme/config.toml (see contrib/README.md). Cmd/Ctrl+C is reserved by the
+# terminal / tmux copy mode, so the editor never sees it as a key.
+#
+# The selection is streamed through a temp file rather than a command
+# substitution so trailing newlines and UTF-8 bytes survive unchanged.
+#
+# Dependencies: bash + pbcopy on PATH + a running adme whose ADME_9P_PATH /
+# ADME_CLI_CMD this script can see (the editor exports both into every `run`).
+set -u
+
+usage() {
+  echo "usage: adme-copy [--sock PATH] [--cli CMD]" >&2
+  echo "  --sock  9p socket path of the adme instance (default \$ADME_9P_PATH)" >&2
+  echo "  --cli   adme CLI command (default \$ADME_CLI_CMD)" >&2
+}
+
+SOCK=""
+CLI=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sock) SOCK="${2:-}"; shift 2 ;;
+    --cli)  CLI="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+SOCK="${SOCK:-${ADME_9P_PATH:-}}"
+CLI="${CLI:-${ADME_CLI_CMD:-}}"
+
+err() { echo "adme-copy: $*" >&2; exit 1; }
+
+[ -n "$SOCK" ] || err "no 9p socket (pass --sock or export ADME_9P_PATH)"
+[ -n "$CLI" ] || err "no adme CLI (pass --cli or export ADME_CLI_CMD)"
+command -v pbcopy >/dev/null 2>&1 || err "missing dependency: pbcopy"
+
+# The bare `-9p read /path` CLI form takes the socket from this env var.
+export ADME_9P_PATH="$SOCK"
+
+# The /index path column is free text (empty / spaces). Read the focus from
+# the right: dirty and focus are the two trailing numeric fields, wid is $1.
+wid="$("$CLI" -9p read /index 2>/dev/null | awk '
+  NF >= 3 && $NF == 1 && $1 ~ /^[0-9]+$/ && $(NF-1) ~ /^[0-9]$/ { print $1; exit }
+')"
+[ -n "$wid" ] || err "cannot read the focus window from /index (is the editor running on $SOCK?)"
+
+tmp="$(mktemp /tmp/adme-copy.XXXXXX)" || err "cannot create a temp file"
+trap 'rm -f "$tmp"' EXIT
+if ! "$CLI" -9p read "/$wid/xdata" > "$tmp" 2>/dev/null; then
+  err "cannot read selection from /$wid/xdata"
+fi
+[ -s "$tmp" ] || err "no text selected. Press 'v' to enter visual mode, then select text with hjkl"
+
+if ! pbcopy < "$tmp"; then
+  err "pbcopy failed"
+fi

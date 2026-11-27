@@ -379,9 +379,9 @@ clean:
 TA_CLI := $(TA_ROOT)/tinyactor
 RUN_ALL := sh test/run_all.sh
 TEST_ENV := TINYACTOR='$(TA_CLI)'
-TEST_GROUPS := ta golden tty replay bench
+TEST_GROUPS := ta golden tty contrib replay bench
 
-.PHONY: toolchain-check test-deps test_ta test_golden test_tty test_replay test_bench help help_check
+.PHONY: toolchain-check test-deps test_ta test_golden test_tty test_contrib test_replay test_bench help help_check
 
 # 工具链自检：只检查文件存在不够（clone 到一半、tavm 起不来、架构不对都会让
 # 测试以一堆无关 FAIL 结束）。canary 与真实用法同路：build 一段 TA + tavm -q 跑它。
@@ -421,7 +421,7 @@ test: $(if $(IS_TEST_GOAL),test-deps)
 	@$(if $(IS_TEST_GOAL),$(TEST_ENV) $(RUN_ALL),:)
 
 # 单组：$(@:test_%=%) 把目标名折成组名（变量名 `@` 的替换引用）
-test_ta test_golden test_tty test_replay test_bench: test-deps
+test_ta test_golden test_tty test_contrib test_replay test_bench: test-deps
 	@echo "  TEST  group $(@:test_%=%) — TINYACTOR=$(TA_CLI)"
 	@$(TEST_ENV) $(RUN_ALL) $(@:test_%=%)
 
@@ -443,6 +443,7 @@ help:
 	@echo "  make test_m1      M1 竖切一条命令：7 个 m1 .ta + 7 条真 pty（含 e2e）+ 2 条 m1 replay"
 	@echo "  make test_golden  Screen 结构 golden：test/screen_test.ta vs test/golden/*.txt"
 	@echo "  make test_tty     真 pty 脚本（就绪握手，无固定 sleep）"
+	@echo "  make test_contrib contrib 脚本（fake CLI/ai/pbcopy shim）"
 	@echo "  make test_replay  回放 fixture：test/replay/*.jsonl（plain）"
 	@echo "  make test_bench   性能入口：bench-1mb --bench + test/bench_10mb.sh"
 	@echo "  make help         本清单"

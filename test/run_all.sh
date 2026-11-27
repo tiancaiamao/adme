@@ -12,6 +12,7 @@
 #   golden  test/screen_test.ta (compares against test/golden/*.txt)
 #   tty     the real-pty scripts (count asserted by the m1 group's tripwire;
 #           readiness handshake: test/lib/pty_drive.py)
+#   contrib user-side contrib scripts with fake CLI/ai/pbcopy shims
 #   replay  test/replay/*.jsonl (plain mode)
 #   bench   bench-1mb.jsonl --bench + test/bench_10mb.sh
 #
@@ -48,7 +49,7 @@ if [ ! -x "$TINYACTOR" ]; then
     exit 2
 fi
 
-ALL_GROUPS="ta golden tty replay bench"
+ALL_GROUPS="ta golden tty contrib replay bench"
 if [ "$#" -eq 0 ]; then
     SELECTED="$ALL_GROUPS"
 else
@@ -275,13 +276,20 @@ if selected tty; then
              tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh \
                                                     tty_m1_sel_ops.sh tty_m2_t2.sh tty_m2_t3.sh tty_m2_t4.sh \
                                                                                                         tty_m2_t5.sh tty_m3_9p.sh tty_m35_display.sh tty_c2_theme.sh \
-                                                                                                                                                                                                                                                                                                                                                                                                                                tty_c3_hl.sh tty_b3_2.sh tty_b3_3.sh tty_b3_5.sh tty_b3_6.sh tty_b3_7.sh; do
+                                                                                                                                                                                                                                                                                                                                                                                                                                tty_c3_hl.sh tty_b3_2.sh tty_b3_3.sh tty_b3_5.sh tty_b3_6.sh tty_b3_7.sh \
+             tty_b3_8.sh; do
         echo "== test/$s"
         case_sh_tmo "test/$s" "tty:test/$s"
     done
     pty_ready_summary "$ADME_PTY_STATS"
     rm -f "$ADME_PTY_STATS"
     unset ADME_PTY_STATS
+fi
+
+# ---- contrib: user-side scripts with fake CLI / ai / pbcopy shims ---------
+if selected contrib; then
+    echo "== group contrib: contrib scripts with fake CLI/ai/pbcopy shims"
+    case_sh test/contrib_b3_8.sh "contrib:test/contrib_b3_8.sh"
 fi
 
 # ---- replay: record/replay fixtures in plain mode ------------------------

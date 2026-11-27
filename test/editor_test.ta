@@ -8,7 +8,7 @@
 //      same final Screen (golden dump) and buffer content as the same script
 //      run against a direct (zero-delay) buffer.
 //   3. closed key list (§5.1) regression: every in-list NORMAL key produces
-//      exactly one frame; out-of-list keys (A y ? N Z) produce none and change
+//      exactly one frame; out-of-list keys (Q ? Y Z) produce none and change
 //      nothing; x/u mutate and restore content.
 //      R3 NOTE (adapted, not weakened): the out-of-list sample used to be
 //      (d, o, A). `d` and `o` are IN the list since R3 (§5.1), so the sample
@@ -16,6 +16,9 @@
 //      strength (zero frames + zero content change) is unchanged. T3 NOTE
 //      (same adaptation): `@` is IN the list since M1-T3 (§5.1), so it left
 //      the sample as well; `Z` (redo — still backlog) took its place.
+//      B3-8 NOTE (adapted, not weakened): `y` became an in-list operator
+//      prefix (id 52), so it left the sample; `Q` remains out-of-list. Its
+//      yank semantics are asserted in test/yank_test.ta.
 //   4. :w failure -> message row shows the error, buffer content intact,
 //      header still dirty; bare :w success -> file on disk matches, dirty
 //      cleared; `:w <path>` success -> bytes exported, path/dirty untouched.
@@ -389,15 +392,17 @@ fn main() {
 
   // out-of-list keys: no frames, no changes (R3: d/p/o left this set — they
   // are in-list now; T3: `@` left it too; B1: A became an INSERT entry, so
-  // the sample uses Q instead — the remaining backlog is yy/Q/redo/?/Y/Z).
+  // the sample uses Q instead — the remaining backlog is Q/redo/?/Y/Z).
   // B5: N is now an in-list motion, so the old `N` sample has been changed
   // to the still-unmapped `Y` — only the KEY FACE moved; the assertion and
   // the expected frame count are untouched.
+  // B3-8: `y` is now an in-list operator prefix (id 52; see test/yank_test.ta),
+  // so it left the sample — again only the KEY FACE moved.
   let before_d = sdump(s3)
   let cbefore_d = whole(p_buf(p3))
-  keys(e3, "Qy?YZ")
+  keys(e3, "Q?YZ")
   let n_out = quiesce(s3, 250)
-  let ok35 = check_int("3: out-of-list Q/y/?/Y/Z -> zero frames", n_out, n_se)
+  let ok35 = check_int("3: out-of-list Q/?/Y/Z -> zero frames", n_out, n_se)
   let ok36 = check_str("3: out-of-list keys change nothing", sdump(s3), before_d)
   let ok37 = check_str("3: out-of-list keys: content intact", whole(p_buf(p3)), cbefore_d)
 

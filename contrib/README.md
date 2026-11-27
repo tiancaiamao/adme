@@ -17,7 +17,26 @@ convention (`~/.ad/bin/ai-*` originals; task B3-6).
 
 Dependencies: `bash`, `jq`, `fzf` (bind only), `ai` on PATH, and a running
 adme (B3-6: a real-tty `sh scripts/adme <file>` starts the 9p listener by
-default; `--no-9p` turns it off).
+default; `--no-9p` turns it off). The `/index` focus row is parsed from the
+RIGHT (`<wid> <path> <dirty> <focus>`): an empty or spaced path must not shift
+the column (B3-8 fix).
+
+## adme-copy: selection -> system clipboard
+
+`adme-copy` reads the focus window's `/<wid>/xdata` over 9p and streams the
+exact bytes to `pbcopy` (macOS). No AI binding and no `jq` needed. It has **no
+default key**: Cmd/Ctrl+C belongs to the terminal / tmux copy mode, so bind a
+normal-mode chord yourself:
+
+```toml
+[keys.normal]
+"<space> y" = { run = "sh ~/.adme/contrib/adme-copy" }
+```
+
+Paste still uses B3-7's bracketed-paste path (`<C-v>` / Cmd+V): the editor
+receives a `Paste` event and inserts the bytes, it does not re-interpret them
+as keys. An empty selection is a clear error and leaves the clipboard alone.
+Explicit `--sock PATH` / `--cli CMD` work outside the editor as with ai-send.
 
 ## Config (two lines in `~/.adme/config.toml`)
 
@@ -35,8 +54,8 @@ so both scripts work with **no arguments**. `adme-ai-bind` opens its own
 Optional: put the scripts on `PATH`, then drop the `sh ~/.adme/contrib/`
 prefix: `run = "adme-ai-bind"` / `run = "adme-ai-send"` — ad style.
 
-(Copy the two scripts somewhere on your machine first, e.g.
-`mkdir -p ~/.adme/contrib && cp contrib/adme-ai-* ~/.adme/contrib/`.)
+(Copy the scripts somewhere on your machine first, e.g.
+`mkdir -p ~/.adme/contrib && cp contrib/adme-ai-* contrib/adme-copy ~/.adme/contrib/`.)
 
 - `<space> a b` picks an AI instance in the popup (in a plain terminal fzf
   runs in place). `<space> a i` selects text with `v` first — an empty

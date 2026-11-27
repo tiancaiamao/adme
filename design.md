@@ -1791,6 +1791,20 @@ B3-2 键位表均未改。
 （三模式 + 特殊字节 + 10240 字节分块）与真 pty `test/tty_b3_7.sh`（fixture HOME、
 `:w` 后逐字节比对，NORMAL 下的 `i` 绑定 tripwire）。
 
+### 4.7.18 `y` 寄存器与系统剪贴板边界（B3-8）
+
+**`y` 是只读的 `d`**：NORMAL 下 `y` 是操作符（`yw` / `yj` / `y$` / `yy` / `yf` / `yG` 等，motion 集合与 `d` 对齐），VISUAL（`v` / `V`）下 `y` 直接复制当前选区并退出选区。它写入的**就是 `p` 读的同一个寄存器**：charwise 写 `RegChar`，linewise 写 `RegLine`，`p` 的粘贴规则完全不变（linewise 粘下一行、charwise 粘在光标处）。count 照旧作用于 motion（`2yw` / `2yy`）。
+
+- **不写 buffer**：`y` 不发 `BufMsg`、不建 undo 事务、不动 dot/选区字节；空目标或非法 motion 保留旧寄存器并只重绘一帧，Esc 取消 pending 操作符。`+output` 只读窗因此天然安全（无需把 `y` 加进 `ro_char`；粘贴仍照旧被拒）。
+- **不碰既有键位**：`x` / `d` / `p` 行为不变，B3-6 的 `SPC w -/_` 等绑定不变；`y` 只占 `key_id()` 新 id 52 与 count 前缀豁免。
+- **与任务卡的描述差异（以代码为准）**：卡里说「`dd` 填充 RegLine」已过期——实现中 `x` 和两次 `d` 都写 `RegChar`，linewise 寄存器来自 `V` + `d`（§4.7.4）。`y` 按**现存 `d` 的真实语义**对齐：`V` + `y` / `yj` / `yy` 写 `RegLine`。
+
+**系统剪贴板是编辑器外部的边界，不是新键位**：`contrib/adme-copy` 从 9p `/index` 的焦点行读 wid、从 `/<wid>/xdata` 读选区，经临时文件原样喂给 macOS `pbcopy`（保留尾部换行 / 空行 / UTF-8 字节）；空选区报错且不碰剪贴板。`/index` 的 path 列是自由文本（可空、可含空格），焦点一律**从右往左**取末列（同一修正也用于 `adme-ai-send`），但 `/index` 输出格式本身不变。
+
+- Cmd/Ctrl+C 属于终端 / tmux copy mode，编辑器收不到该键，所以**不直绑 Cmd+C**，也**不设默认键**：用户自行配 `"<space> y" = { run = "sh ~/.adme/contrib/adme-copy" }`（见 `contrib/README.md`）。
+- Cmd+V 能用是因为 B3-7 的 bracketed paste（§4.7.17）：系统剪贴板 → 终端 → `Paste(text)` 事件 → 逐字插入，编辑器不把负载当按键。
+- 本次只做 `pbcopy`，不做 OSC 52 / 编辑器内建剪贴板；脚本无编辑器改动，`--sock` / `--cli` 可在 run shell 外显式指定。
+
 ## 5. 验收场景（P0）
 
 
