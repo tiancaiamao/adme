@@ -835,8 +835,8 @@ fn main() {
   let t99 = check_str("E17 ... same refusal message", msgtext(sE), "+output is not a file (:w refused)")
   keys(eE, ":w!\r")
   let zE8 = quiesce(sE, 250)
-  let t100 = check_str("E18 `:w!` is not in the §5.1 command set: Unknown, as before",
-    msgtext(sE), "Unknown command: w!")
+    let t100 = check_str("E18 `:w!` on +output is refused like `:w` (not Unknown any more)",
+    msgtext(sE), "+output is not a file (:w refused)")
   let t101 = check_int("E19 ... and nothing on disk either", file.exists("+output"), 0)
 
   keys(eE, " wj")

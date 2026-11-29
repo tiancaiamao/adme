@@ -12,8 +12,11 @@
 //   illegal UTF-8: strings are byte strings; nothing here decodes UTF-8,
 //                 \xff round-trips untouched
 //   atomic write: :w = temp file (path + ".adme.tmp") + file.rename
-//   mtime       : carried in FileData for T7; conflict check (:w vs :w!)
-//                 is M1, NOT implemented here
+//   mtime       : open_file records the file's stat mtime; the editor keeps
+//                 that baseline per path and compares it on `:w`. A different
+//                 mtime means an external edit: `:w` refuses and asks for
+//                 `:w!`, which overwrites and adopts the new mtime.
+
 //
 // FileData is a plain record ADT (dicts land in a later tinyactor batch —
 // same rationale as fs.stat's positional list). err == "" means success.
@@ -85,6 +88,18 @@ pub fn fd_err(fd) {
   match fd {
     FileData(_, _, _, e) -> e
   }
+}
+
+// path_mtime: stat a path for the write-conflict check; -1 when unavailable
+// (a nameless buffer or a failed stat has no trustworthy baseline).
+pub fn path_mtime(path) {
+  mtime_or(path)
+}
+
+// mtime_conflict: 1 only when BOTH sides are known and differ. A missing
+// baseline must never block a save.
+pub fn mtime_conflict(base, now) {
+  if base >= 0 && now >= 0 && base != now { 1 } else { 0 }
 }
 
 fn mtime_or(path) {

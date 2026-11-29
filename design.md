@@ -671,7 +671,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 | **M3 可编程（9p）** | fs actor（unix socket 9p：ctl/body/addr/data/event/rdsel/wrsel 子集）；`adme -9p` CLI；**把 M1 的 exec 协议按 `ExecuteBody`/`ExecuteScratch` 形状暴露到 9p**（§4.7.1「执行协议与 9p 同形」）；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器（含：**外部客户端替编辑器执行 dot**）+ 9p golden 测试全绿 |
 | **M3.5 基础打磨**（用户 2026-11-18 定优先级：先把手感与「buffer 里跑命令」打磨到能用，plumb/9p 后续） | ①**行号列**（每窗左侧一列，宽度随总行数而定，默认开；列宽在**行构造时**进绝对列换算，与 §6 的样式 run 同一套）②**水平滚动**（仍不软换行；视口多一个左偏移 `lft`，光标越界即跟随，`0` 归零；§4.8）③**`e` 词尾**（§5.1 R3；与 `w`/`b` 共用同一份字符分类）④`$`/`l` 在超宽行的落点与视口跟随（§4.8）⑤两个执行链路 bug：**同一 buffer 第二次 `*`+`@` 无输出**、**新窗出现后 `v` 选区/光标与真实位置偏移** ⑥`+output` 保持只读（用户 2026-11-18 裁定 A，§4.7.1）+ 新增 **`:w <path>` 导出**（只读窗/无名字 buffer 唯一写出路径）⑦`+output` 容量上限（最新 20,000 行 / 2 MiB，丢头按行边界 + 一条一次性标记行）+ **`:oclear`**（清内容与 undo 历史），§4.7.1 | 真 pty：80 列终端打开 200 字符单行，一路 `l` 到行尾每帧新内容都可见（不是停在屏幕右缘）；行号列与文本首列对齐（含 CJK 宽行）；同一 buffer 连续两次 `ls` + `*` + `@` **两次都出结果**；新窗出现后 `v` 的反显区间 = 实际选区字节区间；`+output` 上 `:w /tmp/x` 能落盘且 buffer 仍 `dirty=false`；`make test` 全绿 + `e`/行号/水平滚动新增 case |
 | **M3.6 工具链迁移（独立成期）** | **M3.5 一绿就开工**（用户 2026-11-18 裁定：先打磨完再做迁移）。把 `toolchain.pin` 从 `64d1a4e` 升到当时的 `origin/main`。度量已做（`.pge/gen-ta-canary-report.md`）：pin 之后**紧邻第一个** 提交就构建红（bisect `first bad = 22e7924`）⇒ 没有中间安全点；`4c7ad5f` 全量 **564 条 E 错误**（E0004 401 / E0001 128 / E0005 32 / 其它 3，命中 14 模块 ~11k 行）。四类工作：A 裸构造名加模块前缀（机械、可脚本）；B 类型语义收紧（逐函数）；C 穷尽性 match（逐处）；D/E `external fn` 类型收紧、DOWN 改 `lib/down.ta` 声明 ADT、`.kl` 点对删除 + named records。**迁移只能走 `make ta-pin`**（手改 `toolchain.pin` = 伪造证据）；不允许改测试口径去凑绿 | 迁移后：`toolchain.pin` 由 `make ta-pin` 写入且 `make ta-check` PASS；`make test` 案数与迁移前**逐项对照**（新红 0、`known_red.txt` 内容不动）；金标 13/13 逐字节不变（语言迁移不得改变显示行为）；`test/tty_*` 真 pty 全绿；`make test_bench` 数字不劣于迁移前（不含既有 over-budget 项） |
-| **M4 语法高亮（tree-sitter）** | **直连 libtree-sitter**（`external fn` 到 `ts_parser_*`/`ts_query_*`/`ts_node_*`/`ts_tree_*` 子集）+ 按扩展名加载 `tree_sitter_<lang>` 动态库 + `highlights.scm` 查询 ⇒ 颜色 run；查询/grammar 缺失或 dlopen 失败 ⇒ 退化到 regex 规则表（与 ad `src/syntax/ts.rs` + `src/syntax/re.rs` 同构两层，§4.7.10）；**不做**自写 tokenizer；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题）。**mouse 非目标**（历史里程碑范围；`K` look/plumb 已在 B3-3 落地，§4.7.16；session dump 仍推迟） | 打开 `.ta`/`.rs`/`.md` 三种文件，颜色 run 与对应 `highlights.scm` 命中一致；删掉某语言的 grammar 只降级为 regex 高亮、不崩；`make test` 全绿且 `--bench` 按键延迟无回归 |
+| **M4 语法高亮（tree-sitter）** | **直连 libtree-sitter**（`external fn` 到 `ts_parser_*`/`ts_query_*`/`ts_node_*`/`ts_tree_*` 子集）+ 按扩展名加载 `tree_sitter_<lang>` 动态库 + `highlights.scm` 查询 ⇒ 颜色 run；查询/grammar 缺失或 dlopen 失败 ⇒ 该语言不高亮、不崩（用户 2026-11-29 裁定取消 regex 兜底：没有 grammar 无从兜底，§4.7.13）；**不做**自写 tokenizer；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题）。**mouse 非目标**（历史里程碑范围；`K` look/plumb 已在 B3-3 落地，§4.7.16；session dump 仍推迟） | 打开 `.ta`/`.rs`/`.md` 三种文件，颜色 run 与对应 `highlights.scm` 命中一致；删掉某语言的 grammar ⇒ 该语言不高亮但编辑/保存不崩（regex 兜底已取消）；`make test` 全绿且 `--bench` 按键延迟无回归 |
 
 ### 4.7.1 「执行」在 acme / ad 里的参照语义（M1 的直接依据）
 
@@ -925,7 +925,7 @@ M1.5 U1 先把线性栈补全：`ctrl+r` redo（`und` 栈 + ack 回带 dirty，�
 | 尾换行 | 不自动补——字节保真优先 |
 | 非法 UTF-8 | TA 字节串天然保真；view 层显示 U+FFFD 占位；保存写回原字节 |
 | 原子写 | `:w` = temp 文件 + rename（M0） |
-| mtime 冲突 | `:w` 时比对磁盘 mtime，不一致要求 `:w!`（M1） |
+| mtime 冲突（B3-9a 已实现） | 编辑器为每个路径记住打开/上次保存时的 mtime（`file.stat`，秒级）；`:w`/`:wq` 若发现当前 mtime 与基线不同即拒绝写盘，状态行提示 `File changed on disk since last save (use :w! to overwrite)`，buffer/dot/undo/dirty 全部不变、也不退出；`:w!` 显式覆盖并采纳新 mtime，之后的 `:w` 不再冲突。9p `get`/`open`/`put` 同步刷新基线；`:w <path>` 导出与 `+output` 只读语义不变。基线未知（无路径/stat 失败）时按无冲突处理，不阻塞保存；局限：秒级 mtime，同一秒内的外部改动看不见 |
 | 脏缓冲保护 | `:q` 有未保存修改 → 状态行提示不退出；`:q!` 强退（M0） |
 | `/` 语义 | M0 字面量子串匹配；**M2-T1 起是正则**（regexp pkg，审查 L8）：`/` 与 `n` 走同一求值器（`app/addr.ta`）。引擎口径：`.` 吃 `\n`（无多行模式）、`^` 锚在**搜索起点**、`$` 在文本末、**没有 `\\` 转义**（匹配 `/` 写 `[/]`、匹配字面 `.` 写 `[.]`）；空模式报 `No search pattern`（与 `n` 同词） |
 | 长行 | **不软换行**；M3.5 起**水平滚动**：视口有左偏移 `lft`（屏幕列），光标越界（`l`、`$`、搜索落点、`e`）即跟随，`0` 把 `lft` 归零；行未到末尾时右端不伪装成行尾；极小窗口 view 层 clamp 不 panic（审查 L7） |
@@ -1350,7 +1350,7 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 | 层 | ad 的做法 | 本仓做法 |
 |---|---|---|
 | 解析 + 查询 | `tree-sitter` crate（0.25.x）+ 每语言一个 `tree-sitter-<lang>` crate；`highlights.scm` 查询，capture 名 ⇒ 颜色，重叠取**最后一条**（同 neovim 优先级），不支持 `#lua-match?` 之类自定义谓词，不支持 indent/injection/locals/fold | TA 侧 `external fn` 直连 libtree-sitter 的 **C API**（`ts_parser_new`/`ts_parser_set_language`/`ts_parser_parse`、`ts_query_new`/`ts_query_cursor_exec`/`ts_query_cursor_next_capture`、`ts_node_*`、`ts_tree_edit`）。**查询引擎不重写**：`highlights.scm` 由 tree-sitter 自己编译执行，我们只做 capture→颜色映射 |
-| 兜底 | 无 grammar 时用内置正则规则表（ad 的 `re.rs`） | 同构：grammar 缺失/`dlopen` 失败/查询编译失败 ⇒ regex 规则表；两者都没有 ⇒ 无高亮（不崩、不影响编辑、不改脏标记） |
+| 兜底 | 无 grammar 时用内置正则规则表（ad 的 `re.rs`） | **已取消 regex 兜底**（用户 2026-11-29 裁定）：grammar 缺失/`dlopen` 失败/查询编译失败 ⇒ 无高亮、不崩、不影响编辑、不改脏标记；原 regex 规则表仅为 ad 侧参照，不在本仓实现 |
 
 工程口径（M4 的约束，不是现在的实现步骤）：
 
@@ -1546,7 +1546,7 @@ ts.captures(handle, text, from, to) -> "ok|<has_error>|<caps>" | "err|<code>|<de
 
 **与 §4.7.10 的两处有意差异（记录在案，不是遗忘）**：
 
-1. §4.7.10 写「grammar 缺失 ⇒ 正则兜底（ad 的 `re.rs`）」；**本阶段不做 regex 兜底**，
+1. §4.7.10 写「grammar 缺失 ⇒ 正则兜底（ad 的 `re.rs`）」；**本阶段不做 regex 兜底**（用户 2026-11-29 再次裁定：没有 grammar 无法兜底，M4 验收行同步移除该要求），
    降级终点是"这篇不高亮"。理由：用户这一批语言都有真 grammar，兜底表没有验证对象，
    先按 §4.7.10 的性能闸口径走最简降级。
 2. §4.7.10 写「`ts_tree_edit` 增量 + 只重解析可见区」；**本阶段先按"缓存整棵树 + 编辑后全量
@@ -2092,7 +2092,7 @@ B3-2 键位表均未改。
 | fsys/（9p） | ✅ M3 fs actor |
 | mode/（NORMAL/INSERT + trie keymap） | ✅ editor actor 内键表（TA 侧用 dict/match 而非 trie，规模小） |
 | regex/（3.4k 自研引擎） | 🔀 merged → tinyactor-pkgs `regexp`（不重写引擎） |
-| syntax/（tree-sitter+fallback） | 🚧 M4 —— **直连 tree-sitter**（`external fn` 到 C API + 按扩展名加载 grammar 动态库 + `highlights.scm`），无 grammar 时 regex 兜底；**不自写 tokenizer**（§4.7.10） |
+| syntax/（tree-sitter+fallback） | 🚧 M4 —— **直连 tree-sitter**（`external fn` 到 C API + 按扩展名加载 grammar 动态库 + `highlights.scm`），无 grammar 时不高亮（regex 兜底已取消，用户 2026-11-29）；**不自写 tokenizer**（§4.7.10） |
 | ui/（layout+renderer） | ✅ screen.ta + renderer.ta |
 | lsp/ | ⏸️ non-goal until 需要时 |
 | plumb.rs | ✅ M3 规则 actor |

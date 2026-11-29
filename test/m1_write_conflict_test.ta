@@ -1,0 +1,164 @@
+// test/m1_write_conflict_test.ta — B3-9a: real editor-level mtime conflict
+// sequence: open a file -> edit it -> modify the SAME path from outside ->
+// `:w` must refuse -> `:w!` must overwrite -> a later `:w` must be normal.
+//
+// Every step is driven through the editor actor (Bytes messages) and checked
+// on BOTH sides: the bytes on disk and the editor's visible state (message,
+// body, dot cursor, dirty star, undo log). The external write waits for a
+// real mtime change (`file.stat` is epoch seconds) before `:w` is sent.
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/file"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+import "tinyactor:lib/vm"
+
+fn dump(last, cnt, exits) {
+  match recv() {
+    EdExit -> dump(last, cnt, exits + 1)
+    cons('get, from) -> { send(from, cons(last, cons(cnt, cons(exits, nil)))); dump(last, cnt, exits) }
+    scr -> dump(scr, cnt + 1, exits)
+  }
+}
+
+fn frame(snk) {
+  send(snk, cons('get, self()))
+  match recv_after(5000) {
+        cons(scr, _) -> screen.dump_disp(scr)
+    _ -> "<no frame>"
+  }
+}
+
+fn waits(snk, needle, ms) {
+  let d = frame(snk)
+  if str.index_of(d, needle) >= 0 { d } else {
+    if ms <= 0 { d } else { let _t = recv_after(100) waits(snk, needle, ms - 100) }
+  }
+}
+
+fn field(d, key) {
+  match str.split(d, "\n") {
+    nil -> "<none>"
+        cons(h, t) -> if str.index_of(h, key) == 0 { str.substr(h, str.length(key), str.length(h) - str.length(key)) } else { field(str.join(t, "\n"), key) }
+  }
+}
+
+fn msg(d) { field(d, "message \"") }
+fn cursor(d) { field(d, "cursor ") }
+
+fn seed(pid, txt) {
+  send(pid, BInsert(0, txt))
+  send(pid, BSlice(0, str.length(txt), self()))
+  let _r = recv_after(5000)
+  0
+}
+
+fn body(pid, n) {
+  send(pid, BSlice(0, n, self()))
+  recv_after(5000)
+}
+
+fn undo_len(pid) {
+  send(pid, BUndoLog(self()))
+  match recv_after(5000) {
+    xs -> list.length(xs)
+  }
+}
+
+fn mtime(path) {
+  match file.stat(path) {
+    -1 -> -1
+    st -> car(cdr(st))
+  }
+}
+
+// file.stat's mtime is epoch SECONDS: sleep across a second boundary so the
+// external edit really changes it (no sleeping inside the editor actor).
+// Drain stray replies first: recv_after returns immediately if a message is
+// already queued, which would make a "sleep" a no-op.
+fn drain() {
+  if null?(recv_after(0)) { 0 } else { drain() }
+}
+
+fn wait_mtime(path, old, data) {
+  let _d = drain()
+  // Write AFTER the boundary: file.stat stores the write's own second, so
+  // sleeping after a same-second write could never make its mtime differ.
+  let _t = recv_after(1200)
+  let _w = file.write(path, data)
+  if mtime(path) != old { 1 } else { 0 }
+}
+
+fn ck(name, ok) {
+  if ok { 1 } else { print(str.concat("FAIL ", name)) 0 }
+}
+
+fn main() {
+  let path = str.concat("/tmp/adme_wconflict_", str.concat(str.from_int(vm.time_us()), ".txt"))
+  let initial = "alpha\nbeta\n"
+  let _mk = file.write(path, initial)
+  let fd = fileio_open(path)
+  let b = buffer.start()
+  let _s = seed(b, initial)
+  let snk = spawn(fn { dump(Screen(0, 0, nil, "", Cursor(0, 0), Row("", nil), Row("", nil), "", Disp(nil, Cursor(0, 0))), 0, 0) })
+  let ed = editor.start(b, snk, path, 0, 24, 80)
+  let _ready = waits(snk, str.concat("NORMAL ", path), 5000)
+
+  // A real edit: `x` deletes the first byte and leaves dot at 0.
+  let _k = send(ed, Bytes("x"))
+  let _t0 = recv_after(400)
+  let before = frame(snk)
+  let u0 = undo_len(b)
+
+  // External modification of the SAME path (content + mtime both differ).
+  let oldmt = mtime(path)
+  let changed = wait_mtime(path, oldmt, "EXTERNAL\n")
+
+  let _w1 = send(ed, Bytes(":w\r"))
+  let _t1 = recv_after(500)
+  let refused = frame(snk)
+  let ok1 = ck("external mtime really changed", changed == 1)
+  let ok2 = ck("conflict :w is refused with an explicit hint",
+    str.index_of(msg(refused), "File changed on disk") >= 0 && str.index_of(msg(refused), ":w!") >= 0)
+  let ok3 = ck("refused :w did NOT overwrite the external bytes",
+    str.eq(file.read(path), "EXTERNAL\n"))
+  let ok4 = ck("refused :w left the buffer body alone", str.eq(body(b, 10), "lpha\nbeta\n"))
+  let ok5 = ck("refused :w left dot alone", str.eq(cursor(before), cursor(refused)))
+  let ok6 = ck("refused :w left the dirty star", str.index_of(refused, str.concat("NORMAL ", str.concat(path, " *"))) >= 0)
+  let ok7 = ck("refused :w left the undo log alone", undo_len(b) == u0)
+  let ok8 = ck("refused :w left no temp file", file.exists(str.concat(path, ".adme.tmp")) == 0)
+
+  let _w2 = send(ed, Bytes(":w!\r"))
+  let _t2 = recv_after(500)
+  let forced = frame(snk)
+  let ok9 = ck(":w! overwrote the external bytes", str.eq(file.read(path), "lpha\nbeta\n"))
+  let ok10 = ck(":w! cleared the conflict message", str.index_of(msg(forced), "File changed on disk") < 0)
+  let ok11 = ck(":w! cleared the dirty bit", str.index_of(forced, str.concat("NORMAL ", str.concat(path, " *"))) < 0)
+
+  let _w3 = send(ed, Bytes(":w\r"))
+  let _t3 = recv_after(500)
+  let again = frame(snk)
+  let ok12 = ck("a later :w is normal (no stale conflict)", str.index_of(msg(again), "File changed on disk") < 0)
+  let ok13 = ck("a later :w still writes the same bytes", str.eq(file.read(path), "lpha\nbeta\n"))
+
+  let _rm = file.remove(path)
+  let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 + ok11 + ok12 + ok13
+  if total == 13 {
+    print("PASS")
+  } else {
+    print(str.concat("FAIL - ", str.concat(str.from_int(13 - total), " of 13 checks failed")))
+    os.exit(1)
+  }
+}
+
+// The open-time stat is done here (not via a helper that does not exist yet)
+// so the test also pins "mtime captured when the editor opened the file".
+fn fileio_open(p) {
+  match file.stat(p) {
+    -1 -> -1
+    st -> car(cdr(st))
+  }
+}
