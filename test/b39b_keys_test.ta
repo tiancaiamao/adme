@@ -1,0 +1,318 @@
+// test/b39b_keys_test.ta — B3-9b acceptance: `?` reverse search (with
+// direction remembered for n/N), `SPC b` buffer menu over the OPEN windows,
+// and the which-key hint while a leader sequence is pending. The hint is on
+// the STATUS row (not the cmdline): a non-empty
+// cmdline would move the native caret to row 23. Every check reads real state
+// via EdSnapshot / Screen dump.
+//
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/screen"
+import "tinyactor:lib/str"
+import "tinyactor:lib/list"
+import "tinyactor:lib/file"
+import "tinyactor:lib/os"
+
+const PA = "/tmp/adme-b39b-a.txt"
+const PB = "/tmp/adme-b39b-b.txt"
+const PD = "/tmp/adme-b39b-dir.txt"
+const TXT = "a b a b a"
+const DIRTXT = "x a x b x c x d"
+
+// ---- sink / dump helpers ----
+fn sink(last, cnt) {
+  match recv() {
+    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    EdExit -> sink(last, cnt)
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, nil)) } else { r }
+}
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 { c1 } else {
+    let _t = recv_after(60)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 60) }
+  }
+}
+fn settle(snk) { let _t = recv_after(90); sdump(snk) }
+fn starts_with(s, p) { if str.length(s) < str.length(p) { false } else { str.eq(str.substr(s, 0, str.length(p)), p) } }
+fn field(dump, key) { field_walk(str.split(dump, "\n"), key) }
+fn field_walk(ls, key) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) -> if starts_with(h, key) { qtxt(h, str.length(key)) } else { field_walk(t, key) }
+  }
+}
+fn lastq(h, i) { if i <= 0 { 0 } else { if str.char_at(h, i) == 34 { i } else { lastq(h, i - 1) } } }
+fn qtxt(h, from) { str.substr(h, from + 1, lastq(h, str.length(h) - 1) - from - 1) }
+fn msg(snk) { field(sdump(snk), "message ") }
+fn cmd(snk) { field(sdump(snk), "cmdline ") }
+fn hdr(snk) { field(sdump(snk), "header ") }
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else { if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) } }
+  }
+}
+
+// ---- editor / snapshot helpers ----
+fn load(pid, txt) { send(pid, BLoad(txt)); send(pid, BSlice(0, 0, self())); recv_after(5000) }
+fn mkpair(txt, path) {
+  let b = buffer.start()
+  let _x = load(b, txt)
+  let snk = spawn(fn { sink("", 0) })
+  cons(b, cons(editor.start(b, snk, path, 0, 24, 80), cons(snk, nil)))
+}
+fn p_ed(p) { car(cdr(p)) }
+fn p_snk(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
+fn infos(s) { car(cdr(s)) }
+fn focus(s) { car(s) }
+fn fwid(ed) { focus(snap(ed)) }
+fn info_wid(r) { nth(r, 0) }
+fn info_nm(r) { nth(r, 1) }
+fn info_io(r) { nth(r, 7) }
+fn info_dot(r) { nth(r, 5) }
+fn find_info(rs, wid) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if info_wid(r) == wid { r } else { find_info(t, wid) }
+  }
+}
+fn find_named(rs, nm) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if str.eq(info_nm(r), nm) { r } else { find_named(t, nm) }
+  }
+}
+fn index_wid(rs, wid, i) {
+  match rs {
+    nil -> -1
+    cons(r, t) -> if info_wid(r) == wid { i } else { index_wid(t, wid, i + 1) }
+  }
+}
+fn focus_info(ed) { find_info(infos(snap(ed)), fwid(ed)) }
+fn dot(ed) { info_dot(focus_info(ed)) }
+fn ctl_open(ed, path) {
+  send(ed, EdCtl(str.concat("open ", path), self()))
+  let r = recv_after(5000)
+  if null?(r) { "timeout" } else { car(r) }
+}
+fn wait_esc() { let _t = recv_after(90); 0 }
+
+// ---- checks ----
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_int(name, got, want) {
+  let ok = got == want
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    1
+  }
+}
+fn ck_str(name, got, want) {
+  let ok = str.eq(got, want)
+  if ok { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(", want ", want))))))
+    1
+  }
+}
+fn ck_has(name, txt, sub) {
+  if has(txt, sub) { print(str.concat("ok - ", name)); 0 }
+  else { print(str.concat("FAIL - ", str.concat(name, str.concat(": missing ", str.concat(sub, str.concat(" in ", txt)))))); 1 }
+}
+fn ck_lacks(name, txt, sub) {
+  if has(txt, sub) {
+    print(str.concat("FAIL - ", str.concat(name, str.concat(": unexpected ", sub))))
+    1
+  } else { print(str.concat("ok - ", name)); 0 }
+}
+
+fn search_case() {
+  let p = mkpair(TXT, PA)
+  let ed = p_ed(p)
+  let snk = p_snk(p)
+  let _q = quiesce(snk, 500)
+  let fails = 0
+
+  keys(ed, "n")
+  let _s1 = quiesce(snk, 500)
+  let f1 = ck_has("S1 n before any search: No search pattern", msg(snk), "No search pattern")
+  keys(ed, "N")
+  let _s2 = quiesce(snk, 500)
+  let f2 = ck_has("S2 N before any search: No search pattern", msg(snk), "No search pattern")
+  keys(ed, "?")
+  let _s3 = settle(snk)
+  let f3 = ck_str("S3 ? echoes its prompt", cmd(snk), "?")
+  keys(ed, "\x1b")
+  let _w3 = wait_esc()
+  let _s4 = settle(snk)
+  let f4 = ck_str("S4 Esc cancels the ? prompt", cmd(snk), "")
+
+  keys(ed, "/b\r")
+  let _s5 = quiesce(snk, 500)
+  let f5 = ck_int("S5 /b lands on the first match", dot(ed), 2)
+  keys(ed, "n")
+  let _s6 = quiesce(snk, 500)
+  let f6 = ck_int("S6 n forward after /", dot(ed), 6)
+  keys(ed, "n")
+  let _s7 = quiesce(snk, 500)
+  let f7 = ck_int("S7 n wraps after /", dot(ed), 2)
+  keys(ed, "N")
+  let _s8 = quiesce(snk, 500)
+  let f8 = ck_int("S8 N reverses a forward search", dot(ed), 6)
+  keys(ed, "N")
+  let _s9 = quiesce(snk, 500)
+  let f9 = ck_int("S9 counted-free N wraps forward-search direction", dot(ed), 2)
+
+    // Direction needs >=3 matches: with only two, a backward step and a
+  // wrapped forward step land on the SAME dot, so `N` cannot be tested.
+  let dirp = mkpair(DIRTXT, PD)
+  let dired = p_ed(dirp)
+  let dirsnk = p_snk(dirp)
+  let _dq = quiesce(dirsnk, 500)
+
+  keys(dired, "?x\r")
+  let _s10 = quiesce(dirsnk, 500)
+  let f10 = ck_int("S10 ?x lands on the last match", dot(dired), 12)
+  keys(dired, "n")
+  let _s11 = quiesce(dirsnk, 500)
+  let f11 = ck_int("S11 n follows the reverse direction", dot(dired), 8)
+  keys(dired, "gg")
+  let _s12 = quiesce(dirsnk, 500)
+  let f12 = ck_int("S12 gg resets the dot before the mirrored N", dot(dired), 0)
+  // Re-arm `?x` from dot 0 (lands on 12); S13 must see a FORWARD step.
+  keys(dired, "?x\r")
+  let _s12b = quiesce(dirsnk, 500)
+  keys(dired, "N")
+  let _s13 = quiesce(dirsnk, 500)
+  let f13 = ck_int("S13 N reverses a reverse search (forward)", dot(dired), 0)
+  keys(dired, "n")
+  let _s14 = quiesce(dirsnk, 500)
+  let f14 = ck_int("S14 n after mirrored N wraps backwards", dot(dired), 12)
+  keys(dired, "N")
+  let _s15 = quiesce(dirsnk, 500)
+  let f15 = ck_int("S15 N after that alternates forward and wraps", dot(dired), 0)
+
+  // Keep the failure/prompt checks on the original `/b` buffer (dot 2).
+  keys(ed, "?zzz\r")
+  let _s16 = quiesce(snk, 500)
+  let f16 = ck_int("S16 ? with no hit does not move the dot", dot(ed), 2)
+  let f17 = ck_has("S17 ? no hit reports Pattern not found", msg(snk), "Pattern not found")
+  keys(ed, "n")
+  let _s18 = quiesce(snk, 500)
+  let f18 = ck_has("S18 n keeps the failed reverse pattern", msg(snk), "Pattern not found")
+  keys(ed, "?\r")
+  let _s19 = quiesce(snk, 500)
+  let f19 = ck_has("S19 empty ? reports No search pattern", msg(snk), "No search pattern")
+
+  fails + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18 + f19
+
+}
+
+fn menu_case() {
+  let _w1 = file.write(PA, "aaa\n")
+  let _w2 = file.write(PB, "bbb\n")
+  let p = mkpair("aaa\n", PA)
+  let ed = p_ed(p)
+  let snk = p_snk(p)
+  let _q = quiesce(snk, 500)
+  let ok1 = ctl_open(ed, PB)
+  let _q2 = quiesce(snk, 500)
+  let fails = ck_int("M1 open uses the existing 9p door", if str.eq(ok1, "ok") { 1 } else { 0 }, 1)
+
+  let s0 = snap(ed)
+  let w1 = nth(infos(s0), 0)
+  let w2 = nth(infos(s0), 1)
+  let id1 = info_wid(w1)
+  let id2 = info_wid(w2)
+  let f2 = ck_int("M2 two open windows", list.length(infos(s0)), 2)
+  let f3 = ck_int("M3 open focuses the new buffer", focus(s0), id2)
+  let f4 = ck_has("M4 menu fixture names the second buffer", info_nm(w2), "b39b-b")
+
+  keys(ed, " ")
+  let _s1 = settle(snk)
+  let f5 = ck_has("M5 root which-key hint lists f/o/w/b", msg(snk), "f o w b")
+  let f6 = ck_has("M6 root leader still drawn in the header", hdr(snk), "[SPC]")
+  keys(ed, "w")
+  let _s2 = settle(snk)
+  let f7 = ck_has("M7 subgroup which-key hint lists window keys", msg(snk), "w k j")
+  keys(ed, "x")
+  let _s3 = settle(snk)
+  let f8 = ck_lacks("M8 next key clears the which-key hint", msg(snk), "keys:")
+
+  keys(ed, " b")
+  let _s4 = settle(snk)
+  let f9 = ck_has("M9 SPC b lists open buffer 1", msg(snk), "1:")
+  let f10 = ck_has("M10 SPC b lists open buffer 2", msg(snk), "2:")
+  let f11 = ck_has("M11 buffer menu names the first buffer", msg(snk), "b39b-a")
+  let f12 = ck_has("M12 buffer menu names the second buffer", msg(snk), "b39b-b")
+  keys(ed, "1")
+  let _s5 = settle(snk)
+  let f13 = ck_int("M13 SPC b 1 focuses the first buffer", fwid(ed), id1)
+  let f14 = ck_int("M14 switching does not create/close a window", list.length(infos(snap(ed))), 2)
+  let f15 = ck_lacks("M15 the menu list is cleared after the key", msg(snk), "1:")
+
+  keys(ed, " b2")
+  let _s6 = settle(snk)
+  let f16 = ck_int("M16 SPC b 2 focuses the second buffer", fwid(ed), id2)
+  keys(ed, " b3")
+  let _s7 = settle(snk)
+  let f17 = ck_int("M17 an out-of-range menu key is absorbed", fwid(ed), id2)
+  keys(ed, " b\x1b")
+  let _w = wait_esc()
+  let _s8 = settle(snk)
+  let f18 = ck_str("M18 Esc clears the menu", cmd(snk), "")
+  let f19 = ck_int("M19 Esc changed no focus", fwid(ed), id2)
+
+  // +output is an open buffer too: it can be selected, but stays read-only.
+  send(ed, EdOutput("hi\n"))
+  let _s9 = quiesce(snk, 500)
+  let so = snap(ed)
+  // win.split_at puts the new output leaf first in DFS order — find it by
+  // name, then use its ACTUAL menu number instead of assuming a position.
+  let out = find_named(infos(so), "+output")
+  let ido = info_wid(out)
+  let oi = index_wid(infos(so), ido, 1)
+  let f20 = ck_int("M20 +output is the third open window", list.length(infos(so)), 3)
+  let f21 = ck_int("M21 +output is a buffer in the menu order", info_io(out), 1)
+  let f21b = ck("M21b the menu indexes +output", oi >= 1 && oi <= 3)
+  keys(ed, str.concat(" b", str.from_int(oi)))
+  let _s10 = settle(snk)
+  let f22 = ck_int("M22 SPC b <output> focuses +output", fwid(ed), ido)
+  let body_before = info_dot(focus_info(ed))
+  keys(ed, "i")
+  let _s11 = quiesce(snk, 500)
+  let f23 = ck_has("M23 +output refuses INSERT", msg(snk), "只读")
+  let f24 = ck_int("M24 refusal left the output dot alone", info_dot(focus_info(ed)), body_before)
+  let f25 = ck_int("M25 no window was created by the menu", list.length(infos(snap(ed))), 3)
+
+  fails + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18 + f19 + f20 + f21 + f21b + f22 + f23 + f24 + f25
+}
+
+fn main() {
+  let _ra = file.remove(PA)
+  let _rb = file.remove(PB)
+  let _w = file.write(PA, TXT)
+  let fails = search_case() + menu_case()
+  let _ca = file.remove(PA)
+  let _cb = file.remove(PB)
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}

@@ -740,16 +740,18 @@ fn view_ok(syn, st, lines, ep2) {
 
         let syn_runs = syntax.runs_of_frame(fr)
         let syn_msg = syntax.msg_of_frame(fr)
-        let ms2 = if str.eq(syn_msg, "") { ms } else { syn_msg }
+        let persist_msg = if str.eq(syn_msg, "") { ms } else { syn_msg }
+        // The leader hint / numbered buffer list is display-only while a
+        // sequence is pending: it must not become the standing message (and
+        // linger after the key), nor a cmdline (which would move the caret).
+        let ms2 = status_msg(st, persist_msg)
         let col2 = view.col_of_byte(snapshot_line(lines, l2), cb2)
         let lf2 = view.scroll_lft(win.tree_lft(tr, fw), col2, pw - gw)
         let tr2 = win.put(tr, fw, Win(fw, bufs, out_mirror(lines, wio), dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2, str.length(body2)))
-        let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx, mt0), Msg(ms2, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
+        let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx, mt0), Msg(persist_msg, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
         // B2/B4: a pending NORMAL prefix (count digits, and the single
         // f/F/t/T char-wait) is echoed on the same command line as `:`/`/`.
-        let cmdline = if str.eq(m, "cmd") { ci } else {
-          if str.eq(m, "normal") { prefix_echo(ci, pd) } else { "" }
-        }
+        let cmdline = echo_of(m, ci, pd)
         // P2-T1: the editor's mode travels into the Screen — the view layer
         // turns it into the header tag (indicator) and the caret shape.
         // M1-T1a: the body is the whole window list (layout A), with the FOCUS
@@ -762,7 +764,7 @@ fn view_ok(syn, st, lines, ep2) {
         let scr = screen.build_panes_sel_syn(rw, cc, header_of(st), panes_of(st_lf, lines, t2, nl2),
           tr2, fw, l2, cb2, cmdline, ms2, mr, nil, m, spans, syn_runs)
         send(sn, scr)
-        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx, mt0), Msg(ms2, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
+        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx, mt0), Msg(persist_msg, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
         let ordered = list.reverse(q)
         settle(feed(st2, ordered))
       } else {
@@ -1118,17 +1120,32 @@ fn normal_ch(st, ch, n) {
           send(bufs, BUndo(self()))
           request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 0, q, xp, xq, ws)))
         }
-        14 -> {
-          // n: next search match (wraps past EOF, M0 shape) — now the regex
-          // search of app/addr.ta, so `/` and `n` share one evaluator.
-          if str.eq(p, "") {
+                14 -> {
+          // n: next match in the DIRECTION of the last search (B3-9b). `/`
+          // stays forward, `?` walks backwards; N mirrors either one.
+          let pr = pat_raw(p)
+          if str.eq(pr, "") {
             Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           } else {
-            match addr.search_fwd(b, p, d + 1) {
-              AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-              AAt(lo, hi, e) -> {
-                send(bufs, BUndoSettle)
-                Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            if pat_back(p) == 1 {
+              let nd = search_back_n(b, pr, d, k)
+              if nd < 0 {
+                Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Pattern not found", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              } else {
+                if nd == d {
+                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                } else {
+                  send(bufs, BUndoSettle)
+                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                }
+              }
+            } else {
+              match addr.search_fwd(b, pr, d + 1) {
+                AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                AAt(lo, hi, e) -> {
+                  send(bufs, BUndoSettle)
+                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                }
               }
             }
           }
@@ -1218,6 +1235,11 @@ fn normal_ch(st, ch, n) {
                 50 -> do_search_back(st, k)
                 51 -> do_plumb(st)
         52 -> y_begin(st)
+        53 -> {
+          // ?: reverse-search prompt. `pd = rev` tags the prompt so Enter on
+          // this line searches backwards; `:?foo` stays a `:` command.
+          Ed(Cmd("cmd", "?", "rev", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        }
         _ -> st
       }
     }
@@ -1243,31 +1265,55 @@ fn do_dot(st, n) {
   }
 }
 
-// `N` = `n` mirrored. Strictly before the dot first, then wrap to the end of
-// the buffer (the same wrap shape `n` uses at EOF). Count means "do it k
-// times", each step settled once like a plain `n` — not k separate frames.
+// B3-9b: direction is the first byte of Cmd.pat (`/` or `?`); the bytes after
+// it are the pattern the address evaluator actually sees.
+fn pat_back(p) {
+  if str.length(p) > 0 && str.char_at(p, 0) == 63 { 1 } else { 0 }
+}
+
+fn pat_raw(p) {
+  if str.length(p) > 0 && (str.char_at(p, 0) == 63 || str.char_at(p, 0) == 47) {
+    str.substr(p, 1, str.length(p) - 1)
+  } else { p }
+}
+
+// `N` = `n` mirrored. With a `?` pattern the recorded direction is backwards,
+// so `N` searches FORWARD through the same addr.search_fwd + wrap path `n`
+// uses. With a `/` pattern it keeps the original strictly-before backward walk.
+// Count semantics match each direction's existing path.
 fn do_search_back(st, n) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      if str.eq(p, "") {
+            if str.eq(pat_raw(p), "") {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
         let k = if n <= 0 { 1 } else { n }
-        let nd = search_back_n(b, p, d, k)
-        if nd < 0 {
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Pattern not found", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        if pat_back(p) == 1 {
+          match addr.search_fwd(b, pat_raw(p), d + 1) {
+            AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            AAt(lo, hi, e) -> {
+              send(bufs, BUndoSettle)
+              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            }
+          }
         } else {
-          if nd == d {
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          let nd = search_back_n(b, pat_raw(p), d, k)
+          if nd < 0 {
+            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Pattern not found", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           } else {
-            let _x = send(bufs, BUndoSettle)
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            if nd == d {
+              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            } else {
+              let _x = send(bufs, BUndoSettle)
+              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            }
           }
         }
       }
     }
   }
 }
+
 
 // `K` = plumb the non-empty selection, or (with a bare cursor) the same
 // word/path token `*` would expand. The rule engine is pure; the editor owns
@@ -1351,12 +1397,18 @@ fn search_back_n(t, pat, d, k) {
 }
 
 fn search_back_step(t, pat, d) {
-  match addr.search_back(t, pat, d) {
+  match search_back_result(t, pat, d) {
     AAt(lo, hi, e) -> lo
-    AFailed(f) -> match addr.search_back(t, pat, str.length(t) + 1) {
-      AAt(lo, hi, e) -> lo
-      AFailed(g) -> -1
-    }
+    AFailed(g) -> -1
+  }
+}
+
+// Like search_back_step, but keeps addr's failure object so `?` can report
+// bad patterns with the very same addr.fail_msg wording `/` uses.
+fn search_back_result(t, pat, d) {
+  match addr.search_back(t, pat, d) {
+    AAt(lo, hi, e) -> AAt(lo, hi, e)
+    AFailed(f) -> addr.search_back(t, pat, str.length(t) + 1)
   }
 }
 
@@ -1885,6 +1937,12 @@ fn insert_apply(st, ev) {
 
 // ---- cmdline mode (":" and "/" minibuffer) ---------------------------------
 
+// `rev` is the cmdline's prompt tag for `?`; it is not a normal-mode prefix
+// and must not leak into the next key after Enter/Esc/empty backspace.
+fn cmd_pd_done(pd) {
+  if str.eq(pd, "rev") { "" } else { pd }
+}
+
 fn cmdline_ev(st, ev) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
@@ -1892,22 +1950,29 @@ fn cmdline_ev(st, ev) {
         KeyCh(ch) -> Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         Key(nm) -> {
           if str.eq(nm, "esc") {
-            Ed(Cmd("normal", "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            Ed(Cmd("normal", "", cmd_pd_done(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           } else {
-                        if str.eq(nm, "enter") {
+            if str.eq(nm, "enter") {
+              let done = Ed(Cmd("normal", "", cmd_pd_done(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
               if str.length(ci) > 0 && str.char_at(ci, 0) == 124 {
                 // M1-T4: a `|` session (the prompt is the first byte of ci —
                 // only do_pipe_start puts "|" there; a typed `:` line can
                 // never collide). The command is ci without its prompt byte,
                 // verbatim — spaces and quotes stay as typed.
-                pipe_enter(Ed(Cmd("normal", "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), str.substr(ci, 1, str.length(ci) - 1))
+                pipe_enter(done, str.substr(ci, 1, str.length(ci) - 1))
               } else {
-                exec_cmd(Ed(Cmd("normal", "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), ci)
+                if str.eq(pd, "rev") {
+                  // B3-9b: `?pat` is the reverse-search prompt, not a `cmd`
+                  // verb. The first byte of ci is the "?" prompt itself.
+                  do_search_rev(done, str.substr(ci, 1, str.length(ci) - 1))
+                } else {
+                  exec_cmd(done, ci)
+                }
               }
             } else {
               if str.eq(nm, "bspace") {
                 if str.length(ci) <= 1 {
-                  Ed(Cmd("normal", "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  Ed(Cmd("normal", "", cmd_pd_done(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 } else {
                   Ed(Cmd(m, chop(ci), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 }
@@ -2666,10 +2731,33 @@ fn do_search(st, p2) {
       } else {
         match addr.search_fwd(b, p2, 0) {
           AFailed(f) ->
-            Ed(Cmd(m, ci, pd, wld, p2, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            Ed(Cmd(m, ci, pd, wld, str.concat("/", p2), qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           AAt(lo, hi, e) -> {
             send(bufs, BUndoSettle)
-            Ed(Cmd(m, ci, pd, wld, p2, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            Ed(Cmd(m, ci, pd, wld, str.concat("/", p2), qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          }
+        }
+      }
+    }
+  }
+}
+
+// `?` prompt: the mirror of do_search. First hit is strictly before the
+// current dot; failures wrap once and keep addr's exact wording, as `/` does.
+// The stored pattern carries `?` so n/N know which way to continue.
+fn do_search_rev(st, p2) {
+  match st {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      if str.length(p2) == 0 {
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      } else {
+        let sp = str.concat("?", p2)
+        match search_back_result(b, p2, d) {
+          AFailed(f) ->
+            Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          AAt(lo, hi, e) -> {
+            send(bufs, BUndoSettle)
+            Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           }
         }
       }
@@ -2731,7 +2819,16 @@ fn leader_table() {
                           cons(LCommand("w", "<", "win_shrink_w"),
                             cons(LCommand("w", "=", "win_equalize"),
                               cons(LCommand("w", "c", "win_close"),
-                                nil))))))))))))))))))))
+                                cons(LGroup("", "b"), buf_cmds(1))))))))))))))))))))))
+}
+
+// B3-9b: the buffer menu is DATA under the same leader table — nine numbered
+// commands generated from one function, no second dispatcher.
+fn buf_cmds(i) {
+  if i > 9 { nil } else {
+    let nm = str.from_int(i)
+    cons(LCommand("b", nm, str.concat("buf_", nm)), buf_cmds(i + 1))
+  }
 }
 
 
@@ -2753,8 +2850,69 @@ fn leader_handlers() {
                       cons(LHandler("win_shrink_w", fn(st) { win_resize(st, 1, -1, 0) }),
                         cons(LHandler("win_equalize", fn(st) { win_resize(st, -1, 0, 1) }),
                           cons(LHandler("win_close", fn(st) { win_close(st) }),
-                            nil)))))))))))))))
+                            buf_handlers(1))))))))))))))))
 }
+
+fn buf_handlers(i) {
+  if i > 9 { nil } else {
+    cons(LHandler(str.concat("buf_", str.from_int(i)), fn(st) { buf_select(st, i) }), buf_handlers(i + 1))
+  }
+}
+
+// SPC b N: switch the focus to the N-th ALREADY OPEN window (the same leaves
+// SPC w walks, +output included). focus_window only rewrites the focus id, so
+// no buffer is created and no layout is rebuilt.
+fn buf_select(st, idx) {
+  match pane_list0(st) {
+    nil -> st
+    ws -> {
+      let wid = nth_wid(ws, idx)
+      if wid < 0 { st } else { focus_window(st, wid) }
+    }
+  }
+}
+
+fn nth_wid(ws, i) {
+  match ws {
+    nil -> -1
+    cons(w, t) -> match w {
+      Win(wid, _, _, _, _, _, _, _, _, _, _, _, _, _) ->
+        if i == 1 { wid } else { nth_wid(t, i - 1) }
+    }
+  }
+}
+
+fn buf_menu(st) {
+  menu_walk(pane_list0(st), 1)
+}
+
+fn menu_walk(ws, i) {
+  match ws {
+    nil -> ""
+    cons(w, t) -> match w {
+      Win(_, _, _, _, _, _, _, nm, _, _, _, _, _, _) -> {
+        let head = str.concat(str.from_int(i), str.concat(": ", nm))
+        let sep = if null?(t) { "" } else { "  " }
+        str.concat(head, str.concat(sep, menu_walk(t, i + 1)))
+      }
+    }
+  }
+}
+
+fn status_msg(st, ms) {
+  match st {
+    Ed(Cmd(_, _, _, wld, _, _), _, _, _, _) -> match wld {
+      nil -> ms
+      cons(path, _) ->
+        if str.eq(path, "b") { str.concat("bufs ", buf_menu(st)) }
+        else {
+          let hs = leader.hints(leader_table(), path)
+          if str.length(hs) == 0 { ms } else { str.concat("keys: ", hs) }
+        }
+    }
+  }
+}
+
 
 // ---- B3-2: user actions and the two built-in leader commands ------------
 
@@ -4588,8 +4746,11 @@ fn fs_open_new(st, path, txt, cf) {
       let _l = send(nb, BLoad(txt))
       let nw = win.win_new(nx, nb, str.split(txt, "\n"), 0, 0, 0, 0, path, 0, cf, SelNone, "1,$")
       let cw = win_refresh(tr, fw, bufs, out_mirror(str.split(b, "\n"), wio), d, t, wio, pa, dy, cf0, sl, ae)
-            let tr2 = win.split_at(win.put(tr, fw, cw), fw, 0, nw)
-      FsDone(wins_mt_set(apply_focus(st, tr2, nx), path), ok_reply())
+                        let tr2 = win.split_at(win.put(tr, fw, cw), fw, 0, nw)
+      // B3-9b: hand out the dispenser id, or the next +output would reuse it
+      // and `SPC b` could not focus that numbered buffer at all.
+      let st2 = Ed(cm, Doc(b, d, t, pa, cf0, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx + 1, mt0), msg, io)
+      FsDone(wins_mt_set(apply_focus(st2, tr2, nx), path), ok_reply())
     }
   }
 }
@@ -5116,7 +5277,10 @@ fn key_id(ch) {
                                                                                               // B3-3: appended id 51 — `K` (plumb the word/selection under dot).
                                                                                               // B3-8: appended id 52 — `y` (operator prefix; yanks into the `p` register).
                                                                                               if str.eq(ch, "K") { 51 } else {
-                                                                                                if str.eq(ch, "y") { 52 } else { 0 }
+                                                                                                if str.eq(ch, "y") { 52 } else {
+                                                                                                // B3-9b: appended id 53 — `?` (reverse-search prompt). 1..52 keep their ids.
+                                                                                                if str.eq(ch, "?") { 53 } else { 0 }
+                                                                                              }
                                                                                               }
                                                                                             }
                                                                                           }
@@ -5256,6 +5420,14 @@ fn prefix_echo(ci, pd) {
   if is_y_pending(pd) { str.concat(ci, y_echo(pd)) }
   else { if is_find_pending(pd) { str.concat(ci, str.substr(pd, 0, 1)) }
   else { if count_active(ci) { ci } else { "" } } }
+}
+
+// B3-9b which-key: while a leader sequence is pending, echo the keys the
+// leader table would accept next. Display only — leader_step still decides.
+fn echo_of(m, ci, pd) {
+  if str.eq(m, "cmd") { ci } else {
+    if str.eq(m, "normal") { prefix_echo(ci, pd) } else { "" }
+  }
 }
 
 // ---- B3-8: `y` (yank) — fill the `p` register, never touch the buffer -----

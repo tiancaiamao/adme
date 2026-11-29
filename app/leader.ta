@@ -68,6 +68,30 @@ fn lookup(tbl, path, key) {
   }
 }
 
+// `hints` is the which-key line: the keys that are legal at `path`, in table
+// order. Derived from the SAME table `step` walks, so adding/moving a leader
+// key needs no second edit for the prompt. It is pure display data — the
+// editor echoes it while pending and never feeds it to dispatch.
+pub fn hints(tbl, path) {
+  hint_walk(tbl, path, "")
+}
+
+fn hint_walk(tbl, path, acc) {
+  match tbl {
+    nil -> acc
+    cons(h, t) -> match h {
+      LGroup(p, k) -> hint_walk(t, path, hint_add(acc, p, k, path))
+      LCommand(p, k, _) -> hint_walk(t, path, hint_add(acc, p, k, path))
+    }
+  }
+}
+
+fn hint_add(acc, p, k, path) {
+  if str.eq(p, path) {
+    if str.length(acc) == 0 { k } else { str.concat(acc, str.concat(" ", k)) }
+  } else { acc }
+}
+
 // prompt: the pending indicator the editor puts in the header while a leader
 // key sequence is open ("" -> just `space` pressed, "w" -> `space w`).
 // Rendering it is what makes "pending" visible in a frame at all (spec §2.1.1);
