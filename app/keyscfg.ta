@@ -185,8 +185,8 @@ fn make_action2(ts, fs) {
 }
 
 // B3-6: the builtin verb whitelist is EVERY built-in leader handler — the
-// win_* family, open_file, sel_to_term (editor.leader_handlers()), plus
-// plumb. The canonical spelling is the handler name (`_`); `-` normalizes
+// win_* family, open_file, sel_to_term, buf_create/buf_next (editor.leader_handlers()),
+// plus plumb. The canonical spelling is the handler name (`_`); `-` normalizes
 // to `_`, so `win-split-h` binds the same handler as `win_split_h`. The
 // B3-5 kebab names (`plumb|open-file|sel-to-term`) keep working unchanged.
 // Keep this list in sync with editor.leader_handlers() (two pure-data lists,
@@ -198,7 +198,11 @@ fn builtin_verb(v) {
 fn verb_hit(v) {
   if str.eq(v, "plumb") { true } else {
     if str.eq(v, "open_file") { true } else {
-      if str.eq(v, "sel_to_term") { true } else { win_verb(v) }
+      if str.eq(v, "sel_to_term") { true } else {
+        if str.eq(v, "buf_create") { true } else {
+          if str.eq(v, "buf_next") { true } else { win_verb(v) }
+        }
+      }
     }
   }
 }

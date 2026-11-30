@@ -2849,8 +2849,10 @@ fn leader_handlers() {
                     cons(LHandler("win_grow_w", fn(st) { win_resize(st, 1, 1, 0) }),
                       cons(LHandler("win_shrink_w", fn(st) { win_resize(st, 1, -1, 0) }),
                         cons(LHandler("win_equalize", fn(st) { win_resize(st, -1, 0, 1) }),
-                          cons(LHandler("win_close", fn(st) { win_close(st) }),
-                            buf_handlers(1))))))))))))))))
+                                                    cons(LHandler("win_close", fn(st) { win_close(st) }),
+                            cons(LHandler("buf_create", fn(st) { fs_state(fs_open_new(st, "", "", 0)) }),
+                              cons(LHandler("buf_next", fn(st) { win_move(st, 2) }),
+                                                                buf_handlers(1))))))))))))))))))
 }
 
 fn buf_handlers(i) {
@@ -4655,7 +4657,8 @@ fn fs_ctl(st, cmd) {
   else if str.eq(c, "get") { fs_get(st) }
   else if str.eq(c, "put") { fs_put(st) }
   else if str.eq(c, "del") { FsDone(win_close(st), ok_reply()) }
-  else if str.eq(c, "new") { fs_open_new(st, "", "", 0) }
+    else if str.eq(c, "new") { fs_open_new(st, "", "", 0) }
+  else if str.eq(c, "focus") || starts_with(c, "focus ") { fs_focus(st, after_first_word(c)) }
   else if str.eq(c, "echo") || starts_with(c, "echo ") { FsDone(ed_msg(st, after_first_word(c)), ok_reply()) }
   else if str.eq(c, "open") || starts_with(c, "open ") { fs_open(st, after_first_word(c)) }
   else {
@@ -4663,6 +4666,31 @@ fn fs_ctl(st, cmd) {
       cons("addr", cons(expr, _)) -> fs_addr_set(st, focus_of(st), expr)
       _ -> FsDone(st, err_reply(str.concat("9p: unsupported: ", first_word(c))))
     }
+  }
+}
+
+// B3-10: `focus <wid>` selects an already open window by the id in /index.
+// It shares the one EdCtl door with open/new/echo; for a real key press the
+// same move is `buf_next`. A bad id changes neither focus nor content.
+fn fs_focus(st, raw) {
+  if dec_wid(raw) {
+    let wid = str.to_int(raw)
+    match st {
+      Ed(_, _, Wins(tr, _, _, _, _, _, _), _, _) ->
+        if win.has_wid(tr, wid) { FsDone(focus_window(st, wid), ok_reply()) }
+        else { FsDone(st, err_reply("9p: focus: no such window")) }
+    }
+  } else { FsDone(st, err_reply("9p: focus: bad wid")) }
+}
+
+fn dec_wid(s) {
+  if str.length(s) == 0 { false } else { dec_wid_at(s, 0) }
+}
+
+fn dec_wid_at(s, i) {
+  if i >= str.length(s) { true } else {
+    let c = str.char_at(s, i)
+    if c >= 48 && c <= 57 { dec_wid_at(s, i + 1) } else { false }
   }
 }
 

@@ -1,0 +1,357 @@
+// test/b310_buffer_builtin_test.ta — B3-10 acceptance: the editor exposes
+// BINDABLE MECHANISMS only. `buf-create`/`buf-next` are user-config builtin
+// verbs (no kernel default key rows), and 9p ctl gains `focus <wid>` so a user
+// picker can focus unnamed scratch / +output windows. No new `:` command.
+//
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/fs9p"
+import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "github.com/tiancaiamao/adme:app/keyscfg"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/syntax"
+import "tinyactor:lib/file"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+const PF = "/tmp/adme-b310-file.txt"
+const PN = "/tmp/adme-b310-none.txt"
+const PS = "/tmp/adme-b310-scratch.txt"
+const TEXT = "alpha\nbeta"
+const CFG = "[keys.normal]\n\"<space> b c\" = { builtin = \"buf-create\" }\n\"<space> b n\" = { builtin = \"buf-next\" }\n"
+
+// ---- screen sink / text helpers -----------------------------------------
+fn sink(last, cnt) {
+  match recv() {
+    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    EdExit -> sink(last, cnt)
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, nil)) } else { r }
+}
+fn sdump(snk) { car(sget(snk)) }
+fn scount(snk) { car(cdr(sget(snk))) }
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 { c1 } else {
+    let _t = recv_after(60)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 60) }
+  }
+}
+fn has(txt, sub) { has_at(txt, sub, 0) }
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+fn field(dump, key) { field_walk(str.split(dump, "\n"), key) }
+fn field_walk(ls, key) {
+  match ls {
+    nil -> "<none>"
+    cons(h, t) -> if has(h, key) { qtxt(h, str.length(key)) } else { field_walk(t, key) }
+  }
+}
+fn lastq(h, i) { if i <= 0 { 0 } else { if str.char_at(h, i) == 34 { i } else { lastq(h, i - 1) } } }
+fn qtxt(h, from) { str.substr(h, from + 1, lastq(h, str.length(h) - 1) - from - 1) }
+fn msg(snk) { field(sdump(snk), "message ") }
+
+// ---- editor / snapshot helpers -------------------------------------------
+fn mk(txt, path, cfg) {
+  let b = buffer.start()
+  send(b, BLoad(txt))
+  let _x = send(b, BSlice(0, 0, self()))
+  let _r = recv_after(5000)
+  let snk = spawn(fn { sink("", 0) })
+  cons(b, cons(snk, cons(editor.start_syntax_cfg(b, snk, path, 0, 24, 80, syntax.off(), cfg, "", ""), nil)))
+}
+fn pbuf(p) { car(p) }
+fn psnk(p) { car(cdr(p)) }
+fn ped(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
+fn fwid(ed) { car(snap(ed)) }
+fn infos(ed) { car(cdr(snap(ed))) }
+fn body(ed) { let s = snap(ed); whole(nth(find_info(car(cdr(s)), car(s)), 3)) }
+fn iw(r) { nth(r, 0) }
+fn inm(r) { nth(r, 1) }
+fn idy(r) { nth(r, 2) }
+fn iio(r) { nth(r, 7) }
+fn idot(r) { nth(r, 5) }
+fn find_info(rs, wid) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if iw(r) == wid { r } else { find_info(t, wid) }
+  }
+}
+fn find_named(rs, nm) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if str.eq(inm(r), nm) { r } else { find_named(t, nm) }
+  }
+}
+// The DFS ring: after the last leaf, wrap to the first — exactly what
+// win.next_focus does. Computed from the observed snapshot order, not assumed.
+fn ring_next(rs, wid, first) {
+  match rs {
+    nil -> first
+    cons(r, t) ->
+      if iw(r) == wid {
+        match t { nil -> first; cons(h, _) -> iw(h) }
+      } else { ring_next(t, wid, first) }
+  }
+}
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// ---- 9p frame helpers (fs9pedge.step is the real /ctl write gate) ---------
+fn u32(n) {
+  str.concat(str.chr(n % 256), str.concat(str.chr((n / 256) % 256),
+    str.concat(str.chr((n / 65536) % 256), str.chr((n / 16777216) % 256))))
+}
+fn u16(n) { str.concat(str.chr(n % 256), str.chr((n / 256) % 256)) }
+fn u32_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216 }
+fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
+fn resp_type(out) { str.char_at(out, 4) }
+fn resp_err_msg(out) { str.substr(out, 9, u16_at(out, 7)) }
+fn resp_read(out, tag) {
+  if resp_type(out) != 117 { str.concat("<ERR:", resp_err_msg(out)) } else {
+    str.substr(out, 11, u32_at(out, 7))
+  }
+}
+fn resp_write(out, tag, n) {
+    str.eq(out, str.concat(u32(11), str.concat(str.chr(119), str.concat(u16(tag), u32(n)))))
+}
+fn path_names(p) { names_acc(p, 1, nil) }
+fn names_acc(p, i, acc) {
+  if i >= str.length(p) { list.reverse(acc) } else {
+    let e = name_end(p, i)
+    names_acc(p, e + 1, cons(str.substr(p, i, e - i), acc))
+  }
+}
+fn name_end(p, i) {
+  if i >= str.length(p) { str.length(p) }
+  else if str.char_at(p, i) == 47 { i }
+  else { name_end(p, i + 1) }
+}
+fn step(ed, st, frame) { fs9pedge.step(ed, st, frame) }
+fn st_of(r) { car(r) }
+fn out_of(r) { car(cdr(r)) }
+fn fs0() { fs9p.fresh(4096) }
+fn fs_attach(ed) {
+  let r1 = step(ed, fs0(), fs9p.request(1, fs9p.version_req(4096, "9P2000")))
+  step(ed, st_of(r1), fs9p.request(2, fs9p.attach_req(1, "", "")))
+}
+fn fs_walk_open(ed, path, mode) {
+  let a = fs_attach(ed)
+  let r2 = step(ed, st_of(a), fs9p.request(3, fs9p.walk_req(1, 2, path_names(path))))
+  step(ed, st_of(r2), fs9p.request(4, fs9p.open_req(2, mode)))
+}
+fn fs_read(ed, path) {
+  let o = fs_walk_open(ed, path, 0)
+  out_of(step(ed, st_of(o), fs9p.request(5, fs9p.read_req(2, 0, 8192))))
+}
+fn fs_write(ed, path, data) {
+  let o = fs_walk_open(ed, path, 1)
+  out_of(step(ed, st_of(o), fs9p.request(6, fs9p.write_req(2, 0, data))))
+}
+fn ctl_write(ed, cmd) { fs_write(ed, "/ctl", cmd) }
+fn index(ed) { resp_read(fs_read(ed, "/index"), 5) }
+
+// ---- checks --------------------------------------------------------------
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 }
+  else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_int(name, got, want) {
+  if got == want { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat(str.concat("FAIL - ", name), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
+    1
+  }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat(str.concat("FAIL - ", name), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
+    1
+  }
+}
+fn ck_has(name, txt, sub) {
+  if has(txt, sub) { print(str.concat("ok - ", name)); 0 }
+  else { print(str.concat(str.concat("FAIL - ", name), str.concat(": missing ", sub))); 1 }
+}
+
+// 1. The three user bindings go through whitelist + named handler; no kernel
+// default row is needed for either verb.
+fn binding_case() {
+  let p = mk(TEXT, PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let s0 = snap(ed)
+  let f0 = fwid(ed)
+
+  keys(ed, " bc")
+  let _q1 = quiesce(snk, 500)
+  let s1 = snap(ed)
+  let f1 = fwid(ed)
+  let row1 = find_info(car(cdr(s1)), f1)
+  let f01 = ck_int("B1 user b c adds exactly one window", list.length(car(cdr(s1))), 2)
+  let f02 = ck("B2 user b c focuses the new window", f1 != f0)
+  let f03 = ck_str("B3 the new buffer has no name", inm(row1), "")
+  let f04 = ck_int("B4 the new buffer is not +output", iio(row1), 0)
+  let f05 = ck_str("B5 the new scratch body is empty", body(ed), "")
+  let f06 = ck_int("B6 the new scratch is not dirty", idy(row1), 0)
+
+  // The DFS ring must wrap: scratch -> file -> scratch, no new window.
+  let rows = car(cdr(s1))
+  let first = iw(car(rows))
+  let want2 = ring_next(rows, f1, first)
+  keys(ed, " bn")
+  let _q2 = quiesce(snk, 500)
+    let f07 = ck_int("B7 user b n walks to the next open window", fwid(ed), want2)
+  let f10 = ck_str("B10 b n left the file body intact", body(ed), TEXT)
+  let want3 = ring_next(rows, want2, first)
+  keys(ed, " bn")
+  let _q3 = quiesce(snk, 500)
+  let f08 = ck_int("B8 user b n wraps at the end of the ring", fwid(ed), want3)
+    let f09 = ck_int("B9 b n created no window", list.length(infos(ed)), 2)
+  keys(ed, " b1")
+  let _q3b = quiesce(snk, 500)
+  let f11 = ck_int("B11 existing SPC b 1 still works", fwid(ed), f0)
+
+  // No new `:` members: :new must stay Unknown. `@` must stay ExecuteDot.
+  keys(ed, ":new\r")
+  let _q4 = quiesce(snk, 500)
+  let f12 = ck_has("B12 :new is still Unknown", msg(snk), "Unknown command: new")
+  let f13 = ck_int("B13 :new changed no window", list.length(infos(ed)), 2)
+  keys(ed, "V@")
+  let _q5 = quiesce(snk, 500)
+  let f14 = ck_has("B14 @ still dispatches ExecuteDot", msg(snk), "exec: no exec actor linked")
+  let f15 = ck_int("B15 @ drew no new buffer", list.length(infos(ed)), 2)
+  let f16 = ck_str("B16 the file was not edited", whole(pbuf(p)), TEXT)
+
+  f01 + f02 + f03 + f04 + f05 + f06 + f07 + f08 + f09 + f10 + f11 + f12 + f13 + f14 + f15 + f16
+}
+
+// 2. No default keys: without user config the same three sequences are
+// absorbed by the original leader path, and SPC b 1..9 remains the only b key.
+fn no_default_case() {
+  let p = mk(TEXT, PN, keyscfg.empty())
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let before = fwid(ed)
+  keys(ed, " bc")
+  let _q1 = quiesce(snk, 500)
+  keys(ed, " bn")
+  let _q2 = quiesce(snk, 500)
+  keys(ed, " bb")
+  let _q3 = quiesce(snk, 500)
+  let f1 = ck_int("D1 no config: b c/n/b create no window", list.length(infos(ed)), 1)
+  let f2 = ck_int("D2 no config: focus is unchanged", fwid(ed), before)
+  let f3 = ck_str("D3 no config: body is unchanged", body(ed), TEXT)
+  keys(ed, " b1")
+  let _q4 = quiesce(snk, 500)
+  let f4 = ck_int("D4 SPC b 1 still focuses the first buffer", fwid(ed), before)
+  f1 + f2 + f3 + f4
+}
+
+// 3. ctl focus: one EdCtl door, real 9p write gate, anonymous scratch and
+// +output included. Illegal wid is a 9p error with zero side effects.
+fn ctl_case() {
+  let p = mk(TEXT, PS, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let file_wid = fwid(ed)
+  let i0 = index(ed)
+  let f1 = ck_str("F1 /index keeps <wid> <path> <dirty> <focus>", i0,
+    str.concat(str.from_int(file_wid), str.concat(" ", str.concat(PS, " 0 1\n"))))
+
+  keys(ed, " bc")
+  let _q1 = quiesce(snk, 500)
+  let scratch = fwid(ed)
+  let i1 = index(ed)
+  let f2 = ck_str("F2 a scratch row has an empty path column", i1,
+    str.concat(str.from_int(file_wid), str.concat(" ", str.concat(PS, str.concat(" 0 0\n", str.concat(str.from_int(scratch), "  0 1\n"))))))
+
+  // Write focus through fs9pedge.ctl_write -> EdCtl -> fs_ctl.
+  let a1 = ctl_write(ed, str.concat("focus ", str.concat(str.from_int(file_wid), "\n")))
+  let _q2 = quiesce(snk, 500)
+  let f3 = ck("F3 ctl focus on a named window is acked", resp_write(a1, 6, str.length(str.concat("focus ", str.from_int(file_wid)))))
+  let f4 = ck_int("F4 ctl focus moved to the named window", fwid(ed), file_wid)
+  let a2 = ctl_write(ed, str.concat("focus ", str.concat(str.from_int(scratch), "\n")))
+  let _q3 = quiesce(snk, 500)
+  let f5 = ck("F5 ctl focus on an ANONYMOUS scratch is acked", resp_write(a2, 6, str.length(str.concat("focus ", str.from_int(scratch)))))
+  let f6 = ck_int("F6 ctl focus moved to the anonymous scratch", fwid(ed), scratch)
+  let f7 = ck_int("F7 focus changed no window", list.length(infos(ed)), 2)
+  let f8 = ck_str("F8 focus changed no content", body(ed), "")
+
+  // +output is a leaf too; ctl focus must reach it by wid.
+  send(ed, EdOutput("out\n"))
+  let _q4 = quiesce(snk, 500)
+  let out = find_named(infos(ed), "+output")
+  let out_wid = iw(out)
+  let a3 = ctl_write(ed, str.concat("focus ", str.concat(str.from_int(out_wid), "\n")))
+  let _q5 = quiesce(snk, 500)
+  let f9 = ck("F9 ctl focus on +output is acked", resp_write(a3, 6, str.length(str.concat("focus ", str.from_int(out_wid)))))
+  let f10 = ck_int("F10 ctl focus reached +output", fwid(ed), out_wid)
+  let f11 = ck_int("F11 +output stayed read-only / non-dirty", iio(find_info(infos(ed), out_wid)), 1)
+
+  // Invalid wid: 9p error, focus / index / layout untouched.
+  let bad_before = fwid(ed)
+  let idx_before = index(ed)
+  let b1 = ctl_write(ed, "focus 999\n")
+  let _q6 = quiesce(snk, 500)
+  let f12 = ck("F12 absent wid is a 9p error", str.eq(b1, fs9p.err_bytes(6, "9p: focus: no such window")))
+  let b2 = ctl_write(ed, "focus xx\n")
+  let _q7 = quiesce(snk, 500)
+  let f13 = ck("F13 non-numeric wid is a 9p error", str.eq(b2, fs9p.err_bytes(6, "9p: focus: bad wid")))
+  let b3 = ctl_write(ed, "focus \n")
+  let _q8 = quiesce(snk, 500)
+  let f14 = ck("F14 empty wid is a 9p error", str.eq(b3, fs9p.err_bytes(6, "9p: focus: bad wid")))
+  let f15 = ck_int("F15 rejected focus kept the focus", fwid(ed), bad_before)
+  let f16 = ck_str("F16 rejected focus kept /index byte-identical", index(ed), idx_before)
+  let f17 = ck_int("F17 rejected focus kept the layout", list.length(infos(ed)), 3)
+
+  f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 + f17
+}
+
+fn main() {
+  let _a = file.remove(PF)
+  let _b = file.remove(PN)
+  let _c = file.remove(PS)
+  let cfg = keyscfg.from_text(CFG)
+  let p1 = ck_int("C1 both kebab verbs parse", list.length(keyscfg.bindings(cfg)), 2)
+  let p2 = ck_int("C2 no config errors for the two verbs", list.length(keyscfg.errors(cfg)), 0)
+  let p3 = ck_str("C3 buf-create payload keeps its config spelling", keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("c", nil)))), "buf-create")
+  let p4 = ck_str("C4 buf-next payload keeps its config spelling", keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("n", nil)))), "buf-next")
+
+  let f1 = binding_case()
+  let f2 = no_default_case()
+  let f3 = ctl_case()
+  let fails = p1 + p2 + p3 + p4 + f1 + f2 + f3
+  let _d = file.remove(PF)
+  let _e = file.remove(PN)
+  let _g = file.remove(PS)
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}

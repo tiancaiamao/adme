@@ -269,7 +269,7 @@ fn ctl_write(ed, data) {
   let c = trim_nl(data)
   if str.eq(c, "put") || str.eq(c, "get") || str.eq(c, "del") || str.eq(c, "dot=addr") {
     reply_data(ed, EdCtl(c, self()), c)
-  } else if str.eq(c, "new") || ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "echo ") {
+    } else if str.eq(c, "new") || ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "echo ") || str.eq(c, "focus") || ctl_prefix(c, "focus ") {
     reply_data(ed, EdCtl(c, self()), c)
   } else {
     match str.split(c, "=") {

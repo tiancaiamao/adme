@@ -1261,6 +1261,9 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 `editor.EdCtl`），不另开消息类型；`open` 把 `open ` 之后的整段余文当路径（首尾空白去掉），`~` 展开，
 按编辑器进程 cwd 解析，目录/不可读文件回 `Rerror` 带原因，已显示的同一路径只切换焦点、不新开窗；
 `new` 开空 unnamed buffer + 新窗口并聚焦；`echo <msg>` 写一条一次性状态行消息。
+**B3-10 增补**：`focus <wid>` 也走同一条 `EdCtl` 门，wid 取 `/index` 第一列，可聚焦任何已开窗口
+（含 unnamed scratch / `+output`）；非数字或不存在 ⇒ `9p: ...` 且焦点、内容、布局零变化。
+它只让 `/index` 的 wid 列变成可写的焦点动词，不新增任何 `:` 命令，也不改上表的 `/ctl` 快照行。
 **`open` 绝不走 `:` 命令解析器**（design §计划 1 裁定：`:` 只装 sam 文本命令语言）。
 其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
 一律 `Rerror "9p: unsupported: <cmd>"` —— **`spawn` 永不实现**：进程只由 exec actor 起（§4.7.2）。
