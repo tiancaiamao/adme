@@ -1,0 +1,206 @@
+// test/b311_buffer_prev_test.ta — B3-11 acceptance: `buf-prev` is a BINDABLE
+// MECHANISM only (kebab -> `buf_prev` whitelist + named handler), symmetric
+// to `buf-next` on the DFS ring. No kernel default key, no `:` command.
+//
+// expect: PASS
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/keyscfg"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/syntax"
+import "tinyactor:lib/file"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+const PF = "/tmp/adme-b311-file.txt"
+const PN = "/tmp/adme-b311-none.txt"
+const TEXT = "alpha\nbeta"
+const CFG = "[keys.normal]\n\"<space> b c\" = { builtin = \"buf-create\" }\n\"<space> b n\" = { builtin = \"buf-next\" }\n\"<space> b p\" = { builtin = \"buf-prev\" }\n"
+
+// ---- screen sink / editor helpers ---------------------------------------
+fn sink(last, cnt) {
+  match recv() {
+    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    EdExit -> sink(last, cnt)
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+fn sget(snk) {
+  send(snk, cons('get, self()))
+  let r = recv_after(5000)
+  if null?(r) { cons("<timeout>", cons(-1, nil)) } else { r }
+}
+fn scount(snk) { car(cdr(sget(snk))) }
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 { c1 } else {
+    let _t = recv_after(60)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 60) }
+  }
+}
+fn mk(txt, path, cfg) {
+  let b = buffer.start()
+  send(b, BLoad(txt))
+  let _x = send(b, BSlice(0, 0, self()))
+  let _r = recv_after(5000)
+  let snk = spawn(fn { sink("", 0) })
+  cons(b, cons(snk, cons(editor.start_syntax_cfg(b, snk, path, 0, 24, 80, syntax.off(), cfg, "", ""), nil)))
+}
+fn pbuf(p) { car(p) }
+fn psnk(p) { car(cdr(p)) }
+fn ped(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
+fn fwid(ed) { car(snap(ed)) }
+fn infos(ed) { car(cdr(snap(ed))) }
+fn body(ed) { let s = snap(ed); whole(nth(find_info(car(cdr(s)), car(s)), 3)) }
+fn iw(r) { nth(r, 0) }
+fn find_info(rs, wid) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if iw(r) == wid { r } else { find_info(t, wid) }
+  }
+}
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+
+// The DFS ring is observed from the snapshot, not assumed. prev is the exact
+// inverse of b310's ring_next: -1 wraps to the last leaf, single leaf = no-op.
+fn ring_last(rs) {
+  match rs {
+    nil -> -1
+    cons(r, t) -> match t { nil -> iw(r); _ -> ring_last(t) }
+  }
+}
+fn ring_prev(rs, wid) {
+  ring_prev_walk(rs, wid, ring_last(rs))
+}
+fn ring_prev_walk(rs, wid, prev) {
+  match rs {
+    nil -> -1
+    cons(r, t) -> if iw(r) == wid { prev } else { ring_prev_walk(t, wid, iw(r)) }
+  }
+}
+fn wids(rs) {
+  match rs {
+    nil -> ""
+    cons(r, t) -> str.concat(str.from_int(iw(r)), str.concat(",", wids(t)))
+  }
+}
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 }
+  else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_int(name, got, want) {
+  if got == want { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat(str.concat("FAIL - ", name), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
+    1
+  }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat(str.concat("FAIL - ", name), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
+    1
+  }
+}
+
+// 1. Kebab spelling normalizes to the handler name; the config keeps the
+// user's original spelling. An unregistered verb would be dropped by the
+// whitelist and the binding count would drop to 2.
+fn parse_case() {
+  let cfg = keyscfg.from_text(CFG)
+  let f1 = ck_int("P1 three bindings parse", list.length(keyscfg.bindings(cfg)), 3)
+  let f2 = ck_int("P2 no config errors", list.length(keyscfg.errors(cfg)), 0)
+  let f3 = ck_str("P3 buf-prev keeps its config spelling",
+    keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("p", nil)))), "buf-prev")
+  let f4 = ck_str("P4 buf-next still parses",
+    keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("n", nil)))), "buf-next")
+  f1 + f2 + f3 + f4
+}
+
+// 2. User-bound b p walks the DFS ring backwards and wraps; b n then b p
+// returns to the starting window. No buffer/layout change.
+fn prev_case() {
+  let p = mk(TEXT, PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let f0 = fwid(ed)
+  let rows0 = infos(ed)
+
+  keys(ed, " bc")
+  let _q1 = quiesce(snk, 500)
+  let f1 = fwid(ed)
+  let rows = infos(ed)
+  let want_prev = ring_prev(rows, f1)
+  let f01 = ck_int("B1 b c created one scratch window", list.length(rows), 2)
+  let f02 = ck("B2 b c focused the scratch", f1 != f0)
+
+  keys(ed, " bp")
+  let _q2 = quiesce(snk, 500)
+  let f03 = ck_int("B3 user b p walks to the previous DFS window", fwid(ed), want_prev)
+  let f04 = ck("B4 previous window is the original file", fwid(ed) == f0)
+
+  keys(ed, " bp")
+  let _q3 = quiesce(snk, 500)
+  let f05 = ck_int("B5 user b p wraps from the first to the last", fwid(ed), f1)
+
+  keys(ed, " bn")
+  let _q4 = quiesce(snk, 500)
+  let f06 = ck_int("B6 b n from the last wraps to the first", fwid(ed), f0)
+  keys(ed, " bp")
+  let _q5 = quiesce(snk, 500)
+  let f07 = ck_int("B7 b n then b p returns to the original window", fwid(ed), f1)
+
+  let f08 = ck_int("B8 b p created no window", list.length(infos(ed)), 2)
+  let f09 = ck_str("B9 b p changed no layout", wids(infos(ed)), wids(rows))
+  keys(ed, " b1")
+  let _q6 = quiesce(snk, 500)
+  let f10 = ck_int("B10 SPC b 1 still focuses the first buffer", fwid(ed), f0)
+  let f11 = ck_str("B11 the file body is intact", body(ed), TEXT)
+  keys(ed, " bp")
+  let _q7 = quiesce(snk, 500)
+  let f12 = ck_int("B12 b p wraps back from the first window", fwid(ed), f1)
+  let f13 = ck_str("B13 the file was not edited", whole(pbuf(p)), TEXT)
+  f01 + f02 + f03 + f04 + f05 + f06 + f07 + f08 + f09 + f10 + f11 + f12 + f13
+}
+
+// 3. No default key: without user config, b p is absorbed by the old leader
+// path and SPC b 1 keeps working.
+fn no_default_case() {
+  let p = mk(TEXT, PN, keyscfg.empty())
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let before = fwid(ed)
+  keys(ed, " bp")
+  let _q1 = quiesce(snk, 500)
+  let f1 = ck_int("D1 no config: b p creates no window", list.length(infos(ed)), 1)
+  let f2 = ck_int("D2 no config: focus is unchanged", fwid(ed), before)
+  let f3 = ck_str("D3 no config: body is unchanged", body(ed), TEXT)
+  keys(ed, " b1")
+  let _q2 = quiesce(snk, 500)
+  let f4 = ck_int("D4 SPC b 1 still focuses the first buffer", fwid(ed), before)
+  f1 + f2 + f3 + f4
+}
+
+fn main() {
+  let _a = file.remove(PF)
+  let _b = file.remove(PN)
+  let fails = parse_case() + prev_case() + no_default_case()
+  let _c = file.remove(PF)
+  let _d = file.remove(PN)
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}

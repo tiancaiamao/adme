@@ -1264,6 +1264,11 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 **B3-10 增补**：`focus <wid>` 也走同一条 `EdCtl` 门，wid 取 `/index` 第一列，可聚焦任何已开窗口
 （含 unnamed scratch / `+output`）；非数字或不存在 ⇒ `9p: ...` 且焦点、内容、布局零变化。
 它只让 `/index` 的 wid 列变成可写的焦点动词，不新增任何 `:` 命令，也不改上表的 `/ctl` 快照行。
+**B3-11 增补**：内核再暴露一个可绑定动词 `buf-prev`（kebab `buf-prev` 归一化为 `buf_prev`，与
+`buf-next` 同登白名单与 handler 表）：沿同一 DFS ring 取上一项并环绕，只换焦点，不建 buffer、不改布局。
+`SPC b p`（`buf-prev`）与 `SPC y`（`run ~/.adme/contrib/adme-copy`）只写在 `~/.adme/config.toml`，
+内核默认 leader 表不为它们加行，也没有新 `:` 命令。`Cmd/Ctrl+C` 归终端 / tmux copy-mode，编辑器收不到，
+因此不做直绑；复制走 `SPC y` → `adme-copy` → `pbcopy`。§5.1 默认键位表不变。
 **`open` 绝不走 `:` 命令解析器**（design §计划 1 裁定：`:` 只装 sam 文本命令语言）。
 其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
 一律 `Rerror "9p: unsupported: <cmd>"` —— **`spawn` 永不实现**：进程只由 exec actor 起（§4.7.2）。

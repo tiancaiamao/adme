@@ -374,6 +374,28 @@ fn nth_wid_rot(ws, wid, first) {
   }
 }
 
+// B3-11: the circular inverse of next_focus — the ring walk `buf-prev` uses.
+// Starting from the LAST leaf makes the first wrap; a single leaf is a no-op.
+pub fn prev_focus(t, wid) {
+  let ws = flatten(t)
+  prev_wid(ws, wid, last_wid(ws), dfs_first(t))
+}
+
+fn last_wid(ws) {
+  match ws {
+    nil -> -1
+    cons(h, t) -> match t { nil -> wid_of(h); _ -> last_wid(t) }
+  }
+}
+
+fn prev_wid(ws, wid, prev, first) {
+  match ws {
+    nil -> first
+    cons(h, t) ->
+      if wid_of(h) == wid { prev } else { prev_wid(t, wid, wid_of(h), first) }
+  }
+}
+
 // geometric focus move (§4.7.8 `SPC w h/j/k/l`): among the leaves strictly on
 // the chosen side of the focus rectangle with a positive overlap on the other
 // axis, take the NEAREST; ties keep the earlier (DFS) leaf. dir: 0 = up,
