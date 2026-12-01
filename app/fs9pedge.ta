@@ -42,10 +42,12 @@ fn ask_sync(pid, msg) {
 }
 
 
-// snapshot = (focus, wins, body); win row = (wid,path,dirty,bufs,ae,dot,lines,isout,cf)
+// snapshot = (focus, wins, body, buffers); win row = (wid,path,dirty,bufs,ae,dot,lines,isout,cf)
+// buf row = (bid,path,dirty,isout,bufs)
 fn snap_focus(s) { car(s) }
 fn snap_wins(s) { car(cdr(s)) }
-fn snap_body(s) { cdr(cdr(s)) }
+fn snap_body(s) { car(cdr(cdr(s))) }
+fn snap_bufs(s) { car(cdr(cdr(cdr(s)))) }
 
 fn win_wid(w) { car(w) }
 fn win_path(w) { car(cdr(w)) }
@@ -192,6 +194,32 @@ fn idx_acc(ws, fw, acc) {
   }
 }
 
+fn buffers_text(snap) { buf_acc(snap_bufs(snap), snap_wins(snap), "") }
+
+fn buf_acc(br, ws, acc) {
+  match br {
+    nil -> acc
+    cons(r, tl) -> {
+      let bid = list.nth(r, 0)
+      let path = list.nth(r, 1)
+      let dy = list.nth(r, 2)
+      let pid = list.nth(r, 4)
+      let shown = if buf_shown(ws, pid) { 1 } else { 0 }
+      buf_acc(tl, ws, str.concat(acc, cat5(str.from_int(bid), " ", path, " ",
+        cat3(str.from_int(dy), " ", str.concat(str.from_int(shown), "\n")))))
+    }
+    _ -> acc
+  }
+}
+
+fn buf_shown(ws, pid) {
+  match ws {
+    nil -> false
+    cons(w, tl) -> if win_bufs(w) == pid { true } else { buf_shown(tl, pid) }
+    _ -> false
+  }
+}
+
 fn ctl_text(snap) {
   let body = snap_body(snap)
   match info_of(snap, str.from_int(snap_focus(snap))) {
@@ -218,6 +246,7 @@ fn read_data(ed, snap, logtext, path, off, n) {
   let wid = win_part(path)
   let leaf = leaf_part(path)
   if str.eq(path, "/index") { FReadOk(clip(index_text(snap), off, n)) }
+  else if str.eq(path, "/buffers") { FReadOk(clip(buffers_text(snap), off, n)) }
   else if str.eq(path, "/ctl") { FReadOk(clip(ctl_text(snap), off, n)) }
   else if str.eq(path, "/log") { FReadOk(clip(logtext, off, n)) }
   else if is_num(wid) {
@@ -269,7 +298,7 @@ fn ctl_write(ed, data) {
   let c = trim_nl(data)
   if str.eq(c, "put") || str.eq(c, "get") || str.eq(c, "del") || str.eq(c, "dot=addr") {
     reply_data(ed, EdCtl(c, self()), c)
-    } else if str.eq(c, "new") || ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "echo ") || str.eq(c, "focus") || ctl_prefix(c, "focus ") {
+    } else if str.eq(c, "new") || ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "echo ") || str.eq(c, "focus") || ctl_prefix(c, "focus ") || str.eq(c, "display") || ctl_prefix(c, "display ") {
     reply_data(ed, EdCtl(c, self()), c)
   } else {
     match str.split(c, "=") {
@@ -330,6 +359,7 @@ fn write_data(ed, snap, path, data) {
   if str.eq(path, "/ctl") { ctl_write(ed, data) }
   else if str.eq(path, "/log") { readonly("log") }
   else if str.eq(path, "/index") { readonly("index") }
+  else if str.eq(path, "/buffers") { readonly("buffers") }
   else {
     let wid = win_part(path)
     let leaf = leaf_part(path)
@@ -349,6 +379,7 @@ fn write_data(ed, snap, path, data) {
 fn stat_data(ed, snap, path) {
   if str.eq(path, "/ctl") { str.length(ctl_text(snap)) }
   else if str.eq(path, "/index") { str.length(index_text(snap)) }
+  else if str.eq(path, "/buffers") { str.length(buffers_text(snap)) }
   else if str.eq(path, "/log") { 0 }
   else {
     let wid = win_part(path)

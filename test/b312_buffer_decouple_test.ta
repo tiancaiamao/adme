@@ -1,0 +1,365 @@
+// test/b312_buffer_decouple_test.ta — B3-12a acceptance: buffers are a
+// first-class creation-ordered registry; windows only name the buffer they
+// display. Covers the five rulings plus the two 9p mechanisms (/buffers read,
+// /ctl display <bid>). expect: PASS
+import "github.com/tiancaiamao/adme:app/buffer"
+import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/fs9p"
+import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "github.com/tiancaiamao/adme:app/keyscfg"
+import "github.com/tiancaiamao/adme:app/screen"
+import "github.com/tiancaiamao/adme:app/syntax"
+import "tinyactor:lib/file"
+import "tinyactor:lib/list"
+import "tinyactor:lib/os"
+import "tinyactor:lib/str"
+
+const PF = "/tmp/adme-b312-file.txt"
+const PN = "/tmp/adme-b312-none.txt"
+const TEXT = "alpha\nbeta"
+const CFG = "[keys.normal]\n\"<space> b c\" = { builtin = \"buf-create\" }\n\"<space> b n\" = { builtin = \"buf-next\" }\n\"<space> b p\" = { builtin = \"buf-prev\" }\n"
+
+fn sink(last, cnt) {
+  match recv() {
+    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    EdExit -> sink(last, cnt)
+    scr -> sink(screen.dump(scr), cnt + 1)
+  }
+}
+fn sget(snk) { send(snk, cons('get, self())); recv_after(5000) }
+fn scount(snk) { car(cdr(sget(snk))) }
+fn quiesce(snk, ms) {
+  let c1 = scount(snk)
+  if ms <= 0 { c1 } else {
+    let _t = recv_after(60)
+    let c2 = scount(snk)
+    if c1 == c2 { c2 } else { quiesce(snk, ms - 60) }
+  }
+}
+fn mk(path, cfg) {
+  let b = buffer.start()
+  send(b, BLoad(TEXT))
+  let _x = send(b, BSlice(0, 0, self()))
+  let _r = recv_after(5000)
+  let snk = spawn(fn { sink("", 0) })
+  cons(b, cons(snk, cons(editor.start_syntax_cfg(b, snk, path, 0, 24, 80, syntax.off(), cfg, "", ""), nil)))
+}
+fn psnk(p) { car(cdr(p)) }
+fn ped(p) { car(cdr(cdr(p))) }
+fn keys(ed, s) { send(ed, Bytes(s)) }
+fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
+fn fwid(ed) { car(snap(ed)) }
+fn infos(ed) { car(cdr(snap(ed))) }
+fn bregs(ed) { nth(snap(ed), 3) }
+fn iw(r) { nth(r, 0) }
+fn ipid(r) { nth(r, 3) }
+fn idot(r) { nth(r, 5) }
+fn find_info(rs, wid) {
+  match rs {
+    nil -> nil
+    cons(r, t) -> if iw(r) == wid { r } else { find_info(t, wid) }
+  }
+}
+fn whole(pid) {
+  send(pid, BView(0, 1000000, 999, self()))
+  match recv_after(5000) {
+    BViewOk(lines, _) -> str.join(lines, "\n")
+    _ -> "<timeout>"
+  }
+}
+fn body(ed) { whole(ipid(find_info(infos(ed), fwid(ed)))) }
+fn dot(ed) { idot(find_info(infos(ed), fwid(ed))) }
+fn set_body(ed, txt) {
+  send(ed, EdDataSet(fwid(ed), txt, self()))
+  recv_after(5000)
+}
+
+fn u32(n) {
+  str.concat(str.chr(n % 256), str.concat(str.chr((n / 256) % 256),
+    str.concat(str.chr((n / 65536) % 256), str.chr((n / 16777216) % 256))))
+}
+fn u16(n) { str.concat(str.chr(n % 256), str.chr((n / 256) % 256)) }
+fn u32_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216 }
+fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
+fn resp_type(out) { str.char_at(out, 4) }
+fn resp_err_msg(out) { str.substr(out, 9, u16_at(out, 7)) }
+fn resp_read(out, tag) {
+  if resp_type(out) != 117 { str.concat("<ERR:", resp_err_msg(out)) } else {
+    str.substr(out, 11, u32_at(out, 7))
+  }
+}
+fn resp_write(out, tag, n) {
+  str.eq(out, str.concat(u32(11), str.concat(str.chr(119), str.concat(u16(tag), u32(n)))))
+}
+fn path_names(p) { names_acc(p, 1, nil) }
+fn names_acc(p, i, acc) {
+  if i >= str.length(p) { list.reverse(acc) } else {
+    let e = name_end(p, i)
+    names_acc(p, e + 1, cons(str.substr(p, i, e - i), acc))
+  }
+}
+fn name_end(p, i) {
+  if i >= str.length(p) { str.length(p) }
+  else if str.char_at(p, i) == 47 { i }
+  else { name_end(p, i + 1) }
+}
+fn step(ed, st, frame) { fs9pedge.step(ed, st, frame) }
+fn st_of(r) { car(r) }
+fn out_of(r) { car(cdr(r)) }
+fn fs0() { fs9p.fresh(4096) }
+fn fs_attach(ed) {
+  let r1 = step(ed, fs0(), fs9p.request(1, fs9p.version_req(4096, "9P2000")))
+  step(ed, st_of(r1), fs9p.request(2, fs9p.attach_req(1, "", "")))
+}
+fn fs_walk_open(ed, path, mode) {
+  let a = fs_attach(ed)
+  let r2 = step(ed, st_of(a), fs9p.request(3, fs9p.walk_req(1, 2, path_names(path))))
+  step(ed, st_of(r2), fs9p.request(4, fs9p.open_req(2, mode)))
+}
+fn fs_read(ed, path) {
+  let o = fs_walk_open(ed, path, 0)
+  out_of(step(ed, st_of(o), fs9p.request(5, fs9p.read_req(2, 0, 8192))))
+}
+fn fs_write(ed, path, data) {
+  let o = fs_walk_open(ed, path, 1)
+  out_of(step(ed, st_of(o), fs9p.request(6, fs9p.write_req(2, 0, data))))
+}
+fn index(ed) { resp_read(fs_read(ed, "/index"), 5) }
+fn buffers(ed) { resp_read(fs_read(ed, "/buffers"), 5) }
+fn ctl(ed, cmd) { fs_write(ed, "/ctl", cmd) }
+
+fn ck(name, ok) {
+  if ok { print(str.concat("ok - ", name)); 0 }
+  else { print(str.concat("FAIL - ", name)); 1 }
+}
+fn ck_int(name, got, want) {
+  if got == want { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat(str.concat("FAIL - ", name), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
+    1
+  }
+}
+fn ck_str(name, got, want) {
+  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
+    print(str.concat(str.concat("FAIL - ", name), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
+    1
+  }
+}
+
+// Ruling 1/2/3: create/select/next/prev all display a buffer in the focused
+// window; the registry is creation-ordered and outlives every window switch.
+fn decouple_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let w0 = fwid(ed)
+
+  let f1 = ck_str("A1 /buffers starts with the file buffer", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 1\n")))
+  let f2 = ck_int("A2 registry has one buffer", list.length(bregs(ed)), 1)
+
+  keys(ed, " bc")
+  let _q1 = quiesce(snk, 500)
+  let f3 = ck_int("A3 buf-create adds no window", list.length(infos(ed)), 1)
+  let f4 = ck_int("A4 buf-create keeps the focused wid", fwid(ed), w0)
+  let f5 = ck_str("A5 buf-create displays the empty scratch", body(ed), "")
+  let f6 = ck_str("A6 /index still names the same wid with an empty path", index(ed),
+    str.concat(str.from_int(w0), "  0 1\n"))
+  let f7 = ck_str("A7 /buffers is creation-ordered and shows the old buffer in background", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 0\n2  0 1\n")))
+  let _s1 = set_body(ed, "first")
+  let _qs1 = quiesce(snk, 500)
+
+  keys(ed, " bc")
+  let _q2 = quiesce(snk, 500)
+  let f8 = ck_int("A8 a second buf-create still adds no window", list.length(infos(ed)), 1)
+  let f9 = ck_str("A9 three buffer rows in creation order", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 0\n2  1 0\n3  0 1\n")))
+  let _s2 = set_body(ed, "second")
+  let _qs2 = quiesce(snk, 500)
+  keys(ed, "ll")
+  let _q3 = quiesce(snk, 500)
+  let d3 = dot(ed)
+
+  keys(ed, " bn")
+  let _q4 = quiesce(snk, 500)
+  let f10 = ck_int("A10 buf-next wraps last -> first, not to another window", fwid(ed), w0)
+  let f11 = ck_str("A11 buf-next restored the file body", body(ed), TEXT)
+  let f12 = ck_int("A12 buf-next created no window", list.length(infos(ed)), 1)
+  keys(ed, " bn")
+  let _q5 = quiesce(snk, 500)
+  let f13 = ck_str("A13 buf-next follows creation order (buffer 2)", body(ed), "first")
+  keys(ed, " bn")
+  let _q6 = quiesce(snk, 500)
+  let f14 = ck_str("A14 buf-next follows creation order (buffer 3)", body(ed), "second")
+  let f15 = ck_int("A15 background buffer restored its viewport dot", dot(ed), d3)
+  let f16 = ck_int("A16 every buffer switch kept the focused wid", fwid(ed), w0)
+
+  keys(ed, " bp")
+  let _q7 = quiesce(snk, 500)
+  let f17 = ck_str("A17 buf-prev is the creation-order inverse", body(ed), "first")
+  keys(ed, " bp")
+  let _q8 = quiesce(snk, 500)
+  let f18 = ck_str("A18 buf-prev wraps first -> last", body(ed), TEXT)
+  keys(ed, " bp")
+  let _q9 = quiesce(snk, 500)
+  let f19 = ck_str("A19 buf-prev reaches the last buffer again", body(ed), "second")
+
+  keys(ed, " b2")
+  let _q10 = quiesce(snk, 500)
+  let f20 = ck_str("A20 SPC b 2 shows the second created buffer", body(ed), "first")
+  keys(ed, " b3")
+  let _q11 = quiesce(snk, 500)
+  let f21 = ck_int("A21 SPC b 3 restores that buffer's viewport", dot(ed), d3)
+  keys(ed, " b1")
+  let _q12 = quiesce(snk, 500)
+  let f22 = ck_str("A22 SPC b 1 shows the first created buffer", body(ed), TEXT)
+  let f23 = ck_int("A23 SPC b N never changed focus", fwid(ed), w0)
+  let f24 = ck_int("A24 SPC b N never changed the layout", list.length(infos(ed)), 1)
+  let f25 = ck_str("A25 /buffers still lists every buffer, only one shown", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 1\n2  1 0\n3  1 0\n")))
+  f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 +
+    f17 + f18 + f19 + f20 + f21 + f22 + f23 + f24 + f25
+}
+
+// Ruling 5: closing a window hides only that view; its buffer stays in the
+// registry and is re-displayed in whatever window is focused afterwards.
+fn close_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let w0 = fwid(ed)
+
+  keys(ed, " w-")
+  let _q1 = quiesce(snk, 500)
+  let f1 = ck_int("C1 split gives two views", list.length(infos(ed)), 2)
+  keys(ed, " bc")
+  let _q2 = quiesce(snk, 500)
+  let f2 = ck_int("C2 buf-create displays in the focused view, no new window", list.length(infos(ed)), 2)
+  let f3 = ck_int("C3 focused wid did not move", fwid(ed), w0)
+  keys(ed, " wc")
+  let _q3 = quiesce(snk, 500)
+  let f4 = ck_int("C4 close removed one window", list.length(infos(ed)), 1)
+    let f5 = ck("C5 close moved focus to the surviving view", fwid(ed) != w0)
+  let f6 = ck_str("C6 surviving view still shows the other buffer", body(ed), TEXT)
+  let f7 = ck_str("C7 the closed buffer survives in /buffers", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 1\n2  0 0\n")))
+
+  let a1 = ctl(ed, "display 2\n")
+  let _q4 = quiesce(snk, 500)
+  let f8 = ck("C8 display <bid> is acked", resp_write(a1, 6, str.length("display 2")))
+  let f9 = ck_int("C9 display reuses the focused window", list.length(infos(ed)), 1)
+    let f10 = ck("C10 display left the focus wid alone", fwid(ed) != w0)
+  let f11 = ck_str("C11 display restored the background buffer", body(ed), "")
+  let f12 = ck_str("C12 /buffers marked the re-displayed buffer", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 0\n2  0 1\n")))
+  f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12
+}
+
+// The 9p mechanism consumes every buffer: +output is a registry row too,
+// including while it has no window at all.
+fn output_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  send(ed, EdOutput("out\n"))
+  let _q1 = quiesce(snk, 500)
+  let f1 = ck_int("O1 +output got its own window", list.length(infos(ed)), 2)
+  let f2 = ck_str("O2 +output is present in /buffers", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 1\n2 +output 0 1\n")))
+  // `+output` opens BELOW the focus without stealing it: walk there before
+  // `SPC w c` so the close removes the output view, not the file view.
+  keys(ed, " ww")
+  let _q2 = quiesce(snk, 500)
+  keys(ed, " wc")
+  let _q3 = quiesce(snk, 500)
+  let f5 = ck_int("O5 closing +output removes only its window", list.length(infos(ed)), 1)
+  let f6 = ck_str("O6 closed +output remains in /buffers with shown=0", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 1\n2 +output 0 0\n")))
+  let a1 = ctl(ed, "display 2\n")
+  let _q4 = quiesce(snk, 500)
+  let f3 = ck("O3 ctl display reaches +output", resp_write(a1, 6, str.length("display 2")))
+  let f4 = ck_str("O4 display restored the background output in the focused window", body(ed), "out\n")
+  let f9 = ck_int("O9 display created no second window", list.length(infos(ed)), 1)
+  let a2 = ctl(ed, "display 2\n")
+  let _q5 = quiesce(snk, 500)
+  let f7 = ck("O7 re-displaying +output is acked", resp_write(a2, 6, str.length("display 2")))
+  let f8 = ck_str("O8 re-displayed +output kept its output", body(ed), "out\n")
+  f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9
+}
+
+// Double views share content/dirty; only the viewport is per-window. A dirty
+// twin still reports dirty in /buffers after its sibling switches away.
+fn twin_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  keys(ed, " w-")
+  let _q1 = quiesce(snk, 500)
+  keys(ed, "iX\x1b")
+  let _q2 = quiesce(snk, 500)
+  let idx = index(ed)
+  let t1 = ck_int("T1 both views stay in /index", list.length(str.split(idx, "\n")) - 1, 2)
+  let t2 = ck("T2 dirty is broadcast to the twin view",
+    has_sub(idx, str.concat(PF, " 1 ")))
+  keys(ed, " bc")
+  let _q3 = quiesce(snk, 500)
+  let t3 = ck_str("T3 the other twin still shows the edited buffer", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 1 1\n2  0 1\n")))
+  let t4 = ck_int("T4 switching buffers kept both windows", list.length(infos(ed)), 2)
+  let t5 = ck_str("T5 the twin view still has the edited buffer",
+    whole(ipid(nth(infos(ed), 1))), str.concat("X", TEXT))
+  t1 + t2 + t3 + t4 + t5
+}
+fn has_sub(txt, sub) { has_at(txt, sub, 0) }
+fn has_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// The 9p gate accepts only well-formed bids; refusals are errors with zero
+// side effects, and /index keeps its right-to-left window format.
+fn gate_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let w0 = fwid(ed)
+  let before = index(ed)
+  let b1 = ctl(ed, "display 999\n")
+  let _q1 = quiesce(snk, 500)
+  let f1 = ck("G1 absent bid is a 9p error", str.eq(b1, fs9p.err_bytes(6, "9p: display: no such buffer")))
+  let b2 = ctl(ed, "display xx\n")
+  let _q2 = quiesce(snk, 500)
+  let f2 = ck("G2 non-numeric bid is a 9p error", str.eq(b2, fs9p.err_bytes(6, "9p: display: bad bid")))
+  let b3 = ctl(ed, "display \n")
+  let _q3 = quiesce(snk, 500)
+  let f3 = ck("G3 empty bid is a 9p error", str.eq(b3, fs9p.err_bytes(6, "9p: display: bad bid")))
+  let f4 = ck_str("G4 refusals left /index byte-identical", index(ed), before)
+  let f5 = ck_int("G5 refusals left the focus alone", fwid(ed), w0)
+  let f6 = ck_str("G6 /index format is still <wid> <path> <dirty> <focus>", before,
+    str.concat(str.from_int(w0), str.concat(" ", str.concat(PF, " 0 1\n"))))
+  let f7 = ck("G7 /buffers is read-only", str.eq(fs_write(ed, "/buffers", "x"), fs9p.err_bytes(6, "9p: readonly: buffers")))
+  f1 + f2 + f3 + f4 + f5 + f6 + f7
+}
+
+fn main() {
+  let _a = file.remove(PF)
+  let _b = file.remove(PN)
+  let fails = decouple_case() + close_case() + output_case() + twin_case() + gate_case()
+  let _c = file.remove(PF)
+  let _d = file.remove(PN)
+  if fails == 0 { print("PASS") } else {
+    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    os.exit(1)
+  }
+}

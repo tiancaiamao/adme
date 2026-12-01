@@ -492,7 +492,8 @@ fn leaf_index(name) {
 fn root_child(name, wins) {
   if str.eq(name, "ctl") { LNode(NSys("ctl", 1), nil) }
   else if str.eq(name, "log") { LNode(NSys("log", 2), nil) }
-  else if str.eq(name, "index") { LNode(NSys("index", 3), nil) }
+      else if str.eq(name, "index") { LNode(NSys("index", 3), nil) }
+  else if str.eq(name, "buffers") { LNode(NSys("buffers", 4), nil) }
   else {
     let i = win_index(wins, name, 0)
     if i >= 0 { LNode(NWinDir(name, 100 + i), nil) }

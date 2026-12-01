@@ -67,6 +67,117 @@ pub type Win {
   Win(wid: int, bufs: Pid, lines: list, dot: int, top: int, lft: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel, ae: string, ntot: int, nbytes: int)
 }
 
+// B3-12a: buffers are FIRST-CLASS and independent of the window tree. A
+// registry entry keeps a stable bid (creation order), the buffer actor, and
+// the viewport to restore when no window displays the buffer any more. Windows
+// only carry `bufs: Pid`; two windows may show one pid (twin views).
+pub type BufEnt {
+  BufEnt(bid: int, pid: Pid, path: string, isout: int, dirty: int, lines: list, dot: int, top: int, lft: int, sel: Sel, ae: string, cf: int)
+}
+
+pub fn ent_pid(e) {
+  match e {
+    BufEnt(_, p, _, _, _, _, _, _, _, _, _, _) -> p
+  }
+}
+
+pub fn ent_bid(e) {
+  match e {
+    BufEnt(b, _, _, _, _, _, _, _, _, _, _, _) -> b
+  }
+}
+
+pub fn ent_dirty(e) {
+  match e {
+    BufEnt(_, _, _, _, d, _, _, _, _, _, _, _) -> d
+  }
+}
+
+// The registry is append-only: bids are creation indices, never MRU, never
+// reused. `buf_add` returns the extended list; the caller keeps the pid.
+pub fn buf_add(br, pid, path, isout, cf) {
+  let b = 1 + max_bid(br, 0)
+  list.append(br, cons(BufEnt(b, pid, path, isout, 0, nil, 0, 0, 0, SelNone, "1,$", cf), nil))
+}
+
+fn max_bid(br, best) {
+  match br {
+    nil -> best
+    cons(e, tl) -> {
+      let b = ent_bid(e)
+      max_bid(tl, if b > best { b } else { best })
+    }
+  }
+}
+
+pub fn by_pid(br, pid) {
+  match br {
+    nil -> nil
+    cons(e, tl) -> if ent_pid(e) == pid { cons(e, nil) } else { by_pid(tl, pid) }
+  }
+}
+
+pub fn by_bid(br, bid) {
+  match br {
+    nil -> nil
+    cons(e, tl) -> if ent_bid(e) == bid { cons(e, nil) } else { by_bid(tl, bid) }
+  }
+}
+
+pub fn buf_nth(br, n) {
+  if n < 1 { nil } else { buf_nth_at(br, n - 1) }
+}
+
+fn buf_nth_at(br, i) {
+  match br {
+    nil -> nil
+    cons(e, tl) -> if i == 0 { cons(e, nil) } else { buf_nth_at(tl, i - 1) }
+    _ -> nil
+  }
+}
+
+// Save the VIEWPORT (and the current path / dirty mirror) of one buffer. This
+// is what makes a background buffer re-displayable after its last window was
+// closed, without inventing a fresh Win record or changing the focus.
+pub fn buf_put_view(br, pid, path, isout, dirty, lines, dot, top, lft, sel, ae, cf) {
+  match br {
+    nil -> nil
+    cons(e, tl) -> {
+      let b = ent_bid(e)
+      if ent_pid(e) == pid {
+        cons(BufEnt(b, pid, path, isout, dirty, lines, dot, top, lft, sel, ae, cf), tl)
+      } else {
+        cons(e, buf_put_view(tl, pid, path, isout, dirty, lines, dot, top, lft, sel, ae, cf))
+      }
+    }
+  }
+}
+
+pub fn buf_set_path(br, pid, path) {
+  match br {
+    nil -> nil
+    cons(e, tl) -> match e {
+      BufEnt(b, p, _, io, d, ls, dot, tp, lf, sl, ac, cf) ->
+        if p == pid {
+          cons(BufEnt(b, p, path, io, d, ls, dot, tp, lf, sl, ac, cf), tl)
+        } else { cons(e, buf_set_path(tl, pid, path)) }
+    }
+  }
+}
+
+pub fn buf_set_dirty(br, pid, dirty) {
+  match br {
+    nil -> nil
+    cons(e, tl) -> match e {
+      BufEnt(b, p, pa, io, _, ls, d, tp, lf, sl, ac, cf) ->
+        if p == pid {
+          cons(BufEnt(b, p, pa, io, dirty, ls, d, tp, lf, sl, ac, cf), tl)
+        } else { cons(e, buf_set_dirty(tl, pid, dirty)) }
+    }
+  }
+}
+
+
 // The split tree. Leaves carry records; splits carry the direction (0 = the
 // first child on TOP, 1 = the first child on the LEFT), two per-leaf weights
 // (only the active resize keys write them), and the two subtrees.

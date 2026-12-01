@@ -98,12 +98,6 @@ fn find_named(rs, nm) {
     cons(r, t) -> if str.eq(info_nm(r), nm) { r } else { find_named(t, nm) }
   }
 }
-fn index_wid(rs, wid, i) {
-  match rs {
-    nil -> -1
-    cons(r, t) -> if info_wid(r) == wid { i } else { index_wid(t, wid, i + 1) }
-  }
-}
 fn focus_info(ed) { find_info(infos(snap(ed)), fwid(ed)) }
 fn dot(ed) { info_dot(focus_info(ed)) }
 fn ctl_open(ed, path) {
@@ -236,13 +230,12 @@ fn menu_case() {
   let fails = ck_int("M1 open uses the existing 9p door", if str.eq(ok1, "ok") { 1 } else { 0 }, 1)
 
   let s0 = snap(ed)
-  let w1 = nth(infos(s0), 0)
-  let w2 = nth(infos(s0), 1)
-  let id1 = info_wid(w1)
-  let id2 = info_wid(w2)
-  let f2 = ck_int("M2 two open windows", list.length(infos(s0)), 2)
-  let f3 = ck_int("M3 open focuses the new buffer", focus(s0), id2)
-  let f4 = ck_has("M4 menu fixture names the second buffer", info_nm(w2), "b39b-b")
+  let rows0 = infos(s0)
+  let id1 = info_wid(car(rows0))
+  let id2 = focus(s0)
+  let f2 = ck_int("M2 path open creates a second window", list.length(rows0), 2)
+  let f3 = ck("M3 path open focuses the new window", id2 != id1)
+  let f4 = ck_has("M4 the focused buffer is the opened file", info_nm(find_info(rows0, id2)), "b39b-b")
 
   keys(ed, " ")
   let _s1 = settle(snk)
@@ -257,43 +250,48 @@ fn menu_case() {
 
   keys(ed, " b")
   let _s4 = settle(snk)
-  let f9 = ck_has("M9 SPC b lists open buffer 1", msg(snk), "1:")
-  let f10 = ck_has("M10 SPC b lists open buffer 2", msg(snk), "2:")
-  let f11 = ck_has("M11 buffer menu names the first buffer", msg(snk), "b39b-a")
-  let f12 = ck_has("M12 buffer menu names the second buffer", msg(snk), "b39b-b")
+  let menu1 = msg(snk)
+  let f9 = ck_has("M9 SPC b lists buffer 1 by creation order", menu1, str.concat("1 ", PA))
+  let f10 = ck_has("M10 SPC b lists buffer 2 by creation order", menu1, str.concat("2 ", PB))
+  let f11 = ck_has("M11 buffer menu names the first buffer", menu1, "b39b-a")
+  let f12 = ck_has("M12 buffer menu names the second buffer", menu1, "b39b-b")
   keys(ed, "1")
   let _s5 = settle(snk)
-  let f13 = ck_int("M13 SPC b 1 focuses the first buffer", fwid(ed), id1)
-  let f14 = ck_int("M14 switching does not create/close a window", list.length(infos(snap(ed))), 2)
-  let f15 = ck_lacks("M15 the menu list is cleared after the key", msg(snk), "1:")
+  let f13 = ck_str("M13 SPC b 1 displays the first buffer", info_nm(focus_info(ed)), PA)
+  let f13b = ck("M13b SPC b 1 did not move the focus", fwid(ed) == id2)
+  let f14 = ck_int("M14 switching buffers creates/closes no window", list.length(infos(snap(ed))), 2)
+  let f15 = ck_lacks("M15 the menu list is cleared after the key", msg(snk), "1 ")
 
   keys(ed, " b2")
   let _s6 = settle(snk)
-  let f16 = ck_int("M16 SPC b 2 focuses the second buffer", fwid(ed), id2)
+  let f16 = ck_str("M16 SPC b 2 displays the second buffer", info_nm(focus_info(ed)), PB)
+  let f16b = ck("M16b SPC b 2 did not move the focus", fwid(ed) == id2)
   keys(ed, " b3")
   let _s7 = settle(snk)
-  let f17 = ck_int("M17 an out-of-range menu key is absorbed", fwid(ed), id2)
+  let f17 = ck_str("M17 an out-of-range menu key is absorbed", info_nm(focus_info(ed)), PB)
   keys(ed, " b\x1b")
   let _w = wait_esc()
   let _s8 = settle(snk)
   let f18 = ck_str("M18 Esc clears the menu", cmd(snk), "")
-  let f19 = ck_int("M19 Esc changed no focus", fwid(ed), id2)
+  let f19 = ck_str("M19 Esc changed no displayed buffer", info_nm(focus_info(ed)), PB)
 
-  // +output is an open buffer too: it can be selected, but stays read-only.
+  // +output is a buffer too, with its own window. The menu numbers it by
+  // creation order (3), not by window order, and displays it in the focused
+  // window without stealing the output window's focus.
   send(ed, EdOutput("hi\n"))
   let _s9 = quiesce(snk, 500)
   let so = snap(ed)
-  // win.split_at puts the new output leaf first in DFS order — find it by
-  // name, then use its ACTUAL menu number instead of assuming a position.
   let out = find_named(infos(so), "+output")
   let ido = info_wid(out)
-  let oi = index_wid(infos(so), ido, 1)
-  let f20 = ck_int("M20 +output is the third open window", list.length(infos(so)), 3)
+  let f20 = ck_int("M20 +output got a third window", list.length(infos(so)), 3)
   let f21 = ck_int("M21 +output is a buffer in the menu order", info_io(out), 1)
-  let f21b = ck("M21b the menu indexes +output", oi >= 1 && oi <= 3)
-  keys(ed, str.concat(" b", str.from_int(oi)))
+  keys(ed, " b")
+  let _s9b = settle(snk)
+  let f21b = ck_has("M21b the menu indexes +output third", msg(snk), "3 +output")
+  keys(ed, "3")
   let _s10 = settle(snk)
-  let f22 = ck_int("M22 SPC b <output> focuses +output", fwid(ed), ido)
+  let f22 = ck("M22 SPC b 3 displays +output without moving focus",
+    str.eq(info_nm(focus_info(ed)), "+output") && fwid(ed) == id2)
   let body_before = info_dot(focus_info(ed))
   keys(ed, "i")
   let _s11 = quiesce(snk, 500)
@@ -301,7 +299,7 @@ fn menu_case() {
   let f24 = ck_int("M24 refusal left the output dot alone", info_dot(focus_info(ed)), body_before)
   let f25 = ck_int("M25 no window was created by the menu", list.length(infos(snap(ed))), 3)
 
-  fails + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18 + f19 + f20 + f21 + f21b + f22 + f23 + f24 + f25
+  fails + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f13b + f14 + f15 + f16 + f16b + f17 + f18 + f19 + f20 + f21 + f21b + f22 + f23 + f24 + f25
 }
 
 fn main() {

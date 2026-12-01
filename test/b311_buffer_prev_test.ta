@@ -72,23 +72,8 @@ fn whole(pid) {
   }
 }
 
-// The DFS ring is observed from the snapshot, not assumed. prev is the exact
-// inverse of b310's ring_next: -1 wraps to the last leaf, single leaf = no-op.
-fn ring_last(rs) {
-  match rs {
-    nil -> -1
-    cons(r, t) -> match t { nil -> iw(r); _ -> ring_last(t) }
-  }
-}
-fn ring_prev(rs, wid) {
-  ring_prev_walk(rs, wid, ring_last(rs))
-}
-fn ring_prev_walk(rs, wid, prev) {
-  match rs {
-    nil -> -1
-    cons(r, t) -> if iw(r) == wid { prev } else { ring_prev_walk(t, wid, iw(r)) }
-  }
-}
+// Layout is still observed from the snapshot: a buffer switch must leave the
+// one window (and its wid) exactly where it was.
 fn wids(rs) {
   match rs {
     nil -> ""
@@ -127,51 +112,48 @@ fn parse_case() {
   f1 + f2 + f3 + f4
 }
 
-// 2. User-bound b p walks the DFS ring backwards and wraps; b n then b p
-// returns to the starting window. No buffer/layout change.
+// 2. User-bound b p walks the CREATION-order ring backwards and wraps; b n
+// then b p returns to the same buffer. The focus wid and layout never change.
 fn prev_case() {
   let p = mk(TEXT, PF, keyscfg.from_text(CFG))
   let ed = ped(p)
   let snk = psnk(p)
   let _q = quiesce(snk, 500)
   let f0 = fwid(ed)
-  let rows0 = infos(ed)
 
   keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
-  let f1 = fwid(ed)
   let rows = infos(ed)
-  let want_prev = ring_prev(rows, f1)
-  let f01 = ck_int("B1 b c created one scratch window", list.length(rows), 2)
-  let f02 = ck("B2 b c focused the scratch", f1 != f0)
+  let f01 = ck_int("B1 b c created no second window", list.length(rows), 1)
+  let f02 = ck("B2 b c displays the scratch in the focused window", body(ed) == "" && fwid(ed) == f0)
 
   keys(ed, " bp")
   let _q2 = quiesce(snk, 500)
-  let f03 = ck_int("B3 user b p walks to the previous DFS window", fwid(ed), want_prev)
-  let f04 = ck("B4 previous window is the original file", fwid(ed) == f0)
+  let f03 = ck_str("B3 user b p walks to the previous CREATED buffer", body(ed), TEXT)
+  let f04 = ck("B4 previous buffer is the original file, same window", fwid(ed) == f0)
 
   keys(ed, " bp")
   let _q3 = quiesce(snk, 500)
-  let f05 = ck_int("B5 user b p wraps from the first to the last", fwid(ed), f1)
+  let f05 = ck_str("B5 user b p wraps from the first to the last", body(ed), "")
 
   keys(ed, " bn")
   let _q4 = quiesce(snk, 500)
-  let f06 = ck_int("B6 b n from the last wraps to the first", fwid(ed), f0)
+  let f06 = ck_str("B6 b n from the last wraps to the first", body(ed), TEXT)
   keys(ed, " bp")
   let _q5 = quiesce(snk, 500)
-  let f07 = ck_int("B7 b n then b p returns to the original window", fwid(ed), f1)
+  let f07 = ck_str("B7 b n then b p returns to the scratch", body(ed), "")
 
-  let f08 = ck_int("B8 b p created no window", list.length(infos(ed)), 2)
+  let f08 = ck_int("B8 b p created no window", list.length(infos(ed)), 1)
   let f09 = ck_str("B9 b p changed no layout", wids(infos(ed)), wids(rows))
   keys(ed, " b1")
   let _q6 = quiesce(snk, 500)
-  let f10 = ck_int("B10 SPC b 1 still focuses the first buffer", fwid(ed), f0)
-  let f11 = ck_str("B11 the file body is intact", body(ed), TEXT)
+  let f10 = ck_str("B10 SPC b 1 displays the first buffer", body(ed), TEXT)
+  let f10b = ck("B10b numbered display kept the focus", fwid(ed) == f0)
   keys(ed, " bp")
   let _q7 = quiesce(snk, 500)
-  let f12 = ck_int("B12 b p wraps back from the first window", fwid(ed), f1)
+  let f12 = ck_str("B12 b p wraps back from the first buffer", body(ed), "")
   let f13 = ck_str("B13 the file was not edited", whole(pbuf(p)), TEXT)
-  f01 + f02 + f03 + f04 + f05 + f06 + f07 + f08 + f09 + f10 + f11 + f12 + f13
+  f01 + f02 + f03 + f04 + f05 + f06 + f07 + f08 + f09 + f10 + f10b + f12 + f13
 }
 
 // 3. No default key: without user config, b p is absorbed by the old leader
@@ -189,8 +171,9 @@ fn no_default_case() {
   let f3 = ck_str("D3 no config: body is unchanged", body(ed), TEXT)
   keys(ed, " b1")
   let _q2 = quiesce(snk, 500)
-  let f4 = ck_int("D4 SPC b 1 still focuses the first buffer", fwid(ed), before)
-  f1 + f2 + f3 + f4
+  let f4 = ck_str("D4 SPC b 1 still displays the first buffer", body(ed), TEXT)
+  let f5 = ck("D5 SPC b 1 kept the focus", fwid(ed) == before)
+  f1 + f2 + f3 + f4 + f5
 }
 
 fn main() {
