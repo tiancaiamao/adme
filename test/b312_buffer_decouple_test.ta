@@ -1,7 +1,7 @@
 // test/b312_buffer_decouple_test.ta — B3-12a acceptance: buffers are a
 // first-class creation-ordered registry; windows only name the buffer they
 // display. Covers the five rulings plus the two 9p mechanisms (/buffers read,
-// /ctl display <bid>). expect: PASS
+// /ctl display <bid>). B3-13 adds the bindable buf-delete cases. expect: PASS
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/fs9p"
@@ -17,7 +17,7 @@ import "tinyactor:lib/str"
 const PF = "/tmp/adme-b312-file.txt"
 const PN = "/tmp/adme-b312-none.txt"
 const TEXT = "alpha\nbeta"
-const CFG = "[keys.normal]\n\"<space> b c\" = { builtin = \"buf-create\" }\n\"<space> b n\" = { builtin = \"buf-next\" }\n\"<space> b p\" = { builtin = \"buf-prev\" }\n"
+const CFG = "[keys.normal]\n\"<space> b c\" = { builtin = \"buf-create\" }\n\"<space> b n\" = { builtin = \"buf-next\" }\n\"<space> b p\" = { builtin = \"buf-prev\" }\n\"<space> b d\" = { builtin = \"buf-delete\" }\n"
 
 fn sink(last, cnt) {
   match recv() {
@@ -352,10 +352,92 @@ fn gate_case() {
   f1 + f2 + f3 + f4 + f5 + f6 + f7
 }
 
+// B3-13: buf-delete force-removes the shown buffer. Layout, wids and focus
+// stay put; the fallback follows creation order and the actor is retired.
+fn delete_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let w0 = fwid(ed)
+
+  keys(ed, " bc")
+  let _q1 = quiesce(snk, 500)
+  let old = ipid(find_info(infos(ed), fwid(ed)))
+  let _s1 = set_body(ed, "first")
+  let _qs1 = quiesce(snk, 500)
+  keys(ed, " bc")
+  let _q2 = quiesce(snk, 500)
+  let _s2 = set_body(ed, "second")
+  let _qs2 = quiesce(snk, 500)
+  keys(ed, " b1")
+  let _q3 = quiesce(snk, 500)
+  keys(ed, " b2")
+  let _q4 = quiesce(snk, 500)
+  keys(ed, " bd")
+  let _q5 = quiesce(snk, 500)
+
+  let f1 = ck_str("D1 buf-delete falls back to the next created buffer", body(ed), "second")
+  let f2 = ck_int("D2 deleted row is gone from the registry", list.length(bregs(ed)), 2)
+  let f3 = ck_str("D3 /buffers no longer names the deleted bid", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 0\n3  1 1\n")))
+  let f4 = ck_int("D4 no window was created or destroyed", list.length(infos(ed)), 1)
+  let f5 = ck_int("D5 focus wid never moved", fwid(ed), w0)
+  send(old, BView(0, 1, 1, self()))
+  let reply = recv_after(300)
+  let f6 = ck("D6 deleted buffer actor no longer answers", reply == nil)
+  f1 + f2 + f3 + f4 + f5 + f6
+}
+
+// Every view of the deleted buffer falls back together; a twin that already
+// shows the fallback keeps its own wid and viewport.
+fn delete_twin_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let w0 = fwid(ed)
+
+  keys(ed, " w-")
+  let _q1 = quiesce(snk, 500)
+  keys(ed, " bc")
+  let _q2 = quiesce(snk, 500)
+  keys(ed, " bd")
+  let _q3 = quiesce(snk, 500)
+
+  let f1 = ck_int("E1 both windows survive", list.length(infos(ed)), 2)
+  let f2 = ck_int("E2 focus wid stays put", fwid(ed), w0)
+  let f3 = ck_str("E3 focused view falls back to the file", body(ed), TEXT)
+  let f4 = ck_str("E4 the other view still shows the file", whole(ipid(nth(infos(ed), 1))), TEXT)
+  let f5 = ck_str("E5 /buffers keeps exactly the file row", buffers(ed),
+    str.concat("1 ", str.concat(PF, " 0 1\n")))
+  f1 + f2 + f3 + f4 + f5
+}
+
+// Deleting the last buffer leaves a fresh scratch (bid is never reused), so
+// there is always something to display in the one surviving window.
+fn delete_last_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let w0 = fwid(ed)
+
+  keys(ed, " bd")
+  let _q1 = quiesce(snk, 500)
+  let f1 = ck_str("L1 the fresh scratch is empty", body(ed), "")
+  let f2 = ck_str("L2 /buffers has one fresh scratch row", buffers(ed), "2  0 1\n")
+  let f3 = ck_int("L3 still one window", list.length(infos(ed)), 1)
+  let f4 = ck_int("L4 focus wid unchanged", fwid(ed), w0)
+  let f5 = ck_int("L5 registry length is one", list.length(bregs(ed)), 1)
+  f1 + f2 + f3 + f4 + f5
+}
+
 fn main() {
   let _a = file.remove(PF)
   let _b = file.remove(PN)
-  let fails = decouple_case() + close_case() + output_case() + twin_case() + gate_case()
+  let fails = decouple_case() + close_case() + output_case() + twin_case() + gate_case() +
+    delete_case() + delete_twin_case() + delete_last_case()
   let _c = file.remove(PF)
   let _d = file.remove(PN)
   if fails == 0 { print("PASS") } else {

@@ -117,6 +117,16 @@ pub fn by_pid(br, pid) {
   }
 }
 
+// B3-13: forget one buffer entirely. Unlike buf_put_view (which keeps a
+// hidden-but-redisplayable entry), this drops the registry row so /buffers and
+// `display <bid>` stop seeing it. Callers must also retire its actor.
+pub fn buf_del_pid(br, pid) {
+  match br {
+    nil -> nil
+    cons(e, tl) -> if ent_pid(e) == pid { tl } else { cons(e, buf_del_pid(tl, pid)) }
+  }
+}
+
 pub fn by_bid(br, bid) {
   match br {
     nil -> nil

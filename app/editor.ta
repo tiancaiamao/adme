@@ -2859,7 +2859,8 @@ fn leader_handlers() {
                             cons(LHandler("buf_create", fn(st) { fs_state(fs_open_new(st, "", "", 0)) }),
                               cons(LHandler("buf_next", fn(st) { buf_step(st, 1) }),
                                 cons(LHandler("buf_prev", fn(st) { buf_step(st, -1) }),
-                                                                buf_handlers(1)))))))))))))))))))
+                                  cons(LHandler("buf_delete", fn(st) { buf_delete(st) }),
+                                    buf_handlers(1))))))))))))))))))))
 }
 
 fn buf_handlers(i) {
@@ -2909,6 +2910,110 @@ fn buf_show_bid(st, bid) {
   match win.by_bid(regs_of(st), bid) {
     cons(e, _) -> buf_show_entry(st, e)
     _ -> st
+  }
+}
+
+// B3-13: a BINDABLE verb only (no default leader row, no `:` command). It
+// force-deletes the buffer shown in the focused window — dirty is ignored,
+// the registry loses the row and its actor gets BQuit. Every window showing
+// that buffer falls back to the next surviving buffer in creation order
+// (wrapping to the first); if it was the last one, a fresh scratch is created
+// so the window tree, wids and focus never change.
+fn buf_delete(st) {
+  match st {
+    Ed(_, Doc(_, _, _, _, _, _, _, bufs, _, _, _), Wins(_, _, _, _, _, _, br, _), _, _) ->
+      match win.by_pid(br, bufs) {
+        nil -> st
+        cons(_, _) -> match buf_replacement(br, bufs) {
+          cons(re, _) -> buf_delete_apply(st, bufs, re, br)
+          nil -> {
+            let nb = buffer.start()
+            let _l = send(nb, BLoad(""))
+            let br1 = win.buf_add(br, nb, "", 0, 0)
+            match win.by_pid(br1, nb) {
+              cons(re, _) -> buf_delete_apply(st, bufs, re, br1)
+              nil -> st
+            }
+          }
+        }
+      }
+  }
+}
+
+// Next entry after `old` in creation order, wrapping to the first. Bids are
+// never reused, so list order (not bid arithmetic) is authoritative.
+fn buf_replacement(br, old) {
+  match br {
+    nil -> nil
+    cons(e, tl) -> if win.ent_pid(e) == old { tl } else {
+      match buf_replacement(tl, old) {
+        nil -> cons(e, nil)
+        r -> r
+      }
+    }
+  }
+}
+
+// Prefer a live twin's current mirror over the registry snapshot: that twin
+// may hold edits not yet written back by a focus switch.
+fn buf_view_win(tr, pid, e) {
+  match buf_live_win(tr, pid) {
+    cons(w, _) -> w
+    nil -> match e {
+      BufEnt(_, bp, path, io, dirty, ls, dot, top, lft, sel, ae, cf) ->
+        win.win_new(0, bp, ls, dot, top, lft, io, path, dirty, cf, sel, ae)
+    }
+  }
+}
+
+fn buf_live_win(t, pid) {
+  match t {
+    LLeaf(w) -> match w {
+      Win(_, bp, _, _, _, _, _, _, _, _, _, _, _, _) -> if bp == pid { cons(w, nil) } else { nil }
+    }
+    LSplit(_, _, _, a, b) -> match buf_live_win(a, pid) {
+      cons(_, _) -> buf_live_win(a, pid)
+      nil -> buf_live_win(b, pid)
+    }
+  }
+}
+
+fn buf_delete_apply(st, old, re, br0) {
+  match re {
+    BufEnt(_, rp, _, _, _, _, _, _, _, _, _, _) -> match st {
+      Ed(cm, Doc(b, d, t, pa, cf, dy, wio, _, an, sl, ae),
+         Wins(tr, fw, rw, cc, pk, nx, _, mt0), Msg(_, _, rg), io_st) -> {
+        match buf_view_win(tr, rp, re) {
+          Win(_, _, vls, vd, vt, vlf, vio, vnm, vdy, vcf, vsl, vae, _, _) -> {
+            let br1 = win.buf_put_view(br0, rp, vnm, vio, vdy, vls, vd, vt, vlf, vsl, vae, vcf)
+            let br2 = win.buf_del_pid(br1, old)
+            let tr2 = buf_view_replace(tr, old, rp, vls, vd, vt, vlf, vio, vnm, vdy, vcf, vsl, vae)
+            // Doc already names the replacement, so apply_focus settles the
+            // surviving actor, never the one we are retiring.
+            let st1 = Ed(cm, Doc(b, d, t, pa, cf, dy, wio, rp, an, sl, ae),
+              Wins(tr, fw, rw, cc, pk, nx, br2, mt0), Msg("Buffer deleted", 1, rg), io_st)
+            let st2 = apply_focus(st1, tr2, fw)
+            send(old, BQuit)
+            st2
+          }
+        }
+      }
+    }
+  }
+}
+
+// Replace every view of the deleted buffer with the replacement's saved view.
+// Other wids and the whole split structure are kept byte-for-byte.
+fn buf_view_replace(t, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae) {
+  match t {
+    LLeaf(w) -> match w {
+      Win(wid, bp, _, _, _, _, _, _, _, _, _, _, _, _) ->
+        if bp == old { LLeaf(win.win_new(wid, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae)) }
+        else { LLeaf(w) }
+    }
+    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb,
+      buf_view_replace(a, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae),
+      buf_view_replace(b, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae))
   }
 }
 

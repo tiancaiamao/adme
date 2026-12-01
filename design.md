@@ -1283,6 +1283,13 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 `</dev/null` EOF 修复、递归 guard、取消零写入与 tmux popup。
 `/index` 的 `<wid> <path> <dirty> <focus>` 格式与右到左解析**不变**（adme-ai-send / adme-copy /
 adme-ai-bind 依赖），B3-11 四项修复不回退；§5.1 默认键位表仍不变。
+**B3-13 增补（2026-12-01，关闭 buffer）**：内核再暴露一个可绑定动词 `buf-delete`（kebab
+`buf-delete` 归一化为 `buf_delete`，与 `buf-create` 同登白名单与 handler 表；**零默认键、
+零新增 `:` 命令**）。它强删聚焦窗口当前显示的 buffer：不查 dirty、不弹确认，registry 条目
+移除、buffer actor 收 `BQuit` 退出；所有显示该 buffer 的窗口（含其他分屏）一起改显创建顺序
+上的下一个存活 buffer（末尾环绕到第一个），若它是最后一个 buffer 则新建空 scratch（bid 永不
+重用），因此窗口树、wid 与焦点始终不变。`~/.adme/config.toml` 把它绑到 `SPC b d`；§5.1
+默认键位表仍不加行。
 **`open` 绝不走 `:` 命令解析器**（design §计划 1 裁定：`:` 只装 sam 文本命令语言）。
 其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
 一律 `Rerror "9p: unsupported: <cmd>"` —— **`spawn` 永不实现**：进程只由 exec actor 起（§4.7.2）。

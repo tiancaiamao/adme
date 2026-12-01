@@ -87,6 +87,9 @@ pub type BufMsg {
   // undo transaction. The reply carries the forward ops so the editor can
   // mirror the bytes without ever seeing a key sequence or spawning anything.
   BDotRepeat(pos: int, times: int, reply: Pid)
+  // B3-13: the editor deleted this buffer; the actor stops owning its text
+  // handle. No reply — deletion is fire-and-forget, like `bd!`.
+  BQuit
 }
 
 // Structured replies (protocol additions — plain replies are bare values:
@@ -312,6 +315,7 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
         }
       }
     }
+    BQuit -> nil
   }
 }
 
