@@ -1269,6 +1269,20 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 `SPC b p`（`buf-prev`）与 `SPC y`（`run ~/.adme/contrib/adme-copy`）只写在 `~/.adme/config.toml`，
 内核默认 leader 表不为它们加行，也没有新 `:` 命令。`Cmd/Ctrl+C` 归终端 / tmux copy-mode，编辑器收不到，
 因此不做直绑；复制走 `SPC y` → `adme-copy` → `pbcopy`。§5.1 默认键位表不变。
+**B3-12 增补（2026-12-01，buffer/window 解耦重做）**：纠正 B3-11 遗留的概念混同——buffer 是一等公民，
+有稳定 `bid` 与创建顺序，可在没有任何窗口显示时后台存活；window 只持有「当前显示哪个 buffer」的引用
+以及自己的 viewport。内核新增独立 buffer registry（含后台 buffer / `+output` / scratch）：
+`buf-create` 在**聚焦窗口**显示新 buffer、旧 buffer 转后台且**不开新窗**；
+`buf-next` / `buf-prev` 在同一聚焦窗口内沿**创建顺序**循环切显示的 buffer，不改聚焦、不改布局；
+`SPC b N` 显示第 N 个 buffer（创建顺序）；`SPC w c` 只关窗口，其 buffer 仍在 registry 中存活、可重显。
+双视图与 dirty 广播语义不变：正文与 dirty 是 buffer 级共享，viewport（dot/top/lft/sel/ae）是每窗口级。
+机制面新增只读 `/buffers`（每行 `<bid> <path> <dirty> <shown>`，按创建顺序；路径是自由文本、
+含空格时从右往左解析）与 `/ctl` 写动词 `display <bid>`（在聚焦窗口显示该 buffer；非数字或不存在 ⇒
+`9p: ...` 且内容/焦点/布局零变化）。两者都是 9p 机制，**不是新 `:` 命令，也不新增内核默认键**。
+用户侧 `~/.adme/contrib/adme-buffer-list` 改读 `/buffers`、写 `display <bid>`，保留首屏
+`</dev/null` EOF 修复、递归 guard、取消零写入与 tmux popup。
+`/index` 的 `<wid> <path> <dirty> <focus>` 格式与右到左解析**不变**（adme-ai-send / adme-copy /
+adme-ai-bind 依赖），B3-11 四项修复不回退；§5.1 默认键位表仍不变。
 **`open` 绝不走 `:` 命令解析器**（design §计划 1 裁定：`:` 只装 sam 文本命令语言）。
 其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
 一律 `Rerror "9p: unsupported: <cmd>"` —— **`spawn` 永不实现**：进程只由 exec actor 起（§4.7.2）。
