@@ -76,6 +76,7 @@ import "github.com/tiancaiamao/adme:app/syntax"
 import "github.com/tiancaiamao/adme:app/view"
 import "github.com/tiancaiamao/adme:app/win"
 import "tinyactor:lib/os"
+import "tinyactor:lib/path"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/outq"
@@ -1331,7 +1332,7 @@ fn do_plumb(st) {
     ed_msg(st, "plumb: empty dot")
   } else {
     let pc = keyscfg.plumb_config(cfg_of(st))
-    let cwd = match os.getenv("PWD") { Some(x) -> x; None -> "" }
+    let cwd = caller_dir()
     let act = plumber.choose(pc, payload, cwd, path_dir_of(st))
     let kind = plumber.action_kind(act)
     if str.eq(kind, "open") {
@@ -3135,6 +3136,23 @@ fn env_s(name) {
   }
 }
 
+// The VM's real cwd is the repo root (tavm dlopens lib/<mod>.<ext> there);
+// scripts/adme exports the caller's physical cwd as ADME_CWD. Use it wherever
+// a path or a child process should behave as if we had been launched there.
+fn caller_dir() {
+  let cwd = env_s("ADME_CWD")
+  if str.eq(cwd, "") { env_s("PWD") } else { cwd }
+}
+
+// 9p `open <path>` and SPC f f hand us a path typed relative to the caller's
+// directory (the popup now starts there); fileio resolves relative paths
+// against the VM's cwd = repo root, so join it with ADME_CWD first.
+fn caller_path(p) {
+  if str.length(p) == 0 { p }
+  else if str.char_at(p, 0) == 47 { p }
+  else { path.join(caller_dir(), p) }
+}
+
 // SPC f f: tmux popup, bash reads a path with completion, and the ONLY
 // writeback is 9p ctl `open` through the same CLI the editor inherited.
 fn builtin_open_file(st) {
@@ -3146,7 +3164,9 @@ fn builtin_open_file(st) {
     // spelling as env_prefix) into the program text instead.
     let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; printf \"open %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
     let inner = str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), body)
-    let script = str.concat("tmux display-popup -E -d \"$PWD\" bash -c ", argv_quote(inner))
+    let cwd = env_s("ADME_CWD")
+    let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
+    let script = str.concat("tmux display-popup -E -d ", str.concat(dir, str.concat(" bash -c ", argv_quote(inner))))
 
     x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), script))
   }
@@ -3162,7 +3182,9 @@ fn builtin_sel_to_term(st) {
     if str.eq(txt, "") {
       ed_msg(st, "SPC o t: no selection (v or V first)")
     } else {
-      let script = str.concat("tmux new-window -c \"$PWD\" -- sh -c ", argv_quote(txt))
+      let cwd = env_s("ADME_CWD")
+      let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
+      let script = str.concat("tmux new-window -c ", str.concat(dir, str.concat(" -- sh -c ", argv_quote(txt))))
       x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), script))
     }
   }
@@ -4953,7 +4975,7 @@ fn focus_window(st, wid) {
 }
 
 fn fs_open(st, raw) {
-  let path = expand_home(raw)
+  let path = caller_path(expand_home(raw))
   if str.length(path) == 0 {
     FsDone(st, err_reply("9p: open: missing path"))
   } else {

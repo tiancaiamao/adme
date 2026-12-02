@@ -60,6 +60,7 @@
 // stdin could deadlock; `tr`-shaped filters read stdin to EOF first.
 
 import "tinyactor:lib/net"
+import "tinyactor:lib/os"
 import "tinyactor:lib/process"
 import "tinyactor:lib/random"
 import "tinyactor:lib/str"
@@ -338,6 +339,22 @@ fn tree_kill(trigger) {
     "; pids=\"\"; f=\"$c\"; while [ -n \"$f\" ]; do n=\"\"; for p in $f; do ks=$(pgrep -P \"$p\" 2>/dev/null); for k in $ks; do case \" $pids \" in *\" $k \"*) ;; *) pids=\"$pids $k\"; n=\"$n $k\";; esac; done; done; f=\"$n\"; done; if [ -n \"$pids\" ]; then kill -TERM $pids 2>/dev/null; fi; kill -TERM $c 2>/dev/null )"))
 }
 
+// The launcher keeps the VM in the repo root (tavm dlopens lib/<mod>.<ext>
+// relative to cwd) but hands the caller's physical cwd to us as ADME_CWD.
+// Shell children must see the CALLER's directory: `pwd`, relative paths in
+// `@`/`|`/`<`/`>`, and tools launched from a selection all inherit it.
+// Direct `tinyactor run` has no ADME_CWD ⇒ the old cwd semantics stay intact.
+fn sh_quote(s) {
+  str.concat("'", str.concat(str.replace(s, "'", "'\\''"), "'"))
+}
+
+fn cwd_prefix() {
+  match os.getenv("ADME_CWD") {
+    Some(cwd) -> if str.eq(cwd, "") { "" } else { str.concat("cd ", str.concat(sh_quote(cwd), "; ")) }
+    None -> ""
+  }
+}
+
 // spawn_sh: ONE child. The first argument must be a PATH (there is no PATH
 // search; a bare name is an Err(spawn failed)), and the module appends argv[0]
 // itself, so the list carries only the flags: /bin/sh -c <script>.
@@ -360,7 +377,7 @@ fn spawn_sh(fp, script, who, rl) {
   // a zero-arg stdin reader (`:|wc`, `:|cat`) would otherwise steal the user's
   // keystrokes and hang until :q!. `<`/`>` don't need this (spawn_pipe owns
   // their stdin). `exec </dev/null` runs before the child script: EOF at once.
-  let script2 = str.concat("exec </dev/null; exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none()))
+  let script2 = str.concat(cwd_prefix(), str.concat("exec </dev/null; exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none())))
   match process.run("/bin/sh", ["-c", script2]) {
     Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
     Ok(p) -> {
@@ -452,7 +469,7 @@ fn spawn_pipe(fp, cmd, input, who, rl) {
   // `exec 2>err` inside the inner subshell.
   let inner = str.concat("exec 2>", str.concat(errp, str.concat("; ", cmd)))
   let _rm = file.remove(fp)
-  let script = str.concat("exec 2>/dev/null; ", spawn_wrap(fp, inner, ticks_timeout()))
+  let script = str.concat(cwd_prefix(), str.concat("exec 2>/dev/null; ", spawn_wrap(fp, inner, ticks_timeout())))
   // NOTE ON BRANCH TYPES: send() returns its message, and the two arms here
   // must unify (run_req_in dispatches `match dest` over spawn_pipe and send
   // side by side), so both arms END with a bare send — the same shape as

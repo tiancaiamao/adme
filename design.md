@@ -653,7 +653,11 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   （前缀 = 声明的模块名）后，本仓就能把两处 `tinyactor:lib/{text,term}` 改回
   `github.com/tiancaiamao/adme:lib/{text,term}`，删掉派生树那一层。
 - **C 函数的运行期查找名不受引用形态影响**：仍 `dlopen("lib/text.<ext>")` /
-  `dlopen("lib/term.<ext>")`，`scripts/adme` 的「从项目根跑」前提不变。
+  `dlopen("lib/term.<ext>")`，所以 `scripts/adme` 让 **VM 的真实 cwd = 仓根** 这条不变。
+  用户侧的“工作目录”另由 launcher 导出 `ADME_CWD`（调用方物理 cwd）：CLI 相对
+  路径、9p `open <path>`、plumber 解析、`@`/`|` 的 shell 子进程、tmux popup /
+  new-window 一律按它解析或启动；只有 tavm 的模块加载还看真实 cwd。直接
+  `tinyactor run`（无 `ADME_CWD`）保持旧语义。
 - **`test/*.ta` 符号链接已全部删除**（A1 时代为旧「按导入方目录搜索」准备，契约下
   没有对应路径）：`test/*.ta` 直接写全名导入 `app/*.ta`，一个文件一个单元名，
   `--emit-kl` 里不再出现同一模块的两份（`buffer$…` 与 `buffer~<hash>$…`）——
@@ -1259,7 +1263,7 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
 `get`（从磁盘重读）、`put`（保存）、`del`（关窗，走既有 `win_close` 路径 —— **不是 `:kill`**：`:kill` 是杀 exec 子进程，§4.7.4）。
 **B3-1 增补**：`open <path>`、`new`、`echo <msg>` 也走同一条 `EdCtl` 门（`fs9pedge.ctl_write` →
 `editor.EdCtl`），不另开消息类型；`open` 把 `open ` 之后的整段余文当路径（首尾空白去掉），`~` 展开，
-按编辑器进程 cwd 解析，目录/不可读文件回 `Rerror` 带原因，已显示的同一路径只切换焦点、不新开窗；
+按调用方 cwd（launcher 导出的 `ADME_CWD`；直接 tavm 运行时才是编辑器进程 cwd）解析，目录/不可读文件回 `Rerror` 带原因，已显示的同一路径只切换焦点、不新开窗；
 `new` 开空 unnamed buffer + 新窗口并聚焦；`echo <msg>` 写一条一次性状态行消息。
 **B3-10 增补**：`focus <wid>` 也走同一条 `EdCtl` 门，wid 取 `/index` 第一列，可聚焦任何已开窗口
 （含 unnamed scratch / `+output`）；非数字或不存在 ⇒ `9p: ...` 且焦点、内容、布局零变化。
