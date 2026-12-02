@@ -25,6 +25,13 @@ set -eu
 # Bare tinyactor invocations simply have no ADME_CLI_CMD.
 ADME_CLI_CMD=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 export ADME_CLI_CMD
+# CWD contract: CLI path arguments (file / --replay / --record / -9p=<sock>)
+# are relative to the CALLER's directory, but tavm must stay in the repo root
+# for cwd-relative dlopen("lib/<mod>.<ext>"). Hand the original cwd to the
+# editor; app/main.ta resolves relative paths against it. 9p client-mode
+# targets are NOT filesystem paths and stay untouched there.
+ADME_CWD=$(pwd -P)
+export ADME_CWD
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 

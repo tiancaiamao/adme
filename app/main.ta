@@ -69,6 +69,23 @@ import "tinyactor:lib/unixsock"
 
 const USAGE = "usage: adme [-9p[=<path>]] [--no-9p] [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
 
+// Relative CLI paths belong to the caller's cwd, not to the repo root the
+// launcher must cd into for cwd-relative dylib loading. scripts/adme exports
+// ADME_CWD; direct tavm runs (no env) keep the old, literal behaviour.
+fn caller_path(s) {
+  if str.length(s) == 0 { s }
+  else if str.eq(str.substr(s, 0, 1), "/") { s }
+  else {
+    match os.getenv("ADME_CWD") {
+      Some(cwd) -> if str.length(cwd) == 0 { s } else {
+        if str.eq(cwd, "/") { str.concat(cwd, s) }
+        else { str.concat(str.concat(trim_slash(cwd), "/"), s) }
+      }
+      None -> s
+    }
+  }
+}
+
 fn main() {
   let spec = [Flag("9p", "string", "", "listen 9p on PATH (bare form uses the default path)"),
               Flag("no-9p", "bool", false, "disable 9p (B3-6: a real tty turns it ON by default)"),
@@ -110,10 +127,10 @@ fn main() {
           os.exit(fs9pcli.run(sock, verb, target, data))
         }
       } else {
-        let np = np_path(p, want9p)
+        let np = caller_path(np_path(p, want9p))
         check_np_combo(p, np)
         let e1 = selfcheck()
-        let path = if null?(pos) { "" } else { car(pos) }
+        let path = if null?(pos) { "" } else { caller_path(car(pos)) }
         // pos is nil when no positional was given, and the current tavm makes
         // cdr(nil) a hard error (upstream #236 strictness) — guard it so a bare
         // `adme` / `adme --virtual --replay f` still reaches start().
@@ -295,8 +312,8 @@ fn selfcheck() {
 // --replay / --record are T9 paths (both always virtual: fixtures are
 // piped/scripted, never interactive).
 fn start(p, path, np) {
-  let rpl = flag_str(p, "replay")
-  let rec = flag_str(p, "record")
+  let rpl = caller_path(flag_str(p, "replay"))
+  let rec = caller_path(flag_str(p, "record"))
   let bench = flag_bool(p, "bench")
   if bool.not(str.eq(rpl, "")) && bool.not(str.eq(rec, "")) {
     fail("adme: --replay and --record are mutually exclusive", 2)
