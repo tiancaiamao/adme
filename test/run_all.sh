@@ -277,7 +277,8 @@ if selected tty; then
                                                     tty_m1_sel_ops.sh tty_m2_t2.sh tty_m2_t3.sh tty_m2_t4.sh \
                                                                                                         tty_m2_t5.sh tty_m3_9p.sh tty_m35_display.sh tty_c2_theme.sh \
                                                                                                                                                                                                                                                                                                                                                                                                                                 tty_c3_hl.sh tty_b3_2.sh tty_b3_3.sh tty_b3_5.sh tty_b3_6.sh tty_b3_7.sh \
-                                                                                                        tty_b3_8.sh tty_launcher_cwd.sh tty_exec_cwd.sh tty_paste_crlf.sh tty_emoji_sel.sh; do
+                                                                                                                                                                                                                tty_b3_8.sh tty_launcher_cwd.sh tty_exec_cwd.sh tty_paste_crlf.sh tty_emoji_sel.sh tty_dir_view.sh; do
+
         echo "== test/$s"
         case_sh_tmo "test/$s" "tty:test/$s"
     done

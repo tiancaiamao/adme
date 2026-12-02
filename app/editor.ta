@@ -1333,7 +1333,7 @@ fn do_plumb(st) {
   } else {
     let pc = keyscfg.plumb_config(cfg_of(st))
     let cwd = caller_dir()
-    let act = plumber.choose(pc, payload, cwd, path_dir_of(st))
+    let act = plumber.choose(pc, payload, cwd, plumb_bufdir(st))
     let kind = plumber.action_kind(act)
     if str.eq(kind, "open") {
       fs_state(fs_open(st, plumber.action_path(act)))
@@ -1349,9 +1349,9 @@ fn do_plumb(st) {
 
 fn plumb_payload(st) {
   match st {
-    Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, _), _, _, _) -> {
+    Ed(_, Doc(b, d, _, pa, _, _, _, _, _, sl, _), _, _, _) -> {
       let raw = match sl {
-        SelNone -> match expand_sel(b, d) {
+        SelNone -> match expand_sel(b, d, fileio.is_dir(pa)) {
           Exp(a, e) -> xdata_of(b, e, SelChar(a))
           ExpNone -> ""
         }
@@ -1385,6 +1385,16 @@ fn path_dir_of(st) {
       let i = last_slash(pa, str.length(pa) - 1)
       if i <= 0 { "" } else { str.substr(pa, 0, i) }
     }
+  }
+}
+
+// A directory buffer shows entries relative to the directory itself, so plumb
+// must resolve them there (acme sets plumb's Dir to the shown directory).
+// Regular files keep the old parent-dir behavior.
+fn plumb_bufdir(st) {
+  match st {
+    Ed(_, Doc(_, _, _, pa, _, _, _, _, _, _, _), _, _, _) ->
+      if fileio.is_dir(pa) == 1 { pa } else { path_dir_of(st) }
   }
 }
 
@@ -6446,7 +6456,7 @@ fn sel_expand(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match sl {
-        SelNone -> match expand_sel(b, d) {
+        SelNone -> match expand_sel(b, d, fileio.is_dir(pa)) {
           Exp(a, d2) ->
             Ed(cmd_st, Doc(b, d2, t, pa, cf, dy, wio, bufs, an, SelChar(a), ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           ExpNone ->
@@ -6473,14 +6483,18 @@ type Exp {
   ExpNone
 }
 
-fn expand_sel(b, d) {
+// The third argument marks a directory listing: there every bare filename is
+// a path, so the whole blank-delimited token is the object (`design.md` must
+// not collapse to `design`). Regular buffers keep the §4.7.3 word fallback.
+fn expand_sel(b, d, dirview) {
   let lb = lb_of(b, d)
   let l = car(lb)
   let ln = line_at(b, l)
   let cb = car(cdr(lb))
   match token_of(ln, cb) {
-    Tok(t0, t1) ->
-      if has_slash(ln, t0, t1) { Exp(abs_of(b, l, t0), abs_of(b, l, ch_lo(ln, t1 - 1))) } else { pair_or_word(b, ln, l, cb) }
+        Tok(t0, t1) ->
+      if dirview == 1 || has_slash(ln, t0, t1) { Exp(abs_of(b, l, t0), abs_of(b, l, ch_lo(ln, t1 - 1))) } else { pair_or_word(b, ln, l, cb) }
+
     NoTok -> pair_only(b, ln, l, cb)
   }
 }

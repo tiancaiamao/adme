@@ -22,24 +22,52 @@
 // same rationale as fs.stat's positional list). err == "" means success.
 
 import "tinyactor:lib/file"
+import "tinyactor:lib/fs"
+import "tinyactor:lib/list"
 import "tinyactor:lib/str"
 
 pub type FileData {
   FileData(text: string, crlf: int, mtime: int, err: string)
 }
 
-// open_file: read the whole file; text is LF-normalized when the file has
-// CRLF line endings (crlf=1 tells save_file how to write it back).
-// mtime is the file's stat mtime (epoch seconds), -1 if stat failed after
-// a successful read (shouldn't happen; non-fatal).
-pub fn open_file(path) {
-  let raw = file.read(path)
+// open_file: a directory opens as a sorted, plain-text listing (acme-style:
+// every entry is a whitespace-delimited token the editor can plumb); a regular
+// file is read whole with CRLF normalized to LF. `fs.list_dir`/`is_dir` are
+// the opendir-based probes shared by open/save/plumb.
+
+// mtime is the path's stat mtime (epoch seconds), -1 if stat failed.
+pub fn open_file(p) {
+  match fs.list_dir(p) {
+    Ok(names) -> FileData(dir_text(names), 0, mtime_or(p), "")
+    Err(_) -> open_regular(p)
+  }
+}
+
+fn open_regular(p) {
+  let raw = file.read(p)
   if null?(raw) {
-    FileData("", 0, -1, str.concat("cannot open ", path))
+    FileData("", 0, -1, str.concat("cannot open ", p))
   } else {
     let crlf = if str.index_of(raw, "\r\n") >= 0 { 1 } else { 0 }
     let text = if crlf == 1 { str.replace(raw, "\r\n", "\n") } else { raw }
-    FileData(text, crlf, mtime_or(path), "")
+    FileData(text, crlf, mtime_or(p), "")
+  }
+}
+
+// A directory's buffer is plain text: one entry per line, sorted bytewise,
+// no trailing newline (bytes-in/bytes-out policy — a generated listing never
+// invents an empty last line). Entries keep their bare names so plumb sees
+// exactly what the user sees; editor supplies the directory as plumb's base.
+fn dir_text(names) {
+  str.join(list.sort(str.cmp, names), "\n")
+}
+
+// is_dir: opendir is the only directory probe the pinned toolchain exposes
+// (file.stat has no mode bits). A regular file or a missing path returns Err.
+pub fn is_dir(p) {
+  match fs.list_dir(p) {
+    Ok(_) -> 1
+    Err(_) -> 0
   }
 }
 
@@ -47,6 +75,15 @@ pub fn open_file(path) {
 // Returns "" on success, else an error message — the caller shows it on
 // the message line (buffer content is never lost, §4.8 / design P0).
 pub fn save_file(path, text, crlf) {
+  if is_dir(path) == 1 {
+    str.concat("cannot write ", path)
+  } else {
+
+    save_file_regular(path, text, crlf)
+  }
+}
+
+fn save_file_regular(path, text, crlf) {
   let data = if crlf == 1 { str.replace(text, "\n", "\r\n") } else { text }
   let tmp = str.concat(path, ".adme.tmp")
   let w = file.write(tmp, data)

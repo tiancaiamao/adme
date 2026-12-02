@@ -11,7 +11,10 @@
 //   5. search (app/addr.ta's regex evaluator) over content read through
 //      open_file — in-line hit, hit past an offset, cross-line hit (the
 //      pattern carries a real '\n'), no match.
+//   6. a directory opens as a sorted plain-text listing (no trailing newline),
+//      an empty directory opens empty, and save_file refuses a directory path.
 // Plus: open of a missing file -> err, empty file round trip, LF file
+
 // opens with crlf=0 and saves byte-identical without conversion, mtime is
 // a positive epoch seconds value.
 //
@@ -167,20 +170,42 @@ fn main() {
   let ok33 = check_int("search in-line hit", sfind(st, "gamma", 0), 11)
   let ok34 = check_int("search from an offset", sfind(st, "beta", 7), 17)
   let ok35 = check_int("search cross-line hit (pattern has a real \\n)", sfind(st, "a\nb", 0), 4)
-  let ok36 = check_int("search no match", sfind(st, "delta", 0), -1)
+    let ok36 = check_int("search no match", sfind(st, "delta", 0), -1)
 
-    cleanup([crlf_path, crlf2, notrail_path, notrail2, ff_path, ff2,
-    orig_path, empty_path, lf_path, lf2, search_path])
+  // ============ 8. directory view ============
+  let droot = join(root, "dir")
+  let ok37 = check_int("mkdir directory fixture", file.mkdir_p(droot), 1)
+  let da = join(droot, "b.txt")
+  let db = join(droot, "a.txt")
+  let ok38 = check_int("write directory entry b", file.write(da, "B"), 1)
+  let ok39 = check_int("write directory entry a", file.write(db, "A"), 1)
+  let dr = fileio.open_file(droot)
+  let ok40 = check_str("directory open err empty", fileio.fd_err(dr), "")
+  let ok41 = check_str("directory listing sorted", fileio.fd_text(dr), "a.txt\nb.txt")
+  let ok42 = check_int("directory crlf off", fileio.fd_crlf(dr), 0)
+  let ok43 = check_str("save to directory refused", fileio.save_file(droot, "x", 0), str.concat("cannot write ", droot))
+  let emptydir = join(root, "emptydir")
+  let ok44 = check_int("mkdir empty directory", file.mkdir_p(emptydir), 1)
+  let er2 = fileio.open_file(emptydir)
+  let ok45 = check_str("empty directory listing", fileio.fd_text(er2), "")
+
+
+
+        cleanup([crlf_path, crlf2, notrail_path, notrail2, ff_path, ff2,
+    orig_path, empty_path, lf_path, lf2, search_path,
+    da, db, droot, emptydir])
   file.remove(root)
 
   let total = ok0 + ok1w + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 +
     ok10 + ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 +
     ok20 + ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 +
-    ok30 + ok31 + ok32 + ok33 + ok34 + ok35 + ok36
-  if total == 37 {
+    ok30 + ok31 + ok32 + ok33 + ok34 + ok35 + ok36 +
+    ok37 + ok38 + ok39 + ok40 + ok41 + ok42 + ok43 + ok44 + ok45
+    if total == 46 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(37 - total), " of 37 checks failed")))
+    print(str.concat("FAIL - ", str.concat(str.from_int(46 - total), " of 46 checks failed")))
+
     os.exit(1)
   }
 }
