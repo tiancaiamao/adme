@@ -60,6 +60,14 @@ pub type Decoded {
 // reads a clock itself.
 const ESC_TIMEOUT_MS = 40
 const PASTE_TERM = "\x1b[201~" // lowercase \xNN escapes only — toolchain quirk
+
+// Terminals send Enter inside a bracketed paste as CR (often CRLF); outside
+// paste ground_step already maps 13 to Key("enter"). Normalize the payload so
+// a multi-line paste is TEXT with real newlines, not control bytes: the
+// buffer's line index (and therefore displayed line numbers) uses '\n'.
+fn paste_normalize(s) {
+  str.replace(str.replace(s, "\r\n", "\n"), "\r", "\n")
+}
 const CSI_MAX = 32             // garbage guard; real params are < 10 bytes
 
 // new decoder state.
@@ -330,7 +338,7 @@ fn utf8_step(need, acc, b) {
 fn paste_byte(body, seq, b) {
   let cand = str.concat(seq, str.chr(b))
   if str.eq(cand, PASTE_TERM) {
-    Step(Ground, Paste(body))
+    Step(Ground, Paste(paste_normalize(body)))
   } else {
     if is_prefix(cand, PASTE_TERM) {
       Step(InPaste(body, cand), nil)
@@ -351,7 +359,7 @@ fn bulk_paste(body, seq, bytes, i, evs) {
   let work = str.concat(seq, rest)
   let k = str.index_of(work, PASTE_TERM)
   if k >= 0 {
-    let ev = Paste(str.concat(body, str.substr(work, 0, k)))
+    let ev = Paste(paste_normalize(str.concat(body, str.substr(work, 0, k))))
     let after = str.substr(work, k + 6, str.length(work) - k - 6)
     decode_scan(Ground, after, 0, cons(ev, evs))
   } else {

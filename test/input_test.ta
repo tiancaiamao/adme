@@ -237,6 +237,12 @@ fn main() {
   // ---- mixed stream --------------------------------------------------------
   let ok65 = check_str("mixed stream one chunk",
     evs_of(cons("\x1b[Aa\x1b[200~p\x1b[201~b", nil)), "key:up,ch:a,paste:p,ch:b")
+  // Terminals send Enter in a paste as CR (often CRLF). The decoder maps it
+  // to LF so the buffer sees real line breaks, not a control byte.
+  let ok66 = check_str("paste CR becomes LF", evs_of(cons("\x1b[200~l1\rl2\x1b[201~", nil)), "paste:l1\nl2")
+  let ok67 = check_str("paste CRLF becomes one LF", evs_of(cons("\x1b[200~l1\r\nl2\x1b[201~", nil)), "paste:l1\nl2")
+  let ok68 = check_str("paste CRLF split across chunks",
+    evs_of(cons("\x1b[200~l1\r", cons("\nl2\x1b[201~", nil))), "paste:l1\nl2")
 
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
     ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
@@ -244,12 +250,12 @@ fn main() {
     ok31 + ok32 + ok33 + ok34 + ok35 + ok36 + ok37 + ok38 + ok39 + ok40 +
     ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 + ok50 +
     ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 +
-    ok61 + ok62 + ok63 + ok64 + ok65
+    ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68
 
-  if total == 65 {
+  if total == 68 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(65 - total), " of 65 checks failed")))
+    print(str.concat("FAIL - ", str.concat(str.from_int(68 - total), " of 68 checks failed")))
     os.exit(1)
   }
 }

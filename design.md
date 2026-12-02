@@ -1807,6 +1807,12 @@ cwd 与 buffer 目录由编辑器在调用 `choose` 时直接给出（§4.7.16 �
 输入解码属 `app/input.ta`（既有 `ESC[200~ … ESC[201~` → `Event::Paste(text)`，大粘贴分块，
 体内裸 ESC 不成键），本节的裁定只在编辑器侧：**Paste 是数据，不是按键**。
 
+**换行归一化（B3-16）**：终端把粘贴里的 Enter 发成 CR（常为 CRLF），而不是 ground
+路径的 `Key("enter")`。`input.ta` 在生成 `Paste(text)` 前把 `CRLF`/裸 `CR` 归一成 `LF`，
+否则 buffer 里会得到不被行索引识别的 0x0d：多行塌成一行、行号与光标全错。归一化在
+事件边界完成（分块跨 `CR`+`LF` 也覆盖），编辑器侧仍逐字插入、不重新解释负载。
+
+
 **派发位置**：`app/editor.ta` 的 `handle_ev`（非 key 事件入口）在 `handle_key` 之前匹配
 `Paste(txt)` → `paste_ev`。因此粘贴负载不进 `keyscfg.match_single` / leader / `key_id`：
 用户绑定、leader 与被粘贴的 `i`、`:`、`ESC` 等字节互不干扰；input.ta 的解码语义与
