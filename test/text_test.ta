@@ -231,6 +231,10 @@ fn main() {
   let ok62 = check_int("cw U+1F600 emoji", text.char_width(128512), 2)
   let ok63 = check_int("cw U+FFFD default", text.char_width(65533), 1)
   let ok64 = check_int("cw negative rune", text.char_width(-1), -1)
+    let ok69 = check_int("cw U+2705 checkmark emoji", text.char_width(9989), 2)
+  let ok70 = check_int("cw U+274C cross emoji", text.char_width(10060), 2)
+  let ok71 = check_int("cw U+2600 sun stays narrow", text.char_width(9728), 1)
+
 
   // ---- free ----
   let ok65 = check_int("free big", text.free(hb), 1)
@@ -245,11 +249,12 @@ fn main() {
     ok40 + ok41 + ok42 + ok43 + ok44 + ok45 + ok46 + ok47 + ok48 + ok49 +
     ok50 + ok51 + ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 +
     ok60 + ok61 + ok62 + ok63 + ok64 + ok65 + ok66 + ok67 + ok68 +
+    ok69 + ok70 + ok71 +
     d1 + d2 + d3 + back12
-  if total == 73 {
+  if total == 76 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(73 - total), " of 73 checks failed")))
+    print(str.concat("FAIL - ", str.concat(str.from_int(76 - total), " of 76 checks failed")))
     os.exit(1)
   }
 }

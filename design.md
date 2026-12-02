@@ -2110,7 +2110,8 @@ B3-2 键位表均未改。
 
 - **resize 竞争**：Resize 是事件，串行进 editor，不与帧渲染并发；渲染中 resize 下一帧自然生效
 - **大文件（10MB）**：text.c 侧持有，渲染只 slice 可见行；大删除的 undo 记录是单条大 string——已知限制，接受
-- **CJK/宽字符**：text.c 全字节偏移；**基本 wcwidth 在 M0/M1 必达**（`char_width` 进 text.c 区间表——审查 M9：用户是中文日常用户，CJK 对齐坏四个里程碑 = G1 不成立，正是旧失败模式复发条件）；M4 只收长尾（组合字符/ZWJ emoji）
+- **CJK/宽字符**：text.c 全字节偏移；**基本 wcwidth 在 M0/M1 必达**（`char_width` 进 text.c 区间表——审查 M9：用户是中文日常用户，CJK 对齐坏四个里程碑 = G1 不成立，正是旧失败模式复发条件）；M4 只收长尾（组合字符/ZWJ emoji）。B3-17：区间表补齐 BMP 内 East Asian Width W 的 emoji/符号（✅ U+2705、❌ U+274C、⭐ U+2B50 等），否则同一行后面的光标列/选区高亮整体偏 1；带 VS16 的 emoji 与 ZWJ 序列仍属长尾。
+
 - **send 深拷贝**：actor 间只传小消息 + handle id；渲染取行走 BView 单次快照，不传整屏文本（审查 M4）
 - **input 突发**（按住键、快速滚动）：M0 第一周专项压测；若复现 TA send 丢消息 bug → 停下修 tinyactor（PR），这是 G2 的一部分，不是绕开它
 - **process 并发不安全**：架构上只有 exec actor 允许 spawn（约束优先于修库）

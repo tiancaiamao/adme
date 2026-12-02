@@ -282,6 +282,45 @@ static const WidthRange width_table[] = {
     {0xE0100, 0xE01EF, 0}, /* Variation Selectors Supplement */
     /* 宽字符（CJK/全角等） */
     {0x1100, 0x115F, 2},  /* Hangul Jamo */
+    /* BMP emoji / symbols with East Asian Width W: terminals draw them in
+       two cells. Missing these made every later column (caret + selection)
+       drift by one cell after a ✅ / ❌ in the same line. */
+    {0x231A, 0x231B, 2},
+    {0x2329, 0x232A, 2},
+    {0x23E9, 0x23EC, 2},
+    {0x23F0, 0x23F0, 2},
+    {0x23F3, 0x23F3, 2},
+    {0x25FD, 0x25FE, 2},
+    {0x2614, 0x2615, 2},
+    {0x2630, 0x2637, 2},
+    {0x2648, 0x2653, 2},
+    {0x267F, 0x267F, 2},
+    {0x268A, 0x268F, 2},
+    {0x2693, 0x2693, 2},
+    {0x26A1, 0x26A1, 2},
+    {0x26AA, 0x26AB, 2},
+    {0x26BD, 0x26BE, 2},
+    {0x26C4, 0x26C5, 2},
+    {0x26CE, 0x26CE, 2},
+    {0x26D4, 0x26D4, 2},
+    {0x26EA, 0x26EA, 2},
+    {0x26F2, 0x26F3, 2},
+    {0x26F5, 0x26F5, 2},
+    {0x26FA, 0x26FA, 2},
+    {0x26FD, 0x26FD, 2},
+    {0x2705, 0x2705, 2},
+    {0x270A, 0x270B, 2},
+    {0x2728, 0x2728, 2},
+    {0x274C, 0x274C, 2},
+    {0x274E, 0x274E, 2},
+    {0x2753, 0x2755, 2},
+    {0x2757, 0x2757, 2},
+    {0x2795, 0x2797, 2},
+    {0x27B0, 0x27B0, 2},
+    {0x27BF, 0x27BF, 2},
+    {0x2B1B, 0x2B1C, 2},
+    {0x2B50, 0x2B50, 2},
+    {0x2B55, 0x2B55, 2},
     {0x2E80, 0x303E, 2},  /* CJK Radicals..CJK Symbols（含 U+3000 全角空格） */
     {0x3041, 0x33FF, 2},  /* Kana..CJK Compatibility */
     {0x3400, 0x4DBF, 2},  /* CJK Ext A */
@@ -294,7 +333,7 @@ static const WidthRange width_table[] = {
     {0xFE30, 0xFE6F, 2},  /* CJK Compatibility Forms..Fullwidth Signs */
     {0xFF00, 0xFF60, 2},  /* Fullwidth Forms */
     {0xFFE0, 0xFFE6, 2},  /* Fullwidth Signs */
-    {0x1F300, 0x1F64F, 2}, /* Emoji（常用区，长尾 M4 收） */
+        {0x1F300, 0x1F64F, 2}, /* Emoji（常用区，长尾 M4 收） */
     {0x1F900, 0x1F9FF, 2},
     {0x20000, 0x2FFFD, 2}, /* CJK Ext B..F */
     {0x30000, 0x3FFFD, 2}, /* CJK Ext G..H */
