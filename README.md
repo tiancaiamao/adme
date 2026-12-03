@@ -6,7 +6,7 @@ adme 是一个终端里的 acme 风格文本编辑器 / 文件管理器：buffer
 
 ## 快速开始
 
-需要 macOS 与 tinyactor 工具链（首次构建按 `toolchain.pin` 准备 pin worktree）：
+需要 macOS 与 tinyactor 工具链；首次构建先按文末「新机器/新 clone 怎么起步」准备工具链，再执行：
 
 ```sh
 git clone https://github.com/tiancaiamao/adme.git
@@ -392,9 +392,34 @@ canary <sha> vs pin <sha>：2 件红（buffer r3_keys）    # 有红时：件数
 
 ### 新机器/新 clone 怎么起步
 
+`toolchain.pin` 钉的是 `3f2e450df90115d2239678f52de8a617fe5a5b3b`。这个提交在
+tinyactor 的本地分支 `m35/compile-heap` 上，**不在** GitHub 的 `main` 上（`main`
+已前进到 `9f9e101`，领先 71 条）。所以只 clone tinyactor 后直接 `make ta-pin`
+会钉到 `main` head，不是本仓库钉的版本。随仓库带了一份只含该提交的 bundle
+`toolchain/tinyactor-3f2e450.bundle`（约 1.6 KiB，基线是公开提交 `64d1a4e`），
+用它把 pin 提交导入同一棵 tinyactor 主仓库即可：
+
 ```sh
-make ta-pin          # 默认按上游 main head 建 pin worktree + 建工具链 + 写 toolchain.pin
-make ta-check        # 应报 PASS
-make                 # 构建（首行会打 toolchain: <sha> @ <path> [PASS]）
-make test_m1         # 验收
+# 1. 公开 tinyactor 主仓库（bundle 的基线 64d1a4e 在 main 上）
+git clone https://github.com/tiancaiamao/tinyactor.git "$HOME/project/tinyactor"
+
+# 2. 导入 adme 钉住的提交（从你 clone 的 adme 目录执行）
+git -C "$HOME/project/tinyactor" fetch \
+  toolchain/tinyactor-3f2e450.bundle \
+  refs/heads/m35/compile-heap:refs/heads/m35/compile-heap
+
+# 3. 用该提交建 pin worktree + 工具链（不要省略 TA_REF）
+make ta-pin TA_PIN_ORIGIN="$HOME/project/tinyactor" \
+            TA_REF=3f2e450df90115d2239678f52de8a617fe5a5b3b
+
+# 4. 检查 / 构建 / 验收
+make ta-check
+make
+make test_m1
 ```
+
+若 `make ta-pin` 用了自定义 `TA_PIN_DIR`，后续命令也要带同一个值，否则会报
+`PATH`：`TA_PIN_DIR=<dir> make ta-check`。`ta-pin` 会按本机重建出的 `tavm`
+重写本地 `toolchain.pin`（`path` 行 + 本机 `tavm` 哈希；relink 会换 LC_UUID），
+这些是本机状态，**不要提交**。上述步骤已在全新 clone 上验证：`ta-check` PASS、
+`make` PASS、`test_m1` 16/16 PASS。
