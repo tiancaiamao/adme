@@ -820,7 +820,7 @@ exec `time.sleep(1)` 再读。测试用的假 caller 不收 `ExecFlowOn`，协�
 | `V` + motion | linewise 选择：两端按**行**对齐（含行尾 `\n`；末行无换行时不造换行），`V`/`Esc` 退出 | vim `V`；**这就是「选行」的独立操作**（用户 2026-10-18：选行是编辑器基本能力，**与执行正交**，不耦合） |
 | `*` | **ExpandDot**（**一次按键的智能扩，定位是便捷别名**，等价 vim 的 `viw`/`vi"`，不是第二套模型）：光标处先试已知对象（文件路径[`:地址`]、URL、成对定界符 `"…"` `'…'` `(…)` `[…]` `{…}` `<…>`），否则 word（`[A-Za-z0-9_-]`）；已是 Range ⇒ 不动 | ad `src/buffer/mod.rs:755`；acme 的对应物是**双击**（`edwood/text.go:1408` `DoubleClick`：`{} [] () <> «»` / 行 / `' " \`` 配对优先，再 alnum 兜底） |
 
-**目录视图的例外（B3-18）**：目录 buffer 里的每个条目都是路径，`*`/`K` 的裸光标扩展选**整个空白分隔 token**（`design.md` 不会退化成 `design`），plumber 的基准目录用该目录自身（`plumb_bufdir`），与 acme 把 plumb `Dir` 设为所显示目录一致。普通 buffer 的 word 口径不变。
+**目录视图的例外（B3-18）**：目录 buffer 里的每个条目都是路径，`*`/`K` 的裸光标扩展选**整个空白分隔 token**（`design.md` 不会退化成 `design`）；plumber 的 cwd 置空、基准目录用该目录自身，于是同名条目只解析到所显示目录，与 acme 把 plumb `Dir` 设为所显示目录一致。普通 buffer 的 word 口径与 cwd 优先级不变。
 
 
 **空选区的行为（用户 2026-10-18 裁决）**：动作（`@`/`|`）遇到裸光标（`Cur`）⇒ **no-op + 状态提示**（「没有选区」），**不做任何隐式扩展**。理由：
@@ -930,7 +930,7 @@ M1.5 U1 先把线性栈补全：`ctrl+r` redo（`und` 栈 + ack 回带 dirty，�
 |---|---|
 | CRLF | 打开时检测并记忆；内部统一 LF；保存按原格式写回 |
 | 尾换行 | 不自动补——字节保真优先 |
-| 目录视图（B3-18） | 打开目录走 `fileio.open_file` 的 `fs.list_dir` 分支，生成**排序后的纯文本条目表**（一行一名、无尾换行）；`save_file` 拒绝目录路径。acme 式「文本即对象」：条目可直接 `v`/`K` plumb；与 acme 的差异是不做 tab 列对齐、不给子目录补 `/`（避免把装饰符带进 plumb payload 并破坏 `wname` 精确匹配）。目录窗口的 plumb 基准目录是目录自身，不是其父目录 |
+| 目录视图（B3-18） | 打开目录走 `fileio.open_file` 的 `fs.list_dir` 分支，生成**排序后的纯文本条目表**（一行一名、无尾换行）；`save_file` 拒绝目录路径。acme 式「文本即对象」：条目可直接 `v`/`K` plumb；与 acme 的差异是不做 tab 列对齐、不给子目录补 `/`（避免把装饰符带进 plumb payload 并破坏 `wname` 精确匹配）。目录窗口的 plumb cwd 置空、基准目录是目录自身（不是其父目录），同名条目不会被 ADME_CWD 里的文件抢先匹配 |
 
 | 非法 UTF-8 | TA 字节串天然保真；view 层显示 U+FFFD 占位；保存写回原字节 |
 | 原子写 | `:w` = temp 文件 + rename（M0） |

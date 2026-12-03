@@ -1332,8 +1332,13 @@ fn do_plumb(st) {
     ed_msg(st, "plumb: empty dot")
   } else {
     let pc = keyscfg.plumb_config(cfg_of(st))
-    let cwd = caller_dir()
-    let act = plumber.choose(pc, payload, cwd, plumb_bufdir(st))
+    let pa = buffer_path_of(st)
+    let dirview = fileio.is_dir(pa)
+    // A directory listing is its own file manager: resolve entries in that
+    // directory, never let a same-named file in ADME_CWD win.
+    let cwd = if dirview == 1 { "" } else { caller_dir() }
+    let bufdir = if dirview == 1 { pa } else { path_dir_of(st) }
+    let act = plumber.choose(pc, payload, cwd, bufdir)
     let kind = plumber.action_kind(act)
     if str.eq(kind, "open") {
       fs_state(fs_open(st, plumber.action_path(act)))
@@ -1379,22 +1384,18 @@ fn fs_state(done) {
   }
 }
 
+fn buffer_path_of(st) {
+  match st {
+    Ed(_, Doc(_, _, _, pa, _, _, _, _, _, _, _), _, _, _) -> pa
+  }
+}
+
 fn path_dir_of(st) {
   match st {
     Ed(_, Doc(_, _, _, pa, _, _, _, _, _, _, _), _, _, _) -> {
       let i = last_slash(pa, str.length(pa) - 1)
       if i <= 0 { "" } else { str.substr(pa, 0, i) }
     }
-  }
-}
-
-// A directory buffer shows entries relative to the directory itself, so plumb
-// must resolve them there (acme sets plumb's Dir to the shown directory).
-// Regular files keep the old parent-dir behavior.
-fn plumb_bufdir(st) {
-  match st {
-    Ed(_, Doc(_, _, _, pa, _, _, _, _, _, _, _), _, _, _) ->
-      if fileio.is_dir(pa) == 1 { pa } else { path_dir_of(st) }
   }
 }
 

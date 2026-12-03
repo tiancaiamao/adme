@@ -20,6 +20,7 @@ mkdir -p "$d/work" || exit 1
 printf 'A-FILE\n' > "$d/work/a.txt"
 printf 'B-FILE\n' > "$d/work/b.txt"
 mkdir -p "$d/work/sub"
+printf 'DECOY\n' > "$d/a.txt"
 
 fail=0
 say() { printf '%s\n' "$*"; }
@@ -42,6 +43,9 @@ done
 
 say "== K plumbs the first entry relative to the directory"
 grep -aFq 'A-FILE' "$d/t.log" || bad "K did not open a.txt from the directory listing"
+if grep -aFq 'DECOY' "$d/t.log"; then
+    bad "K resolved a.txt against ADME_CWD instead of the shown directory"
+fi
 grep -aFq '/2]' "$d/t.log" || bad "the window counter did not show the opened file"
 
 [ "$fail" -eq 0 ] && say "PASS tty_dir_view"
