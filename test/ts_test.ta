@@ -98,8 +98,8 @@ fn main() {
   let fails = fails + ck("bad language name", is_err(ts.open(SO, "bad-lang!", QUERY), "bad_lang"))
   print("skip - ABI mismatch is not constructible from the in-repo fixtures; the C check is present")
   let home = match os.getenv("HOME") {
-    Some(x) -> x
-    None -> ""
+    option.Some(x) -> x
+    option.None -> ""
   }
 
   let fails = fails + real_asset_checks(home)

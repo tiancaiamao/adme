@@ -45,7 +45,7 @@
 //      pass this group.
 //
 // HANDLE EXCLUSIVITY: this test never imports `text`; all buffer access goes
-// through BufMsg (BInsert / BView).
+// through BufMsg (buffer.BInsert / BView).
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
@@ -58,6 +58,12 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/bool"
+type SnkCmd {
+  SCmdDump(from: Pid)
+  SCmdCount(from: Pid)
+  SCmdExit(from: Pid)
+}
+
 
 const NCHECKS = 143
 
@@ -65,16 +71,16 @@ const NCHECKS = 143
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    SCmdDump(from) -> {
       send(from, last)
       sink(last, ex, cnt)
     }
-    cons('count, from) -> {
+    SCmdCount(from) -> {
       send(from, cnt)
       sink(last, ex, cnt)
     }
-    cons('exit, from) -> {
+    SCmdExit(from) -> {
       send(from, ex)
       sink(last, ex, cnt)
     }
@@ -83,19 +89,19 @@ fn sink(last, ex, cnt) {
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, SCmdDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, SCmdCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, SCmdExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -111,15 +117,15 @@ fn quiesce(snk, idle) {
 // ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -140,10 +146,10 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // the internal injection interface (spec §2.6): append to `+output`
-fn inj(ed, txt) { send(ed, EdOutput(txt)) }
+fn inj(ed, txt) { send(ed, editor.EdOutput(txt)) }
 
 // esc disambiguation window (input.ESC_TIMEOUT_MS = 40)
 fn wait_esc() { recv_after(250) }
@@ -322,12 +328,12 @@ fn dashes(k) { if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) } }
 // design §4.7.8) and lives inside LLeaf/LSplit. This helper is the ONLY thing
 // in this file that learned about it; every one of the 130 checks below is
 // unchanged in spirit.
-fn wof(id, nm2) { win.win_new(id, self(), cons(nm2, nil), 0, 0,0, 0, nm2, 0, 0, SelNone, "1,$") }
+fn wof(id, nm2) { win.win_new(id, self(), cons(nm2, nil), 0, 0,0, 0, nm2, 0, 0, win.SelNone, "1,$") }
 
 // the lazy `+output` record (io=1) — the out_h share path of the solver
-fn wout() { win.win_new(9, self(), cons("+output", nil), 0, 0,0, 1, "+output", 0, 0, SelNone, "1,$") }
+fn wout() { win.win_new(9, self(), cons("+output", nil), 0, 0,0, 1, "+output", 0, 0, win.SelNone, "1,$") }
 
-fn nm_of(w) { match w { Win(_, _, _, _, _, _, _, nm, _, _, _, ae, _, _) -> nm } }
+fn nm_of(w) { match w { win.Win(_, _, _, _, _, _, _, nm, _, _, _, ae, _, _) -> nm } }
 
 // DFS read order of the tree's leaves (= the M1 layout order: what the frame
 // draws, top/left first; the order `[k/n]` counts)
@@ -341,7 +347,7 @@ fn is_nil(x) {
 }
 
 // the old layout "B over C over A" as a tree: B on top, then the C/A split
-fn gtree() { LSplit(0, 1, 1, LLeaf(wof(2, "B")), LSplit(0, 1, 1, LLeaf(wof(3, "C")), LLeaf(wof(1, "A")))) }
+fn gtree() { win.LSplit(0, 1, 1, win.LLeaf(wof(2, "B")), win.LSplit(0, 1, 1, win.LLeaf(wof(3, "C")), win.LLeaf(wof(1, "A")))) }
 
 // ---- geometry sweep: the solved rectangles must reconstruct the body ------
 
@@ -362,13 +368,13 @@ fn sweep(t, cols, rows, worst) {
 // claims vs rects: cons(violations, remaining rects)
 fn tile(t, y, x, h, w, rects) {
   match t {
-    LLeaf(_) ->
+    win.LLeaf(_) ->
       match rects {
-        cons(Geo(y2, x2, h2, w2), rt) ->
+        cons(win.Geo(y2, x2, h2, w2), rt) ->
           if y2 == y && x2 == x && h2 == h && w2 == w { cons(0, rt) } else { cons(1, rt) }
         nil -> cons(1, nil)
       }
-    LSplit(d, wa, wb, a, b) ->
+    win.LSplit(d, wa, wb, a, b) ->
       if d == 0 {
         let sep = if h >= 3 { 1 } else { 0 }
         let avail = h - sep
@@ -400,9 +406,9 @@ fn split_share(a, b, wa, wb, avail, dir) {
   let tot = aa + bb
   let sb = if tot <= 0 { 0 } else { (avail * bb) / tot }
   match b {
-    LLeaf(w) ->
+    win.LLeaf(w) ->
       match w {
-        Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) ->
+        win.Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) ->
           if dir == 0 && io == 1 { screen.out_h(avail) } else { sb }
       }
     _ -> sb
@@ -677,11 +683,11 @@ fn main() {
   let t57 = check_str("C6 ... its 7th row is o7, so o8 is clipped by the height", vrow(sC, 20), "o7")
 
   let t58 = check_int("C7 solved rects tile the body for all rows (n=1, legacy path)",
-    sweep(LLeaf(wof(1, "A")), 40, 0, 0), 0)
+    sweep(win.LLeaf(wof(1, "A")), 40, 0, 0), 0)
   let t59 = check_int("C8 ... (n=2, layout A: file over lazy +output pins the out_h share)",
-    sweep(LSplit(0, 1, 1, LLeaf(wof(1, "A")), LLeaf(wout())), 40, 0, 0), 0)
+    sweep(win.LSplit(0, 1, 1, win.LLeaf(wof(1, "A")), win.LLeaf(wout())), 40, 0, 0), 0)
   let t60 = check_int("C9 ... (n=3: vertical + horizontal splits, the model is not a two-window special case)",
-    sweep(LSplit(1, 1, 1, LLeaf(wof(2, "B")), LSplit(0, 1, 1, LLeaf(wof(3, "C")), LLeaf(wof(1, "A")))), 40, 0, 0), 0)
+    sweep(win.LSplit(1, 1, 1, win.LLeaf(wof(2, "B")), win.LSplit(0, 1, 1, win.LLeaf(wof(3, "C")), win.LLeaf(wof(1, "A")))), 40, 0, 0), 0)
 
   let pC2 = mk(30, 9, 40)
   let eC2 = p_ed(pC2)
@@ -935,12 +941,12 @@ fn main() {
   let t124 = check_str("G8 close removes the leaf, the SIBLING takes the parent's place",
     njoin(car(win.close_at(gtree(), 3))), "B/A")
   let t125 = check_int("G9 ... and the focus lands on the sibling subtree's DFS-first leaf", car(cdr(win.close_at(gtree(), 3))), 1)
-  let sub = LSplit(0, 1, 1, LLeaf(wof(1, "A")), LSplit(1, 1, 1, LLeaf(wof(2, "B")), LLeaf(wof(3, "C"))))
+  let sub = win.LSplit(0, 1, 1, win.LLeaf(wof(1, "A")), win.LSplit(1, 1, 1, win.LLeaf(wof(2, "B")), win.LLeaf(wof(3, "C"))))
   let t126 = check_str("G10 close with a subtree sibling hands the focus to ITS DFS-first leaf",
     str.concat(njoin(car(win.close_at(sub, 1))), str.concat("/", str.from_int(car(cdr(win.close_at(sub, 1)))))), "B/C/2")
   let t127 = check_int("G11 closing the root leaf is nothing to close (nil -> the caller says Only one window)",
-    is_nil(win.close_at(LLeaf(wof(1, "A")), 1)), 1)
-  let twins = LSplit(0, 1, 1, LLeaf(win.win_new(1, self(), cons("A", nil), 0, 0,0, 0, "A", 0, 0, SelNone, "1,$")), LLeaf(win.win_new(2, self(), cons("B", nil), 0, 0,0, 0, "B", 1, 0, SelNone, "1,$")))
+    is_nil(win.close_at(win.LLeaf(wof(1, "A")), 1)), 1)
+  let twins = win.LSplit(0, 1, 1, win.LLeaf(win.win_new(1, self(), cons("A", nil), 0, 0,0, 0, "A", 0, 0, win.SelNone, "1,$")), win.LLeaf(win.win_new(2, self(), cons("B", nil), 0, 0,0, 0, "B", 1, 0, win.SelNone, "1,$")))
   let t128 = check_int("G12 max_dirty_buf sees the twin's fresh dirty bit when leaving wid 1", win.max_dirty_buf(twins, self(), 1), 1)
   let t129 = check_int("G13 ... and stays clean when the only dirty twin is the exception", win.max_dirty_buf(twins, self(), 2), 0)
   let t130 = check_str("G14 the tree is the identity: put/get round-trips the record", njoin(win.put(gtree(), 3, wof(3, "C2"))), "B/C2/A")

@@ -13,7 +13,7 @@
 //   enter()  -> 1   no-op — no raw mode, no alt-screen, no escape sequences
 //   leave()  -> 0   no-op — term.leave is a no-op unless enter() ran (nontty
 //                   only set fd flags; atexit still restores them as a backstop)
-//   size()   -> (24 . 80)   fixed M0 geometry (no Resize before T9)
+//   size()   -> (24 80)     fixed M0 geometry (no Resize before T9)
 //   isatty() -> 0
 //   read()   -> string | 'eof | -1   DELEGATES to the C term.read: fd0 is
 //               read raw (pipe/script bytes); no tty state is touched, and
@@ -78,7 +78,7 @@ pub fn enter() { 1 }
 
 pub fn leave() { 0 }
 
-pub fn size() { cons(VROWS, VCOLS) }
+pub fn size() { cons(VROWS, cons(VCOLS, nil)) }
 
 pub fn isatty() { 0 }
 
@@ -98,7 +98,7 @@ fn sink(mode, drv, scheme, frames) {
       send(rp, frames)
       sink(mode, drv, scheme, frames)
     }
-    EdExit -> {
+    editor.EdExit -> {
       end_ev(mode, frames)
     }
     scr -> {

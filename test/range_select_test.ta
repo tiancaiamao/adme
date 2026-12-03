@@ -23,6 +23,10 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type ProbeCmd {
+  PCDump(from: Pid)
+}
+
 
 const NCHECKS = 20
 
@@ -33,8 +37,8 @@ const TAIL = "a\nb\nc\n"
 
 fn sink(last) {
   match recv() {
-    EdExit -> sink(last)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last)
+    PCDump(from) -> {
       send(from, last)
       sink(last)
     }
@@ -43,7 +47,7 @@ fn sink(last) {
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, PCDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
@@ -105,15 +109,15 @@ fn starts_with(h, key) {
 // ---- fixture ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -131,7 +135,7 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // a clean start: Esc drops any selection, gg lands on line 1 column 0, then
 // the case's keys arrive as ONE batch.

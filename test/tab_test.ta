@@ -254,7 +254,7 @@ fn main() {
   // (Before the fix the run said 6:4 while the terminal drew "beta" at 9.)
   let ok38 = check_str("search run + caret on the expanded columns of a tab row",
     screen.dump(screen.build(4, 20, "t.txt", cons(str.concat("alpha", str.concat(TAB, "beta")), nil),
-      0, 0, 6, "", "", 0, cons(Hit(0, 6, 10), nil), "normal")),
+      0, 0, 6, "", "", 0, cons(screen.Hit(0, 6, 10), nil), "normal")),
     str.concat("screen 4 20\nheader \"NORMAL t.txt\" -\nbody 1\n",
       str.concat("row \"alpha   beta\" 8:4:search\n",
         "cmdline \"\"\ncursor 1 8\nmessage \"\" -\n")))

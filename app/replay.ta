@@ -82,6 +82,7 @@
 
 import "tinyactor:lib/bool"
 import "github.com/tiancaiamao/adme:app/color"
+import "tinyactor:lib/down"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
@@ -91,6 +92,7 @@ import "tinyactor:lib/list"
 import "tinyactor:lib/str"
 import "tinyactor:lib/term"
 import "github.com/tiancaiamao/adme:app/vterm"
+import "tinyactor:lib/option"
 
 // ---- JSON value -----------------------------------------------------------
 
@@ -98,6 +100,24 @@ type JV {
   JS(s: string)
   JI(n: int)
 }
+
+// Typed parse pairs. TA's cons is monomorphic in a function, so a parser
+// returning (value . next-index) needs a named constructor per value type.
+type PStr { PStr(s: string, next: int) }
+type PInt { PInt(n: int, next: int) }
+type PMem { PMem(items: List(JMem), next: int) }
+type PVal { PVal(v: JV, next: int) }
+type JMem { JMem(key: string, val: JV) }
+fn ps_next(r) { match r { PStr(_, i) -> i } }
+fn ps_s(r) { match r { PStr(x, _) -> x } }
+fn pi_n(r) { match r { PInt(n, _) -> n } }
+fn pi_next(r) { match r { PInt(_, i) -> i } }
+fn pm_items(r) { match r { PMem(xs, _) -> xs } }
+fn pm_next(r) { match r { PMem(_, i) -> i } }
+fn pv_v(r) { match r { PVal(v, _) -> v } }
+fn pv_next(r) { match r { PVal(_, i) -> i } }
+fn jm_key(e) { match e { JMem(k, _) -> k } }
+fn jm_val(e) { match e { JMem(_, v) -> v } }
 
 // ---- recorder actor -------------------------------------------------------
 
@@ -126,7 +146,7 @@ fn rec_loop(path, lines, prev) {
       }
       rec_loop(path, cons(head, lines), t0)
     }
-    VFrame(s, t1) -> {
+    vterm.VFrame(s, t1) -> {
             let l = str.concat("{\"frame\":", str.concat(jstr(s), str.concat(", \"t1\":", str.concat(str.from_int(t1), "}"))))
       rec_loop(path, cons(l, lines), prev)
     }
@@ -157,8 +177,8 @@ pub fn parse_line(s) {
     if null?(r) {
       nil
     } else {
-      let j2 = p_ws(s, cdr(r))
-      if j2 != str.length(s) { nil } else { car(r) }
+      let j2 = p_ws(s, pm_next(r))
+      if j2 != str.length(s) { nil } else { pm_items(r) }
     }
   }
 }
@@ -183,7 +203,7 @@ fn p_str(s, i, acc) {
   } else {
     let b = str.char_at(s, i)
     if b == 34 {
-      cons(str.join(list.reverse(acc), ""), i + 1)
+      PStr(str.join(list.reverse(acc), ""), i + 1)
     } else {
       if b == 92 {
         let e = str.char_at(s, i + 1)
@@ -210,7 +230,7 @@ fn p_str(s, i, acc) {
                       if null?(hx) {
                         nil
                       } else {
-                        p_u16(s, car(hx), cdr(hx), acc)
+                        p_u16(s, pi_n(hx), pi_next(hx), acc)
                       }
                     } else {
                       nil
@@ -234,11 +254,11 @@ fn p_u16(s, cp0, i, acc) {
   if cp0 >= 55296 && cp0 <= 56319 {
     if str.char_at(s, i) == 92 && str.char_at(s, i + 1) == 117 {
       let hx = p_hex4(s, i + 2, 0, 4)
-      if null?(hx) || car(hx) < 56320 || car(hx) > 57343 {
+      if null?(hx) || pi_n(hx) < 56320 || pi_n(hx) > 57343 {
         nil
       } else {
-        let cp = 65536 + (cp0 - 55296) * 1024 + (car(hx) - 56320)
-        p_str(s, cdr(hx), cons(utf8(cp), acc))
+        let cp = 65536 + (cp0 - 55296) * 1024 + (pi_n(hx) - 56320)
+        p_str(s, pi_next(hx), cons(utf8(cp), acc))
       }
     } else {
       nil
@@ -286,7 +306,7 @@ fn hexd(b) {
 
 fn p_hex4(s, i, acc, n) {
   if n == 0 {
-    cons(acc, i)
+    PInt(acc, i)
   } else {
     let d = hexd(str.char_at(s, i))
     if d < 0 { nil } else { p_hex4(s, i + 1, acc * 16 + d, n - 1) }
@@ -301,7 +321,7 @@ fn p_int(s, i) {
   if null?(r) {
     nil
   } else {
-    cons(if neg { 0 - car(r) } else { car(r) }, cdr(r))
+    PInt(if neg { 0 - pi_n(r) } else { pi_n(r) }, pi_next(r))
   }
 }
 
@@ -312,7 +332,7 @@ fn p_digits(s, i, acc, k) {
   if b >= 48 && b <= 57 {
     p_digits(s, i + 1, acc * 10 + b - 48, k + 1)
   } else {
-    if k == 0 { nil } else { cons(acc, i) }
+    if k == 0 { nil } else { PInt(acc, i) }
   }
 }
 
@@ -328,7 +348,7 @@ fn p_mem(s, j, acc) {
   } else {
     let c0 = str.char_at(s, j)
     if c0 == 125 {
-      cons(list.reverse(acc), j + 1)
+      PMem(list.reverse(acc), j + 1)
     } else {
       if c0 != 34 {
         nil
@@ -337,7 +357,7 @@ fn p_mem(s, j, acc) {
         if null?(k) {
           nil
         } else {
-          let j2 = p_ws(s, cdr(k))
+          let j2 = p_ws(s, ps_next(k))
           if j2 >= str.length(s) || str.char_at(s, j2) != 58 {
             nil
           } else {
@@ -346,8 +366,8 @@ fn p_mem(s, j, acc) {
             if null?(v) {
               nil
             } else {
-              let j4 = p_ws(s, cdr(v))
-              let e = cons(car(k), car(v))
+              let j4 = p_ws(s, pv_next(v))
+              let e = JMem(ps_s(k), pv_v(v))
               if j4 >= str.length(s) {
                 nil
               } else {
@@ -356,7 +376,7 @@ fn p_mem(s, j, acc) {
                   p_mem(s, p_ws(s, j4 + 1), cons(e, acc))
                 } else {
                   if c1 == 125 {
-                    cons(list.reverse(cons(e, acc)), j4 + 1)
+                    PMem(list.reverse(cons(e, acc)), j4 + 1)
                   } else {
                     nil
                   }
@@ -379,16 +399,16 @@ fn p_val(s, i) {
     let c0 = str.char_at(s, i)
     if c0 == 34 {
       let r = p_str(s, i + 1, nil)
-      if null?(r) { nil } else { cons(JS(car(r)), cdr(r)) }
+      if null?(r) { nil } else { PVal(JS(ps_s(r)), ps_next(r)) }
     } else {
       if c0 == 116 && p_lit(s, i, "true") {
-        cons(JI(1), i + 4)
+        PVal(JI(1), i + 4)
       } else {
         if c0 == 102 && p_lit(s, i, "false") {
-          cons(JI(0), i + 5)
+          PVal(JI(0), i + 5)
         } else {
           let r = p_int(s, i)
-          if null?(r) { nil } else { cons(JI(car(r)), cdr(r)) }
+          if null?(r) { nil } else { PVal(JI(pi_n(r)), pi_next(r)) }
         }
       }
     }
@@ -476,7 +496,7 @@ fn uesc(b) {
 fn oj(o, k) {
   match o {
     nil -> nil
-    cons(e, t) -> if str.eq(car(e), k) { cdr(e) } else { oj(t, k) }
+    cons(e, t) -> if str.eq(jm_key(e), k) { jm_val(e) } else { oj(t, k) }
   }
 }
 
@@ -526,6 +546,17 @@ type Wf {
   WOk(se, bs)
   WErr(m: string)
 }
+type QRes {
+  QOk
+  QErr(m: string)
+}
+type OpenRes {
+  OpenOk(se, bs)
+  OpenErr(m: string)
+}
+type OpenLat { OpenLat(bytes: int, ms: int) }
+fn ol_bytes(r) { match r { OpenLat(n, _) -> n } }
+fn ol_ms(r) { match r { OpenLat(_, m) -> m } }
 
 fn bs_off() { Bs(false, -1, 0, nil, nil, nil, false, 0) }
 
@@ -535,15 +566,20 @@ fn bs_off() { Bs(false, -1, 0, nil, nil, nil, false, 0) }
 // directive held). The driver IS the main process: main parks here in
 // recv_after loops, so frames forwarded by the vterm "replay" sink arrive
 // in this process's mailbox (self() was handed to vterm.start at open).
+type Load {
+  LoadOk(dirs: List(List(JMem)))
+  LoadErr(line: int)
+}
+
 pub fn run(fixture, bench) -> int {
   let txt = file.read(fixture)
   if null?(txt) {
     err(str.concat("cannot read fixture ", fixture))
   } else {
     match load_lines(str.split(txt, "\n"), 1) {
-      cons('err, ln) -> err(str.concat("fixture line ", str.concat(str.from_int(ln), ": parse error")))
-      cons('ok, nil) -> err("empty fixture")
-      cons('ok, dirs) -> {
+      LoadErr(ln) -> err(str.concat("fixture line ", str.concat(str.from_int(ln), ": parse error")))
+      LoadOk(nil) -> err("empty fixture")
+      LoadOk(dirs) -> {
         // T5b-fix2 F2: frame-closure is opt-in per fixture (presence of a
         // {"frame_closed": true} line) and the expectation is harness-counted
         // (number of {"frame"} directives), NOT a literal — deleting frame
@@ -552,6 +588,7 @@ pub fn run(fixture, bench) -> int {
         let fexp = count_dir_key(dirs, "frame")
         loop(dirs, NoSess, Bs(bench, -1, 0, nil, nil, nil, fc, fexp))
       }
+      _ -> err("fixture: internal parse error")
     }
   }
 }
@@ -561,18 +598,18 @@ pub fn run(fixture, bench) -> int {
 // channel type-safe (a bare symbol arm would not unify with a list arm).
 fn load_lines(ls, n) {
   match ls {
-    nil -> cons('ok, nil)
+    nil -> LoadOk(nil)
     cons(l, rest) -> {
       let t = str.trim(l)
       if str.length(t) == 0 {
         load_lines(rest, n + 1)
       } else {
         match parse_line(t) {
-          nil -> cons('err, n)
+          nil -> LoadErr(n)
           o -> match load_lines(rest, n + 1) {
-            cons('err, ln) -> cons('err, ln)
-            cons('ok, more) -> cons('ok, cons(o, more))
-            _ -> cons('err, n)
+            LoadErr(ln) -> LoadErr(ln)
+            LoadOk(more) -> LoadOk(cons(o, more))
+            _ -> LoadErr(n)
           }
         }
       }
@@ -772,7 +809,7 @@ fn d_in2(s, se, bs, rest) {
       match bs {
         Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
           let t0 = if on { term.stamp_t0() } else { 0 }
-          send(ed, Bytes(s))
+          send(ed, editor.Bytes(s))
           let b2 = if on {
             Bs(true, ot0, obytes, list.append(pend, [t0]), lats, opens, fc, fexp)
           } else {
@@ -870,7 +907,7 @@ fn d_noframe(o, rest, se, bs) {
   let r = recv_after(jint_of(o, "noframe", 0))
   match r {
     nil -> loop(rest, se, bs)
-    VFrame(_, _) -> err("noframe: got a frame in the window")
+    vterm.VFrame(_, _) -> err("noframe: got a frame in the window")
     _ -> d_noframe(o, rest, se, bs)
   }
 }
@@ -886,8 +923,8 @@ fn d_alive(rest, se, bs) {
       let r2 = monitor(ed)
       match recv_after(50) {
         nil -> loop(rest, se, bs)
-        VFrame(s, t1) -> loop(rest, Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
-        ['DOWN, d, _p, _r] -> {
+        vterm.VFrame(s, t1) -> loop(rest, Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+        down.Down(d, _, _) -> {
           if d == r2 {
             err("alive: editor is dead")
           } else {
@@ -900,8 +937,8 @@ fn d_alive(rest, se, bs) {
   }
 }
 
-// d_exit: the session must end; editor + sink must die CLEANLY (reason
-// nil, or noproc when they had already exited before this quiesce). The
+// d_exit: the session must end; editor + sink must die CLEANLY (down.Normal,
+// or down.Noproc when they had already exited before this quiesce). The
 // fixture's exit code is only honoured when every check held — so a
 // fixture CAN assert a non-zero exit (L2 fail paths), while the normal
 // case exits 0. Leftover directives after {"exit"} are ignored (the
@@ -909,9 +946,9 @@ fn d_alive(rest, se, bs) {
 fn d_exit(o, se, bs) {
   let code = jint_of(o, "exit", 0)
   match fc_check(se, bs) {
-    'ok -> {
+    QOk -> {
       match qsess(se, "exit") {
-        'ok -> {
+        QOk -> {
           let rc = report(bs)
           if rc != 0 {
             rc
@@ -919,11 +956,11 @@ fn d_exit(o, se, bs) {
             if code == 0 { 0 } else { err(str.concat("fixture exit code ", str.from_int(code))) }
           }
         }
-        cons('err, cons(m, nil)) -> err(m)
+        QErr(m) -> err(m)
         _ -> err("exit: internal quiesce error")
       }
     }
-    cons('err, cons(m, nil)) -> err(m)
+    QErr(m) -> err(m)
     _ -> err("exit: internal frame-closed check error")
   }
 }
@@ -958,8 +995,8 @@ fn wait_frame(se, bs) {
         WErr("timeout waiting for frame (10s)")
       } else {
         match r {
-          VFrame(s, t1) -> WOk(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
-          ['DOWN, d, _p, reason] -> {
+          vterm.VFrame(s, t1) -> WOk(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+          down.Down(d, _, reason) -> {
             if d == eref || d == sref {
               WErr(str.concat("session actor died waiting for frame (reason ", str.concat(rsym(reason), ")")))
             } else {
@@ -979,7 +1016,7 @@ fn wait_frame(se, bs) {
 fn settle(se, bs, ms) {
   match recv_after(ms) {
     nil -> WOk(se, bs)
-    VFrame(s, t1) -> {
+    vterm.VFrame(s, t1) -> {
       match se {
         Se(ed, snk, eref, sref, nf, last, esc) ->
           settle(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1), ms)
@@ -1000,7 +1037,7 @@ fn fv_bs(bs, t1) {
       } else {
         let pop = if null?(pend) { nil } else { cdr(pend) }
         let lats2 = if null?(pend) { lats } else { cons(t1 - car(pend), lats) }
-        let opens2 = if ot0 >= 0 { cons(cons(obytes, t1 - ot0), opens) } else { opens }
+        let opens2 = if ot0 >= 0 { cons(OpenLat(obytes, t1 - ot0), opens) } else { opens }
         let ot02 = if ot0 >= 0 { -1 } else { ot0 }
         Bs(true, ot02, obytes, pop, lats2, opens2, fc, fexp)
       }
@@ -1021,11 +1058,11 @@ fn open_sess(path, bs) {
       let fd = fileio.open_file(path)
       let e = fileio.fd_err(fd)
       if bool.not(str.eq(e, "")) {
-        cons('err, cons(str.concat("adme: ", e), nil))
+        OpenErr(str.concat("adme: ", e))
       } else {
         let buf = buffer.start()
         let txt = fileio.fd_text(fd)
-        send(buf, BLoad(txt))
+        send(buf, buffer.BLoad(txt))
         let b2 = Bs(on, st0, str.length(txt), nil, lats, opens, fc, fexp)
         let snk = vterm.start("replay", self(), color.default_scheme())
         let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
@@ -1037,10 +1074,10 @@ fn open_sess(path, bs) {
         // open_sess is the replay-side session assembly and had no exec
         // wiring — evidence in .pge/gen-m1-t5b-report.md §2).
         let ex = exec.start()
-        let _xl = send(ed, EdExecLink(ex))
+        let _xl = send(ed, editor.EdExecLink(ex))
         let eref = monitor(ed)
         let sref = monitor(snk)
-        cons('ok, cons(Se(ed, snk, eref, sref, 0, "", false), cons(b2, nil)))
+        OpenOk(Se(ed, snk, eref, sref, 0, "", false), b2)
       }
     }
   }
@@ -1053,7 +1090,7 @@ fn open_sess(path, bs) {
 // relies on).
 fn qsess(se, why) {
   match se {
-    NoSess -> 'ok
+    NoSess -> QOk
     Se(ed, snk, _, _, _, _, _) -> {
       let _e = monitor(ed)
       let _s = monitor(snk)
@@ -1064,15 +1101,15 @@ fn qsess(se, why) {
 
 fn qdown(n, why) {
   if n == 0 {
-    'ok
+    QOk
   } else {
     match recv_after(10000) {
-      nil -> cons('err, cons(str.concat("session did not exit after ", why), nil))
-      ['DOWN, _d, _p, reason] -> {
+      nil -> QErr(str.concat("session did not exit after ", why))
+      down.Down(_, _, reason) -> {
         if reason_clean(reason) {
           qdown(n - 1, why)
         } else {
-          cons('err, cons(str.concat("session actor died with reason ", str.concat(rsym(reason), str.concat(" during ", why))), nil))
+          QErr(str.concat("session actor died with reason ", str.concat(rsym(reason), str.concat(" during ", why))))
         }
       }
       _ -> qdown(n, why)
@@ -1081,23 +1118,18 @@ fn qdown(n, why) {
 }
 
 fn reason_clean(reason) {
-  if null?(reason) {
-    true
-  } else {
-    str.eq(rsym(reason), "noproc")
+  match reason {
+    down.Normal -> true
+    down.Noproc -> true
+    down.Other(_) -> false
   }
 }
 
 fn rsym(reason) {
-  if null?(reason) {
-    "nil"
-  } else {
-    if string?(reason) {
-      reason
-    } else {
-      let s = str.sym_to_str(reason)
-      if str.length(s) == 0 { "?" } else { s }
-    }
+  match reason {
+    down.Normal -> "normal"
+    down.Noproc -> "noproc"
+    down.Other(s) -> s
   }
 }
 
@@ -1105,19 +1137,19 @@ fn rsym(reason) {
 
 fn d_open(o, rest, se, bs) {
   match qsess(se, "open") {
-    'ok -> {
+    QOk -> {
       match jstr_of(o, "open") {
         nil -> err("open: missing path")
         p -> {
           match open_sess(p, bs) {
-            cons('ok, cons(s2, cons(b2, nil))) -> loop(rest, s2, b2)
-            cons('err, cons(m, nil)) -> err(m)
+            OpenOk(s2, b2) -> loop(rest, s2, b2)
+            OpenErr(m) -> err(m)
             _ -> err("open: internal error")
           }
         }
       }
     }
-    cons('err, cons(m, nil)) -> err(m)
+    QErr(m) -> err(m)
     _ -> err("open: internal quiesce error")
   }
 }
@@ -1131,15 +1163,15 @@ fn fc_check(se, bs) {
   match bs {
     Bs(_, _, _, _, _, _, fc, fexp) -> {
       if bool.not(fc) {
-        'ok
+        QOk
       } else {
         match se {
-          NoSess -> 'ok
+          NoSess -> QOk
           Se(_, _, _, _, nf, _, _) -> {
             if nf == fexp {
-              'ok
+              QOk
             } else {
-              cons('err, cons(str.concat("frame_closed: the session drew ", str.concat(str.from_int(nf), str.concat(" frames but the fixture expects ", str.concat(str.from_int(fexp), " — the replay is INCONSISTENT (missing or surplus frames)")))), nil))
+              QErr(str.concat("frame_closed: the session drew ", str.concat(str.from_int(nf), str.concat(" frames but the fixture expects ", str.concat(str.from_int(fexp), " — the replay is INCONSISTENT (missing or surplus frames)")))))
             }
           }
         }
@@ -1150,14 +1182,14 @@ fn fc_check(se, bs) {
 
 fn finish(se, bs) {
   match fc_check(se, bs) {
-    'ok -> {
+    QOk -> {
       match qsess(se, "eof") {
-        'ok -> report(bs)
-        cons('err, cons(m, nil)) -> err(m)
+        QOk -> report(bs)
+        QErr(m) -> err(m)
         _ -> err("eof: internal quiesce error")
       }
     }
-    cons('err, cons(m, nil)) -> err(m)
+    QErr(m) -> err(m)
     _ -> err("frame_closed: internal check error")
   }
 }
@@ -1172,7 +1204,7 @@ fn report(bs) -> int {
         0
       } else {
         let _o = list.foldl(fn(acc, om) {
-          let _p = print_bench_open(car(om), cdr(om))
+          let _p = print_bench_open(ol_bytes(om), ol_ms(om))
           acc
         }, 0, list.reverse(opens))
         let rev = list.reverse(lats)
@@ -1183,12 +1215,12 @@ fn report(bs) -> int {
           let sum = list.foldl(fn(a, x) { a + x }, 0, rev)
           let mean = sum / n
                     let lo = match list.min(fn(a, b) { a - b }, rev) {
-            Some(x) -> x
-            None -> 0
+            option.Some(x) -> x
+            option.None -> 0
           }
           let hi = match list.max(fn(a, b) { a - b }, rev) {
-            Some(x) -> x
-            None -> 0
+            option.Some(x) -> x
+            option.None -> 0
           }
           let _k = print(str.concat("bench: key latency over ", str.concat(str.from_int(n), str.concat(" keys: mean ", str.concat(str.from_int(mean), str.concat("ms min ", str.concat(str.from_int(lo), str.concat("ms max ", str.concat(str.from_int(hi), str.concat("ms (limit 16ms) ", if hi > 16 { "OVER" } else { "OK" }))))))))))
           0

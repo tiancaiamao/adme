@@ -19,6 +19,13 @@ import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type ProbeCmd {
+  PCLog(from: Pid)
+  PCExit(from: Pid)
+  PCDump(from: Pid)
+  PCCount(from: Pid)
+}
+
 
 const NCHECKS = 48
 
@@ -27,26 +34,26 @@ const NCHECKS = 48
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> { send(from, last) sink(last, ex, cnt) }
-    cons('count, from) -> { send(from, cnt) sink(last, ex, cnt) }
-    cons('exit, from) -> { send(from, ex) sink(last, ex, cnt) }
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCDump(from) -> { send(from, last) sink(last, ex, cnt) }
+    PCCount(from) -> { send(from, cnt) sink(last, ex, cnt) }
+    PCExit(from) -> { send(from, ex) sink(last, ex, cnt) }
     scr -> sink(screen.dump(scr), ex, cnt + 1)
   }
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, PCDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, PCCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, PCExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -62,19 +69,19 @@ fn quiesce(snk, ms) {
 // ---- buffer access (only BufMsg, never text.*) ----
 
 fn load(pid, txt) {
-  send(pid, BLoad(txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BLoad(txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
 fn txn_count(pid) {
-  send(pid, BUndoLog(self()))
+  send(pid, buffer.BUndoLog(self()))
   match recv_after(5000) {
     nil -> 0
     txs -> cnt_txns(txs)
@@ -96,38 +103,43 @@ fn mkpair(txt) {
   let ed = editor.start(buf, snk, "b5.txt", 0, 12, 40)
   cons(buf, cons(ed, cons(snk, nil)))
 }
+type FxPair { FxPair(p: List(Pid), f: Pid) }
+
+fn fx_p(r) { match r { FxPair(p, _) -> p } }
+fn fx_f(r) { match r { FxPair(_, f) -> f } }
+
 fn b_buf(p) { car(p) }
 fn b_ed(p) { car(cdr(p)) }
 fn b_snk(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 fn wait_esc() { recv_after(250) }
 
 // A fake exec actor: it records requests but never completes them, so `.`
 // cannot accidentally start a second child and no output window is created.
 fn fx(log, from) {
   match recv() {
-    ExecReq(script, dest, who) -> fx(str.concat(log, script), who)
-    cons('log, ask) -> { send(ask, log) fx(log, from) }
+    exec.ExecReq(script, dest, who) -> fx(str.concat(log, script), who)
+    PCLog(ask) -> { send(ask, log) fx(log, from) }
     _ -> fx(log, from)
   }
 }
 fn fxlog(f) {
-  send(f, cons('log, self()))
+  send(f, PCLog(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 fn mkfx(txt) {
   let p = mkpair(txt)
   let f = spawn(fn { fx("", nil) })
-  let _l = send(b_ed(p), EdExecLink(f))
-  cons(p, cons(f, nil))
+  let _l = send(b_ed(p), editor.EdExecLink(f))
+  FxPair(p, f)
 }
 
 // A real exec actor, only used to create the read-only `+output` pane.
 fn mkreal(txt) {
   let p = mkpair(txt)
   let ex = exec.start()
-  let _l = send(b_ed(p), EdExecLink(ex))
+  let _l = send(b_ed(p), editor.EdExecLink(ex))
   p
 }
 
@@ -419,8 +431,8 @@ fn main() {
 
   // ---- L: @ never becomes a dot action ----
   let pL = mkfx("echo hi\n")
-  let pLb = car(pL)
-  let fL = car(cdr(pL))
+  let pLb = fx_p(pL)
+  let fL = fx_f(pL)
   let eL = b_ed(pLb)
   let sL = b_snk(pLb)
   let _l0 = quiesce(sL, 250)

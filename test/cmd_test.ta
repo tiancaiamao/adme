@@ -46,13 +46,13 @@ fn check_int(label, got, want) {
 // is the comparison vehicle (same pattern as T5's Style key).
 fn cmd_repr(c) {
   match c {
-        Write(p) -> str.concat("Write(", str.concat(p, ")"))
-    ForceWrite(p) -> str.concat("ForceWrite(", str.concat(p, ")"))
-    Quit(f) -> str.concat("Quit(", str.concat(str.from_int(f), ")"))
-    WriteQuit -> "WriteQuit"
-    Search(p) -> str.concat("Search(", str.concat(p, ")"))
-    Kill -> "Kill"
-    Unknown(m) -> str.concat("Unknown(", str.concat(m, ")"))
+        cmd.Write(p) -> str.concat("Write(", str.concat(p, ")"))
+    cmd.ForceWrite(p) -> str.concat("ForceWrite(", str.concat(p, ")"))
+    cmd.Quit(f) -> str.concat("Quit(", str.concat(str.from_int(f), ")"))
+    cmd.WriteQuit -> "WriteQuit"
+    cmd.Search(p) -> str.concat("Search(", str.concat(p, ")"))
+    cmd.Kill -> "Kill"
+    cmd.Unknown(m) -> str.concat("Unknown(", str.concat(m, ")"))
   }
 }
 

@@ -43,19 +43,30 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type SnkCmd {
+  SCmdGet(from: Pid)
+  SCmdDump(from: Pid)
+  SCmdCount(from: Pid)
+  SCmdExit(from: Pid)
+}
 
-const PROXY_HOLD_MS = 120 // BViewOk hold in the delayed proxy (acceptance 2)
+type GetReply {
+  GetReply(last: String, cnt: Int, ex: Int)
+}
+
+
+const PROXY_HOLD_MS = 120 // buffer.BViewOk hold in the delayed proxy (acceptance 2)
 
 // ---- sink actor: records latest Screen dump, frame count, exit count ----
 //
-// Protocol (test-internal): cons('get, from) -> cons(last_dump,
+// Protocol (test-internal): SCmdGet(from) -> cons(last_dump,
 // cons(frames, exits)); EdExit bumps exits; anything else is a Screen.
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('get, from) -> {
-      send(from, cons(last, cons(cnt, cons(ex, nil))))
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    SCmdGet(from) -> {
+      send(from, GetReply(last, cnt, ex))
       sink(last, ex, cnt)
     }
     scr -> sink(screen.dump(scr), ex, cnt + 1)
@@ -63,14 +74,26 @@ fn sink(last, ex, cnt) {
 }
 
 fn sget(snk) {
-  send(snk, cons('get, self()))
+  send(snk, SCmdGet(self()))
   let r = recv_after(5000)
-  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+  if null?(r) { GetReply("<timeout>", -1, -1) } else { r }
 }
 
-fn sdump(snk) { car(sget(snk)) }
-fn scount(snk) { car(cdr(sget(snk))) }
-fn sexit(snk) { car(cdr(cdr(sget(snk)))) }
+fn sdump(snk) {
+  match sget(snk) {
+    GetReply(last, _, _) -> last
+  }
+}
+fn scount(snk) {
+  match sget(snk) {
+    GetReply(_, cnt, _) -> cnt
+  }
+}
+fn sexit(snk) {
+  match sget(snk) {
+    GetReply(_, _, ex) -> ex
+  }
+}
 
 // quiesce: frame count stable across an idle window.
 fn quiesce(snk, idle) {
@@ -90,12 +113,12 @@ fn quiesce(snk, idle) {
 
 fn proxy(real) {
   match recv() {
-    BView(fl, ct, ep, reply) -> {
-      send(real, BView(fl, ct, ep, self()))
+    buffer.BView(fl, ct, ep, reply) -> {
+      send(real, buffer.BView(fl, ct, ep, self()))
       receive {
-        BViewOk(lines, e2) -> {
+        buffer.BViewOk(lines, e2) -> {
           let held = recv_after(PROXY_HOLD_MS)
-          send(reply, BViewOk(lines, e2))
+          send(reply, buffer.BViewOk(lines, e2))
           proxy(real)
         }
       }
@@ -110,17 +133,17 @@ fn proxy(real) {
 // ---- buffer access helpers (all via BufMsg; barriers are FIFO) ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   let bar = recv_after(5000)
   bar
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   let r = recv_after(5000)
   match r {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -148,7 +171,7 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // esc disambiguation window: let the 40ms timer flush before the next key
 // (otherwise the next byte is consumed as an Alt-combo by input.ta).

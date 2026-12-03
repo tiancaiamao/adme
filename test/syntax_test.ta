@@ -40,19 +40,19 @@ fn ck_nonempty(name, rs) {
 
 fn on_cfg() {
   match os.getenv("PWD") {
-    Some(pwd) -> syntax.from_text(str.concat("[tree_sitter]\nparser_dir = \"",
+    option.Some(pwd) -> syntax.from_text(str.concat("[tree_sitter]\nparser_dir = \"",
       str.concat(pwd, str.concat("/test/fixtures/ts\"\nsyntax_query_dir = \"",
         str.concat(pwd, "/test/fixtures/ts\"\n")))), pwd, pwd),
-    None -> syntax.off()
+    option.None -> syntax.off()
   }
 }
 
 fn fixture_ts() {
   match os.getenv("PWD") {
-    Some(pwd) -> list.nth(str.split(ts.open(
+    option.Some(pwd) -> list.nth(str.split(ts.open(
       str.concat(pwd, "/test/fixtures/ts/json.so"), "json",
       str.concat(pwd, "/test/fixtures/ts/json/highlights.scm")), "|"), 1),
-    None -> ""
+    option.None -> ""
   }
 }
 
@@ -66,7 +66,7 @@ fn deep_ctx_n(i) {
 
 fn run_str(r) {
   match r {
-    SynRun(ln, col, len, tag) -> str.concat(str.from_int(ln), str.concat(":",
+    syntax.SynRun(ln, col, len, tag) -> str.concat(str.from_int(ln), str.concat(":",
       str.concat(str.from_int(col), str.concat(":", str.concat(str.from_int(len),
       str.concat(":", tag))))))
   }
@@ -99,7 +99,7 @@ fn visible_len_at(ls, acc, n) {
 
 fn fmt_win(w) {
   match w {
-    Window(s, n, cut) -> str.concat(str.from_int(s), str.concat(":",
+    syntax.Window(s, n, cut) -> str.concat(str.from_int(s), str.concat(":",
       str.concat(str.from_int(n), str.concat(":", str.from_int(cut)))))
   }
 }
@@ -184,17 +184,17 @@ fn main() {
     fmt(from_visible("x,y,z;1,2;3,4,T;", cons("abcd", nil), 0, 80)), "0:3:1:T")
 
   // ---- 3. later capture wins on overlap ----
-  let a = SynRun(0, 0, 5, "a")
-  let b = SynRun(0, 2, 2, "b")
-  let c = SynRun(0, 1, 1, "c")
-  let d = SynRun(0, 0, 2, "d")
+  let a = syntax.SynRun(0, 0, 5, "a")
+  let b = syntax.SynRun(0, 2, 2, "b")
+  let c = syntax.SynRun(0, 1, 1, "c")
+  let d = syntax.SynRun(0, 0, 2, "d")
   let fails = fails + ck_str("later runs split earlier ones",
     fmt(syntax.merge_runs(cons(a, cons(b, cons(c, nil))))),
     "0:0:1:a|0:1:1:c|0:2:2:b|0:4:1:a")
   let fails = fails + ck_str("same start: later wins",
     fmt(syntax.merge_runs(cons(a, cons(d, nil)))), "0:0:2:d|0:2:3:a")
   let fails = fails + ck_str("other lines are independent",
-    fmt(syntax.merge_runs(cons(a, cons(SynRun(1, 0, 3, "z"), nil)))),
+    fmt(syntax.merge_runs(cons(a, cons(syntax.SynRun(1, 0, 3, "z"), nil)))),
     "0:0:5:a|1:0:3:z")
 
   // ---- 4. degradation: threshold, reasons, no language ----

@@ -1,5 +1,8 @@
 import "tinyactor:lib/list"
 import "tinyactor:lib/str"
+import "tinyactor:lib/option"
+
+type AnglePair { AnglePair(spelling: string, name: string) }
 
 // app/input.ta — terminal input byte stream → Event decoding state machine
 
@@ -454,30 +457,30 @@ pub fn named(tok) {
 // <pgdn> are both spellings of the same Key("pgdn").
 fn named_angle(tok) {
   match angle_lookup(angle_pairs(), tok) {
-    Some(nm) -> Key(nm)
-    None -> nil
+    option.Some(nm) -> Key(nm)
+    option.None -> nil
   }
 }
 
 fn angle_pairs() {
-  cons(cons("<enter>", "enter"), cons(cons("<cr>", "enter"),
-  cons(cons("<return>", "enter"), cons(cons("<tab>", "tab"),
-  cons(cons("<bspace>", "bspace"), cons(cons("<bs>", "bspace"),
-  cons(cons("<backspace>", "bspace"), cons(cons("<esc>", "esc"),
-  cons(cons("<up>", "up"), cons(cons("<down>", "down"),
-  cons(cons("<left>", "left"), cons(cons("<right>", "right"),
-  cons(cons("<home>", "home"), cons(cons("<end>", "end"),
-  cons(cons("<pgup>", "pgup"), cons(cons("<page-up>", "pgup"),
-  cons(cons("<pgdn>", "pgdn"), cons(cons("<page-down>", "pgdn"),
-  cons(cons("<del>", "del"), cons(cons("<backtab>", "backtab"), nil))))))))))))))))))))
+  cons(AnglePair("<enter>", "enter"), cons(AnglePair("<cr>", "enter"),
+  cons(AnglePair("<return>", "enter"), cons(AnglePair("<tab>", "tab"),
+  cons(AnglePair("<bspace>", "bspace"), cons(AnglePair("<bs>", "bspace"),
+  cons(AnglePair("<backspace>", "bspace"), cons(AnglePair("<esc>", "esc"),
+  cons(AnglePair("<up>", "up"), cons(AnglePair("<down>", "down"),
+  cons(AnglePair("<left>", "left"), cons(AnglePair("<right>", "right"),
+  cons(AnglePair("<home>", "home"), cons(AnglePair("<end>", "end"),
+  cons(AnglePair("<pgup>", "pgup"), cons(AnglePair("<page-up>", "pgup"),
+  cons(AnglePair("<pgdn>", "pgdn"), cons(AnglePair("<page-down>", "pgdn"),
+  cons(AnglePair("<del>", "del"), cons(AnglePair("<backtab>", "backtab"), nil))))))))))))))))))))
 }
 
 fn angle_lookup(xs, tok) {
   match xs {
-    nil -> None
+    nil -> option.None
     cons(pair, rest) -> {
       match pair {
-        cons(spelling, nm) -> if str.eq(tok, spelling) { Some(nm) } else { angle_lookup(rest, tok) }
+        AnglePair(spelling, nm) -> if str.eq(tok, spelling) { option.Some(nm) } else { angle_lookup(rest, tok) }
         _ -> angle_lookup(rest, tok)
       }
     }

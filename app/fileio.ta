@@ -25,6 +25,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/fs"
 import "tinyactor:lib/list"
 import "tinyactor:lib/str"
+import "tinyactor:lib/result"
 
 pub type FileData {
   FileData(text: string, crlf: int, mtime: int, err: string)
@@ -38,8 +39,8 @@ pub type FileData {
 // mtime is the path's stat mtime (epoch seconds), -1 if stat failed.
 pub fn open_file(p) {
   match fs.list_dir(p) {
-    Ok(names) -> FileData(dir_text(names), 0, mtime_or(p), "")
-    Err(_) -> open_regular(p)
+    result.Ok(names) -> FileData(dir_text(names), 0, mtime_or(p), "")
+    result.Err(_) -> open_regular(p)
   }
 }
 
@@ -66,8 +67,8 @@ fn dir_text(names) {
 // (file.stat has no mode bits). A regular file or a missing path returns Err.
 pub fn is_dir(p) {
   match fs.list_dir(p) {
-    Ok(_) -> 1
-    Err(_) -> 0
+    result.Ok(_) -> 1
+    result.Err(_) -> 0
   }
 }
 

@@ -16,10 +16,15 @@
 //
 // usage: tinyactor run test/output_queue_alloc_test.ta
 // expect: PASS
+import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "tinyactor:lib/list"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type ProbeCmd {
+  PCFrames(from: Pid)
+}
+
 
 const N = 2500
 
@@ -35,7 +40,7 @@ fn main() {
   send_n(ed, chunk, N)
   // The first BView (epoch 1) was never answered by fake_buf. Answer it now,
   // AFTER all N chunks are queued, so the drain confirms the editor survived.
-  send(ed, BViewOk(cons("", nil), 1))
+  send(ed, buffer.BViewOk(cons("", nil), 1))
   let frames = wait_frames(snk, 0)
   if frames >= 1 {
     print("PASS")
@@ -52,7 +57,7 @@ fn fake_buf() {
 
 fn sink(cnt) {
   match recv_after(60000) {
-    cons('frames, from) -> {
+    PCFrames(from) -> {
       send(from, cnt)
       sink(cnt)
     }
@@ -61,7 +66,7 @@ fn sink(cnt) {
 }
 
 fn wait_frames(snk, seen) {
-  send(snk, cons('frames, self()))
+  send(snk, PCFrames(self()))
   let r = recv_after(60000)
   if null?(r) {
     seen
@@ -72,7 +77,7 @@ fn wait_frames(snk, seen) {
 
 fn send_n(ed, chunk, n) {
   if n > 0 {
-    send(ed, EdOutput(chunk))
+    send(ed, editor.EdOutput(chunk))
     send_n(ed, chunk, n - 1)
   } else {
     nil

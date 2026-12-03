@@ -5,27 +5,42 @@
 // tree into the renderer. 30-line file + `+output`, then a real Resize.
 // expect: PASS
 import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/input"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/exec"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
+type ProbeRep {
+  PR3(a: String, b: Int, c: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR3(a, _, _) -> a
+  }
+}
+
 
 const NCHECKS = 2
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('get, from) -> {
-      send(from, cons(last, cons(cnt, cons(ex, nil))))
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCGet(from) -> {
+      send(from, PR3(last, cnt, ex))
       sink(last, ex, cnt)
     }
     scr -> sink(screen.dump_disp(scr), ex, cnt + 1)
   }
 }
-fn query(snk) { send(snk, cons('get, self())); recv_after(5000) }
-fn dump(snk) { car(query(snk)) }
+fn query(snk) { send(snk, PCGet(self())); recv_after(5000) }
+fn dump(snk) { rep0(query(snk)) }
 fn wait_has(snk, needle, ms) {
   let d = dump(snk)
   if str.index_of(d, needle) >= 0 { d } else {
@@ -70,20 +85,20 @@ fn gutter3(s) { if starts(s, "row \" 1 ") { 1 } else { 0 } }
 
 fn main() {
   let buf = buffer.start()
-  send(buf, BLoad(mktext(0, "")))
-  send(buf, BSlice(0, 0, self()))
+  send(buf, buffer.BLoad(mktext(0, "")))
+  send(buf, buffer.BSlice(0, 0, self()))
   recv_after(5000)
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "f.txt", 0, 24, 80)
   let ex = exec.start()
-  let _l = send(ed, EdExecLink(ex))
+  let _l = send(ed, editor.EdExecLink(ex))
   let _ready = wait_has(snk, "header \"NORMAL f.txt\"", 5000)
-  send(ed, Bytes("V@"))
+  send(ed, editor.Bytes("V@"))
   let _out = wait_has(snk, "exec: exit 0", 8000)
   let _t = recv_after(300)
 
   // The real WINCH path: Resize -> resize_ev -> clamp_tops.
-  send(ed, Resize(20, 80))
+  send(ed, input.Resize(20, 80))
   let _t2 = recv_after(600)
   let d = dump(snk)
   let rows = str.split(d, "\n")

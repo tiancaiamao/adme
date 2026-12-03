@@ -33,9 +33,12 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/color"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
+import "github.com/tiancaiamao/adme:app/input"
 import "tinyactor:lib/file"
+import "tinyactor:lib/down"
 import "github.com/tiancaiamao/adme:app/fileio"
 import "tinyactor:lib/os"
+import "tinyactor:lib/option"
 import "tinyactor:lib/str"
 import "tinyactor:lib/term"
 import "github.com/tiancaiamao/adme:app/vterm"
@@ -61,8 +64,8 @@ fn main() {
 
 fn env_of(name) {
   match os.getenv(name) {
-    Some(v) -> v
-    None -> ""
+    option.Some(v) -> v
+    option.None -> ""
   }
 }
 
@@ -79,7 +82,7 @@ fn boot(path, inj, xsc) {
 // run_term.
 fn sized(path, inj, xsc) {
   let sz = term.size()
-  if pair?(sz) {
+  if cons?(sz) {
     open_or_fail(path, car(sz), cdr(sz), inj, xsc)
   } else {
     fail("m1_driver: no terminal size (not a tty?)", 1)
@@ -103,7 +106,7 @@ fn open_go(path, rows, cols, inj, xsc) {
     let e = fileio.fd_err(fd)
     if str.eq(e, "") {
       let txt = fileio.fd_text(fd)
-      send(buf, BLoad(txt))
+      send(buf, buffer.BLoad(txt))
       go(buf, path, fileio.fd_crlf(fd), rows, cols, inj, xsc)
     } else {
       fail(str.concat("m1_driver: ", e), 1)
@@ -121,7 +124,7 @@ fn go(buf, path, crlf, rows, cols, inj, xsc) {
   // M1-T1b: same assembly as app/main.ta — the ONE exec actor, linked to the
   // editor by message. The pty test's 0x0f byte drives this actor for real.
   let ex = exec.start()
-  let _x = send(ed, EdExecLink(ex))
+  let _x = send(ed, editor.EdExecLink(ex))
   feed(ed, inj, xsc)
   quiesce(ed, snk)
 }
@@ -130,8 +133,8 @@ fn resize_watch(ed) {
   let r = term.wait_resize()
   if r == 1 {
     let sz = term.size()
-    if pair?(sz) {
-      let _s = send(ed, Resize(car(sz), cdr(sz)))
+    if cons?(sz) {
+      let _s = send(ed, input.Resize(car(sz), cdr(sz)))
       resize_watch(ed)
     } else {
       resize_watch(ed)
@@ -173,7 +176,7 @@ fn scan(ed, s, i, inj, xsc) {
   let j = next_inj(s, i)
   let run = str.substr(s, i, j - i)
   if str.length(run) > 0 {
-    let _b = send(ed, Bytes(run))
+    let _b = send(ed, editor.Bytes(run))
     nil
   } else {
     nil
@@ -182,10 +185,10 @@ fn scan(ed, s, i, inj, xsc) {
     nil
   } else {
     if str.char_at(s, j) == INJ {
-      let _e = send(ed, EdOutput(inj))
+      let _e = send(ed, editor.EdOutput(inj))
       scan(ed, s, j + 1, inj, xsc)
     } else {
-      let _x = send(ed, EdExec(xsc))
+      let _x = send(ed, editor.EdExec(xsc))
       scan(ed, s, j + 1, inj, xsc)
     }
   }
@@ -205,7 +208,7 @@ fn next_inj(s, i) {
 }
 
 fn kick(ed, s) {
-  let _b = send(ed, Bytes(s))
+  let _b = send(ed, editor.Bytes(s))
   nil
 }
 
@@ -227,7 +230,7 @@ fn down_wait(n) {
         let _w = file.write("/dev/stderr", "m1_driver: warning: editor/sink did not exit\n")
         nil
       }
-      ['DOWN, _r, _p, _reason] -> down_wait(n - 1)
+      down.Down(_, _, _) -> down_wait(n - 1)
       _other -> down_wait(n)
     }
   }

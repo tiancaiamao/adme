@@ -16,6 +16,14 @@ import "tinyactor:lib/fs"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
+type ProbeCmd {
+  PCDump(from: Pid)
+  PCCount(from: Pid)
+  PCSnap(from: Pid)
+  PCExit(from: Pid)
+  PCBody(from: Pid)
+}
+
 
 // ---- tiny harness --------------------------------------------------------
 
@@ -97,10 +105,10 @@ fn leading_num(s, i) {
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> { send(from, last); sink(last, ex, cnt) }
-    cons('count, from) -> { send(from, cnt); sink(last, ex, cnt) }
-    cons('exit, from) -> { send(from, ex); sink(last, ex, cnt) }
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCDump(from) -> { send(from, last); sink(last, ex, cnt) }
+    PCCount(from) -> { send(from, cnt); sink(last, ex, cnt) }
+    PCExit(from) -> { send(from, ex); sink(last, ex, cnt) }
     scr -> sink(screen_dump(scr), ex, cnt + 1)
   }
 }
@@ -108,13 +116,13 @@ fn sink(last, ex, cnt) {
 fn screen_dump(scr) { "frame" }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, PCCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, PCExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -140,20 +148,20 @@ fn noisy_proxy(real, nb, ns) { proxy_mode(real, nb, ns, 1) }
 
 fn proxy_mode(real, nb, ns, noise) {
   match recv() {
-    cons('body, fp) -> { send(fp, nb); proxy_mode(real, nb, ns, noise) }
-    cons('snap, fp) -> { send(fp, ns); proxy_mode(real, nb, ns, noise) }
-    EdBody(wid, from) -> { let _s = send(real, EdBody(wid, from)); proxy_mode(real, nb + 1, ns, noise) }
-        EdSnapshot(from) -> {
+    PCBody(fp) -> { send(fp, nb); proxy_mode(real, nb, ns, noise) }
+    PCSnap(fp) -> { send(fp, ns); proxy_mode(real, nb, ns, noise) }
+    editor.EdBody(wid, from) -> { let _s = send(real, editor.EdBody(wid, from)); proxy_mode(real, nb + 1, ns, noise) }
+        editor.EdSnapshot(from) -> {
       if noise == 1 {
         // Own the reply first so the noise is GUARANTEED to be ahead of it in
         // the bridge's mailbox (different senders have no ordering contract).
-        let _s = send(real, EdSnapshot(self()))
+        let _s = send(real, editor.EdSnapshot(self()))
         let snap = recv()
-        let _n = send(from, EdExit)
+        let _n = send(from, editor.EdExit)
         let _r = send(from, snap)
         proxy_mode(real, nb, ns + 1, noise)
       } else {
-        let _s = send(real, EdSnapshot(from))
+        let _s = send(real, editor.EdSnapshot(from))
         proxy_mode(real, nb, ns + 1, noise)
       }
     }
@@ -162,21 +170,21 @@ fn proxy_mode(real, nb, ns, noise) {
   }
 }
 
-fn pbody(px) { send(px, cons('body, self())); recv_after(5000) }
-fn psnap(px) { send(px, cons('snap, self())); recv_after(5000) }
+fn pbody(px) { send(px, PCBody(self())); recv_after(5000) }
+fn psnap(px) { send(px, PCSnap(self())); recv_after(5000) }
 
 // ---- editor setup --------------------------------------------------------
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -195,7 +203,7 @@ fn psnk(p) { car(cdr(p)) }
 fn ped(p) { car(cdr(cdr(p))) }
 fn ppx(p) { car(cdr(cdr(cdr(p)))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // ---- fs9p frame helpers --------------------------------------------------
 
@@ -247,8 +255,8 @@ fn name_end(p, i) {
 fn fs0() { fs9p.fresh(4096) }
 
 fn step(px, st, frame) { fs9pedge.step(px, st, frame) }
-fn st_of(r) { car(r) }
-fn out_of(r) { car(cdr(r)) }
+fn st_of(r) { fs9p.step_state(r) }
+fn out_of(r) { fs9p.step_reply(r) }
 
 fn fs_attach(px) {
   let r1 = step(px, fs0(), fs9p.request(1, fs9p.version_req(4096, "9P2000")))
@@ -457,7 +465,7 @@ fn main() {
   let e6l = check_bad_tag(px, "0", "..", oldtag, "E6 bad tag: dotdot rejected")
   let po = mk("out\n", outp)
   let pxo = ppx(po)
-  let _oe = send(ped(po), EdOutput("streamed\n"))
+  let _oe = send(ped(po), editor.EdOutput("streamed\n"))
   let _oq = quiesce(psnk(po), 250)
   let owid = out_wid(resp_read(fs_read(pxo, "/index", 0, 8192), 5))
   let e6m0 = check_str("E6 +output probe window exists", owid, "1")
@@ -561,7 +569,7 @@ fn main() {
   // The skipped message must survive in the mailbox for the router loop; a
   // recv_after that stole it as the editor reply leaves nothing here.
   let leftover = recv_after(1000)
-  let survived = match leftover { EdExit -> 1; _ -> 0 }
+  let survived = match leftover { editor.EdExit -> 1; _ -> 0 }
   let eNoiseLeft = check_int("B3-1 unrelated mail stays queued for the router", survived, 1)
 
 

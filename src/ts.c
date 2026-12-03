@@ -179,10 +179,10 @@ static char *read_query(const char *path, uint32_t *len) {
 
 /* ---- Ta entry points ----------------------------------------------------- */
 
-static Val ts_open(VM *vm, Val *args, int nargs) {
+static Val ts_open(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
-    Proc *p = tls_current_proc;
     char *so_path, *lang, *query_path, *qsrc = NULL;
     char sym[96];
     void *grammar = NULL;
@@ -305,10 +305,9 @@ static Val ts_open(VM *vm, Val *args, int nargs) {
     return ok_handle(p, g_count);
 }
 
-static Val ts_captures_impl(VM *vm, Val *args, int nargs, int overlap) {
+static Val ts_captures_impl(VM *vm, Proc *p, Val *args, int nargs, int overlap) {
     (void)vm;
     (void)nargs;
-    Proc *p = tls_current_proc;
     char idbuf[32];
     char *end = NULL;
     long id;
@@ -414,12 +413,12 @@ static Val ts_captures_impl(VM *vm, Val *args, int nargs, int overlap) {
     }
 }
 
-static Val ts_captures(VM *vm, Val *args, int nargs) {
-    return ts_captures_impl(vm, args, nargs, 0);
+static Val ts_captures(VM *vm, Proc *p, Val *args, int nargs) {
+    return ts_captures_impl(vm, p, args, nargs, 0);
 }
 
-static Val ts_captures_overlap(VM *vm, Val *args, int nargs) {
-    return ts_captures_impl(vm, args, nargs, 1);
+static Val ts_captures_overlap(VM *vm, Proc *p, Val *args, int nargs) {
+    return ts_captures_impl(vm, p, args, nargs, 1);
 }
 
 TaFunc ts_funcs[] = {

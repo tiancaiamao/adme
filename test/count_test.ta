@@ -13,24 +13,47 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+type ProbeRep {
+  PR2(a: String, b: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR2(a, _) -> a
+  }
+}
+fn rep1(r) {
+  match r {
+    PR2(_, b) -> b
+  }
+}
+fn rep2(r) {
+  match r {
+  }
+}
+
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
 
 const RO = "+output 是只读暂存窗"
 
 // ---- sink: latest dump + frame count ----
 fn sink(last, cnt) {
   match recv() {
-    EdExit -> sink(last, cnt)
-    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    editor.EdExit -> sink(last, cnt)
+    PCGet(from) -> { send(from, PR2(last, cnt)); sink(last, cnt) }
     scr -> sink(screen.dump(scr), cnt + 1)
   }
 }
 fn sget(snk) {
-  send(snk, cons('get, self()))
+  send(snk, PCGet(self()))
   let r = recv_after(5000)
-  if null?(r) { cons("<timeout>", cons(-1, nil)) } else { r }
+  if null?(r) { PR2("<timeout>", -1) } else { r }
 }
-fn sdump(snk) { car(sget(snk)) }
-fn scount(snk) { car(cdr(sget(snk))) }
+fn sdump(snk) { rep0(sget(snk)) }
+fn scount(snk) { rep1(sget(snk)) }
 fn settle(snk) { let _w = recv_after(90); sdump(snk) }
 fn quiesce(snk, idle) {
   let c1 = scount(snk)
@@ -42,36 +65,54 @@ fn qc(snk) { quiesce(snk, 60) }
 
 // ---- buffer helpers ----
 fn load(pid, txt) {
-  send(pid, BLoad(txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BLoad(txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   let _b = recv_after(5000)
   0
 }
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
 fn txns(pid) {
-  send(pid, BUndoLog(self()))
+  send(pid, buffer.BUndoLog(self()))
   match recv_after(5000) {
     nil -> 0
     t -> list.length(t)
   }
 }
-fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
-fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
-fn infos(ed) { car(cdr(snap(ed))) }
-fn io_of(r) { nth(r, 7) }
+fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
+fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
+fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
+fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
+fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
+fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
+fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
+fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
+fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
+fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
+fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
+fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
+fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
+fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
+fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
+fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
+fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
+fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
+fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
+
+fn infos(ed) { sn_wins(snap(ed)) }
+fn io_of(r) { wr_isout(r) }
 fn find_out(rs) {
   match rs {
     nil -> nil
     cons(r, t) -> if io_of(r) == 1 { r } else { find_out(t) }
   }
 }
-fn out_buf(ed) { nth(find_out(infos(ed)), 3) }
+fn out_buf(ed) { wr_bufs(find_out(infos(ed))) }
 
 // ---- pair ----
 fn mkpair(txt, rows) {
@@ -85,7 +126,7 @@ fn mk(txt) { mkpair(txt, 20) }
 fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // ---- dump parsing ----
 fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }
@@ -372,7 +413,7 @@ fn main() {
   let e13 = p_ed(p13)
   let s13 = p_snk(p13)
   let _d13 = settle(s13)
-  let _o13 = send(e13, EdOutput("ro\n"))
+  let _o13 = send(e13, editor.EdOutput("ro\n"))
   let _d13b = settle(s13)
   keys(e13, " ww")
   let d13c = settle(s13)

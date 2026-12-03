@@ -395,19 +395,19 @@ fn first_quote(s, i) {
 // miscompile hazard — keep every match single-arm here)
 fn cur_of(s) {
   match s {
-    Screen(_, _, _, _, c, _, _, _, _) -> c
+    screen.Screen(_, _, _, _, c, _, _, _, _) -> c
   }
 }
 
 fn cur_row(s) {
   match cur_of(s) {
-    Cursor(r, c) -> r
+    screen.Cursor(r, c) -> r
   }
 }
 
 fn cur_col(s) {
   match cur_of(s) {
-    Cursor(r, c) -> c
+    screen.Cursor(r, c) -> c
   }
 }
 
@@ -438,7 +438,7 @@ fn g5() {
 }
 
 fn hits6() {
-  cons(Hit(0, 6, 10), cons(Hit(1, 0, 4), nil))
+  cons(screen.Hit(0, 6, 10), cons(screen.Hit(1, 0, 4), nil))
 }
 
 fn g6() {
@@ -462,7 +462,7 @@ fn g9() {
 // + cmdline caret (not one of the dump goldens — its snapshot is).
 fn combo() {
   screen.build(6, 20, "c.txt", cons("alpha beta", nil),
-    0, 0, 0, ":w", "no such file: x", 1, cons(Hit(0, 6, 10), nil), "cmd")
+    0, 0, 0, ":w", "no such file: x", 1, cons(screen.Hit(0, 6, 10), nil), "cmd")
 }
 
 // cols=1: wide chars don't fit at all -> empty rows, caret clamped to 0.
@@ -499,8 +499,8 @@ fn wfram(mode) {
 // fixed). Isolates the DECSCUSR shape from the mode indicator: the two
 // frames must be identical apart from those shape bytes.
 fn sameshape(mode) {
-  Screen(4, 10, cons(Row("hello", nil), nil), "", Cursor(1, 0),
-    Row("X", nil), Row("", nil), mode, Disp(nil, Cursor(1, 0)))
+  screen.Screen(4, 10, cons(screen.Row("hello", nil), nil), "", screen.Cursor(1, 0),
+    screen.Row("X", nil), screen.Row("", nil), mode, screen.Disp(nil, screen.Cursor(1, 0)))
 }
 
 fn main() {

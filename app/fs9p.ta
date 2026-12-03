@@ -117,6 +117,24 @@ pub type State {
   FsState(msize, fids, log, pending)
 }
 
+pub type Step {
+  Reply(st: State, text: string)
+  NoReply(st: State)
+}
+
+pub fn step_state(r) {
+  match r { Reply(st, _) -> st; NoReply(st) -> st }
+}
+
+pub fn step_reply(r) {
+  match r { Reply(_, text) -> text; NoReply(_) -> "" }
+}
+
+type Taken {
+  Taken(tag: string, rest: List(Pend))
+  NoTaken
+}
+
 type Fid {
   Fid(fid, node)
 }
@@ -735,7 +753,7 @@ pub fn drop_client(st) {
 // ---- step ---------------------------------------------------------------
 
 fn out(st, resp) {
-  cons(st, cons(encode(resp), nil))
+  Reply(st, encode(resp))
 }
 
 fn err(st, tag, msg) {
@@ -745,7 +763,7 @@ fn err(st, tag, msg) {
 // M3-T4: a suspended Tread returns a state and NO reply byte. The caller
 // (socket actor in T5) simply skips the write when the second cell is nil.
 fn no_reply(st) {
-  cons(st, cons(nil, nil))
+  NoReply(st)
 }
 
 fn pend_len(xs, n) {
@@ -815,12 +833,12 @@ pub fn pend_wids(st) {
 // in its original order. The returned pair is (tag, remaining pendings).
 fn pend_take_wid(xs, wid) {
   match xs {
-    nil -> nil
+    nil -> NoTaken
     cons(Pend(t, f, w), rest) ->
-      if str.eq(w, wid) { cons(t, rest) } else {
+      if str.eq(w, wid) { Taken(t, rest) } else {
         match pend_take_wid(rest, wid) {
-          nil -> nil
-          cons(tag, rest2) -> cons(tag, cons(Pend(t, f, w), rest2))
+          NoTaken -> NoTaken
+          Taken(tag, rest2) -> Taken(tag, cons(Pend(t, f, w), rest2))
         }
       }
   }
@@ -832,7 +850,7 @@ fn read_event(st, tag, fid, wid) {
   match st {
     FsState(m, f, l, pend) ->
       if pend_len(pend, 0) >= MAXPEND { err(st, tag, "9p: busy") }
-      else { cons(FsState(m, f, l, cons(Pend(tag, fid, wid), pend)), cons(nil, nil)) }
+      else { NoReply(FsState(m, f, l, cons(Pend(tag, fid, wid), pend))) }
   }
 }
 
@@ -857,9 +875,9 @@ fn delivered_line(wid, payload) {
 pub fn push_event(st, wid, payload) {
   match st {
     FsState(m, f, l, pend) -> match pend_take_wid(pend, wid) {
-      cons(tag, pend2) ->
+      Taken(tag, pend2) ->
         out(log_append(FsState(m, f, l, pend2), delivered_line(wid, payload)), PRead(tag, payload))
-      nil -> no_reply(st)
+      NoTaken -> no_reply(st)
     }
   }
 }

@@ -36,6 +36,11 @@
 import "github.com/tiancaiamao/adme:app/exec"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type SlurpRes { Slurp(text: String, code: Int) }
+
+fn slurp_text(r) { match r { Slurp(t, _) -> t } }
+fn slurp_code(r) { match r { Slurp(_, c) -> c } }
+
 
 const PAT = "0123456789012345678901234567890123456789ABCDEFGHIJ"
 // 4000 lines of PAT: 204000 bytes, i.e. the ~200KB order of magnitude the
@@ -86,9 +91,9 @@ fn check_bool(label, pass) {
 // must be named as one, never silently skipped).
 fn note_str(r) {
   match r {
-    ExecOut(t) -> str.concat("out:", t)
-    ExecExit(c) -> str.concat("exit:", str.from_int(c))
-    ExecErr(w) -> str.concat("err:", w)
+    exec.ExecOut(t) -> str.concat("out:", t)
+    exec.ExecExit(c) -> str.concat("exit:", str.from_int(c))
+    exec.ExecErr(w) -> str.concat("err:", w)
     _ -> "<timeout>"
   }
 }
@@ -104,19 +109,19 @@ fn wait_note(ms) {
 }
 
 // slurp: one request, then collect until the terminal note.
-// Returns cons(text, code); code -2 = nothing was started (text = the reason),
+// Returns Slurp(text, code); code -2 = nothing was started (text = the reason),
 // code -3 = the stream went quiet (text = what arrived).
 fn slurp(ex, script, dest) {
-  send(ex, ExecReq(script, dest, self()))
+  send(ex, exec.ExecReq(script, dest, self()))
   gather("")
 }
 
 fn gather(acc) {
   match recv_after(15000) {
-    ExecOut(t) -> gather(str.concat(acc, t))
-    ExecExit(c) -> cons(acc, c)
-    ExecErr(w) -> cons(w, -2)
-    _ -> cons(str.concat(acc, "<timeout>"), -3)
+    exec.ExecOut(t) -> gather(str.concat(acc, t))
+    exec.ExecExit(c) -> Slurp(acc, c)
+    exec.ExecErr(w) -> Slurp(w, -2)
+    _ -> Slurp(str.concat(acc, "<timeout>"), -3)
   }
 }
 
@@ -149,43 +154,43 @@ fn main() {
   let ex = exec.link_pid(exec.start())
 
   // ---- E1: the plain case ----
-  let a = slurp(ex, "printf hi", XAppend)
-  let t1 = check_str("E1 stdout reaches the caller", car(a), "hi")
-  let t2 = check_int("E1 a successful child reports code 0", cdr(a), 0)
+  let a = slurp(ex, "printf hi", exec.XAppend)
+  let t1 = check_str("E1 stdout reaches the caller", slurp_text(a), "hi")
+  let t2 = check_int("E1 a successful child reports code 0", slurp_code(a), 0)
 
   // ---- E2: a multi-line request is ONE script (§4.7.1) ----
   // A fresh sh per line would lose `x` on line 2 and print "".
-  let b = slurp(ex, "x=XY\nprintf %s $x", XAppend)
-  let t3 = check_str("E2 a multi-line request is ONE script (line 1's variable is visible on line 2)", car(b), "XY")
-  let t4 = check_int("E2 ... and it exits 0", cdr(b), 0)
+  let b = slurp(ex, "x=XY\nprintf %s $x", exec.XAppend)
+  let t3 = check_str("E2 a multi-line request is ONE script (line 1's variable is visible on line 2)", slurp_text(b), "XY")
+  let t4 = check_int("E2 ... and it exits 0", slurp_code(b), 0)
 
   // ---- E3: the child's own code is reported ----
-  let c = slurp(ex, "exit 3", XAppend)
-  let t5 = check_str("E3 a child that fails silently prints nothing", car(c), "")
-  let t6 = check_int("E3 ... and its exit code 3 is reported, not 'no output'", cdr(c), 3)
+  let c = slurp(ex, "exit 3", exec.XAppend)
+  let t5 = check_str("E3 a child that fails silently prints nothing", slurp_text(c), "")
+  let t6 = check_int("E3 ... and its exit code 3 is reported, not 'no output'", slurp_code(c), 3)
 
   // ---- E4: XReplace is shaped but NOT implemented (§4.7.2's replace row) ----
-  let d = slurp(ex, "printf NEVER", XReplace)
-  let t7 = check_int("E4 XReplace answers an error instead of running the child", cdr(d), -2)
+  let d = slurp(ex, "printf NEVER", exec.XReplace)
+  let t7 = check_int("E4 XReplace answers an error instead of running the child", slurp_code(d), -2)
   let t8 = check_bool("E4 ... and the error names M1-T4 (the task that implements it)",
-    has_sub(car(d), "M1-T4"))
+    has_sub(slurp_text(d), "M1-T4"))
   // The child is never started: the answer is ONE error note and then silence.
   // A "starts anyway" implementation would have streamed the child's output
   // (note 1 would be ExecOut("NEVER"), which is why the code check above and
   // this silence check are both here).
-  send(ex, ExecReq("printf NEVER", XReplace, self()))
+  send(ex, exec.ExecReq("printf NEVER", exec.XReplace, self()))
   let x1 = wait_note(2000)
   let x2 = wait_note(400)
   let t9 = check_bool("E4 ... one error note, then silence (nothing was started, nothing streamed)",
     has_sub(x1, "err:") && str.eq(x2, "<timeout>"))
 
   // ---- E5: stderr is merged by the CHILD (§4.7.2, append row) ----
-  let e = slurp(ex, "printf O1; printf E1 1>&2; printf O2", XAppend)
-  let t10 = check_str("E5 stderr is merged child-side, in order, on the one pipe", car(e), "O1E1O2")
-  let t11 = check_int("E5 ... with code 0", cdr(e), 0)
+  let e = slurp(ex, "printf O1; printf E1 1>&2; printf O2", exec.XAppend)
+  let t10 = check_str("E5 stderr is merged child-side, in order, on the one pipe", slurp_text(e), "O1E1O2")
+  let t11 = check_int("E5 ... with code 0", slurp_code(e), 0)
 
   // ---- E6: streaming ----
-  send(ex, ExecReq("printf S1; sleep 1; printf S2", XAppend, self()))
+  send(ex, exec.ExecReq("printf S1; sleep 1; printf S2", exec.XAppend, self()))
   let n1 = wait_note(5000)
   let mid = recv_after(600)
   let n2 = wait_note(5000)
@@ -197,8 +202,8 @@ fn main() {
   let t15 = check_str("E6 ... then the code, after the pipe reached EOF", n3, "exit:0")
 
   // ---- E7: serialization (the mailbox IS the queue) ----
-  send(ex, ExecReq("printf QA; sleep 1; printf QB", XAppend, self()))
-  send(ex, ExecReq("printf QC", XAppend, self()))
+  send(ex, exec.ExecReq("printf QA; sleep 1; printf QB", exec.XAppend, self()))
+  send(ex, exec.ExecReq("printf QC", exec.XAppend, self()))
   let a1 = wait_note(5000)
   let qmid = recv_after(600)
   let a2 = wait_note(5000)
@@ -213,19 +218,19 @@ fn main() {
     str.concat(a4, str.concat("/", a5)), "out:QC/exit:0")
 
   // ---- E8: a big output arrives complete (acceptance 4) ----
-  let g = slurp(ex, "awk 'BEGIN{for(i=0;i<4000;i++)print \"0123456789012345678901234567890123456789ABCDEFGHIJ\"}'", XAppend)
-  let gt = car(g)
+  let g = slurp(ex, "awk 'BEGIN{for(i=0;i<4000;i++)print \"0123456789012345678901234567890123456789ABCDEFGHIJ\"}'", exec.XAppend)
+  let gt = slurp_text(g)
   let t19b = check_int("E8 ~200KB arrives byte-complete (no lost last chunk)", str.length(gt), BIGBYTES)
   let t20 = check_int("E8 ... all 4000 lines", n_lines(gt), BIGLINES)
   let t21 = check_str("E8 ... and the LAST line is the expected one (the tail is not truncated)",
     str.substr(gt, str.length(gt) - (str.length(PAT) + 1), str.length(PAT) + 1),
     str.concat(PAT, "\n"))
-  let t22 = check_int("E8 ... exit code 0 (drain-then-wait, not wait-then-drain)", cdr(g), 0)
+  let t22 = check_int("E8 ... exit code 0 (drain-then-wait, not wait-then-drain)", slurp_code(g), 0)
 
   // ---- E9: no state survives a request ----
-  let h = slurp(ex, "printf hi", XAppend)
-  let t23 = check_str("E9 the actor keeps no state between requests", car(h), "hi")
-  let t24 = check_int("E9 ... and still reports the code", cdr(h), 0)
+  let h = slurp(ex, "printf hi", exec.XAppend)
+  let t23 = check_str("E9 the actor keeps no state between requests", slurp_text(h), "hi")
+  let t24 = check_int("E9 ... and still reports the code", slurp_code(h), 0)
 
   // E8's first check is t19b, NOT t19: its old name shadowed E7's fourth check
   // ("... the QUEUED request runs, and only then"), which then dropped out of

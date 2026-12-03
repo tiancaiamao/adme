@@ -13,6 +13,29 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
+type ProbeRep {
+  PR2(a: String, b: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR2(a, _) -> a
+  }
+}
+fn rep1(r) {
+  match r {
+    PR2(_, b) -> b
+  }
+}
+fn rep2(r) {
+  match r {
+  }
+}
+
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
 
 const PA = "/tmp/adme-b39b-a.txt"
 const PB = "/tmp/adme-b39b-b.txt"
@@ -23,18 +46,18 @@ const DIRTXT = "x a x b x c x d"
 // ---- sink / dump helpers ----
 fn sink(last, cnt) {
   match recv() {
-    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
-    EdExit -> sink(last, cnt)
+    PCGet(from) -> { send(from, PR2(last, cnt)); sink(last, cnt) }
+    editor.EdExit -> sink(last, cnt)
     scr -> sink(screen.dump(scr), cnt + 1)
   }
 }
 fn sget(snk) {
-  send(snk, cons('get, self()))
+  send(snk, PCGet(self()))
   let r = recv_after(5000)
-  if null?(r) { cons("<timeout>", cons(-1, nil)) } else { r }
+  if null?(r) { PR2("<timeout>", -1) } else { r }
 }
-fn sdump(snk) { car(sget(snk)) }
-fn scount(snk) { car(cdr(sget(snk))) }
+fn sdump(snk) { rep0(sget(snk)) }
+fn scount(snk) { rep1(sget(snk)) }
 fn quiesce(snk, ms) {
   let c1 = scount(snk)
   if ms <= 0 { c1 } else {
@@ -67,7 +90,7 @@ fn has_at(txt, sub, i) {
 }
 
 // ---- editor / snapshot helpers ----
-fn load(pid, txt) { send(pid, BLoad(txt)); send(pid, BSlice(0, 0, self())); recv_after(5000) }
+fn load(pid, txt) { send(pid, buffer.BLoad(txt)); send(pid, buffer.BSlice(0, 0, self())); recv_after(5000) }
 fn mkpair(txt, path) {
   let b = buffer.start()
   let _x = load(b, txt)
@@ -76,16 +99,34 @@ fn mkpair(txt, path) {
 }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, Bytes(s)) }
-fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
-fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
-fn infos(s) { car(cdr(s)) }
-fn focus(s) { car(s) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
+fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
+fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
+fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
+fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
+fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
+fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
+fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
+fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
+fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
+fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
+fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
+fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
+fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
+fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
+fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
+fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
+fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
+fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
+fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
+
+fn infos(s) { sn_wins(s) }
+fn focus(s) { sn_focus(s) }
 fn fwid(ed) { focus(snap(ed)) }
-fn info_wid(r) { nth(r, 0) }
-fn info_nm(r) { nth(r, 1) }
-fn info_io(r) { nth(r, 7) }
-fn info_dot(r) { nth(r, 5) }
+fn info_wid(r) { wr_wid(r) }
+fn info_nm(r) { wr_path(r) }
+fn info_io(r) { wr_isout(r) }
+fn info_dot(r) { wr_dot(r) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
@@ -101,7 +142,7 @@ fn find_named(rs, nm) {
 fn focus_info(ed) { find_info(infos(snap(ed)), fwid(ed)) }
 fn dot(ed) { info_dot(focus_info(ed)) }
 fn ctl_open(ed, path) {
-  send(ed, EdCtl(str.concat("open ", path), self()))
+  send(ed, editor.EdCtl(str.concat("open ", path), self()))
   let r = recv_after(5000)
   if null?(r) { "timeout" } else { car(r) }
 }
@@ -278,7 +319,7 @@ fn menu_case() {
   // +output is a buffer too, with its own window. The menu numbers it by
   // creation order (3), not by window order, and displays it in the focused
   // window without stealing the output window's focus.
-  send(ed, EdOutput("hi\n"))
+  send(ed, editor.EdOutput("hi\n"))
   let _s9 = quiesce(snk, 500)
   let so = snap(ed)
   let out = find_named(infos(so), "+output")

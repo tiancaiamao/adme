@@ -73,7 +73,8 @@ static int index_lines(Text *t) {
 
 /* ---------- 可变操作 ---------- */
 
-static Val text_new(VM *vm, Val *args, int nargs) {
+static Val text_new(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
@@ -84,7 +85,8 @@ static Val text_new(VM *vm, Val *args, int nargs) {
     return val_int((int64_t)(uintptr_t)t);
 }
 
-static Val text_free(VM *vm, Val *args, int nargs) {
+static Val text_free(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -97,7 +99,8 @@ static Val text_free(VM *vm, Val *args, int nargs) {
 }
 
 /* insert(h, pos, bytes) -> new_len。pos ∈ [0, length]，空插入是 no-op。 */
-static Val text_insert(VM *vm, Val *args, int nargs) {
+static Val text_insert(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -135,7 +138,8 @@ static Val text_insert(VM *vm, Val *args, int nargs) {
 
 /* delete(h, pos, len) -> 被删文本 string（design §4.3：TA 侧 undo 记录取用）。
  * pos/len 越界 → int -1 硬错误；len==0 返回空串。 */
-static Val text_delete(VM *vm, Val *args, int nargs) {
+static Val text_delete(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -145,7 +149,6 @@ static Val text_delete(VM *vm, Val *args, int nargs) {
     long n = (long)val_get_int(args[2]);
     if (pos < 0 || n < 0 || pos > t->len || n > t->len - pos)
         return val_int(-1);
-    Proc *p = tls_current_proc;
     Val removed = val_string(p, n > 0 ? t->data + pos : "", (int)n);
     if (n > 0) {
         memmove(t->data + pos, t->data + pos + n, (size_t)(t->len - pos - n));
@@ -158,7 +161,8 @@ static Val text_delete(VM *vm, Val *args, int nargs) {
 
 /* ---------- 只读查询 ---------- */
 
-static Val text_length(VM *vm, Val *args, int nargs) {
+static Val text_length(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -168,7 +172,8 @@ static Val text_length(VM *vm, Val *args, int nargs) {
 }
 
 /* slice(h, pos, len) -> string。 */
-static Val text_slice(VM *vm, Val *args, int nargs) {
+static Val text_slice(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -178,12 +183,12 @@ static Val text_slice(VM *vm, Val *args, int nargs) {
     long n = (long)val_get_int(args[2]);
     if (pos < 0 || n < 0 || pos > t->len || n > t->len - pos)
         return val_int(-1);
-    Proc *p = tls_current_proc;
     return val_string(p, n > 0 ? t->data + pos : "", (int)n);
 }
 
 /* line_of(h, pos) -> 行号。行索引重建后二分查「最后一个行首 <= pos」。 */
-static Val text_line_of(VM *vm, Val *args, int nargs) {
+static Val text_line_of(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -204,7 +209,8 @@ static Val text_line_of(VM *vm, Val *args, int nargs) {
 }
 
 /* pos_of_line(h, n) -> 行首字节偏移；n 越界 → -1。 */
-static Val text_pos_of_line(VM *vm, Val *args, int nargs) {
+static Val text_pos_of_line(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -218,7 +224,8 @@ static Val text_pos_of_line(VM *vm, Val *args, int nargs) {
 
 /* ---------- 脏标记 ---------- */
 
-static Val text_dirty(VM *vm, Val *args, int nargs) {
+static Val text_dirty(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -227,7 +234,8 @@ static Val text_dirty(VM *vm, Val *args, int nargs) {
     return val_int(t->dirty);
 }
 
-static Val text_set_clean(VM *vm, Val *args, int nargs) {
+static Val text_set_clean(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     Text *t = text_of(args[0]);
@@ -350,7 +358,8 @@ static int rune_width(long cp) {
     return 1;
 }
 
-static Val text_char_width(VM *vm, Val *args, int nargs) {
+static Val text_char_width(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)nargs;
     if (!val_is_int(args[0]))

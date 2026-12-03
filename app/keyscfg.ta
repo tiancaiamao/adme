@@ -12,15 +12,17 @@ import "github.com/tiancaiamao/adme:app/input"
 import "github.com/tiancaiamao/adme:app/plumber"
 import "github.com/tiancaiamao/adme:app/toml"
 import "tinyactor:lib/file"
+import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+import "tinyactor:lib/option"
 
 pub type Bind {
-  Bind(tokens: list, kind: string, payload: string)
+  Bind(tokens: List(String), kind: string, payload: string)
 }
 
 pub type Config {
-    Config(bindings: list, errors: list, plumb: plumber.PConfig)
+    Config(bindings: List(Bind), errors: List(String), plumb: plumber.PConfig)
 }
 
 pub fn empty() { Config(nil, nil, plumber.empty()) }
@@ -66,8 +68,8 @@ pub fn bind_payload(b) {
 // as theme.load); the caller gates it to md=="term".
 pub fn load() {
   match os.getenv("HOME") {
-    None -> empty()
-    Some(home) -> {
+    option.None -> empty()
+    option.Some(home) -> {
       let p = str.concat(home, "/.adme/config.toml")
       if file.exists(p) != 1 { empty() } else { from_text(file.read(p)) }
     }
@@ -80,7 +82,7 @@ pub fn from_text(text) {
   let pb = plumber.from_text(text)
   let doc = toml.parse(text)
   match doc {
-    TomlDoc(es, errs) -> {
+    toml.TomlDoc(es, errs) -> {
       let built = build(es, errs, nil, nil)
       Config(bindings(built), join_errs(errors(built), plumber.errors(pb)), pb)
     }
@@ -96,14 +98,14 @@ fn join_errs(base, extra) {
 
 fn build(es, errs, acc, bad) {
   match es {
-    nil -> Config(list_rev(acc), list_rev(errs), plumber.empty())
+    nil -> Config(list.reverse(acc), list.reverse(errs), plumber.empty())
     cons(e, rest) -> {
       match normal_key(e) {
-        None -> build(rest, errs, acc, bad)
-        Some(key) -> {
+        option.None -> build(rest, errs, acc, bad)
+        option.Some(key) -> {
           match make_bind(key, toml.entry_val(e)) {
-            Some(b) -> build(rest, errs, cons(b, acc), bad)
-            None -> build(rest, cons(str.concat("keys: ", str.concat(key, ": unsupported binding")), errs), acc, bad)
+            option.Some(b) -> build(rest, errs, cons(b, acc), bad)
+            option.None -> build(rest, cons(str.concat("keys: ", str.concat(key, ": unsupported binding")), errs), acc, bad)
           }
         }
       }
@@ -116,24 +118,24 @@ fn build(es, errs, acc, bad) {
 fn normal_key(e) {
   match toml.entry_path(e) {
     cons(a, cons(b, cons(k, nil))) ->
-      if str.eq(a, "keys") && str.eq(b, "normal") { Some(k) } else { None }
-    _ -> None
+      if str.eq(a, "keys") && str.eq(b, "normal") { option.Some(k) } else { option.None }
+    _ -> option.None
   }
 }
 
 fn make_bind(key, val) {
   let raw = split_tokens(key)
   match raw {
-    nil -> None
+    nil -> option.None
     cons(first, tail) -> {
       let cs = canon_tokens(raw)
       match cs {
-        nil -> None
+        nil -> option.None
         _ -> {
           if str.eq(first, "<space>") {
-            if null?(tail) { None } else { make_action(cs, val) }
+            if null?(tail) { option.None } else { make_action(cs, val) }
           } else {
-            if null?(tail) { make_action(cs, val) } else { None }
+            if null?(tail) { make_action(cs, val) } else { option.None }
           }
         }
       }
@@ -143,7 +145,7 @@ fn make_bind(key, val) {
 
 fn make_action(ts, val) {
   let fs = toml.table_fields(val)
-  if bad_field(fs, "run") || bad_field(fs, "send_keys") || bad_field(fs, "builtin") { None } else {
+  if bad_field(fs, "run") || bad_field(fs, "send_keys") || bad_field(fs, "builtin") { option.None } else {
     make_action2(ts, fs)
   }
 }
@@ -158,27 +160,27 @@ fn make_action2(ts, fs) {
   let sf = find_field(fs, "send_keys")
   let bf = find_field(fs, "builtin")
   match bf {
-    Some(verb) -> {
+    option.Some(verb) -> {
       match rf {
-        None -> match sf {
-          None -> if builtin_verb(verb) { Some(Bind(ts, "builtin", verb)) } else { None }
-          Some(_) -> None
+        option.None -> match sf {
+          option.None -> if builtin_verb(verb) { option.Some(Bind(ts, "builtin", verb)) } else { option.None }
+          option.Some(_) -> option.None
         }
-        Some(_) -> None
+        option.Some(_) -> option.None
       }
     }
-    None -> match rf {
-      Some(prog) -> {
+    option.None -> match rf {
+      option.Some(prog) -> {
         match sf {
-          None -> if str.eq(prog, "") { None } else { Some(Bind(ts, "run", prog)) }
-          Some(_) -> None
+          option.None -> if str.eq(prog, "") { option.None } else { option.Some(Bind(ts, "run", prog)) }
+          option.Some(_) -> option.None
         }
       }
-      None -> match sf {
-        Some(seq) -> {
-          if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { None } else { Some(Bind(ts, "send", seq)) }
+      option.None -> match sf {
+        option.Some(seq) -> {
+          if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { option.None } else { option.Some(Bind(ts, "send", seq)) }
         }
-        None -> None
+        option.None -> option.None
       }
     }
   }
@@ -246,8 +248,8 @@ fn bad_field(fs, name) {
     nil -> false
     cons(f, rest) -> if str.eq(toml.field_key(f), name) {
                        match toml.as_str(toml.field_val(f)) {
-                         Some(_) -> false
-                         None -> true
+                         option.Some(_) -> false
+                         option.None -> true
                        }
                      } else { bad_field(rest, name) }
   }
@@ -255,11 +257,11 @@ fn bad_field(fs, name) {
 
 fn find_field(fs, name) {
   match fs {
-    nil -> None
+    nil -> option.None
     cons(f, rest) -> if str.eq(toml.field_key(f), name) {
                        match toml.as_str(toml.field_val(f)) {
-                         Some(s) -> Some(s)
-                         None -> None
+                         option.Some(s) -> option.Some(s)
+                         option.None -> option.None
                        }
                      } else { find_field(rest, name) }
   }
@@ -276,18 +278,11 @@ fn split_tokens(s) {
 
 fn compact(xs, acc) {
   match xs {
-    nil -> list_rev(acc)
+    nil -> list.reverse(acc)
     cons(x, rest) -> if str.eq(x, "") { compact(rest, acc) } else { compact(rest, cons(x, acc)) }
   }
 }
 
-fn list_rev(xs) { rev_into(xs, nil) }
-fn rev_into(xs, acc) {
-  match xs {
-    nil -> acc
-    cons(x, rest) -> rev_into(rest, cons(x, acc))
-  }
-}
 
 // canon_tokens: every token must be in input.ta's name table; the canonical
 // spelling is what leader paths and incoming events are compared by.

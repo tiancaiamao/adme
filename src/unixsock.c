@@ -103,10 +103,11 @@ static int copy_path(HeapString *sp, char *out, size_t cap) {
     return 1;
 }
 
-static Val unixsock_listen(VM *vm, Val *args, int nargs) {
+static Val unixsock_listen(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     last_errno = 0;
-    if (nargs != 1 || !val_is_string(args[0]) || !tls_current_proc) {
+    if (nargs != 1 || !val_is_string(args[0]) || !p) {
         last_errno = EINVAL;
         return val_int(UNIXSOCK_ERR_GENERIC);
     }
@@ -208,7 +209,8 @@ static Val unixsock_listen(VM *vm, Val *args, int nargs) {
  * short-lived actor and wants net.read/net.write to park in the scheduler's
  * poller only when the peer is slow; O_NONBLOCK is reserved for the listener
  * and accepted server sockets. Errors reuse listen's classification. */
-static Val unixsock_connect(VM *vm, Val *args, int nargs) {
+static Val unixsock_connect(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     last_errno = 0;
     if (nargs != 1 || !val_is_string(args[0])) {
@@ -249,7 +251,8 @@ static Val unixsock_connect(VM *vm, Val *args, int nargs) {
     return val_int(fd);
 }
 
-static Val unixsock_unlink(VM *vm, Val *args, int nargs) {
+static Val unixsock_unlink(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     last_errno = 0;
     if (nargs != 1 || !val_is_string(args[0])) {
@@ -274,14 +277,16 @@ static Val unixsock_unlink(VM *vm, Val *args, int nargs) {
     return val_int(1);
 }
 
-static Val unixsock_errno(VM *vm, Val *args, int nargs) {
+static Val unixsock_errno(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
     return val_int(last_errno);
 }
 
-static Val unixsock_takeovers(VM *vm, Val *args, int nargs) {
+static Val unixsock_takeovers(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
@@ -290,14 +295,16 @@ static Val unixsock_takeovers(VM *vm, Val *args, int nargs) {
 
 /* Read-only process facts for A7's default socket path. No state, no errors,
  * no interaction with the four original exports. */
-static Val unixsock_pid(VM *vm, Val *args, int nargs) {
+static Val unixsock_pid(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
     return val_int((long)getpid());
 }
 
-static Val unixsock_uid(VM *vm, Val *args, int nargs) {
+static Val unixsock_uid(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;

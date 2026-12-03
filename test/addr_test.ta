@@ -71,52 +71,52 @@ fn check_int(label, got, want) {
 
 fn arepr(a) {
   match a {
-    ADot -> "."
-    ALast -> "$"
-    ALine(n) -> str.concat("line", str.from_int(n))
-    ARe(p) -> str.concat("re(", str.concat(p, ")"))
-    ARel(b, n) -> str.concat("rel(", str.concat(arepr(b), str.concat(",", str.concat(str.from_int(n), ")"))))
-    ARelRe(b, p, d) -> str.concat("relre(", str.concat(arepr(b), str.concat(",", str.concat(p, str.concat(",", str.concat(str.from_int(d), ")"))))))
-    ABoth(x, y) -> str.concat("both(", str.concat(arepr(x), str.concat(",", str.concat(arepr(y), ")"))))
+    addr.ADot -> "."
+    addr.ALast -> "$"
+    addr.ALine(n) -> str.concat("line", str.from_int(n))
+    addr.ARe(p) -> str.concat("re(", str.concat(p, ")"))
+    addr.ARel(b, n) -> str.concat("rel(", str.concat(arepr(b), str.concat(",", str.concat(str.from_int(n), ")"))))
+    addr.ARelRe(b, p, d) -> str.concat("relre(", str.concat(arepr(b), str.concat(",", str.concat(p, str.concat(",", str.concat(str.from_int(d), ")"))))))
+    addr.ABoth(x, y) -> str.concat("both(", str.concat(arepr(x), str.concat(",", str.concat(arepr(y), ")"))))
   }
 }
 
 // rrepr: 求值结果 -> "lo:hi:e" / "fail:<原因>"
 fn rrepr(r) {
   match r {
-    AAt(lo, hi, e) -> str.concat(str.from_int(lo), str.concat(":", str.concat(str.from_int(hi), str.concat(":", str.from_int(e)))))
-    AFailed(f) -> str.concat("fail:", frepr(f))
+    addr.AAt(lo, hi, e) -> str.concat(str.from_int(lo), str.concat(":", str.concat(str.from_int(hi), str.concat(":", str.from_int(e)))))
+    addr.AFailed(f) -> str.concat("fail:", frepr(f))
   }
 }
 
 fn frepr(f) {
   match f {
-    ANoMatch -> "nomatch"
-    ARangeOut -> "range"
-    ABadRe(why) -> str.concat("badre(", str.concat(why, ")"))
-    AUnsupFail(w) -> str.concat("unsup(", str.concat(w, ")"))
+    addr.ANoMatch -> "nomatch"
+    addr.ARangeOut -> "range"
+    addr.ABadRe(why) -> str.concat("badre(", str.concat(why, ")"))
+    addr.AUnsupFail(w) -> str.concat("unsup(", str.concat(w, ")"))
   }
 }
 
 fn prs(s) {
   match addr.parse(s) {
-    AParsed(a) -> str.concat("ok ", arepr(a))
-    ABadAddr(m) -> "bad"
+    addr.AParsed(a) -> str.concat("ok ", arepr(a))
+    addr.ABadAddr(m) -> "bad"
   }
 }
 
 fn bad(s) {
   match addr.parse(s) {
-    AParsed(a) -> 0
-    ABadAddr(m) -> 1
+    addr.AParsed(a) -> 0
+    addr.ABadAddr(m) -> 1
   }
 }
 
 // ev: 地址源码 + 全文 + dot -> 求值结果字符串
 fn ev(src, t, d) {
   match addr.parse(src) {
-    AParsed(a) -> rrepr(addr.eval(a, t, d))
-    ABadAddr(m) -> str.concat("parse-bad(", str.concat(m, ")"))
+    addr.AParsed(a) -> rrepr(addr.eval(a, t, d))
+    addr.ABadAddr(m) -> str.concat("parse-bad(", str.concat(m, ")"))
   }
 }
 
@@ -125,10 +125,10 @@ fn eva(a, t) { rrepr(addr.eval(a, t, 0)) }
 
 fn lrepr(l) {
   match l {
-    AAddrCmd(a, v) -> str.concat("cmd(", str.concat(arepr(a), str.concat(",", str.concat(v, ")"))))
-    AUnsupLine(w) -> str.concat("unsup(", str.concat(w, ")"))
-    ABadLine(m) -> "bad"
-    APass -> "pass"
+    addr.AAddrCmd(a, v) -> str.concat("cmd(", str.concat(arepr(a), str.concat(",", str.concat(v, ")"))))
+    addr.AUnsupLine(w) -> str.concat("unsup(", str.concat(w, ")"))
+    addr.ABadLine(m) -> "bad"
+    addr.APass -> "pass"
   }
 }
 
@@ -362,8 +362,8 @@ fn main() {
   let big = bigtext(17)
   let ok123 = check_int("the 1.44 MB fixture is the size we think it is", str.length(big), 1441792)
   let ok124 = check_int("nlines on 1.44 MB (SIGABRT zone before the fix)", addr.nlines(big), 131073)
-  let ok125 = check_str("line 100000 of a 1.44 MB text resolves", eva(ALine(100000), big), "1099989:1100000:0")
-  let ok126 = check_str("$ on a 1.44 MB text is the zero-width last line", eva(ALast, big), "1441792:1441792:0")
+  let ok125 = check_str("line 100000 of a 1.44 MB text resolves", eva(addr.ALine(100000), big), "1099989:1100000:0")
+  let ok126 = check_str("$ on a 1.44 MB text is the zero-width last line", eva(addr.ALast, big), "1441792:1441792:0")
 
   // ---- R3（必修）：反向搜索 = 「lo 之前最后一个匹配头」，O(log n) 次扫描 ----
   // 1.44 MB × 密集命中：旧 walk_back 每个匹配重跑整段（48 KB 就要 256 秒），

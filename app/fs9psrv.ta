@@ -162,20 +162,20 @@ fn router_loop(ed, cs, shared) {
         _ -> {
           let st0 = fs9p.log_set(cli_st(cs, fd), fs9p.log_read(shared, 0, 65536))
           let out = fs9pedge.step(ed, st0, frame)
-          let st1 = car(out)
+          let st1 = fs9p.step_state(out)
           let text = fs9p.log_read(st1, 0, 65536)
           let shared2 = fs9p.log_set(shared, text)
           let cs2 = publish(cli_put(cs, fd, st1), text)
           // Mirror the aggregate BEFORE the client can observe its reply:
           // editor mailbox order then puts the count ahead of the next key.
           let _w = watch_delta(ed, cs, cs2)
-          let n = write_all(fd, car(cdr(out)), 0)
+          let n = write_all(fd, fs9p.step_reply(out), 0)
           send(who, n)
           router_loop(ed, cs2, shared2)
         }
       }
     }
-    EdEventPush(wid, payload) -> {
+    editor.EdEventPush(wid, payload) -> {
       // Editor watch ids are ints; fs9p pend tables key them as strings.
       let w = str.from_int(wid)
       let cs2 = fanout(ed, w, payload, cs, fs9p.log_read(shared, 0, 65536), nil)
@@ -232,8 +232,8 @@ fn drain(ed, wid, payload, fd, st) {
   let n0 = fs9p.pend_count(st, wid)
   if n0 <= 0 { st } else {
     let out = fs9pedge.push_event(ed, st, wid, payload)
-    let _w = write_all(fd, car(cdr(out)), 0)
-    let st2 = car(out)
+    let _w = write_all(fd, fs9p.step_reply(out), 0)
+    let st2 = fs9p.step_state(out)
     if fs9p.pend_count(st2, wid) < n0 { drain(ed, wid, payload, fd, st2) } else { st2 }
   }
 }

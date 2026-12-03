@@ -23,38 +23,38 @@ const ESC = "\x1b"
 // Color equality is pointer identity for ADTs with payloads, so compare hex.
 fn hx(o) {
   match o {
-    None -> "<none>"
-    Some(c) -> color.to_hex(c)
+    option.None -> "<none>"
+    option.Some(c) -> color.to_hex(c)
   }
 }
 fn parts(st) {
   match st {
-        Styles(fg, bg, bold, italic, underline) -> str.concat(hx(fg), str.concat("/", str.concat(hx(bg),
+        color.Styles(fg, bg, bold, italic, underline) -> str.concat(hx(fg), str.concat("/", str.concat(hx(bg),
       str.concat("/", str.concat(bit(bold), str.concat("/", str.concat(bit(italic), str.concat("/", bit(underline)))))))))
   }
 }
 fn bit(b) { if b { "1" } else { "0" } }
 fn is_none(o) {
   match o {
-    None -> true
-    Some(c) -> false
+    option.None -> true
+    option.Some(c) -> false
   }
 }
 
 // A scheme WITHOUT search/error: ad's own colorschemes have neither key.
 fn small_scheme() {
-  ColorScheme(Color(0, 0, 0), Color(1, 2, 3),
-    Color(4, 5, 6), Color(7, 8, 9), Color(10, 11, 12),
-    cons(Syn("default", style("#111111", "#222222", false, false, false)),
-    cons(Syn("markup", style("#333333", "#444444", false, false, false)),
-    cons(Syn("markup.link", style("#555555", "#666666", false, false, false)), nil))))
+  color.ColorScheme(color.Color(0, 0, 0), color.Color(1, 2, 3),
+    color.Color(4, 5, 6), color.Color(7, 8, 9), color.Color(10, 11, 12),
+    cons(color.Syn("default", style("#111111", "#222222", false, false, false)),
+    cons(color.Syn("markup", style("#333333", "#444444", false, false, false)),
+    cons(color.Syn("markup.link", style("#555555", "#666666", false, false, false)), nil))))
 }
 fn style(fg, bg, bold, italic, underline) {
   match color.from_hex(fg) {
-    None -> Styles(None, None, bold, italic, underline)
-    Some(f) -> match color.from_hex(bg) {
-      None -> Styles(None, None, bold, italic, underline)
-      Some(g) -> Styles(Some(f), Some(g), bold, italic, underline)
+    option.None -> color.Styles(option.None, option.None, bold, italic, underline)
+    option.Some(f) -> match color.from_hex(bg) {
+      option.None -> color.Styles(option.None, option.None, bold, italic, underline)
+      option.Some(g) -> color.Styles(option.Some(f), option.Some(g), bold, italic, underline)
     }
   }
 }
@@ -68,11 +68,11 @@ fn main() {
   let c2 = color.from_hex("#ff9e3b")
   let fails = fails + ck("from_hex without # accepts uppercase", str.eq(hx(c1), "#FF9E3B"))
   let fails = fails + ck("from_hex with # accepts lowercase", str.eq(hx(c2), "#FF9E3B"))
-  let fails = fails + ck_str("to_hex round-trips", color.to_hex(match c2 { Some(c) -> c; None -> Color(0, 0, 0) }), "#FF9E3B")
+  let fails = fails + ck_str("to_hex round-trips", color.to_hex(match c2 { option.Some(c) -> c; option.None -> color.Color(0, 0, 0) }), "#FF9E3B")
   let fails = fails + ck("from_hex bad length is None", is_none(color.from_hex("#12345")))
   let fails = fails + ck("from_hex non-hex digits are None", is_none(color.from_hex("#GGHHII")))
   let fails = fails + ck("from_hex empty string is None", is_none(color.from_hex("")))
-  let fails = fails + ck_str("from_hex black", color.to_hex(match color.from_hex("#000000") { Some(c) -> c; None -> Color(1, 1, 1) }), "#000000")
+  let fails = fails + ck_str("from_hex black", color.to_hex(match color.from_hex("#000000") { option.Some(c) -> c; option.None -> color.Color(1, 1, 1) }), "#000000")
 
   // styles_for: exact -> dotted parents -> default
   let s = small_scheme()
@@ -86,18 +86,18 @@ fn main() {
 
   // as_ansi: exact bytes, fg before bg, attributes last
   let def = match color.from_hex("#E6D29E") {
-    Some(f) -> match color.from_hex("#1B1720") {
-      Some(b) -> Styles(Some(f), Some(b), false, false, false)
-      None -> Styles(None, None, false, false, false)
+    option.Some(f) -> match color.from_hex("#1B1720") {
+      option.Some(b) -> color.Styles(option.Some(f), option.Some(b), false, false, false)
+      option.None -> color.Styles(option.None, option.None, false, false, false)
     }
-    None -> Styles(None, None, false, false, false)
+    option.None -> color.Styles(option.None, option.None, false, false, false)
   }
   let dot = match color.from_hex("#336677") {
-    Some(b) -> match color.from_hex("#E6D29E") {
-      Some(f) -> Styles(Some(f), Some(b), false, false, false)
-      None -> Styles(None, None, false, false, false)
+    option.Some(b) -> match color.from_hex("#E6D29E") {
+      option.Some(f) -> color.Styles(option.Some(f), option.Some(b), false, false, false)
+      option.None -> color.Styles(option.None, option.None, false, false, false)
     }
-    None -> Styles(None, None, false, false, false)
+    option.None -> color.Styles(option.None, option.None, false, false, false)
   }
   let fails = fails + ck_str("as_ansi default fg/bg order",
     color.as_ansi(def), str.concat(str.concat(ESC, "[38;2;230;210;158m"), str.concat(ESC, "[48;2;27;23;32m")))
@@ -105,11 +105,11 @@ fn main() {
     color.as_ansi(dot), str.concat(str.concat(ESC, "[38;2;230;210;158m"), str.concat(ESC, "[48;2;51;102;119m")))
   let fails = fails + ck_str("as_ansi bold", color.as_ansi(style("#FF9E3B", "#000000", true, false, false)),
     str.concat(str.concat(str.concat(ESC, "[38;2;255;158;59m"), str.concat(ESC, "[48;2;0;0;0m")), str.concat(ESC, "[1m")))
-  let fails = fails + ck_str("as_ansi italic", color.as_ansi(Styles(None, None, false, true, false)), str.concat(ESC, "[3m"))
-  let fails = fails + ck_str("as_ansi underline", color.as_ansi(Styles(None, None, false, false, true)), str.concat(ESC, "[4m"))
-  let fails = fails + ck_str("as_ansi attribute order", color.as_ansi(Styles(None, None, true, true, true)),
+  let fails = fails + ck_str("as_ansi italic", color.as_ansi(color.Styles(option.None, option.None, false, true, false)), str.concat(ESC, "[3m"))
+  let fails = fails + ck_str("as_ansi underline", color.as_ansi(color.Styles(option.None, option.None, false, false, true)), str.concat(ESC, "[4m"))
+  let fails = fails + ck_str("as_ansi attribute order", color.as_ansi(color.Styles(option.None, option.None, true, true, true)),
     str.concat(str.concat(str.concat(ESC, "[1m"), str.concat(ESC, "[3m")), str.concat(ESC, "[4m")))
-  let fails = fails + ck_str("empty Styles emits nothing", color.as_ansi(Styles(None, None, false, false, false)), "")
+  let fails = fails + ck_str("empty Styles emits nothing", color.as_ansi(color.Styles(option.None, option.None, false, false, false)), "")
 
   // derived tags read the top-level scheme fields, not new config keys
   let fails = fails + ck_str("signcol from signcol_fg/bg", parts(color.styles_for(d, "signcol")), "#544863/#1B1720/0/0/0")

@@ -27,13 +27,14 @@ import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "tinyactor:lib/time"
 import "tinyactor:lib/ts"
+import "tinyactor:lib/option"
 
 pub type Cfg {
-  Cfg(on: int, parser_dir: string, query_dir: string, maps: list, explicit: list)
+  Cfg(on: int, parser_dir: string, query_dir: string, maps: List(FileMap), explicit: List(FileMap))
 }
 
 pub type FileMap {
-  FileMap(lang: string, extensions: list, filenames: list, first_lines: list)
+  FileMap(lang: string, extensions: List(String), filenames: List(String), first_lines: List(String))
 }
 
 // The semantic layer's line/column run. Screen turns it into its own StyleRun
@@ -43,7 +44,7 @@ pub type SynRun {
 }
 
 pub type Frame {
-  Frame(runs: list, msg: string)
+  Frame(runs: List(SynRun), msg: string)
 }
 
 type Cap { Cap(start: int, end: int, tag: string) }
@@ -63,7 +64,7 @@ pub type Window { Window(start: int, count: int, clipped: int) }
 
 // The visible slice inside the parsed context window: exact rows to colour,
 // plus the byte offset/length of their joined text for the overlap query.
-type Visible { Visible(lines: list, base: int, vlen: int) }
+type Visible { Visible(lines: List(String), base: int, vlen: int) }
 
 // Byte bounds of exactly `n` newline-separated rows inside `text`, starting
 // at byte `off`. Pure C-level char scans: no prefix string is allocated.
@@ -122,8 +123,8 @@ pub fn query_dir(c) {
 // load(): same path rule as C2's theme.load(). No HOME -> no config -> off.
 pub fn load() {
   match os.getenv("HOME") {
-    None -> off()
-    Some(home) -> {
+    option.None -> off()
+    option.Some(home) -> {
       let p = str.concat(home, "/.adme/config.toml")
       if file.exists(p) != 1 {
         from_text("", home, str.concat(home, "/.adme"))
@@ -142,7 +143,7 @@ pub fn from_text(text, home, base) {
   let q = str_val(es, cons("tree_sitter", cons("syntax_query_dir", nil)), "~/.adme/tree-sitter/queries")
   let ovs = file_maps(es)
   Cfg(1, theme.resolve_path(p, home, base), theme.resolve_path(q, home, base),
-    merge(defaults(), ovs), langs(ovs))
+    merge(defaults(), ovs), ovs)
 }
 
 fn defaults() {
@@ -160,21 +161,21 @@ fn merge(defs, ovs) {
   list.append(filter_out(defs, ls), ovs)
 }
 
-fn filter_out(ms, ls) {
+fn filter_out(ms : List(FileMap), ls : List(String)) -> List(FileMap) {
   match ms {
     nil -> nil
     cons(m, t) -> if in_str(lang_of(m), ls) == 1 { filter_out(t, ls) } else { cons(m, filter_out(t, ls)) }
   }
 }
 
-fn langs(ms) {
+fn langs(ms : List(FileMap)) -> List(String) {
   match ms {
     nil -> nil
     cons(m, t) -> cons(lang_of(m), langs(t))
   }
 }
 
-fn lang_of(m) {
+fn lang_of(m : FileMap) -> string {
   match m { FileMap(l, _, _, _) -> l }
 }
 
@@ -185,7 +186,7 @@ fn file_maps(es) { maps_for(config_langs(es, nil), es) }
 fn config_langs(es, acc) {
   match es {
     nil -> acc
-    cons(Entry(p, _), t) ->
+    cons(toml.Entry(p, _), t) ->
       if is_filetype(p) && in_str(list.nth(p, 1), acc) == 0 {
         config_langs(t, list.append(acc, cons(list.nth(p, 1), nil)))
       } else {
@@ -207,10 +208,10 @@ fn maps_for(ls, es) {
   }
 }
 
-fn field_vals(es, lang, key) {
+fn field_vals(es, lang : string, key : string) -> List(string) {
   match es {
     nil -> nil
-    cons(Entry(p, VArray(vs)), t) ->
+    cons(toml.Entry(p, toml.VArray(vs)), t) ->
       if list.length(p) == 3 && is_filetype(p) && str.eq(list.nth(p, 1), lang) &&
           str.eq(list.nth(p, 2), key) {
         str_vals(vs)
@@ -224,7 +225,7 @@ fn field_vals(es, lang, key) {
 fn str_vals(vs) {
   match vs {
     nil -> nil
-    cons(VStr(s), t) -> cons(s, str_vals(t))
+    cons(toml.VStr(s), t) -> cons(s, str_vals(t))
     cons(_, t) -> str_vals(t)
   }
 }
@@ -232,9 +233,9 @@ fn str_vals(vs) {
 fn str_val(es, path, fallback) {
   match es {
     nil -> fallback
-    cons(Entry(p, v), t) ->
+    cons(toml.Entry(p, v), t) ->
       if path_eq(p, path) {
-        match v { VStr(s) -> s; _ -> fallback }
+        match v { toml.VStr(s) -> s; _ -> fallback }
       } else {
         str_val(t, path, fallback)
       }
@@ -278,7 +279,7 @@ fn detect_maps(ms, base, first) {
   }
 }
 
-fn match_map(m, base, first) {
+fn match_map(m : FileMap, base : string, first : string) -> string {
   match m {
     FileMap(lang, exts, names, pres) -> {
       if in_str(base, names) == 1 {
@@ -295,14 +296,14 @@ fn match_map(m, base, first) {
   }
 }
 
-fn in_str(s, ss) {
+fn in_str(s : string, ss : List(string)) -> int {
   match ss {
     nil -> 0
     cons(h, t) -> if str.eq(s, h) { 1 } else { in_str(s, t) }
   }
 }
 
-fn prefix_in(s, ps) {
+fn prefix_in(s : string, ps : List(string)) -> int {
   match ps {
     nil -> 0
     cons(h, t) ->
@@ -314,12 +315,12 @@ fn prefix_in(s, ps) {
   }
 }
 
-fn base_of(p) {
+fn base_of(p : string) -> string {
   let i = last_of(p, 47)
   str.substr(p, i + 1, str.length(p) - i - 1)
 }
 
-fn ext_of(base) {
+fn ext_of(base : string) -> string {
   let i = last_of(base, 46)
   if i < 0 || i == str.length(base) - 1 {
     ""
@@ -334,8 +335,8 @@ fn last_from(s, ch, i) {
   if i < 0 { -1 } else { if str.char_at(s, i) == ch { i } else { last_from(s, ch, i - 1) } }
 }
 
-pub fn explicit(c, lang) {
-  match c { Cfg(_, _, _, _, xs) -> in_str(lang, xs) }
+pub fn explicit(c, lang : string) -> int {
+    match c { Cfg(_, _, _, _, xs) -> in_str(lang, langs(xs)) }
 }
 
 pub fn too_long(line, limit) {
@@ -583,7 +584,7 @@ type ColAt { ColAt(col: int, at: int) }
 fn advance_to(text, i, col, target) {
   if i >= target { ColAt(col, i) } else {
     match view.step(text, i) {
-      Cp(cp, k) -> advance_to(text, i + k, col + view.advw(cp, col), target)
+      view.Cp(cp, k) -> advance_to(text, i + k, col + view.advw(cp, col), target)
     }
   }
 }
@@ -665,7 +666,7 @@ fn clip_all(rs, cols) {
 // ad/neovim "later wins": each new run clips every earlier run on its line.
 // Runs live in per-line buckets, so a 100-run frame clips ~5 peers instead of
 // re-walking all 100 runs for every insertion (O(runs²) -> O(runs × lines)).
-type Bucket { Bucket(line: int, runs: list) }
+type Bucket { Bucket(line: int, runs: List(SynRun)) }
 
 pub fn merge_runs(rs) { sort_runs(flatten_buckets(merge_buckets(rs, nil))) }
 

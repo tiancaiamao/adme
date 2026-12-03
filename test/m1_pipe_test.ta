@@ -79,6 +79,18 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 import "tinyactor:lib/time"
 import "tinyactor:lib/file"
+type SnkCmd {
+  SCmdGet(from: Pid)
+  SCmdDump(from: Pid)
+  SCmdCount(from: Pid)
+  SCmdExit(from: Pid)
+}
+
+type FakeCmd {
+  FCmdLog(ask: Pid)
+  FCmdFinish(ask: Pid)
+}
+
 
 const NCHECKS = 46
 
@@ -97,16 +109,16 @@ const FIXI = "echo $HOME\nzzz"
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    SCmdDump(from) -> {
       send(from, last)
       sink(last, ex, cnt)
     }
-    cons('count, from) -> {
+    SCmdCount(from) -> {
       send(from, cnt)
       sink(last, ex, cnt)
     }
-    cons('exit, from) -> {
+    SCmdExit(from) -> {
       send(from, ex)
       sink(last, ex, cnt)
     }
@@ -115,19 +127,19 @@ fn sink(last, ex, cnt) {
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, SCmdDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, SCmdCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, SCmdExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -141,15 +153,15 @@ fn sexit(snk) {
 //   'finish -> send ExecExit(0) to the LAST request's reply address
 fn fx(log, pend, from) {
   match recv() {
-    ExecReq(script, dest, who) ->
+    exec.ExecReq(script, dest, who) ->
       fx(str.concat(log, req_rec_a(dest, script)), 1, who)
-    ExecReqIn(cmd, input, dest, who) ->
+    exec.ExecReqIn(cmd, input, dest, who) ->
       fx(str.concat(log, req_rec_r(dest, cmd, input)), 1, who)
-    cons('log, ask) -> {
+    FCmdLog(ask) -> {
       send(ask, log)
       fx(log, pend, from)
     }
-    cons('finish, ask) -> {
+    FCmdFinish(ask) -> {
       fx_finish(pend, from)
       send(ask, "ok")
       fx(log, 0, from)
@@ -175,11 +187,11 @@ fn req_rec_r(dest, cmd, input) {
 
 fn dmark(dest) {
   match dest {
-    XAppend -> "A"
-    XReplace -> "R"
-    XDiscard -> "D"
-    XInsert -> "I"
-    XArgv -> "G"
+    exec.XAppend -> "A"
+    exec.XReplace -> "R"
+    exec.XDiscard -> "D"
+    exec.XInsert -> "I"
+    exec.XArgv -> "G"
   }
 }
 
@@ -187,16 +199,16 @@ fn fx_finish(pend, from) {
   if pend == 1 { fx_exit(from) } else { nil }
 }
 
-fn fx_exit(from) { send(from, ExecExit(0)) }
+fn fx_exit(from) { send(from, exec.ExecExit(0)) }
 
 fn fxlog(fx1) {
-  send(fx1, cons('log, self()))
+  send(fx1, FCmdLog(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn fx_finish_now(fx1) {
-  send(fx1, cons('finish, self()))
+  send(fx1, FCmdFinish(self()))
   recv_after(5000)
 }
 
@@ -275,15 +287,15 @@ fn has_at(txt, sub, i) {
 // ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -307,7 +319,7 @@ fn mkfx(rows, cols, txt) {
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "t4.txt", 0, rows, cols)
   let fx1 = spawn(fn { fx("", 0, nil) })
-  let _l = send(ed, EdExecLink(fx1))
+  let _l = send(ed, editor.EdExecLink(fx1))
   cons(buf, cons(ed, cons(snk, cons(fx1, nil))))
 }
 
@@ -317,7 +329,7 @@ fn mkex(rows, cols, txt) {
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "/tmp/adme-u1-pipe.txt", 0, rows, cols)
   let ex = exec.start()
-  let _l = send(ed, EdExecLink(ex))
+  let _l = send(ed, editor.EdExecLink(ex))
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
@@ -325,7 +337,15 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 fn p_fx(p) { car(cdr(cdr(cdr(p)))) }
-fn p_ex(p) { car(cdr(cdr(cdr(p)))) }
+
+type Mkexx {
+  Mkexx(buf: Pid, ed: Pid, snk: Pid, ex: exec.ExecLink)
+}
+
+fn x_buf(p) { match p { Mkexx(b, _, _, _) -> b } }
+fn x_ed(p) { match p { Mkexx(_, e, _, _) -> e } }
+fn x_snk(p) { match p { Mkexx(_, _, s, _) -> s } }
+fn x_ex(p) { match p { Mkexx(_, _, _, e) -> e } }
 
 // mkexx: mkex with the exec actor's pid kept, so a SECOND editor can share
 // one actor (R16's actor-survival assertion).
@@ -335,11 +355,11 @@ fn mkexx(rows, cols, txt) {
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "t4.txt", 0, rows, cols)
   let ex = exec.start()
-  let _l = send(ed, EdExecLink(ex))
-  cons(buf, cons(ed, cons(snk, cons(ex, nil))))
+  let _l = send(ed, editor.EdExecLink(ex))
+  Mkexx(buf, ed, snk, ex)
 }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // big_str/up_str: 2^n copies of "a" / "A" by doubling (131072 at n=17).
 fn big_str(n) {
@@ -370,7 +390,7 @@ fn main() {
   let f1b = check_bool("F1b while typing, the cmdline echoes the prompt and the command (`|tr a-z A-Z`)",
     has(d1, "|tr a-z A-Z"))
   keys(ed1, "\r")
-  let f1a = check_str("F1 `V` `|tr a-z A-Z` ⏎ sends ONE ExecReqIn: cmd without the prompt byte, stdin = the line WITH its \"\\n\"",
+  let f1a = check_str("F1 `V` `|tr a-z A-Z` ⏎ sends ONE exec.ExecReqIn: cmd without the prompt byte, stdin = the line WITH its \"\\n\"",
     wait_log(p_fx(p1), "<R|10|tr a-z A-Z|8|echo hi\n>", 3000), "<R|10|tr a-z A-Z|8|echo hi\n>")
 
   let p2 = mkfx(24, 80, FIXE)
@@ -444,7 +464,7 @@ fn main() {
   let f8b = check_str("F8 a second `|` request while that child runs sends NOTHING yet (queued, not concurrent)",
     fxlog(p_fx(p8)), "<R|7|cmd one|8|echo hi\n>")
   let _f8 = fx_finish_now(p_fx(p8))
-  let f8c = check_str("F8 ... and it goes out after the first ExecExit — its stdin is 20 bytes (`j` was applied while the child ran)",
+  let f8c = check_str("F8 ... and it goes out after the first exec.ExecExit — its stdin is 20 bytes (`j` was applied while the child ran)",
     wait_log(p_fx(p8), "<R|7|cmd one|8|echo hi\n><R|7|cmd two|20|echo hi\nfoo bar baz\n>", 3000),
     "<R|7|cmd one|8|echo hi\n><R|7|cmd two|20|echo hi\nfoo bar baz\n>")
 
@@ -605,9 +625,9 @@ fn main() {
   // editor reports `exec: timeout`, and the SAME actor still serves `|` and
   // `@` afterwards (R16/R16b run on a fresh editor linked to po's actor).
   let po = mkexx(24, 80, "sentry\n")
-  let snk_o = p_snk(po)
+  let snk_o = x_snk(po)
   let _qo = quiesce(snk_o, 2000)
-  keys(p_ed(po), "V|sleep 120\r")
+  keys(x_ed(po), "V|sleep 120\r")
   let _wt = wait_dump(snk_o, "exec: timeout", 30000)
   let r22 = check_bool("R15 a wedged child is killed BOUNDED: the status line reports `exec: timeout`",
     has(_wt, "exec: timeout"))
@@ -616,7 +636,7 @@ fn main() {
   // stdout is NOT written — the buffer is byte-identical and the V selection
   // survives (still inverse on screen), ready for the next command.
   let r23 = check_str("R15b the timeout does NOT touch the buffer (143 = our kill: no replacement, FIX1 semantics)",
-    wait_whole(p_buf(po), "sentry\n", 4000), "sentry\n")
+    wait_whole(x_buf(po), "sentry\n", 4000), "sentry\n")
   let r23b = check_bool("R15c the selection SURVIVES the timeout (the V range is still inverse on screen)",
     has(d15, "row \"sentry\" 0:6:dot"))
 
@@ -624,7 +644,7 @@ fn main() {
   let _sdq = seed(pq_buf, "sentry\n")
   let snk_q = spawn(fn { sink("", 0, 0) })
   let edq = editor.start(pq_buf, snk_q, "t4c.txt", 0, 24, 80)
-  let _lq = send(edq, EdExecLink(p_ex(po)))
+  let _lq = send(edq, editor.EdExecLink(x_ex(po)))
   let _qq = recv_after(800)
   keys(edq, "V|tr a-z A-Z\r")
   let r24 = check_str("R16 after the timeout `|` still COMPLETES on the SAME exec actor",
@@ -692,9 +712,9 @@ fn main() {
   let _x10 = recv_after(200)
   keys(p_ed(pn), ":q!\r")
   let _xe10 = wait_exit2(snk_n, 3000)
-  keys(p_ed(po), "\x1b")
+  keys(x_ed(po), "\x1b")
   let _xo1 = recv_after(200)
-  keys(p_ed(po), ":q!\r")
+  keys(x_ed(po), ":q!\r")
   let _xe11 = wait_exit2(snk_o, 3000)
   keys(edq, "\x1b")
   let _xo2 = recv_after(200)

@@ -51,7 +51,7 @@ pub type AAddr {
 pub type AFail {
   ANoMatch               // /re/ 没有匹配
   ARangeOut              // 行号 / 相对行越界
-  ABadRe(reason)         // 正则编译失败（引擎的 BadPattern 原因原样带出）
+  ABadRe(reason)         // 正则编译失败（引擎的 regexp.BadPattern 原因原样带出）
   AUnsupFail(what)       // 求值期不支持（T1 目前没有这种错误，留给 T2）
 }
 
@@ -62,7 +62,7 @@ pub type ARes {
 }
 
 // 一行冒号命令的解析结果。
-pub type ALine {
+pub type ALineCmd {
   AAddrCmd(a, verb)      // 地址 [+ 动词]；verb="" 表示裸地址（T1 = goto）
   AUnsupLine(what)       // `:s` 这类词头就是挂账动词
   ABadLine(msg)          // 语法错误 / 尾巴不认识
@@ -111,7 +111,7 @@ pub type AComma {
 
 // ---- 冒号命令行入口 ----
 
-// line: 冒号命令行（冒号可有可无，前导空白照吃）-> ALine。
+// line: 冒号命令行（冒号可有可无，前导空白照吃）-> ALineCmd。
 // 判定顺序很重要：只有「地址起头符」（. $ / + - , 数字）或「挂账动词词头」才
 // 进地址文法，其余一律 APass —— 这就是 `:w :q :wq :kill` 一个字都不变的保证。
 //
@@ -195,10 +195,9 @@ pub fn parse(s) {
 // run: 文法前缀 -> APre。mpc 的错误自带 line/col 与"期待什么"，原样带出。
 pub fn run(s) {
   let r = address()(s, 0)
-  if mpc.ok?(r) {
-    PreOk(car(cdr(r)), cdr(cdr(r)))
-  } else {
-    PreBad(mpc.fmt_err(s, r))
+  match r {
+    mpc.Ok(a, i) -> PreOk(a, i)
+    mpc.Err(_, _) -> PreBad(mpc.fmt_err(s, r))
   }
 }
 
@@ -412,9 +411,10 @@ fn suffix() {
     mpc.pmap(fn(p) { ASre(0, p) }, slash_re()),
     mpc.pmap(fn(n) { ASline(0, n) }, digit1())
   )))
-  match r {
-    nil -> mpc.ret(ASline(sign_of(op), 1))
-    _ -> mpc.ret(with_sign(op, r))
+    if null?(r) {
+    mpc.ret(ASline(sign_of(op), 1))
+  } else {
+    mpc.ret(with_sign(op, r))
   }
 }
 
@@ -453,7 +453,7 @@ fn slash_re() {
         if j < 0 {
           mpc.err_at("expecting /", i)
         } else {
-          cons('ok, cons(str.substr(s, i + 1, j - i - 1), j + 1))
+                    mpc.Ok(str.substr(s, i + 1, j - i - 1), j + 1)
         }
       } else {
         mpc.err_at("expecting /", i)
@@ -603,8 +603,8 @@ pub fn find_from(t, pat, from) {
     } else {
       let s = str.substr(t, f, tlen - f)
       match regexp.compile(pat) {
-        BadPattern(why) -> AFailed(ABadRe(why))
-        Compiled(_re) -> {
+        regexp.BadPattern(why) -> AFailed(ABadRe(why))
+        regexp.Compiled(_re) -> {
           let m = regexp.find(pat, s)
           let ml = str.length(m)
           if ml == 0 {
@@ -918,8 +918,8 @@ pub fn subst(t, lo, hi, pat, repl, g, ln) {
   } else {
     // 编译错误在这里一次报清（find_from 逐行再报也一样，但先编译少 k 次编译）
     match regexp.compile(pat) {
-      BadPattern(why) -> SFail(ABadRe(why))
-      Compiled(_) ->
+      regexp.BadPattern(why) -> SFail(ABadRe(why))
+      regexp.Compiled(_) ->
         if hi < lo {
           SNone
         } else {

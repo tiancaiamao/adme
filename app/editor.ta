@@ -67,6 +67,7 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/cmd"
 import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/fileio"
+import "github.com/tiancaiamao/adme:app/fs9p"
 import "github.com/tiancaiamao/adme:app/input"
 import "github.com/tiancaiamao/adme:app/keyscfg"
 import "github.com/tiancaiamao/adme:app/leader"
@@ -80,6 +81,7 @@ import "tinyactor:lib/path"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/outq"
+import "tinyactor:lib/option"
 // messages the editor receives
 pub type EdMsg {
   Bytes(b: string) // raw input bytes from the terminal layer
@@ -245,7 +247,30 @@ type MtEntry {
 }
 
 type WinsState {
-  Wins(tree, focus, rows, cols, park, next, br, mt: list)
+  Wins(tree, focus, rows, cols, park, next, br, mt: List(MtEntry))
+}
+
+pub type WinRow {
+  WinRow(wid: int, path: string, dirty: int, bufs: Pid, ae: string, dot: int,
+    lines: List(string), isout: int, cf: int)
+}
+pub type BufRow {
+  BufRow(bid: int, path: string, dirty: int, isout: int, pid: Pid)
+}
+pub type Snapshot {
+  Snapshot(focus: int, wins: List(WinRow), body: string, bufs: List(BufRow))
+}
+
+type FeedEv {
+  EvIn(e: input.Event)
+  EvEd(e: EdMsg)
+  EvEx(e: exec.ExecNote)
+}
+fn wrap_inputs(xs) {
+  match xs {
+    nil -> nil
+    cons(e, t) -> cons(EvIn(e), wrap_inputs(t))
+  }
 }
 
 type MsgState {
@@ -303,7 +328,7 @@ fn init_st_cfg(buf, snk, path, crlf, rows, cols, cfg, np, cli, mt) {
   // the dispenser hands out 1 next), no leader sequence is open, and the focus
   // is a file window — `+output` is created lazily, on the first EdOutput
   // (spec §2.5(2)).
-  let tree = LLeaf(win.win_new(0, buf, nil, 0, 0, 0, 0, path, 0, crlf, SelNone, "1,$"))
+  let tree = win.LLeaf(win.win_new(0, buf, nil, 0, 0, 0, 0, path, 0, crlf, win.SelNone, "1,$"))
   // B3-12a: bid 1 is the buffer that exists before any window key is pressed.
   let br = win.buf_add(nil, buf, path, 0, crlf)
   let wld = nil
@@ -311,7 +336,7 @@ fn init_st_cfg(buf, snk, path, crlf, rows, cols, cfg, np, cli, mt) {
   // M1-T1b: xp (the exec actor's link) is nil until EdExecLink arrives and xq
   // (the exec queue) is empty — an editor that was never linked simply refuses
   // an EdExec with a status line, which is what every pre-T1b test sees.
-  request(Ed(Cmd("normal", "", "", wld, "", 0), Doc("", 0, 0, path, crlf, 0, wio, buf, -1, SelNone, "1,$"), Wins(tree, 0, rows, cols, nil, 1, br, mt), Msg("", 0, RegNone), Io(snk, EdIst(input.new(), cfg, np, cli, 0), 0, 0, 0, nil, nil, nil, nil)))
+  request(Ed(Cmd("normal", "", "", wld, "", 0), Doc("", 0, 0, path, crlf, 0, wio, buf, -1, win.SelNone, "1,$"), Wins(tree, 0, rows, cols, nil, 1, br, mt), Msg("", 0, RegNone), Io(snk, EdIst(input.new(), cfg, np, cli, 0), 0, 0, 0, nil, nil, nil, nil)))
 }
 
 // ---- mtime baseline registry (design §4.8) -------------------------------
@@ -375,24 +400,24 @@ fn ed_step(syn, st, r) {
   if null?(r) {
     // timer fired: pending Esc becomes Esc key (or a no-op flush)
     match input.flush(ist_of(st)) {
-      Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), evs)))
-      DReq(_, _) -> ed_loop(syn, st)
-      DBad(_, _) -> ed_loop(syn, st)
+      input.Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), wrap_inputs(evs))))
+      fs9p.DReq(_, _) -> ed_loop(syn, st)
+      fs9p.DBad(_, _) -> ed_loop(syn, st)
     }
   } else {
     match r {
       Bytes(bt) -> {
         match input.decode(ist_of(st), bt) {
-          Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), evs)))
-          DReq(_, _) -> ed_loop(syn, st)
-          DBad(_, _) -> ed_loop(syn, st)
+          input.Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), wrap_inputs(evs))))
+          fs9p.DReq(_, _) -> ed_loop(syn, st)
+          fs9p.DBad(_, _) -> ed_loop(syn, st)
         }
       }
-      BViewOk(lines, ep2) -> ed_loop(syn, view_ok(syn, st, lines, ep2))
+      buffer.BViewOk(lines, ep2) -> ed_loop(syn, view_ok(syn, st, lines, ep2))
       // T5c internal resize event from the term watcher (never decoded, so it
       // does not occupy a §5.1 key). Same dispatch gate as EdOutput: a frame
       // in flight drains it before applying, never mutating its snapshot.
-      Resize(rr, rc) -> ed_loop(syn, settle(feed(st, cons(Resize(rr, rc), nil))))
+      input.Resize(rr, rc) -> ed_loop(syn, settle(feed(st, cons(EvIn(input.Resize(rr, rc)), nil))))
       EdLayout(from) -> {
         let _s = send(from, layout_dump(st))
         ed_loop(syn, st)
@@ -454,37 +479,37 @@ fn ed_step(syn, st, r) {
       // dispatch gate as input, so while a frame is in flight it is queued and
       // applied in stream order by that frame's drain — the editor never
       // mutates state the in-flight snapshot was requested for.
-            EdOutput(txt) -> ed_loop(syn, settle(feed(st, cons(EdOutput(txt), nil))))
+            EdOutput(txt) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdOutput(txt)), nil))))
       // M1-T1b: the link and the request enter through the same gate (below,
       // `_` is an idle no-op, so they MUST be named here to be handled at all).
-      EdExecLink(p) -> ed_loop(syn, settle(feed(st, cons(EdExecLink(p), nil))))
-      EdExec(script) -> ed_loop(syn, settle(feed(st, cons(EdExec(script), nil))))
-      EdStartupMsg(txt) -> ed_loop(syn, settle(feed(st, cons(EdStartupMsg(txt), nil))))
+      EdExecLink(p) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdExecLink(p)), nil))))
+      EdExec(script) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdExec(script)), nil))))
+      EdStartupMsg(txt) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdStartupMsg(txt)), nil))))
 
       // M1-T1b: the exec actor's notes enter through the SAME gate as input
       // (they are just events), so a chunk that lands while a frame is in
       // flight is drained by that frame — never into the state the in-flight
       // snapshot was requested for.
-            ExecOut(txt) -> ed_loop(syn, settle(feed(st, cons(ExecOut(txt), nil))))
-      ExecExit(code) -> ed_loop(syn, settle(feed(st, cons(ExecExit(code), nil))))
-      ExecErr(why) -> ed_loop(syn, settle(feed(st, cons(ExecErr(why), nil))))
+            exec.ExecOut(txt) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecOut(txt)), nil))))
+      exec.ExecExit(code) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecExit(code)), nil))))
+      exec.ExecErr(why) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecErr(why)), nil))))
       // M1-T4: a replace child's stderr — the same gate as the other exec
       // notes (a chunk that lands while a frame is in flight is drained by
       // that frame, never applied to the in-flight snapshot's state).
-      ExecErrMsg(txt) -> ed_loop(syn, settle(feed(st, cons(ExecErrMsg(txt), nil))))
+      exec.ExecErrMsg(txt) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecErrMsg(txt)), nil))))
       // acks may leave chg=1 (header/dirty/message changed) — settle them
       // now, not on the next keystroke
-      BSaved(pth) -> ed_loop(syn, settle(saved_ev(st, pth)))
-      BUndone(ops, pos, dr) -> ed_loop(syn, settle(undone_ev(st, ops, pos, dr)))
-      BRedoned(ops, pos, dr) -> ed_loop(syn, settle(redone_ev(st, ops, pos, dr)))
+      buffer.BSaved(pth) -> ed_loop(syn, settle(saved_ev(st, pth)))
+      buffer.BUndone(ops, pos, dr) -> ed_loop(syn, settle(undone_ev(st, ops, pos, dr)))
+      buffer.BRedoned(ops, pos, dr) -> ed_loop(syn, settle(redone_ev(st, ops, pos, dr)))
       // B5: the buffer is the sole owner of the dot record; its ack carries
       // forward ops (or nil for "nothing to repeat") and the new dot.
-      BDotRepeated(pos, ops) -> ed_loop(syn, settle(dot_ack(st, pos, ops)))
+      buffer.BDotRepeated(pos, ops) -> ed_loop(syn, settle(dot_ack(st, pos, ops)))
 
       // fs9p's Decoded constructors share the global constructor namespace;
       // name them so a test importing both modules keeps ed_step exhaustive.
-      DReq(_, _) -> ed_loop(syn, st)
-      DBad(_, _) -> ed_loop(syn, st)
+      fs9p.DReq(_, _) -> ed_loop(syn, st)
+      fs9p.DBad(_, _) -> ed_loop(syn, st)
       _ -> ed_loop(syn, st)
     }
   }
@@ -505,7 +530,11 @@ fn dispatch1(st, ev) {
   if infl_of(st) == 1 {
     enqueue(st, ev)
   } else {
-    handle_ev(st, ev)
+    match ev {
+      EvIn(e) -> handle_ev(st, e)
+      EvEd(e) -> handle_ed_ev(st, e)
+      EvEx(e) -> handle_ex_ev(st, e)
+    }
   }
 }
 
@@ -515,18 +544,29 @@ fn dispatch1(st, ev) {
 // user binding table nor the leader table can ever see its payload.
 fn handle_ev(st, ev) {
   match ev {
-    Paste(txt) -> paste_ev(st, txt)
+    input.Paste(txt) -> paste_ev(st, txt)
+    input.Resize(rr, rc) -> resize_ev(st, rr, rc)
+    _ -> handle_key(st, ev)
+  }
+}
+
+fn handle_ed_ev(st, ev) {
+  match ev {
     EdOutput(txt) -> output_ev(st, txt)
     EdExecLink(p) -> x_link(st, p)
     EdExec(script) -> x_request(st, script)
     EdStartupMsg(txt) -> ed_msg(st, txt)
+    _ -> st
+  }
+}
 
-    ExecOut(txt) -> x_out(st, txt)
-    ExecErrMsg(txt) -> output_ev(st, txt)
-    ExecExit(code) -> x_exit(st, code)
-    ExecErr(why) -> x_err(st, why)
-    Resize(rr, rc) -> resize_ev(st, rr, rc)
-    _ -> handle_key(st, ev)
+fn handle_ex_ev(st, ev) {
+  match ev {
+    exec.ExecOut(txt) -> x_out(st, txt)
+    exec.ExecErrMsg(txt) -> output_ev(st, txt)
+    exec.ExecExit(code) -> x_exit(st, code)
+    exec.ExecErr(why) -> x_err(st, why)
+    _ -> st
   }
 }
 
@@ -549,8 +589,8 @@ fn paste_ev(st, txt) {
           if isout_of(st) == 1 {
             ro_refuse(st)
           } else {
-            send(bufs, BInsert(d, txt))
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, txt), d + str.length(txt), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            send(bufs, buffer.BInsert(d, txt))
+            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, txt), d + str.length(txt), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           }
         }
       }
@@ -611,7 +651,7 @@ fn settle(st) {
 fn request(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, BView(0, FULL_LINES, ep + 1, self()))
+      send(bufs, buffer.BView(0, FULL_LINES, ep + 1, self()))
       Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep + 1, 1, cg, q, xp, xq, ws))
     }
   }
@@ -640,7 +680,7 @@ fn layout_dump(st) {
 fn win_tops(ps) {
   match ps {
     nil -> nil
-    cons(Win(_, _, _, _, tp, _, _, _, _, _, _, ae, _, _), rest) -> cons(tp, win_tops(rest))
+    cons(win.Win(_, _, _, _, tp, _, _, _, _, _, _, ae, _, _), rest) -> cons(tp, win_tops(rest))
   }
 }
 
@@ -674,14 +714,14 @@ fn resize_ev(st, rows, cols) {
 fn clamp_tops(t, panes, gs) {
   match panes {
     nil -> t
-    cons(Win(id, bu, ls, d, tp, lf, io, nm, dy, cf, sl, ae, nt, nb), rest) ->
+    cons(win.Win(id, bu, ls, d, tp, lf, io, nm, dy, cf, sl, ae, nt, nb), rest) ->
       match gs {
         nil -> t
-        cons(Geo(_, _, h, _), gr) -> {
+        cons(win.Geo(_, _, h, _), gr) -> {
           let lb = lb_of(str.join(out_display(ls, io), "\n"), d)
           let ntot = if io == 1 { nt } else { list.length(ls) }
           let ntop = view.scroll_top(tp, car(lb), ntot, h)
-          clamp_tops(win.put(t, id, Win(id, bu, ls, d, ntop, lf, io, nm, dy, cf, sl, ae, ntot, nb)), rest, gr)
+          clamp_tops(win.put(t, id, win.Win(id, bu, ls, d, ntop, lf, io, nm, dy, cf, sl, ae, ntot, nb)), rest, gr)
         }
       }
   }
@@ -750,7 +790,7 @@ fn view_ok(syn, st, lines, ep2) {
         let ms2 = status_msg(st, persist_msg)
         let col2 = view.col_of_byte(snapshot_line(lines, l2), cb2)
         let lf2 = view.scroll_lft(win.tree_lft(tr, fw), col2, pw - gw)
-        let tr2 = win.put(tr, fw, Win(fw, bufs, out_mirror(lines, wio), dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2, str.length(body2)))
+        let tr2 = win.put(tr, fw, win.Win(fw, bufs, out_mirror(lines, wio), dot2, t2, lf2, wio, pa, dy, cf, sl, ae, nl2, str.length(body2)))
         let st_lf = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx, br, mt0), Msg(persist_msg, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
         // B2/B4: a pending NORMAL prefix (count digits, and the single
         // f/F/t/T char-wait) is echoed on the same command line as `:`/`/`.
@@ -819,9 +859,9 @@ fn undone_ev(st, ops, pos, dr) {
       let br2 = win.buf_set_dirty(br, bufs, dr)
       let cg2 = if fl == 1 { cg } else { 1 }
       if ops == 0 {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg("Already at oldest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg("Already at oldest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
       } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
       }
     }
   }
@@ -838,9 +878,9 @@ fn redone_ev(st, ops, pos, dr) {
       let br2 = win.buf_set_dirty(br, bufs, dr)
       let cg2 = if fl == 1 { cg } else { 1 }
       if ops == 0 {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg("Already at newest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg("Already at newest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
       } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
       }
     }
   }
@@ -877,7 +917,7 @@ fn snap_output_top(st, ev) {
         // follow window (`top + h >= ntot0`) so the next append cannot snap it
         // back to the tail and clamp the caret off-screen again (S2).
         let reattach = match ev {
-          KeyCh(ch) -> str.eq(ch, "G")
+          input.KeyCh(ch) -> str.eq(ch, "G")
           _ -> false
         }
         // First user motion centers the caret line (not glued to the pane's
@@ -901,7 +941,7 @@ fn snap_output_top(st, ev) {
 // would then hide every later append from the output pane).
 fn snap_key(ev) {
   match ev {
-    KeyCh(ch) ->
+    input.KeyCh(ch) ->
       str.eq(ch, "h") || str.eq(ch, "j") || str.eq(ch, "k") || str.eq(ch, "l") ||
       str.eq(ch, "w") || str.eq(ch, "e") || str.eq(ch, "b") ||
       str.eq(ch, "0") || str.eq(ch, "$") || str.eq(ch, "^") ||
@@ -935,13 +975,13 @@ fn normal_ev0(st, ev) {
           // the target line (2gg -> line 2), clamped to the buffer.
           let n = count_value(ci)
           let ln = mi(n - 1, nlines(b) - 1)
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, abs_of(b, ln, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
           if is_ech(ev) {
             // ge: the mirror of e; it is just the second key of the SAME g
             // prefix, so `gg` and `ge` can never be mistaken for each other.
-            send(bufs, BUndoSettle)
+            send(bufs, buffer.BUndoSettle)
             Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, gepos_n(b, d, count_value(ci)), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           } else {
             dispatch_norm(Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), ev, count_value(ci))
@@ -957,7 +997,7 @@ fn normal_ev0(st, ev) {
           // n=0 is the "no count" sentinel: every consumer treats it as one,
           // except `G`, for which the uncounted motion still means LAST line.
           match ev {
-          KeyCh(ch) -> if is_count_digit(ch) { count_begin(st, ch) } else { dispatch_norm(st, ev, 0) }
+          input.KeyCh(ch) -> if is_count_digit(ch) { count_begin(st, ch) } else { dispatch_norm(st, ev, 0) }
             _ -> dispatch_norm(st, ev, 0)
           }
         }
@@ -975,7 +1015,7 @@ fn count_next(st, ev) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match ev {
-        KeyCh(ch) ->
+        input.KeyCh(ch) ->
           if is_count_digit(ch) || str.eq(ch, "0") {
             Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                     } else {
@@ -987,7 +1027,7 @@ fn count_next(st, ev) {
               dispatch_norm(Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
             }
           }
-        Key(nm) ->
+        input.Key(nm) ->
           if str.eq(nm, "esc") {
             Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           } else {
@@ -1009,7 +1049,7 @@ fn dispatch_norm(st, ev, n) {
             // M1.5 U2 C: with the focus on `+output` a TEXT-MUTATING key is refused
     // before `normal_ch` ever sees it (the leader, motions, `u`/`ctrl+r`, `@`,
     // `:`/`/` stay live — looking at the output is what the window is for).
-    KeyCh(ch) ->
+    input.KeyCh(ch) ->
       if str.eq(ch, " ") {
         leader_begin(st)
       } else {
@@ -1018,10 +1058,10 @@ fn dispatch_norm(st, ev, n) {
     // M1-T2: Esc leaves a SELECTION (§4.7.3 "v/Esc 退出"). With no selection it
     // is the old absorbed Esc (st unchanged => no frame), so no pre-T2 frame
     // count moves. A pending count's Esc is absorbed earlier, by count_next.
-    Key(nm) -> if str.eq(nm, "esc") { sel_esc(st) } else { st }
+    input.Key(nm) -> if str.eq(nm, "esc") { sel_esc(st) } else { st }
     // B4: the viewport family arrives as raw control bytes (input.Ctrl),
     // never as KeyCh — a control key has no printable channel.
-        Ctrl(code) -> normal_ctrl(st, code, if n <= 0 { 1 } else { n })
+        input.Ctrl(code) -> normal_ctrl(st, code, if n <= 0 { 1 } else { n })
     _ -> st
   }
 }
@@ -1034,7 +1074,7 @@ fn normal_ch(st, ch, n) {
       match key_id(ch) {
         1 -> {
           // h: one char left (never crosses lines)
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
@@ -1043,7 +1083,7 @@ fn normal_ch(st, ch, n) {
         }
         2 -> {
           // j: one line down, column clamped
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
@@ -1054,7 +1094,7 @@ fn normal_ch(st, ch, n) {
         }
         3 -> {
           // k: one line up, column clamped
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
@@ -1064,7 +1104,7 @@ fn normal_ch(st, ch, n) {
         }
         4 -> {
           // l: one char right (never crosses lines; no-op at eol)
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
@@ -1074,18 +1114,18 @@ fn normal_ch(st, ch, n) {
         }
         5 -> {
           // w: start of next word; e: last byte of current/next word (M3.5)
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           let nd = if str.eq(ch, "e") { epos_n(b, d, k) } else { wpos_n(b, d, k) }
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         6 -> {
           // b: start of previous word
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, bpos_n(b, d, k), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         7 -> {
           // 0: first byte of the line
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let ws2 = match wins_st {
             Wins(tr0, fw0, rw0, cc0, pk0, nx0, br, mt0) -> Wins(win.put_lft(tr0, fw0, 0), fw0, rw0, cc0, pk0, nx0, br, mt0)
@@ -1094,7 +1134,7 @@ fn normal_ch(st, ch, n) {
         }
         8 -> {
           // $: end of the line
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, abs_of(b, l, str.length(line_at(b, l))), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -1124,7 +1164,7 @@ fn normal_ch(st, ch, n) {
         }
         13 -> {
           // u: undo — close nothing, ask the buffer, render when it acks
-          send(bufs, BUndo(self()))
+          send(bufs, buffer.BUndo(self()))
           request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 0, q, xp, xq, ws)))
         }
                 14 -> {
@@ -1142,15 +1182,15 @@ fn normal_ch(st, ch, n) {
                 if nd == d {
                   Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 } else {
-                  send(bufs, BUndoSettle)
+                  send(bufs, buffer.BUndoSettle)
                   Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 }
               }
             } else {
               match addr.search_fwd(b, pr, d + 1) {
-                AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-                AAt(lo, hi, e) -> {
-                  send(bufs, BUndoSettle)
+                addr.AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                addr.AAt(lo, hi, e) -> {
+                  send(bufs, buffer.BUndoSettle)
                   Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 }
               }
@@ -1159,7 +1199,7 @@ fn normal_ch(st, ch, n) {
         }
         15 -> {
           // G: last line, first column
-          send(bufs, BUndoSettle)
+          send(bufs, buffer.BUndoSettle)
           // Uncounted G is the old last-line motion; with a prefix, line n.
                     let gl = if n <= 0 { nlines(b) - 1 } else { mi(n - 1, nlines(b) - 1) }
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, abs_of(b, gl, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -1264,8 +1304,8 @@ fn do_dot(st, n) {
             let k = if n <= 0 { 1 } else { n }
       // Close a still-open transaction FIRST: that is the settle point where
       // `p` / `o` (which do not settle on exit) become the record.
-      let _s0 = send(bufs, BUndoSettle)
-      let _s = send(bufs, BDotRepeat(d, k, self()))
+      let _s0 = send(bufs, buffer.BUndoSettle)
+      let _s = send(bufs, buffer.BDotRepeat(d, k, self()))
 
       Ed(Cmd(m, "", pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 0, q, xp, xq, ws))
     }
@@ -1297,9 +1337,9 @@ fn do_search_back(st, n) {
         let k = if n <= 0 { 1 } else { n }
         if pat_back(p) == 1 {
           match addr.search_fwd(b, pat_raw(p), d + 1) {
-            AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-            AAt(lo, hi, e) -> {
-              send(bufs, BUndoSettle)
+            addr.AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            addr.AAt(lo, hi, e) -> {
+              send(bufs, buffer.BUndoSettle)
               Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             }
           }
@@ -1311,7 +1351,7 @@ fn do_search_back(st, n) {
             if nd == d {
               Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             } else {
-              let _x = send(bufs, BUndoSettle)
+              let _x = send(bufs, buffer.BUndoSettle)
               Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             }
           }
@@ -1356,8 +1396,8 @@ fn plumb_payload(st) {
   match st {
     Ed(_, Doc(b, d, _, pa, _, _, _, _, _, sl, _), _, _, _) -> {
       let raw = match sl {
-        SelNone -> match expand_sel(b, d, fileio.is_dir(pa)) {
-          Exp(a, e) -> xdata_of(b, e, SelChar(a))
+        win.SelNone -> match expand_sel(b, d, fileio.is_dir(pa)) {
+          Exp(a, e) -> xdata_of(b, e, win.SelChar(a))
           ExpNone -> ""
         }
         _ -> xdata_of(b, d, sl)
@@ -1416,8 +1456,8 @@ fn search_back_n(t, pat, d, k) {
 
 fn search_back_step(t, pat, d) {
   match search_back_result(t, pat, d) {
-    AAt(lo, hi, e) -> lo
-    AFailed(g) -> -1
+    addr.AAt(lo, hi, e) -> lo
+    addr.AFailed(g) -> -1
   }
 }
 
@@ -1425,8 +1465,8 @@ fn search_back_step(t, pat, d) {
 // bad patterns with the very same addr.fail_msg wording `/` uses.
 fn search_back_result(t, pat, d) {
   match addr.search_back(t, pat, d) {
-    AAt(lo, hi, e) -> AAt(lo, hi, e)
-    AFailed(f) -> addr.search_back(t, pat, str.length(t) + 1)
+    addr.AAt(lo, hi, e) -> addr.AAt(lo, hi, e)
+    addr.AFailed(f) -> addr.search_back(t, pat, str.length(t) + 1)
   }
 }
 
@@ -1436,8 +1476,8 @@ fn search_back_result(t, pat, d) {
 fn dot_mirror(b, ops) {
   match ops {
     nil -> b
-    cons(UndoIns(p, txt), rest) -> dot_mirror(ins_at(b, p, txt), rest)
-    cons(UndoDel(p, txt), rest) -> dot_mirror(del_at(b, p, str.length(txt)), rest)
+    cons(buffer.UndoIns(p, txt), rest) -> dot_mirror(ins_at(b, p, txt), rest)
+    cons(buffer.UndoDel(p, txt), rest) -> dot_mirror(del_at(b, p, str.length(txt)), rest)
   }
 }
 
@@ -1447,7 +1487,7 @@ fn dot_ack(st, pos, ops) {
       if null?(ops) {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, pos, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(dot_mirror(b, ops), pos, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(dot_mirror(b, ops), pos, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
   }
@@ -1523,7 +1563,7 @@ fn normal_ctrl(st, code, n) {
 fn do_redo(st) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, BRedo(self()))
+      send(bufs, buffer.BRedo(self()))
       request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 0, q, xp, xq, ws)))
     }
   }
@@ -1549,7 +1589,7 @@ fn half_body(st, dir) {
 fn do_pan(st, n) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, BUndoSettle)
+      send(bufs, buffer.BUndoSettle)
             let h = screen.leaf_h(rw, cc, tr, fw)
       let hh = if h > 0 { h } else { 1 }
       let nn = nlines(b)
@@ -1575,7 +1615,7 @@ fn do_pan(st, n) {
 fn do_caret(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, BUndoSettle)
+      send(bufs, buffer.BUndoSettle)
       let l = car(lb_of(b, d))
       let cb = fns(line_at(b, l), 0)
       Ed(cmd_st, Doc(b, abs_of(b, l, cb), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -1626,7 +1666,7 @@ fn fns(ln, i) {
 fn sel_del(st, n) {
   match st {
     Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, ae), _, _, _) -> match sl {
-      SelNone -> del_chars(st, n)
+      win.SelNone -> del_chars(st, n)
       _ -> {
         let dt = dot_of(d, sl)
         del_sel(st, sel_lo(b, dt), sel_hi(b, dt), is_linewise(sl))
@@ -1646,9 +1686,9 @@ fn del_chars(st, n) {
         // no char under the cursor: nothing to delete, no undo entry
         Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
-        send(bufs, BUndoSettle)
-        send(bufs, BDelete(d, cnt))
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(del_at(b, d, cnt), d, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, RegChar(str.substr(b, d, cnt))), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        send(bufs, buffer.BUndoSettle)
+        send(bufs, buffer.BDelete(d, cnt))
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(del_at(b, d, cnt), d, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, RegChar(str.substr(b, d, cnt))), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
   }
@@ -1660,15 +1700,15 @@ fn del_sel(st, lo, hi, lw) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if hi <= lo {
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
         let txt = str.substr(b, lo, hi - lo)
-        send(bufs, BUndoSettle)
-        send(bufs, BDelete(lo, hi - lo))
+        send(bufs, buffer.BUndoSettle)
+        send(bufs, buffer.BDelete(lo, hi - lo))
         let b2 = del_at(b, lo, hi - lo)
         let d2 = if lw == 1 { line_dot(b, b2, lo) } else { mi(lo, str.length(b2)) }
         let rg2 = if lw == 1 { RegLine(txt) } else { RegChar(txt) }
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b2, d2, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg2), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b2, d2, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, rg2), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
   }
@@ -1690,7 +1730,7 @@ fn line_dot(b, b2, lo) {
 
 fn is_linewise(sl) {
   match sl {
-    SelLine(_) -> 1
+    win.SelLine(_) -> 1
     _ -> 0
   }
 }
@@ -1702,7 +1742,7 @@ fn is_linewise(sl) {
 fn sel_change(st, n) {
   match st {
     Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, ae), _, _, _) -> match sl {
-      SelNone -> chg_at(st, d, ch_width_n(b, d, n))
+      win.SelNone -> chg_at(st, d, ch_width_n(b, d, n))
       _ -> {
         let dt = dot_of(d, sl)
         let lo = sel_lo(b, dt)
@@ -1718,15 +1758,15 @@ fn sel_change(st, n) {
 fn chg_at(st, lo, n) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, BUndoGroup)
+      send(bufs, buffer.BUndoGroup)
       let b2 = if n > 0 {
-        send(bufs, BReplace(lo, n, ""))
+        send(bufs, buffer.BReplace(lo, n, ""))
         del_at(b, lo, n)
       } else {
         b
       }
       let dy2 = if n > 0 { 1 } else { dy }
-      Ed(Cmd("insert", ci, "", wld, p, qs), Doc(b2, lo, t, pa, cf, dy2, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      Ed(Cmd("insert", ci, "", wld, p, qs), Doc(b2, lo, t, pa, cf, dy2, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
     }
   }
 }
@@ -1765,9 +1805,9 @@ fn do_p(st, n) {
                   }
         let pre = if lw == 1 && pos == str.length(b) && pos > 0 && str.char_at(b, pos - 1) != 10 { "\n" } else { "" }
         let ins = str.concat(pre, paste_text(txt, lw, n))
-        send(bufs, BUndoSettle)
-        send(bufs, BInsert(pos, ins))
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(ins_at(b, pos, ins), pos + str.length(pre), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        send(bufs, buffer.BUndoSettle)
+        send(bufs, buffer.BInsert(pos, ins))
+        Ed(Cmd(m, ci, "", wld, p, qs), Doc(ins_at(b, pos, ins), pos + str.length(pre), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
   }
@@ -1779,7 +1819,7 @@ fn do_p(st, n) {
 fn enter_insert_at(st, dd) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(Cmd("insert", ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      Ed(Cmd("insert", ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
   }
 }
 
@@ -1828,14 +1868,14 @@ fn open_line(st, above) {
       let ln = line_at(b, l)
       let pos = if above == 1 { abs_of(b, l, 0) } else { abs_of(b, l, str.length(ln)) }
       let nd = if above == 1 { pos } else { pos + 1 }
-      send(bufs, BUndoSettle)
+      send(bufs, buffer.BUndoSettle)
       // O types BEFORE the just-inserted "\n" (the new line is above it),
       // so the heuristic "p == last_pos + last_len" cannot merge them.
       // Open the buffer's EXISTING explicit group — the same one `c` uses —
       // so BUndoSettle on INSERT exit closes one transaction, as with `o`.
-      if above == 1 { send(bufs, BUndoGroup) }
-      send(bufs, BInsert(pos, "\n"))
-      Ed(Cmd("insert", ci, "", wld, p, qs), Doc(ins_at(b, pos, "\n"), nd, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      if above == 1 { send(bufs, buffer.BUndoGroup) }
+      send(bufs, buffer.BInsert(pos, "\n"))
+      Ed(Cmd("insert", ci, "", wld, p, qs), Doc(ins_at(b, pos, "\n"), nd, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
     }
   }
 }
@@ -1862,8 +1902,8 @@ fn insert_ev(st, ev) {
 // changes and are NOT mutations.
 fn ins_mutates(ev) {
   match ev {
-    KeyCh(_) -> 1
-    Key(nm) -> if str.eq(nm, "esc") { 0 } else { 1 }
+    input.KeyCh(_) -> 1
+    input.Key(nm) -> if str.eq(nm, "esc") { 0 } else { 1 }
     _ -> 0
   }
 }
@@ -1873,7 +1913,7 @@ fn ins_mutates(ev) {
 fn insert_exit(st) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, BUndoSettle)
+      send(bufs, buffer.BUndoSettle)
       Ed(Cmd("normal", ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
     }
   }
@@ -1889,23 +1929,23 @@ fn insert_apply(st, ev) {
         // `^C` would be a second way out with different undo grouping. NORMAL
         // keeps its old rule (an unlisted control byte is ignored => no frame);
         // cmdline has its own handler and is untouched.
-        Ctrl(code) -> if code == 3 { insert_exit(st) } else { st }
-        KeyCh(ch) -> {
-          send(bufs, BInsert(d, ch))
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, ch), d + str.length(ch), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        input.Ctrl(code) -> if code == 3 { insert_exit(st) } else { st }
+        input.KeyCh(ch) -> {
+          send(bufs, buffer.BInsert(d, ch))
+          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, ch), d + str.length(ch), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
-                Key(nm) -> {
+                input.Key(nm) -> {
           if str.eq(nm, "esc") {
             // insert-exit settle (T4): close the open insert txn — the same
             // single exit `^C` uses (insert_exit)
             insert_exit(st)
           } else {
             if str.eq(nm, "enter") {
-              send(bufs, BInsert(d, "\n"))
+              send(bufs, buffer.BInsert(d, "\n"))
               let b2 = ins_at(b, d, "\n")
               let lb = lb_of(b, d)
               let l = car(lb)
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, abs_of(b2, l + 1, 0), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, abs_of(b2, l + 1, 0), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             } else {
               if str.eq(nm, "bspace") {
                 let lb = lb_of(b, d)
@@ -1920,15 +1960,15 @@ fn insert_apply(st, ev) {
                     // buffer op and cursor all refer to that single byte —
                     // a len(prev)+1 delete starting at d desyncs the mirror
                     // and writes a removed=-1 undo op (fix round 2, P1).
-                    send(bufs, BDelete(d - 1, 1))
+                    send(bufs, buffer.BDelete(d - 1, 1))
                     let b2 = del_at(b, d - 1, 1)
-                    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, d - 1, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, d - 1, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                   }
                 } else {
                   let nb = back_char(line_at(b, l), cb)
                   let n = cb - nb
-                  send(bufs, BDelete(d - n, n))
-                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(del_at(b, d - n, n), d - n, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  send(bufs, buffer.BDelete(d - n, n))
+                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(del_at(b, d - n, n), d - n, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 }
               } else {
                 if str.eq(nm, "tab") {
@@ -1938,8 +1978,8 @@ fn insert_apply(st, ev) {
                   // transaction) as a printable char: the display layer
                   // expands it at the tab stops (§4.4/B2) and `:w` writes the
                   // raw byte back (§4.8).
-                  send(bufs, BInsert(d, "\t"))
-                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, "\t"), d + 1, t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  send(bufs, buffer.BInsert(d, "\t"))
+                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, "\t"), d + 1, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 } else {
                   st
                 }
@@ -1965,8 +2005,8 @@ fn cmdline_ev(st, ev) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match ev {
-        KeyCh(ch) -> Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-        Key(nm) -> {
+        input.KeyCh(ch) -> Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        input.Key(nm) -> {
           if str.eq(nm, "esc") {
             Ed(Cmd("normal", "", cmd_pd_done(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           } else {
@@ -2020,17 +2060,17 @@ fn exec_cmd(st, line) {
   // 模式原文（不需要 /re/ 的斜杠定界，那是地址文法的事）。其余一律先进地址
   // 文法：APass = 「不认识 / 是 M0 的 : 命令」，才落到 exec_cmd_m0。
   match cmd.parse(line) {
-    Search(p2) -> do_search(st, p2)
+    cmd.Search(p2) -> do_search(st, p2)
     _ -> exec_cmd_addr(st, line)
   }
 }
 
 fn exec_cmd_addr(st, line) {
   match addr.line(line) {
-    APass -> exec_cmd_m0(st, line)
-    AUnsupLine(w) -> ed_msg(st, str.concat("Not supported yet: ", w))
-    ABadLine(m) -> ed_msg(st, m)
-    AAddrCmd(a, verb) -> do_addr_cmd(st, a, verb)
+    addr.APass -> exec_cmd_m0(st, line)
+    addr.AUnsupLine(w) -> ed_msg(st, str.concat("Not supported yet: ", w))
+    addr.ABadLine(m) -> ed_msg(st, m)
+    addr.AAddrCmd(a, verb) -> do_addr_cmd(st, a, verb)
   }
 }
 
@@ -2054,20 +2094,20 @@ fn ed_msg(st, m) {
 // 显式行/正则地址永远优先（`:2,3|cmd` 与选区无关）；其余动词（d/a/i/s/p/!）与
 // 裸 goto 拿到的 (lo, hi) 一个字节不动。下游的门（只读/空命令/零宽提示）位置
 // 不变：无 standing selection 时本函数原样返回 (lo, hi)。
-fn sigil_sel_range(a, verb, lo, hi, b, d, sl) {
+fn sigil_sel_range(a, verb, lo : int, hi : int, b, d : int, sl) -> List(int) {
   match a {
-    ADot -> match addr.head_sig(verb) {
-      "" -> cons(lo, hi)
+    addr.ADot -> match addr.head_sig(verb) {
+      "" -> cons(lo, cons(hi, nil))
       h -> if addr.sigil_verb(h) == 1 {
         match sl {
-          SelNone -> cons(lo, hi)
-          _ -> cons(sel_lo(b, dot_of(d, sl)), sel_hi(b, dot_of(d, sl)))
+          win.SelNone -> cons(lo, cons(hi, nil))
+          _ -> cons(sel_lo(b, dot_of(d, sl)), cons(sel_hi(b, dot_of(d, sl)), nil))
         }
       } else {
-        cons(lo, hi)
+        cons(lo, cons(hi, nil))
       }
     }
-    _ -> cons(lo, hi)
+    _ -> cons(lo, cons(hi, nil))
   }
 }
 
@@ -2080,10 +2120,10 @@ fn sigil_sel_range(a, verb, lo, hi, b, d, sl) {
 // line that is empty at EOF is still a line (xe/ye = 0) and is selected.
 fn range_sel_dot(a, b, d) {
   match a {
-    ABoth(x, y) ->
+    addr.ABoth(x, y) ->
       match addr.eval(x, b, d) {
-        AAt(_, _, xe) -> match addr.eval(y, b, d) {
-          AAt(bl, _, ye) ->
+        addr.AAt(_, _, xe) -> match addr.eval(y, b, d) {
+          addr.AAt(bl, _, ye) ->
             if and(xe == 1, ye == 1) { -1 } else { abs_of(b, car(lb_of(b, bl)), 0) }
           _ -> -1
         }
@@ -2097,21 +2137,21 @@ fn do_addr_cmd(st, a, verb) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match addr.eval(a, b, d) {
-        AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-        AAt(lo, hi, e) -> {
+        addr.AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        addr.AAt(lo, hi, e) -> {
           if str.length(verb) > 0 {
             // FIX1: bare `:` / explicit `.` + a standing selection reads the
             // selection — ONE predicate here, before the three sigil arms.
             let r = sigil_sel_range(a, verb, lo, hi, b, d, sl)
-            addr_verb(st, verb, car(r), cdr(r), e)
+            addr_verb(st, verb, car(r), car(cdr(r)), e)
           } else {
             // 裸地址 = goto：dot 落到范围头（行地址 = 行首；匹配 = 匹配头）。
             // 有 range 且命令行空 = 行选中：锚点是范围头、光标是 b 行行首；
             // 两者都写进既有的 SelLine，后续 d/x/|/@ 与手按 V+jj 同路。
-            send(bufs, BUndoSettle)
+            send(bufs, buffer.BUndoSettle)
             let bd = range_sel_dot(a, b, d)
             let d2 = if bd >= 0 { bd } else { lo }
-            let sl2 = if bd >= 0 { SelLine(lo) } else { sl }
+            let sl2 = if bd >= 0 { win.SelLine(lo) } else { sl }
             Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d2, t, pa, cf, dy, wio, bufs, an, sl2, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           }
         }
@@ -2154,7 +2194,7 @@ fn addr_verb(st, verb, lo, hi, e) {
     if str.eq(hs, "") {
       let sp = disp_split(verb)
       let w = car(sp)
-      let txt = cdr(sp)
+      let txt = car(cdr(sp))
       let rest = addr.rtrim(txt)
       if and(addr.noarg_verb(w) == 1, str.length(rest) > 0) {
         ed_msg(st, str.concat("trailing text: ", rest))
@@ -2206,15 +2246,15 @@ fn addr_verb_go(st, w, txt, lo, hi, e) {
 fn disp_split(v) {
   let n = str.length(v)
   if n == 0 {
-    cons("", "")
+    cons("", cons("", nil))
   } else {
     let k = sep_at(v, 0)
     if k >= 0 {
-      cons(str.substr(v, 0, k), str.substr(v, k + 1, n - k - 1))
+      cons(str.substr(v, 0, k), cons(str.substr(v, k + 1, n - k - 1), nil))
     } else {
       let h0 = addr.hang_head(v)
     let h = if str.eq(h0, "") { addr.head_sig(v) } else { h0 }
-      if str.eq(h, "") { cons(v, "") } else { cons(h, str.substr(v, str.length(h), n - str.length(h))) }
+      if str.eq(h, "") { cons(v, cons("", nil)) } else { cons(h, cons(str.substr(v, str.length(h), n - str.length(h)), nil)) }
     }
   }
 }
@@ -2247,13 +2287,13 @@ fn addr_del(st, lo, hi) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if hi <= lo {
-        send(bufs, BUndoSettle)
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, mi(lo, str.length(b)), t, pa, cf, dy, wio, bufs, an, SelNone, ae), wins_st, Msg(nbytes("d", 0), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        send(bufs, buffer.BUndoSettle)
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, mi(lo, str.length(b)), t, pa, cf, dy, wio, bufs, an, win.SelNone, ae), wins_st, Msg(nbytes("d", 0), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
-        send(bufs, BUndoSettle)
-        send(bufs, BDelete(lo, hi - lo))
+        send(bufs, buffer.BUndoSettle)
+        send(bufs, buffer.BDelete(lo, hi - lo))
         let b2 = del_at(b, lo, hi - lo)
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(lo, str.length(b2)), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(nbytes("d", hi - lo), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(lo, str.length(b2)), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(nbytes("d", hi - lo), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
   }
@@ -2268,20 +2308,20 @@ fn addr_del(st, lo, hi) {
 // 也是这个格 —— 新文本里这里就是插入的内容），选区清空。
 fn addr_subst(st, txt, lo, hi, e) {
   match addr.s_parse(txt) {
-    SNoPat -> ed_msg(st, "No search pattern")
-    SBadFlag(rest) -> ed_msg(st, str.concat("Bad flag: ", rest))
-        SBadRepl(raw) -> ed_msg(st, str.concat("Bad replacement: ", raw))
-    SArgs(pat, repl, g) ->
+    addr.SNoPat -> ed_msg(st, "No search pattern")
+    addr.SBadFlag(rest) -> ed_msg(st, str.concat("Bad flag: ", rest))
+        addr.SBadRepl(raw) -> ed_msg(st, str.concat("Bad replacement: ", raw))
+    addr.SArgs(pat, repl, g) ->
       match st {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
           match addr.subst(b, lo, hi, pat, repl, g, 1 - e) {
-            SNone -> ed_msg(st, "Pattern not found")
-            SFail(f) -> ed_msg(st, addr.fail_msg(f))
-                        SDone(_new, reg, cnt, first) -> {
-              send(bufs, BUndoSettle)
-              send(bufs, BReplace(lo, hi - lo, reg))
+            addr.SNone -> ed_msg(st, "Pattern not found")
+            addr.SFail(f) -> ed_msg(st, addr.fail_msg(f))
+                        addr.SDone(_new, reg, cnt, first) -> {
+              send(bufs, buffer.BUndoSettle)
+              send(bufs, buffer.BReplace(lo, hi - lo, reg))
               let b2 = ins_at(del_at(b, lo, hi - lo), lo, reg)
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(first, str.length(b2)), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(ssubs(cnt), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(first, str.length(b2)), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ssubs(cnt), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             }
           }
         }
@@ -2308,11 +2348,11 @@ fn addr_ins(st, lo, hi, txt, after) {
       let at = if after == 1 { ma(hi, lo) } else { lo }
       let pre = if after == 1 { need_nl(b, at) } else { 0 }
       let ins = if pre == 1 { str.concat("\n", str.concat(txt, "\n")) } else { str.concat(txt, "\n") }
-      send(bufs, BUndoSettle)
-      send(bufs, BReplace(at, 0, ins))
+      send(bufs, buffer.BUndoSettle)
+      send(bufs, buffer.BReplace(at, 0, ins))
       let b2 = ins_at(b, at, ins)
       let w = if after == 1 { "a" } else { "i" }
-      Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(at + pre, str.length(b2)), t, pa, cf, 1, wio, bufs, an, SelNone, ae), wins_st, Msg(nbytes(w, str.length(ins)), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(at + pre, str.length(b2)), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(nbytes(w, str.length(ins)), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
     }
   }
 }
@@ -2392,7 +2432,7 @@ fn addr_lt(st, cmd, lo, hi) {
           // E11: `<` is a §4.7.7 sigil, so a listener takes over the WHOLE
           // body (dest = src = focus), not just the selected dot.
           if event_push(st, "body", focus_of(st), b) == 1 { st }
-          else { x_send(st, XJob(cmd, "", XInsert, lo, lo, "", bufs, 0)) }
+          else { x_send(st, XJob(cmd, "", exec.XInsert, lo, lo, "", bufs, 0)) }
       }
     }
   }
@@ -2407,7 +2447,7 @@ fn addr_gt(st, cmd, lo, hi) {
     } else {
       match st {
         Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
-          x_send(st, XJob(cmd, str.substr(b, lo, hi - lo), XDiscard, 0 - 1, 0 - 1, "", bufs, 0))
+          x_send(st, XJob(cmd, str.substr(b, lo, hi - lo), exec.XDiscard, 0 - 1, 0 - 1, "", bufs, 0))
       }
     }
   }
@@ -2424,7 +2464,7 @@ fn addr_argv(st, cmd, lo, hi) {
   } else {
     match st {
       Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
-        x_send(st, XJob(argv_join(cmd, str.substr(b, lo, hi - lo)), "", XArgv, 0 - 1, 0 - 1, "", bufs, 0))
+        x_send(st, XJob(argv_join(cmd, str.substr(b, lo, hi - lo)), "", exec.XArgv, 0 - 1, 0 - 1, "", bufs, 0))
     }
   }
 }
@@ -2557,13 +2597,13 @@ fn exec_cmd_m0(st, line) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
             match cmd.parse(line) {
-                Write(pth) -> do_write(st, Write(pth), 0, b, cf)
+                cmd.Write(pth) -> do_write(st, cmd.Write(pth), 0, b, cf)
         // B3-9a: `:w!` is the explicit-overwrite form; it goes through the
         // same save path but skips the mtime gate.
-        ForceWrite(pth) -> do_write(st, ForceWrite(pth), 0, b, cf)
+        cmd.ForceWrite(pth) -> do_write(st, cmd.ForceWrite(pth), 0, b, cf)
         // :wq = save current path, then quit on the BSaved ack
-        WriteQuit -> do_write(st, Write(""), 1, b, cf)
-        Quit(f) -> {
+        cmd.WriteQuit -> do_write(st, cmd.Write(""), 1, b, cf)
+        cmd.Quit(f) -> {
           if f == 1 {
             quit_now(st)
           } else {
@@ -2576,10 +2616,10 @@ fn exec_cmd_m0(st, line) {
             }
           }
         }
-        Search(p2) -> do_search(st, p2)
+        cmd.Search(p2) -> do_search(st, p2)
         // M1.1 (design §4.7.4): stop the running child, windows untouched
-        Kill -> do_kill(st)
-        Unknown(w) -> {
+        cmd.Kill -> do_kill(st)
+        cmd.Unknown(w) -> {
           // :oclear is deliberately kept out of cmd.ta's closed ADT: adding a
           // variant there would force an unrelated change to cmd_test's
           // exhaustive match. It is still a real command here, on +output only.
@@ -2614,7 +2654,7 @@ fn do_write(st, c, iswq, b, cf) {
     // (or a nameless buffer) onto disk: write the focused bytes once, then
     // leave the document's path/dirty and the window identity untouched.
     // `:w` / `:wq` still use save_write below.
-        Write(pth) ->
+        cmd.Write(pth) ->
       if str.length(pth) > 0 {
         export_write(st, pth, b, cf)
       } else {
@@ -2622,7 +2662,7 @@ fn do_write(st, c, iswq, b, cf) {
       }
     // `:w!` accepts no explicit path (cmd.parse returns Unknown for `w! p`),
     // so resolve_write can only fill in the current path here.
-    ForceWrite(_) -> do_save(st, c, iswq)
+    cmd.ForceWrite(_) -> do_save(st, c, iswq)
     _ -> do_save(st, c, iswq)
   }
 }
@@ -2665,8 +2705,8 @@ fn save_write(st, c, iswq) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match cmd.resolve_write(c, pa) {
-        Write(pth) -> save_write_path(st, pth, 0, qs, iswq)
-        ForceWrite(pth) -> save_write_path(st, pth, 1, qs, iswq)
+        cmd.Write(pth) -> save_write_path(st, pth, 0, qs, iswq)
+        cmd.ForceWrite(pth) -> save_write_path(st, pth, 1, qs, iswq)
         _ -> st
       }
     }
@@ -2687,7 +2727,7 @@ fn save_write_path(st, pth, force, qs, iswq) {
         let e = fileio.save_file(pth, b, cf)
         if str.eq(e, "") {
           let mt1 = mt_put(mt0, pth, fileio.path_mtime(pth))
-          send(bufs, BSave(pth, self()))
+          send(bufs, buffer.BSave(pth, self()))
           Ed(Cmd(m, ci, pd, wld, p, iswq), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt1), Msg(ms, mr, rg), Io(sn, ist, ep, fl, 0, q, xp, xq, ws))
         } else {
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(e, 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -2748,10 +2788,10 @@ fn do_search(st, p2) {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
         match addr.search_fwd(b, p2, 0) {
-          AFailed(f) ->
+          addr.AFailed(f) ->
             Ed(Cmd(m, ci, pd, wld, str.concat("/", p2), qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          AAt(lo, hi, e) -> {
-            send(bufs, BUndoSettle)
+          addr.AAt(lo, hi, e) -> {
+            send(bufs, buffer.BUndoSettle)
             Ed(Cmd(m, ci, pd, wld, str.concat("/", p2), qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           }
         }
@@ -2771,10 +2811,10 @@ fn do_search_rev(st, p2) {
       } else {
         let sp = str.concat("?", p2)
         match search_back_result(b, p2, d) {
-          AFailed(f) ->
+          addr.AFailed(f) ->
             Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          AAt(lo, hi, e) -> {
-            send(bufs, BUndoSettle)
+          addr.AAt(lo, hi, e) -> {
+            send(bufs, buffer.BUndoSettle)
             Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           }
         }
@@ -2814,30 +2854,30 @@ fn quit_now(st) {
 fn leader_table() {
   // B3-2 built-ins are DATA rows, like every other leader key. A user binding
   // on the same path wins in leader_step(), before this table is consulted.
-  cons(LGroup("", "f"),
-    cons(LCommand("f", "f", "open_file"),
-      cons(LGroup("", "o"),
-        cons(LCommand("o", "t", "sel_to_term"),
-        cons(LGroup("", "w"),
-    cons(LCommand("w", "w", "win_next"),
-    cons(LCommand("w", "k", "win_up"),
-      cons(LCommand("w", "j", "win_down"),
-        cons(LCommand("w", "h", "win_left"),
-          cons(LCommand("w", "l", "win_right"),
-                        cons(LCommand("w", "s", "win_split_h"),
-              cons(LCommand("w", "v", "win_split_v"),
+  cons(leader.LGroup("", "f"),
+    cons(leader.LCommand("f", "f", "open_file"),
+      cons(leader.LGroup("", "o"),
+        cons(leader.LCommand("o", "t", "sel_to_term"),
+        cons(leader.LGroup("", "w"),
+    cons(leader.LCommand("w", "w", "win_next"),
+    cons(leader.LCommand("w", "k", "win_up"),
+      cons(leader.LCommand("w", "j", "win_down"),
+        cons(leader.LCommand("w", "h", "win_left"),
+          cons(leader.LCommand("w", "l", "win_right"),
+                        cons(leader.LCommand("w", "s", "win_split_h"),
+              cons(leader.LCommand("w", "v", "win_split_v"),
             // B3-6 (ad alignment): `-` = horizontal split, `/` = vertical
             // split (ad's new-window / new-column); the height shrink moves
             // to `_` (shift-minus, still "less height"). `s`/`v` stay on.
-                cons(LCommand("w", "_", "win_shrink_h"),
-                  cons(LCommand("w", "+", "win_grow_h"),
-                    cons(LCommand("w", "-", "win_split_h"),
-                      cons(LCommand("w", "/", "win_split_v"),
-                        cons(LCommand("w", ">", "win_grow_w"),
-                          cons(LCommand("w", "<", "win_shrink_w"),
-                            cons(LCommand("w", "=", "win_equalize"),
-                              cons(LCommand("w", "c", "win_close"),
-                                cons(LGroup("", "b"), buf_cmds(1))))))))))))))))))))))
+                cons(leader.LCommand("w", "_", "win_shrink_h"),
+                  cons(leader.LCommand("w", "+", "win_grow_h"),
+                    cons(leader.LCommand("w", "-", "win_split_h"),
+                      cons(leader.LCommand("w", "/", "win_split_v"),
+                        cons(leader.LCommand("w", ">", "win_grow_w"),
+                          cons(leader.LCommand("w", "<", "win_shrink_w"),
+                            cons(leader.LCommand("w", "=", "win_equalize"),
+                              cons(leader.LCommand("w", "c", "win_close"),
+                                cons(leader.LGroup("", "b"), buf_cmds(1))))))))))))))))))))))
 }
 
 // B3-9b: the buffer menu is DATA under the same leader table — nine numbered
@@ -2845,7 +2885,7 @@ fn leader_table() {
 fn buf_cmds(i) {
   if i > 9 { nil } else {
     let nm = str.from_int(i)
-    cons(LCommand("b", nm, str.concat("buf_", nm)), buf_cmds(i + 1))
+    cons(leader.LCommand("b", nm, str.concat("buf_", nm)), buf_cmds(i + 1))
   }
 }
 
@@ -2902,7 +2942,7 @@ fn regs_of(st) {
 // other view switch). No split, no new wid, no park.
 fn buf_show_entry(st, e) {
   match e {
-    BufEnt(_, bp, bpa, bio, bdy, bls, bd, bt, blf, bsl, bae, bcf) ->
+    win.BufEnt(_, bp, bpa, bio, bdy, bls, bd, bt, blf, bsl, bae, bcf) ->
       match st {
         Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), ms, io) ->
           if bp == bufs { st } else {
@@ -2940,7 +2980,7 @@ fn buf_delete(st) {
           cons(re, _) -> buf_delete_apply(st, bufs, re, br)
           nil -> {
             let nb = buffer.start()
-            let _l = send(nb, BLoad(""))
+            let _l = send(nb, buffer.BLoad(""))
             let br1 = win.buf_add(br, nb, "", 0, 0)
             match win.by_pid(br1, nb) {
               cons(re, _) -> buf_delete_apply(st, bufs, re, br1)
@@ -2972,7 +3012,7 @@ fn buf_view_win(tr, pid, e) {
   match buf_live_win(tr, pid) {
     cons(w, _) -> w
     nil -> match e {
-      BufEnt(_, bp, path, io, dirty, ls, dot, top, lft, sel, ae, cf) ->
+      win.BufEnt(_, bp, path, io, dirty, ls, dot, top, lft, sel, ae, cf) ->
         win.win_new(0, bp, ls, dot, top, lft, io, path, dirty, cf, sel, ae)
     }
   }
@@ -2980,10 +3020,10 @@ fn buf_view_win(tr, pid, e) {
 
 fn buf_live_win(t, pid) {
   match t {
-    LLeaf(w) -> match w {
-      Win(_, bp, _, _, _, _, _, _, _, _, _, _, _, _) -> if bp == pid { cons(w, nil) } else { nil }
+    win.LLeaf(w) -> match w {
+      win.Win(_, bp, _, _, _, _, _, _, _, _, _, _, _, _) -> if bp == pid { cons(w, nil) } else { nil }
     }
-    LSplit(_, _, _, a, b) -> match buf_live_win(a, pid) {
+    win.LSplit(_, _, _, a, b) -> match buf_live_win(a, pid) {
       cons(_, _) -> buf_live_win(a, pid)
       nil -> buf_live_win(b, pid)
     }
@@ -2992,11 +3032,11 @@ fn buf_live_win(t, pid) {
 
 fn buf_delete_apply(st, old, re, br0) {
   match re {
-    BufEnt(_, rp, _, _, _, _, _, _, _, _, _, _) -> match st {
+    win.BufEnt(_, rp, _, _, _, _, _, _, _, _, _, _) -> match st {
       Ed(cm, Doc(b, d, t, pa, cf, dy, wio, _, an, sl, ae),
          Wins(tr, fw, rw, cc, pk, nx, _, mt0), Msg(_, _, rg), io_st) -> {
         match buf_view_win(tr, rp, re) {
-          Win(_, _, vls, vd, vt, vlf, vio, vnm, vdy, vcf, vsl, vae, _, _) -> {
+          win.Win(_, _, vls, vd, vt, vlf, vio, vnm, vdy, vcf, vsl, vae, _, _) -> {
             let br1 = win.buf_put_view(br0, rp, vnm, vio, vdy, vls, vd, vt, vlf, vsl, vae, vcf)
             let br2 = win.buf_del_pid(br1, old)
             let tr2 = buf_view_replace(tr, old, rp, vls, vd, vt, vlf, vio, vnm, vdy, vcf, vsl, vae)
@@ -3005,7 +3045,7 @@ fn buf_delete_apply(st, old, re, br0) {
             let st1 = Ed(cm, Doc(b, d, t, pa, cf, dy, wio, rp, an, sl, ae),
               Wins(tr, fw, rw, cc, pk, nx, br2, mt0), Msg("Buffer deleted", 1, rg), io_st)
             let st2 = apply_focus(st1, tr2, fw)
-            send(old, BQuit)
+            send(old, buffer.BQuit)
             st2
           }
         }
@@ -3018,12 +3058,12 @@ fn buf_delete_apply(st, old, re, br0) {
 // Other wids and the whole split structure are kept byte-for-byte.
 fn buf_view_replace(t, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae) {
   match t {
-    LLeaf(w) -> match w {
-      Win(wid, bp, _, _, _, _, _, _, _, _, _, _, _, _) ->
-        if bp == old { LLeaf(win.win_new(wid, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae)) }
-        else { LLeaf(w) }
+    win.LLeaf(w) -> match w {
+      win.Win(wid, bp, _, _, _, _, _, _, _, _, _, _, _, _) ->
+        if bp == old { win.LLeaf(win.win_new(wid, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae)) }
+        else { win.LLeaf(w) }
     }
-    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb,
+    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb,
       buf_view_replace(a, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae),
       buf_view_replace(b, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae))
   }
@@ -3056,7 +3096,7 @@ fn buf_menu(st) {
 
 fn buf_menu_row(e) {
   match e {
-    BufEnt(b, _, pa, _, _, _, _, _, _, _, _, _) ->
+    win.BufEnt(b, _, pa, _, _, _, _, _, _, _, _, _) ->
       str.concat(str.from_int(b), str.concat(" ", pa))
   }
 }
@@ -3065,7 +3105,7 @@ fn nth_wid(ws, i) {
   match ws {
     nil -> -1
     cons(w, t) -> match w {
-      Win(wid, _, _, _, _, _, _, _, _, _, _, _, _, _) ->
+      win.Win(wid, _, _, _, _, _, _, _, _, _, _, _, _, _) ->
         if i == 1 { wid } else { nth_wid(t, i - 1) }
     }
   }
@@ -3135,15 +3175,15 @@ fn send_bindings(st, seq) {
   } else {
     let evs = keyscfg.decode_keys(seq)
     let st1 = set_depth(st, 1)
-    let st2 = feed(st1, evs)
+    let st2 = feed(st1, wrap_inputs(evs))
     set_depth(st2, 0)
   }
 }
 
 fn env_s(name) {
   match os.getenv(name) {
-    Some(v) -> v
-    None -> ""
+    option.Some(v) -> v
+    option.None -> ""
   }
 }
 
@@ -3242,8 +3282,8 @@ fn leader_begin(st) {
 // No timeout, no which-key (M4): the sequence waits for the next key.
 fn leader_ev(st, ev) {
   match ev {
-    KeyCh(ch) -> leader_step(st, ch)
-    Key(nm) -> leader_step(st, nm)
+    input.KeyCh(ch) -> leader_step(st, ch)
+    input.Key(nm) -> leader_step(st, nm)
     _ -> st
   }
 }
@@ -3271,12 +3311,12 @@ fn leader_step(st, key) {
 fn builtin_leader_step(st, key) {
   match leader.step(leader_table(), car(lead_of(st)), key) {
     // a sub-table was entered: stay pending, one level deeper
-    LMore(p2) -> leader_set(st, cons(p2, nil))
+    leader.LMore(p2) -> leader_set(st, cons(p2, nil))
     // a command: the sequence ENDS BEFORE the handler runs, so a handler can
     // never inherit a dangling pending state
-    LRun(nm) -> apply_named(leader_handlers(), nm, leader_set(st, nil))
+    leader.LRun(nm) -> apply_named(leader_handlers(), nm, leader_set(st, nil))
     // absorbed (unknown key / Esc): sequence over, this key does nothing else
-    LCancel -> leader_set(st, nil)
+    leader.LCancel -> leader_set(st, nil)
   }
 }
 
@@ -3297,9 +3337,9 @@ fn leader_set(st, wld2) {
 // uses that counter as its absolute offset. Keep the output leaf's nt/nb.
 fn win_refresh(tr, fw, bufs, lines, d, t, wio, pa, dy, cf, sl, ae) {
   match win.get(tr, fw) {
-    cons(Win(id, bu, _, _, _, lf, io, nm, _, _, _, ae0, nt, nb), _) ->
+    cons(win.Win(id, bu, _, _, _, lf, io, nm, _, _, _, ae0, nt, nb), _) ->
       if io == 1 {
-        Win(id, bu, lines, d, t, lf, io, nm, dy, cf, sl, ae0, nt, nb)
+        win.Win(id, bu, lines, d, t, lf, io, nm, dy, cf, sl, ae0, nt, nb)
       } else {
         win.win_new(id, bu, lines, d, t, lf, io, pa, dy, cf, sl, ae)
       }
@@ -3371,9 +3411,9 @@ fn win_pick(tr, fw, rw, cc, which) {
 fn apply_focus(st, tr2, fw2) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, BUndoSettle)
+      send(bufs, buffer.BUndoSettle)
             match win.get(tr2, fw2) {
-        cons(Win(w2, bu2, ls2, d2, t2, _, io2, nm2, dy2, cf2, sl2, ae, _, _), _) ->
+        cons(win.Win(w2, bu2, ls2, d2, t2, _, io2, nm2, dy2, cf2, sl2, ae, _, _), _) ->
           // M1-T2: the whole dot VALUE (cursor + selection) comes back with the
           // window — `sl2` is the pair the window record kept, so a selection
           // survives a `SPC w w` and is not shared between windows.
@@ -3415,7 +3455,7 @@ fn win_split(st, dir) {
         let gw = screen.leaf_w(rw, cc, tr, fw)
         let ok = if dir == 0 { gh >= 2 * screen.min_rows() + 1 } else { gw >= 2 * screen.min_cols() + 1 }
         if ok {
-          let nw = win.win_new(nx, bufs, out_mirror(str.split(b, "\n"), wio), d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, SelNone, ae)
+          let nw = win.win_new(nx, bufs, out_mirror(str.split(b, "\n"), wio), d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, win.SelNone, ae)
           Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(win.split_at(tr, fw, dir, nw), fw, rw, cc, pk, nx + 1, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
           Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -3438,17 +3478,14 @@ fn win_resize(st, axis, delta, eq) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match win.split_for(tr, fw, axis) {
-        nil -> Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-        info -> {
-          let target = car(info)
+        win.NoSplit -> Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        win.SplitFor(target, start, cnt) -> {
           if win.split_out(target) == 1 {
             Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Cannot resize the output window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           } else {
             let cand = if eq == 1 { win.equalize_at(tr, fw, axis) } else { win.adjust_weight(tr, fw, axis, delta) }
-            let start = car(cdr(info))
-            let cnt = car(cdr(cdr(info)))
             let ax = match target {
-              LSplit(dr, _, _, _, _) -> dr
+              win.LSplit(dr, _, _, _, _) -> dr
               _ -> axis
             }
             if fits_range(screen.geo(rw, cc, cand), 0, start, cnt, ax) == 1 {
@@ -3472,7 +3509,7 @@ fn fits_range(gs, i, start, left, axis) {
   } else {
     match gs {
       nil -> 0
-      cons(Geo(_, _, hh, ww), rest) ->
+      cons(win.Geo(_, _, hh, ww), rest) ->
         if i < start {
           fits_range(rest, i + 1, start, left, axis)
         } else {
@@ -3660,7 +3697,7 @@ fn output_focus(st, txt) {
       let h = screen.leaf_h(rw, cc, tr, fw)
       let w0 = out_win_of(tr, fw, bufs, d, t, cf, sl, ae)
       match w0 {
-        Win(_, _, ls0, _, _, lf, io, nm, _dy, cf2, sl2, ae2, nt0, nb0) -> {
+        win.Win(_, _, ls0, _, _, lf, io, nm, _dy, cf2, sl2, ae2, nt0, nb0) -> {
           let add_nl = added_lines(txt)
           let add_bytes = str.length(txt)
           let nl1 = nt0 + add_nl
@@ -3668,8 +3705,8 @@ fn output_focus(st, txt) {
           let ls1 = out_append_rev(ls0, txt)
           match if out_over(nl1, nb1) { cap_lines_rev(ls1, nl1, nb1) } else { OutCap(ls1, 0, 0, nl1, nb1) } {
             OutCap(ls2, dl, db, nt1, nb2) -> {
-              send(bufs, BInsert(nb0, txt))
-              if dl > 0 { send(bufs, BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
+              send(bufs, buffer.BInsert(nb0, txt))
+              if dl > 0 { send(bufs, buffer.BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
               let mlen = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
                             let d2 = out_shift_dot(d, db, mlen, nb2)
               let tp_adj = out_shift_top(t, dl, nt1)
@@ -3679,7 +3716,7 @@ fn output_focus(st, txt) {
               } else {
                 tp_adj
               }
-              let w2 = Win(fw, bufs, ls2, d2, t2, lf, io, nm, dy, cf2, sl2, ae2, nt1, nb2)
+              let w2 = win.Win(fw, bufs, ls2, d2, t2, lf, io, nm, dy, cf2, sl2, ae2, nt1, nb2)
               Ed(cmd_st, Doc(b, d2, t2, pa, cf, dy, wio, bufs, an, sl, ae), Wins(win.put(tr, fw, w2), fw, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             }
           }
@@ -3707,8 +3744,8 @@ fn output_here(st, txt) {
 // BView round trip).
 fn out_push_tree(t, txt, rw, cc, tree) {
   match t {
-    LLeaf(w) -> LLeaf(out_push(w, txt, screen.leaf_h(rw, cc, tree, win.wid_of(w))))
-    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, out_push_tree(a, txt, rw, cc, tree), out_push_tree(b, txt, rw, cc, tree))
+    win.LLeaf(w) -> win.LLeaf(out_push(w, txt, screen.leaf_h(rw, cc, tree, win.wid_of(w))))
+    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb, out_push_tree(a, txt, rw, cc, tree), out_push_tree(b, txt, rw, cc, tree))
   }
 }
 // Number of NEW lines carried by one append. Only the incoming chunk is split:
@@ -3744,7 +3781,7 @@ const OUT_BACKLOG_K = 8
 
 // Result of one append: retained lines (marker included), dropped head lines,
 // dropped head bytes, and the NEW incremental (lines, joined-bytes) stats.
-type OutCap { OutCap(lines: list, dl: int, db: int, nl: int, nb: int) }
+type OutCap { OutCap(lines: List(String), dl: int, db: int, nl: int, nb: int) }
 
 fn out_over(nl, nb) { or(nl > OUT_MAX_LINES, nb > OUT_MAX_BYTES) }
 
@@ -3819,7 +3856,7 @@ fn out_shift_top(tp, dl, nt) {
 fn out_win_of(t, wid, bufs, d, tp, cf, sl, ae) {
   match win.get(t, wid) {
     cons(w0, _) -> w0
-    nil -> Win(wid, bufs, nil, d, tp, 0, 1, "+output", 0, cf, sl, ae, 0, 0)
+    nil -> win.Win(wid, bufs, nil, d, tp, 0, 1, "+output", 0, cf, sl, ae, 0, 0)
   }
 }
 
@@ -3831,7 +3868,7 @@ fn out_win_of(t, wid, bufs, d, tp, cf, sl, ae) {
 // h <= 0 means the window is not in a laid-out tree yet.
 fn out_push(w, txt, h) {
   match w {
-    Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt0, nb0) -> {
+    win.Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt0, nb0) -> {
       if io == 1 {
         let add_nl = added_lines(txt)
         let add_bytes = str.length(txt)
@@ -3850,11 +3887,11 @@ fn out_push(w, txt, h) {
             let mlen = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
             let dt2 = out_shift_dot(dt, db, mlen, nb2)
             if dl > 0 {
-              send(bu, BTrimHead(db, out_trim_prefix(ls2)))
+              send(bu, buffer.BTrimHead(db, out_trim_prefix(ls2)))
             } else {
-              send(bu, BInsert(nb0, txt))
+              send(bu, buffer.BInsert(nb0, txt))
             }
-            Win(id, bu, ls2, dt2, tp2, lf, io, nm, dy, cf, sl, ae, nt1, nb2)
+            win.Win(id, bu, ls2, dt2, tp2, lf, io, nm, dy, cf, sl, ae, nt1, nb2)
           }
         }
       } else {
@@ -3900,11 +3937,11 @@ fn output_new(st, txt) {
         OutCap(ls2, dl, db, nl2, nb2) -> {
           // Even the first chunk goes through BInsert; a cap only ever sends a
           // small BTrimHead. BLoad stays reserved for :oclear and file loads.
-          send(ob, BInsert(0, txt))
-          if dl > 0 { send(ob, BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
+          send(ob, buffer.BInsert(0, txt))
+          if dl > 0 { send(ob, buffer.BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
           let d2 = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
                     let br1 = win.buf_add(br, ob, "+output", 1, 0)
-          let ow = Win(nx, ob, ls2, d2, 0, 0, 1, "+output", 0, 0, SelNone, "1,$", nl2, nb2)
+          let ow = win.Win(nx, ob, ls2, d2, 0, 0, 1, "+output", 0, 0, win.SelNone, "1,$", nl2, nb2)
           Ed(cmd_st, doc_st, Wins(win.split_at(tr, fw, 0, ow), fw, rw, cc, pk, nx + 1, br1, mt0), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
       }
@@ -3968,7 +4005,7 @@ fn has_out(ws) {
 
 fn is_out(w) {
   match w {
-    Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> io
+    win.Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> io
   }
 }
 
@@ -4000,8 +4037,8 @@ fn clear_outs(st) {
 
 fn clear_outs_tree(t) {
   match t {
-    LLeaf(w) -> LLeaf(clear_out_win(w))
-    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, clear_outs_tree(a), clear_outs_tree(b))
+    win.LLeaf(w) -> win.LLeaf(clear_out_win(w))
+    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb, clear_outs_tree(a), clear_outs_tree(b))
   }
 }
 
@@ -4014,10 +4051,10 @@ fn clear_outs_ws(ws) {
 
 fn clear_out_win(w) {
   match w {
-    Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt, _) ->
+    win.Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt, _) ->
       if io == 1 {
-        send(bu, BLoad(""))
-        Win(id, bu, nil, 0, 0, lf, io, nm, dy, cf, sl, ae, 0, 0)
+        send(bu, buffer.BLoad(""))
+        win.Win(id, bu, nil, 0, 0, lf, io, nm, dy, cf, sl, ae, 0, 0)
       } else {
         w
       }
@@ -4084,7 +4121,7 @@ fn x_request(st, script) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
       x_send(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st),
-        XJob(script, "", XAppend, 0 - 1, 0 - 1, "", bufs, 0))
+        XJob(script, "", exec.XAppend, 0 - 1, 0 - 1, "", bufs, 0))
   }
 }
 
@@ -4094,7 +4131,7 @@ fn x_request_in(st, cmd, input, lo, hi) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
       x_send(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st),
-        XJob(cmd, input, XReplace, lo, hi, "", bufs, 0))
+        XJob(cmd, input, exec.XReplace, lo, hi, "", bufs, 0))
   }
 }
 
@@ -4126,15 +4163,15 @@ fn x_send(st, job) {
 // has exactly two variants, so anything that is not XReplace is XAppend.
 fn x_emit(xp, job) {
   match job {
-    XJob(s, inp, XAppend, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReq(s, XAppend, self()))
+    XJob(s, inp, exec.XAppend, _, _, _, _, _) -> send(exec.link_pid(xp), exec.ExecReq(s, exec.XAppend, self()))
     // `|`(argv) rides the XAppend stream instead of ExecReqIn: spawn_pipe's
     // wrapped child scrambles multi-line stdout chunk order into +output
     // (repro: `:|printf '[%s|%s]\n'` -- same bytes are byte-exact through
     // spawn_sh, i.e. `!`'s path). spawn_sh is unbounded (no 10s watchdog) --
     // that ruling is kept by `<`/`>`, whose stdout never streams to +output.
     // Tradeoff recorded in .pge/gen-t4-report.md.
-    XJob(s, _, XArgv, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReq(s, XAppend, self()))
-    XJob(s, inp, dest, _, _, _, _, _) -> send(exec.link_pid(xp), ExecReqIn(s, inp, dest, self()))
+    XJob(s, _, exec.XArgv, _, _, _, _, _) -> send(exec.link_pid(xp), exec.ExecReq(s, exec.XAppend, self()))
+    XJob(s, inp, dest, _, _, _, _, _) -> send(exec.link_pid(xp), exec.ExecReqIn(s, inp, dest, self()))
   }
 }
 
@@ -4150,11 +4187,11 @@ fn x_out(st, txt) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match xq {
-        cons(XJob(s, inp, XReplace, lo, hi, acc, _bu, kl), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, XReplace, lo, hi, str.concat(acc, txt), _bu, kl), rest), ws))
-        cons(XJob(s, inp, XInsert, lo, hi, acc, _bu, kl), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, XInsert, lo, hi, str.concat(acc, txt), _bu, kl), rest), ws))
-        cons(XJob(_, _, XDiscard, _, _, _, _, _), _) -> st
+        cons(XJob(s, inp, exec.XReplace, lo, hi, acc, _bu, kl), rest) ->
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XReplace, lo, hi, str.concat(acc, txt), _bu, kl), rest), ws))
+        cons(XJob(s, inp, exec.XInsert, lo, hi, acc, _bu, kl), rest) ->
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XInsert, lo, hi, str.concat(acc, txt), _bu, kl), rest), ws))
+        cons(XJob(_, _, exec.XDiscard, _, _, _, _, _), _) -> st
         _ -> output_ev(st, dev_acc(txt))
       }
     }
@@ -4211,7 +4248,7 @@ fn x_exit(st, code) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match xq {
-        cons(XJob(_, _, XInsert, lo, hi, acc, bu, kl), rest) -> {
+        cons(XJob(_, _, exec.XInsert, lo, hi, acc, bu, kl), rest) -> {
           // `<`'s exit: same one-BReplace commit shape as `|` — stdout INSERTED at
           // the pinned range's start (range text kept); dot = the start of the
           // inserted text.
@@ -4241,7 +4278,7 @@ fn x_exit(st, code) {
           } else {
           let nacc = dev_acc(acc)
           let ncf = dev_cf(acc, cf)
-          send(bu, BUndoSettle)
+          send(bu, buffer.BUndoSettle)
           if bu == bufs {
             // still focused: Doc.b IS that buffer's mirror — replace in place;
             // any OTHER tree record showing this buffer (a twin view, §4.7.8)
@@ -4250,11 +4287,11 @@ fn x_exit(st, code) {
             // stale twin).
             let blo = clampi(lo, 0, str.length(b))
             let bhi = clampi(hi, blo, str.length(b))
-            send(bu, BReplace(blo, bhi - blo, nacc))
+            send(bu, buffer.BReplace(blo, bhi - blo, nacc))
             let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
             let ls2 = str.split(b2, "\n")
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b2, blo, t, pa, ncf, 1, wio, bufs, an, SelNone, ae), Wins(sync_twin_tree(tr, bufs, ls2, blo, 1, cf, list.length(ls2)), fw, rw, cc, pk, nx, br, mt0),
+              Doc(b2, blo, t, pa, ncf, 1, wio, bufs, an, win.SelNone, ae), Wins(sync_twin_tree(tr, bufs, ls2, blo, 1, cf, list.length(ls2)), fw, rw, cc, pk, nx, br, mt0),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
             x_go(st2, rest)
@@ -4267,14 +4304,14 @@ fn x_exit(st, code) {
             let r = win_ins_tree(tr, bu, lo, hi, nacc, 0)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
-              Wins(car(r), fw, rw, cc, pk, nx, br, mt0),
+              Wins(rw_tree(r), fw, rw, cc, pk, nx, br, mt0),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
             x_go(st2, rest)
           }
           }
         }
-        cons(XJob(_, _, XReplace, lo, hi, acc, bu, kl), rest) -> {
+        cons(XJob(_, _, exec.XReplace, lo, hi, acc, bu, kl), rest) -> {
           // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
           // command ourselves — the collected stdout is a truncated fragment
           // of unknown completeness, so it must NOT be written into the
@@ -4308,18 +4345,18 @@ fn x_exit(st, code) {
           // dev_acc is converged/idempotent per FIX4, dev_cf is FIX2's
           // pass-through).
           let nacc = dev_acc(acc)
-          send(bu, BUndoSettle)
+          send(bu, buffer.BUndoSettle)
           if bu == bufs {
             // still focused: Doc.b IS that buffer's mirror — replace in place;
             // any OTHER tree record showing this buffer (a twin view, §4.7.8)
             // gets the same mirror/dot/dirty silently (sync_twin_tree).
             let blo = clampi(lo, 0, str.length(b))
             let bhi = clampi(hi, blo, str.length(b))
-            send(bu, BReplace(blo, bhi - blo, nacc))
+            send(bu, buffer.BReplace(blo, bhi - blo, nacc))
             let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
             let ls2 = str.split(b2, "\n")
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b2, blo + str.length(nacc), t, pa, cf, 1, wio, bufs, an, SelNone, ae), Wins(sync_twin_tree(tr, bufs, ls2, blo + str.length(nacc), 1, cf, list.length(ls2)), fw, rw, cc, pk, nx, br, mt0),
+              Doc(b2, blo + str.length(nacc), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), Wins(sync_twin_tree(tr, bufs, ls2, blo + str.length(nacc), 1, cf, list.length(ls2)), fw, rw, cc, pk, nx, br, mt0),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
             x_go(st2, rest)
@@ -4332,7 +4369,7 @@ fn x_exit(st, code) {
             let r = win_repl_tree(tr, bu, lo, hi, nacc, 0)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
-              Wins(car(r), fw, rw, cc, pk, nx, br, mt0),
+              Wins(rw_tree(r), fw, rw, cc, pk, nx, br, mt0),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
             x_go(st2, rest)
@@ -4363,7 +4400,7 @@ fn settle_outs(st) {
   match st {
     Ed(_, Doc(_, _, _, _, _, _, _, bufs, _, _, ae), Wins(tr, _, _, _, pk, _, br, mt0), _, _) -> {
       let _f = if isout_of(st) == 1 {
-        send(bufs, BUndoSettle)
+        send(bufs, buffer.BUndoSettle)
         nil
       } else {
         nil
@@ -4376,8 +4413,8 @@ fn settle_outs(st) {
 
 fn settle_outs_tree(t) {
   match t {
-    LLeaf(w) -> settle_outs_ws(cons(w, nil))
-    LSplit(_, _, _, a, b) -> {
+    win.LLeaf(w) -> settle_outs_ws(cons(w, nil))
+    win.LSplit(_, _, _, a, b) -> {
       settle_outs_tree(a)
       settle_outs_tree(b)
     }
@@ -4389,9 +4426,9 @@ fn settle_outs_ws(ws) {
     nil -> nil
     cons(h, t) -> {
       let _s = match h {
-                Win(_, bu, _, _, _, _, io, _, _, _, _, ae, _, _) -> {
+                win.Win(_, bu, _, _, _, _, io, _, _, _, _, ae, _, _) -> {
           if io == 1 {
-            send(bu, BUndoSettle)
+            send(bu, buffer.BUndoSettle)
             nil
           } else {
             nil
@@ -4422,7 +4459,11 @@ fn clampi(n, lo, hi) {
 //   win_repl_tree: dot at the end of the inserted text (`|`)
 //   win_ins_tree:  dot at the START of the inserted text (`<`, zero-width
 //                  insertion feel, like a/i)
-// Each answers cons(tree2, sent) — sent = 1 once the BReplace has gone out.
+// Each answers ReplWalk(tree2, sent) — sent = 1 once the BReplace has gone out.
+type ReplWalk { ReplWalk(tree: win.LTree, sent: int) }
+fn rw_tree(r) { match r { ReplWalk(t, _) -> t } }
+fn rw_sent(r) { match r { ReplWalk(_, n) -> n } }
+
 fn win_repl_tree(t, bu, lo, hi, nacc, sent) {
   repl_walk(t, bu, lo, hi, nacc, sent, 0)
 }
@@ -4433,29 +4474,29 @@ fn win_ins_tree(t, bu, lo, hi, acc, sent) {
 // dot_at_end: 0 = `|` (dot after the insertion), 1 = `<` (dot at its start)
 fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) {
   match t {
-    LLeaf(w) ->
+    win.LLeaf(w) ->
       match w {
-        Win(id, bu2, ls2, _d2, t2, lf2, io2, nm2, _dy2, cf2, _sl2, ae, _, _) ->
+        win.Win(id, bu2, ls2, _d2, t2, lf2, io2, nm2, _dy2, cf2, _sl2, ae, _, _) ->
           if bu2 == bu {
             let bj = str.join(out_display(ls2, io2), "\n")
             let blo = clampi(lo, 0, str.length(bj))
             let bhi = clampi(hi, blo, str.length(bj))
             if sent == 0 {
-              send(bu2, BReplace(blo, bhi - blo, nacc))
+              send(bu2, buffer.BReplace(blo, bhi - blo, nacc))
             } else {
               nil
             }
             let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
             let d2 = if dot_at_start == 1 { blo } else { blo + str.length(nacc) }
-            cons(LLeaf(win.win_new(id, bu2, out_mirror(str.split(b2, "\n"), io2), d2, t2, lf2, io2, nm2, 1, cf2, SelNone, ae)), cons(1, nil))
+            ReplWalk(win.LLeaf(win.win_new(id, bu2, out_mirror(str.split(b2, "\n"), io2), d2, t2, lf2, io2, nm2, 1, cf2, win.SelNone, ae)), 1)
           } else {
-            cons(t, cons(sent, nil))
+            ReplWalk(t, sent)
           }
       }
-    LSplit(d, wa, wb, a, b) -> {
+    win.LSplit(d, wa, wb, a, b) -> {
       let r1 = repl_walk(a, bu, lo, hi, nacc, sent, dot_at_start)
-      let r2 = repl_walk(b, bu, lo, hi, nacc, car(cdr(r1)), dot_at_start)
-      cons(LSplit(d, wa, wb, car(r1), car(r2)), cons(car(cdr(r2)), nil))
+      let r2 = repl_walk(b, bu, lo, hi, nacc, rw_sent(r1), dot_at_start)
+      ReplWalk(win.LSplit(d, wa, wb, rw_tree(r1), rw_tree(r2)), rw_sent(r2))
     }
   }
 }
@@ -4467,16 +4508,16 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) {
 // focused — but the next apply_focus must not load a stale twin).
 fn sync_twin_tree(t, bu, ls2, dot2, dy2, cf2, ntot) {
   match t {
-    LLeaf(w) ->
+    win.LLeaf(w) ->
       match w {
-        Win(id, bu2, _ls2, _d2, t2, lf2, io2, nm2, _dy2, _cf2, _sl2, ae, _, nb) ->
+        win.Win(id, bu2, _ls2, _d2, t2, lf2, io2, nm2, _dy2, _cf2, _sl2, ae, _, nb) ->
           if bu2 == bu {
-            LLeaf(Win(id, bu2, out_mirror(ls2, io2), dot2, t2, lf2, io2, nm2, dy2, cf2, SelNone, ae, ntot, nb))
+            win.LLeaf(win.Win(id, bu2, out_mirror(ls2, io2), dot2, t2, lf2, io2, nm2, dy2, cf2, win.SelNone, ae, ntot, nb))
           } else {
             t
           }
       }
-    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, sync_twin_tree(a, bu, ls2, dot2, dy2, cf2, ntot), sync_twin_tree(b, bu, ls2, dot2, dy2, cf2, ntot))
+    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb, sync_twin_tree(a, bu, ls2, dot2, dy2, cf2, ntot), sync_twin_tree(b, bu, ls2, dot2, dy2, cf2, ntot))
   }
 }
 
@@ -4485,16 +4526,16 @@ fn sync_twin_tree(t, bu, ls2, dot2, dy2, cf2, ntot) {
 // a stale twin must never outvote the truth in any_file_dirty.
 fn dy_sync_tree(t, bu, dy2) {
   match t {
-    LLeaf(w) ->
+    win.LLeaf(w) ->
       match w {
-        Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, _dy2, cf2, sl2, ae, nt, nb) ->
+        win.Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, _dy2, cf2, sl2, ae, nt, nb) ->
           if bu2 == bu {
-            LLeaf(Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, dy2, cf2, sl2, ae, nt, nb))
+            win.LLeaf(win.Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, dy2, cf2, sl2, ae, nt, nb))
           } else {
             t
           }
       }
-    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, dy_sync_tree(a, bu, dy2), dy_sync_tree(b, bu, dy2))
+    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb, dy_sync_tree(a, bu, dy2), dy_sync_tree(b, bu, dy2))
   }
 }
 
@@ -4549,7 +4590,7 @@ fn pane_list(st, flines, ftop, ntot) {
       // showing the same buffer (a twin view, §4.7.8) is synced from the same
       // truth in the SAME frame — an unfocused twin pane must never render a
       // stale mirror (sync_twin_tree keeps each leaf's own viewport/topline).
-            win.flatten(sync_twin_tree(win.put(tr, fw, Win(fw, bufs, out_mirror(flines, wio), d, ftop, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae, ntot, str.length(str.join(flines, "\n")))), bufs, flines, d, dy, cf, ntot))
+            win.flatten(sync_twin_tree(win.put(tr, fw, win.Win(fw, bufs, out_mirror(flines, wio), d, ftop, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae, ntot, str.length(str.join(flines, "\n")))), bufs, flines, d, dy, cf, ntot))
   }
 }
 
@@ -4600,8 +4641,8 @@ fn cg_of(st) {
 fn fs_snapshot(st) {
   match st {
     Ed(_, Doc(b, _, _, _, _, _, _, _, _, _, _), Wins(tr, fw, _, _, _, _, br, _), _, _) ->
-      cons(fw, cons(list.map(fs_info, pane_list0(st)),
-        cons(b, cons(list.map(fn(e) { fs_buf_row(st, e) }, br), nil))))
+      Snapshot(fw, list.map(fs_info, pane_list0(st)), b,
+        list.map(fn(e) { fs_buf_row(st, e) }, br))
   }
 }
 
@@ -4609,8 +4650,8 @@ fn fs_snapshot(st) {
 // first four; the pid lets it count how many windows SHOW this buffer.
 fn fs_buf_row(st, e) {
   match e {
-    BufEnt(bid, pid, pa, io, _, _, _, _, _, _, _, _) ->
-      cons(bid, cons(pa, cons(max_int(win.ent_dirty(e), win_dirty_of(pane_list0(st), pid)), cons(io, cons(pid, nil)))))
+    win.BufEnt(bid, pid, pa, io, _, _, _, _, _, _, _, _) ->
+      BufRow(bid, pa, max_int(win.ent_dirty(e), win_dirty_of(pane_list0(st), pid)), io, pid)
   }
 }
 
@@ -4618,7 +4659,7 @@ fn win_dirty_of(ws, pid) {
   match ws {
     nil -> 0
     cons(w, tl) -> match w {
-      Win(_, bp, _, _, _, _, _, _, dy, _, _, _, _, _) ->
+      win.Win(_, bp, _, _, _, _, _, _, dy, _, _, _, _, _) ->
         max_int(if bp == pid { dy } else { 0 }, win_dirty_of(tl, pid))
     }
   }
@@ -4626,8 +4667,8 @@ fn win_dirty_of(ws, pid) {
 
 fn fs_info(w) {
   match w {
-        Win(wid, bu, ls, d, _, _, io, nm, dy, cf, _, ae, _, _) ->
-      cons(wid, cons(nm, cons(dy, cons(bu, cons(ae, cons(d, cons(out_display(ls, io), cons(io, cons(cf, nil)))))))))
+        win.Win(wid, bu, ls, d, _, _, io, nm, dy, cf, _, ae, _, _) ->
+      WinRow(wid, nm, dy, bu, ae, d, out_display(ls, io), io, cf)
   }
 }
 
@@ -4636,7 +4677,7 @@ fn fs_body(st, wid) {
     Ed(_, Doc(b, _, _, _, _, _, _, _, _, _, _), Wins(tr, fw, _, _, _, _, br, mt0), _, _) ->
       if wid == fw { cons("body", cons(b, nil)) } else {
         match win.get(tr, wid) {
-          cons(Win(_, bu, _, _, _, _, _, _, _, _, _, _, _, _), _) -> cons("buf", cons(bu, nil))
+          cons(win.Win(_, bu, _, _, _, _, _, _, _, _, _, _, _, _), _) -> cons("buf", cons(bu, nil))
           _ -> err_reply("9p: no such window")
         }
       }
@@ -4662,7 +4703,7 @@ fn fs_xdata(st, wid) {
         xdata_of(b, d, sel_of_state(st))
       } else {
         match win.get(tr, wid) {
-          cons(Win(_, _, ls, wd, _, _, io, _, _, _, sl, _, _, _), _) ->
+          cons(win.Win(_, _, ls, wd, _, _, io, _, _, _, sl, _, _, _), _) ->
             xdata_of(str.join(out_display(ls, io), "\n"), wd, sl)
           _ -> ""
         }
@@ -4687,17 +4728,17 @@ fn xdata_of(b, d, sl) {
   }
 }
 
-fn dot_of_state(st) {
+fn dot_of_state(st) -> int {
   match st { Ed(_, Doc(_, d, _, _, _, _, _, _, _, _, _), _, _, _) -> d }
 }
 
-fn fs_range(expr, body, d) {
+fn fs_range(expr : string, body : string, d : int) -> List(int) {
   match addr.parse(expr) {
-    AParsed(a) -> match addr.eval(a, body, d) {
-      AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
-      AFailed(_) -> nil
+    addr.AParsed(a) -> match addr.eval(a, body, d) {
+      addr.AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
+      addr.AFailed(_) -> nil
     }
-    ABadAddr(_) -> nil
+    addr.ABadAddr(_) -> nil
   }
 }
 
@@ -4715,7 +4756,7 @@ fn fs_set_ae(st, expr) {
   }
 }
 
-fn fs_set_dot(st, d2) {
+fn fs_set_dot(st, d2 : int) -> Editor {
   match st {
     Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bu, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), ms, io) ->
       Ed(cm, Doc(b, d2, t, pa, cf, dy, wio, bu, an, sl, ae),
@@ -4742,10 +4783,10 @@ fn fs_addr_set(st, wid, expr) {
       let r = fs_range(expr, b, d)
       if null?(r) {
         let why = match addr.parse(expr) {
-          ABadAddr(m) -> m
-          AParsed(a) -> match addr.eval(a, b, d) {
-            AFailed(f) -> addr.fail_msg(f)
-            AAt(_, _, _) -> "9p: bad addr"
+          addr.ABadAddr(m) -> m
+          addr.AParsed(a) -> match addr.eval(a, b, d) {
+            addr.AFailed(f) -> addr.fail_msg(f)
+            addr.AAt(_, _, _) -> "9p: bad addr"
           }
         }
         FsDone(st, err_reply(why))
@@ -4766,7 +4807,7 @@ fn fs_dot_addr(st) {
   }
 }
 
-fn fs_data_set(st, wid, data) {
+fn fs_data_set(st, wid : int, data : string) -> FsDone {
   if wid != focus_of(st) { FsDone(st, err_reply("9p: window not focused")) } else { match st {
     Ed(_, Doc(b, _, _, _, _, _, _, bu, _, _, ae), _, _, _) -> {
       let d = dot_of_state(st)
@@ -4779,8 +4820,8 @@ fn fs_data_set(st, wid, data) {
             // the written bytes (the register is unchanged).
             FsDone(fs_set_dot(st, d2), ok_reply())
           } else {
-            let _a = send(bu, BUndoSettle)
-            let _b = send(bu, BReplace(lo, hi - lo, data))
+            let _a = send(bu, buffer.BUndoSettle)
+            let _b = send(bu, buffer.BReplace(lo, hi - lo, data))
             let b2 = ins_at(del_at(b, lo, hi - lo), lo, data)
             FsDone(fs_set_body(st, b2, d2, 1, ae, 1), ok_reply())
           }
@@ -4834,7 +4875,7 @@ fn fs_get(st) {
           FsDone(st, err_reply(e))
         } else {
                     let txt = fileio.fd_text(fd)
-          let _l = send(bu, BLoad(txt))
+          let _l = send(bu, buffer.BLoad(txt))
           let d2 = mi(d, str.length(txt))
           FsDone(wins_mt_set(fs_set_cf(fs_set_body(st, txt, d2, 0, ae, 1), fileio.fd_crlf(fd)), pa), ok_reply())
         }
@@ -4854,7 +4895,7 @@ fn fs_put(st) {
         if str.length(e) > 0 {
           FsDone(st, err_reply(e))
         } else {
-          let _s = send(bu, BSave(pa, self()))
+          let _s = send(bu, buffer.BSave(pa, self()))
           let tr2 = fs_put_focus(tr, fw, bu, str.split(b, "\n"), d, t, wio, pa, 0, cf, sl, ae)
                     FsDone(Ed(cm, Doc(b, d, t, pa, cf, 0, wio, bu, an, sl, ae),
                         Wins(tr2, fw, rw, cc, pk, nx, br, mt_put(mt0, pa, fileio.path_mtime(pa))), ms, Io(sn, ist, ep, fl, 0, q, xp, xq, ws)), ok_reply())
@@ -4950,8 +4991,8 @@ fn expand_home(p) {
 
 fn home_dir(rest) {
   match os.getenv("HOME") {
-    Some(h) -> str.concat(home_prefix(h), rest)
-    None -> str.concat("~", rest)
+    option.Some(h) -> str.concat(home_prefix(h), rest)
+    option.None -> str.concat("~", rest)
   }
 }
 
@@ -4966,7 +5007,7 @@ fn find_path_win(ws, path) {
   match ws {
     nil -> -1
     cons(w, t) -> match w {
-      Win(wid, _, _, _, _, _, _, nm, _, _, _, _, _, _) ->
+      win.Win(wid, _, _, _, _, _, _, nm, _, _, _, _, _, _) ->
         if str.eq(nm, path) { wid } else { find_path_win(t, path) }
       _ -> find_path_win(t, path)
     }
@@ -5009,11 +5050,11 @@ fn fs_open_window(st, path, txt, cf) {
   match st {
     Ed(cm, Doc(b, d, t, pa, cf0, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), msg, io) -> {
       let nb = buffer.start()
-      let _l = send(nb, BLoad(txt))
+      let _l = send(nb, buffer.BLoad(txt))
       let br1 = win.buf_add(br, nb, path, 0, cf)
       let br2 = win.buf_put_view(br1, bufs, pa, wio, dy,
         out_mirror(str.split(b, "\n"), wio), d, t, win.tree_lft(tr, fw), sl, ae, cf0)
-      let nw = win.win_new(nx, nb, str.split(txt, "\n"), 0, 0, 0, 0, path, 0, cf, SelNone, "1,$")
+      let nw = win.win_new(nx, nb, str.split(txt, "\n"), 0, 0, 0, 0, path, 0, cf, win.SelNone, "1,$")
       let cw = win_refresh(tr, fw, bufs, out_mirror(str.split(b, "\n"), wio), d, t, wio, pa, dy, cf0, sl, ae)
       let tr2 = win.split_at(win.put(tr, fw, cw), fw, 0, nw)
       let st2 = Ed(cm, Doc(b, d, t, pa, cf0, dy, wio, bufs, an, sl, ae), Wins(tr2, fw, rw, cc, pk, nx + 1, br2, mt0), msg, io)
@@ -5030,11 +5071,11 @@ fn fs_open_new(st, path, txt, cf) {
   match st {
     Ed(cm, Doc(b, d, t, pa, cf0, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), msg, io) -> {
       let nb = buffer.start()
-      let _l = send(nb, BLoad(txt))
+      let _l = send(nb, buffer.BLoad(txt))
       let br1 = win.buf_add(br, nb, path, 0, cf)
       let br2 = win.buf_put_view(br1, bufs, pa, wio, dy,
         out_mirror(str.split(b, "\n"), wio), d, t, win.tree_lft(tr, fw), sl, ae, cf0)
-      let nw = win.win_new(fw, nb, str.split(txt, "\n"), 0, 0, 0, 0, path, 0, cf, SelNone, "1,$")
+      let nw = win.win_new(fw, nb, str.split(txt, "\n"), 0, 0, 0, 0, path, 0, cf, win.SelNone, "1,$")
       let st2 = Ed(cm, Doc(b, d, t, pa, cf0, dy, wio, bufs, an, sl, ae), Wins(win.put(tr, fw, nw), fw, rw, cc, pk, nx, br2, mt0), msg, io)
       FsDone(wins_mt_set(apply_focus(st2, win.put(tr, fw, nw), fw), path), ok_reply())
     }
@@ -5054,7 +5095,7 @@ fn panes_of(st, flines, ftop, ntot) {
 
 fn pane_of(w) {
   match w {
-    Win(_, _, ls, _, tp, lf, io, nm, dy, cf, _, ae, nt, _) -> Pane(out_display(ls, io), tp, nm, file_dy(io, dy), lf, nt)
+    win.Win(_, _, ls, _, tp, lf, io, nm, dy, cf, _, ae, nt, _) -> screen.Pane(out_display(ls, io), tp, nm, file_dy(io, dy), lf, nt)
   }
 }
 
@@ -5124,7 +5165,7 @@ fn dirty_wins(ws) {
 
 fn is_dirty_file(w) {
   match w {
-    Win(_, _, _, _, _, _, io, _, dy, _, _, ae, _, _) -> if io == 0 && dy == 1 { 1 } else { 0 }
+    win.Win(_, _, _, _, _, _, io, _, dy, _, _, ae, _, _) -> if io == 0 && dy == 1 { 1 } else { 0 }
   }
 }
 
@@ -5146,7 +5187,7 @@ fn file_wins(ws) {
 
 fn is_file_win(w) {
   match w {
-    Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> if io == 0 { 1 } else { 0 }
+    win.Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> if io == 0 { 1 } else { 0 }
   }
 }
 
@@ -5433,7 +5474,7 @@ fn is_word(c) {
 // step_w: display columns + UTF-8 bytes consumed by the char at byte i.
 fn step_w(s, i) {
   match view.step(s, i) {
-    Cp(_, n) -> n
+    view.Cp(_, n) -> n
   }
 }
 
@@ -5623,7 +5664,7 @@ fn key_id(ch) {
 
 fn is_gch(ev) {
   match ev {
-    KeyCh(c) -> str.eq(c, "g")
+    input.KeyCh(c) -> str.eq(c, "g")
     _ -> false
   }
 }
@@ -5685,7 +5726,7 @@ fn is_find_pending(pd) {
 fn is_g_pending(pd) { str.length(pd) > 0 && str.char_at(pd, 0) == 103 }
 fn is_ech(ev) {
   match ev {
-    KeyCh(c) -> str.eq(c, "e")
+    input.KeyCh(c) -> str.eq(c, "e")
     _ -> false
   }
 }
@@ -5745,7 +5786,7 @@ fn y_begin(st) {
       match sl {
         // An active selection makes `y` a one-key operator: the selection IS
         // the yank text, exactly like `d` in the same state.
-        SelNone -> Ed(Cmd(m, ci, str.concat("y", y_rec(pd)), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        win.SelNone -> Ed(Cmd(m, ci, str.concat("y", y_rec(pd)), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         _ -> yank_visual(st)
       }
   }
@@ -5772,7 +5813,7 @@ fn yank_abs(st, lo, hi, lw) {
           let rg2 = if str.length(txt) == 0 { rg } else {
             if lw == 1 { RegLine(txt) } else { RegChar(txt) }
           }
-          Ed(Cmd(m, "", y_rec(pd), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, SelNone, ae), wins_st,
+          Ed(Cmd(m, "", y_rec(pd), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, win.SelNone, ae), wins_st,
              Msg(ms, mr, rg2), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
       }
@@ -5794,7 +5835,7 @@ fn yank_visual(st) {
     Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, _), _, _, _) -> {
       // sel_lo/sel_hi speak `Dot`; the doc keeps the pair as (dot, Sel).
       let dt = dot_of(d, sl)
-      yank_abs(st, sel_lo(b, dt), sel_hi(b, dt), match sl { SelLine(_) -> 1; _ -> 0 })
+      yank_abs(st, sel_lo(b, dt), sel_hi(b, dt), match sl { win.SelLine(_) -> 1; _ -> 0 })
     }
   }
 }
@@ -5804,8 +5845,8 @@ fn yank_visual(st) {
 // motion; the supported set mirrors the existing normal motions.
 fn y_next(st, ev) {
   match ev {
-    Key(nm) -> if str.eq(nm, "esc") { y_cancel(st) } else { y_cancel(st) }
-    KeyCh(ch) -> {
+    input.Key(nm) -> if str.eq(nm, "esc") { y_cancel(st) } else { y_cancel(st) }
+    input.KeyCh(ch) -> {
       match st {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
           if str.eq(ch, "0") && str.length(ci) > 0 {
@@ -5923,7 +5964,7 @@ fn y_find_repeat(st, ch, k) {
 // parked find record. On a miss nothing is yanked and the register survives.
 fn y_find_next(st, ev) {
   match ev {
-    KeyCh(ch) ->
+    input.KeyCh(ch) ->
       match st {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) -> {
           let kind = y_stage(pd)
@@ -5963,7 +6004,7 @@ fn y_find_hit(st, kind, target, k) {
 
 fn y_g_next(st, ev) {
   match ev {
-    KeyCh(ch) ->
+    input.KeyCh(ch) ->
       if str.eq(ch, "g") {
         match st {
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) -> {
@@ -6008,7 +6049,7 @@ fn find_next(st, ev) {
       let rec = find_rec(pd)
       let kind = str.substr(pd, 0, 1)
       match ev {
-        KeyCh(ch) -> find_jump(st, kind, ch, count_value(ci), rec, 1)
+        input.KeyCh(ch) -> find_jump(st, kind, ch, count_value(ci), rec, 1)
         _ -> cancel_find(st, rec)
       }
     }
@@ -6061,7 +6102,7 @@ fn find_jump(st, kind, target, k, rec, save) {
         let land = if kc == 116 { back_char(ln, hit) } else {
           if kc == 84 { mi(hit + step_w(ln, hit), str.length(ln)) } else { hit }
         }
-        send(bufs, BUndoSettle)
+        send(bufs, buffer.BUndoSettle)
         let rec2 = if save == 1 { make_find_rec(kind, target) } else { rec }
         Ed(Cmd(m, "", rec2, wld, p, qs), Doc(b, abs_of(b, l, land), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st,
            Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -6143,7 +6184,7 @@ fn do_percent(st, k) {
       let lb = lb_of(b, d)
       let nd = percent_n(b, car(lb), car(cdr(lb)), k)
       if nd < 0 { paint(st) } else {
-        send(bufs, BUndoSettle)
+        send(bufs, buffer.BUndoSettle)
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
@@ -6220,7 +6261,7 @@ fn do_para(st, forward, k) {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let nd = para_n(b, d, forward, k)
       if nd < 0 { paint(st) } else {
-        send(bufs, BUndoSettle)
+        send(bufs, buffer.BUndoSettle)
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
@@ -6308,9 +6349,9 @@ pub type Dot {
 
 fn dot_of(d, sl) {
   match sl {
-    SelNone -> Cur(d)
-    SelChar(a) -> Range(a, d, 0)
-    SelLine(a) -> Range(a, d, 1)
+    win.SelNone -> Cur(d)
+    win.SelChar(a) -> Range(a, d, 0)
+    win.SelLine(a) -> Range(a, d, 1)
   }
 }
 
@@ -6378,7 +6419,7 @@ fn spans_walk(b, l, l1, lo, hi) {
   let s0 = if lo > bol { lo - bol } else { 0 }
   let e0 = if l == l1 { hi - bol } else { ll }
   let e1 = if e0 > ll { ll } else { e0 }
-  let here = if e1 > s0 { cons(SelSpan(l, s0, e1), nil) } else { nil }
+  let here = if e1 > s0 { cons(screen.SelSpan(l, s0, e1), nil) } else { nil }
   if l >= l1 {
     here
   } else {
@@ -6429,8 +6470,8 @@ fn sel_start(st, line) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let sl2 = match sl {
-        SelNone -> if line == 1 { SelLine(d) } else { SelChar(d) }
-        _ -> SelNone
+        win.SelNone -> if line == 1 { win.SelLine(d) } else { win.SelChar(d) }
+        _ -> win.SelNone
       }
       Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl2, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
     }
@@ -6444,8 +6485,8 @@ fn sel_esc(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
       match sl {
-        SelNone -> st
-        _ -> Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        win.SelNone -> st
+        _ -> Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
   }
 }
@@ -6457,9 +6498,9 @@ fn sel_expand(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match sl {
-        SelNone -> match expand_sel(b, d, fileio.is_dir(pa)) {
+        win.SelNone -> match expand_sel(b, d, fileio.is_dir(pa)) {
           Exp(a, d2) ->
-            Ed(cmd_st, Doc(b, d2, t, pa, cf, dy, wio, bufs, an, SelChar(a), ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            Ed(cmd_st, Doc(b, d2, t, pa, cf, dy, wio, bufs, an, win.SelChar(a), ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           ExpNone ->
             Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
@@ -6743,7 +6784,7 @@ fn watch_pid(xs, wid) {
 fn out_wid_of(ws) {
   match ws {
     nil -> -1
-    cons(Win(wid, bufs, lines, dot, top, _, isout, name, dirty, cf, sel, ae, _, _), t) ->
+    cons(win.Win(wid, bufs, lines, dot, top, _, isout, name, dirty, cf, sel, ae, _, _), t) ->
       if isout == 1 { wid } else { out_wid_of(t) }
   }
 }

@@ -28,6 +28,30 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type ProbeRep {
+  PR3(a: String, b: Int, c: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR3(a, _, _) -> a
+  }
+}
+fn rep1(r) {
+  match r {
+    PR3(_, b, _) -> b
+  }
+}
+fn rep2(r) {
+  match r {
+    PR3(_, _, c) -> c
+  }
+}
+
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
 
 // fixture: 4 text lines + the empty 5th line the trailing '\n' opens.
 //   alpha\n 0..6   beta\n 6..11   gamma\n 11..17   delta\n 17..23   (23 bytes)
@@ -37,9 +61,9 @@ const T = "alpha\nbeta\ngamma\ndelta\n"
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('get, from) -> {
-      send(from, cons(last, cons(cnt, cons(ex, nil))))
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCGet(from) -> {
+      send(from, PR3(last, cnt, ex))
       sink(last, ex, cnt)
     }
     scr -> sink(screen.dump(scr), ex, cnt + 1)
@@ -47,13 +71,13 @@ fn sink(last, ex, cnt) {
 }
 
 fn sget(snk) {
-  send(snk, cons('get, self()))
+  send(snk, PCGet(self()))
   let r = recv_after(5000)
-  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+  if null?(r) { PR3("<timeout>", -1, -1) } else { r }
 }
 
-fn sdump(snk) { car(sget(snk)) }
-fn scount(snk) { car(cdr(sget(snk))) }
+fn sdump(snk) { rep0(sget(snk)) }
+fn scount(snk) { rep1(sget(snk)) }
 
 // quiesce: frame count stable across an idle window.
 fn quiesce(snk, idle) {
@@ -183,21 +207,21 @@ fn row_idx(ls, needle, from, i) {
 // ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
 
 fn dirty(pid) {
-  send(pid, BDirty(self()))
+  send(pid, buffer.BDirty(self()))
   let r = recv_after(5000)
   if null?(r) { -99 } else { r }
 }
@@ -206,7 +230,7 @@ fn dirty(pid) {
 // witness of "this command created no undo entry" — `u` alone cannot tell, the
 // seed insert is itself a transaction).
 fn txn_count(pid) {
-  send(pid, BUndoLog(self()))
+  send(pid, buffer.BUndoLog(self()))
   match recv_after(5000) {
     nil -> 0 - 1
     txs -> cnt_txns(txs)
@@ -234,7 +258,7 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // esc disambiguation window: let the 40ms timer flush before the next key.
 fn wait_esc() { recv_after(250) }
@@ -519,7 +543,7 @@ fn main() {
   let pg = mk(CMDT, "/tmp/m2t2-h.txt")
   let qH = quiesce(p_snk(pg), 250)
   let ex = exec.start()
-  send(p_ed(pg), EdExecLink(ex))
+  send(p_ed(pg), editor.EdExecLink(ex))
   let qH2 = quiesce(p_snk(pg), 250)
 
   // E1 命令不存在也要有确定的消息（和 `@` 同一套文案）
@@ -573,7 +597,7 @@ fn main() {
   let pterm = mk("sh -c 'kill -TERM $$'\n", "/tmp/m2t2-j.txt")
   let qJ = quiesce(p_snk(pterm), 250)
   let exJ = exec.start()
-  send(p_ed(pterm), EdExecLink(exJ))
+  send(p_ed(pterm), editor.EdExecLink(exJ))
   let qJ2 = quiesce(p_snk(pterm), 250)
   cmd(pterm, "1!")
   let dH7 = wait_dump(p_snk(pterm), "exec: timeout", 8000)
@@ -617,7 +641,7 @@ fn main() {
   let pfx = mk("alpha\nbravo\n", "/tmp/m2t2-l.txt")
   let qF1 = quiesce(p_snk(pfx), 250)
   let exF = exec.start()
-  send(p_ed(pfx), EdExecLink(exF))
+  send(p_ed(pfx), editor.EdExecLink(exF))
   let qF2 = quiesce(p_snk(pfx), 250)
   let txnFx = txn_count(p_buf(pfx))
   cmd(pfx, "1,$! echo HI")
@@ -690,7 +714,7 @@ fn main() {
   // =====================================================================
   let ph2 = mk(T, "/tmp/m2t2-m.txt")
   let qH0 = quiesce(p_snk(ph2), 250)
-  send(p_ed(ph2), EdOutput("o1\no2\no3"))
+  send(p_ed(ph2), editor.EdOutput("o1\no2\no3"))
   let qH1 = quiesce(p_snk(ph2), 250)
   keys(p_ed(ph2), " wj")
   let qH2 = quiesce(p_snk(ph2), 250)
@@ -758,7 +782,7 @@ fn main() {
   let pj = mk(T, "/tmp/m2t2-q.txt")
   let qJ0 = quiesce(p_snk(pj), 250)
   let exJa = exec.start()
-  send(p_ed(pj), EdExecLink(exJa))
+  send(p_ed(pj), editor.EdExecLink(exJa))
   let qJ1 = quiesce(p_snk(pj), 250)
   let txnJ0 = txn_count(p_buf(pj))
 
@@ -795,7 +819,7 @@ fn main() {
   let pjx = mk("echo HI\n", "/tmp/m2t2-r.txt")
   let qJ3 = quiesce(p_snk(pjx), 250)
   let exJb = exec.start()
-  send(p_ed(pjx), EdExecLink(exJb))
+  send(p_ed(pjx), editor.EdExecLink(exJb))
   let qJ4 = quiesce(p_snk(pjx), 250)
   cmd(pjx, "1,$!")
   let dJ4 = wait_dump(p_snk(pjx), "exec: exit", 5000)

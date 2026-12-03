@@ -1,15 +1,18 @@
 // vendored — adme M2-T1 Step 0 (T0 结果 C2). 上游: github.com/tiancaiamao/tinyactor-pkgs @ 2301a671d70216c2c6412a09d36f0cda51524ffa, regexp/regexp.ta
-// 本副本的改动**只有**：本 4 行出处注释 + 原第 3-5 行的 import 改写成单根 import 契约（现第 7-9 行）。
-// 其余每一行与上游逐字相同；上游改了请用这条命令 diff 出同步债：
+// 本副本适配 tinyactor 9f9e101：补 lib/option import、把裸 Some/None 改成 option.Some/None、
+// 用 CharRange ADT 取代异质 cons 区间、list(...) 注解改成 List(...)。出处注释见第 1 行。
+// 上游改了请用这条命令 diff 出同步债：
 //   git -C ~/project/tinyactor-pkgs show HEAD:regexp/regexp.ta | diff - third_party/tinyactor-pkgs/regexp/regexp.ta
 // Pure TinyActor regexp parser and Thompson-style finite-state simulator.
 // State IDs and transition maps are immutable; work is bounded by NFA size.
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/dict"
+import "tinyactor:lib/option"
 
 pub type ParseResult { Parsed(ast); Invalid(reason) }
 pub type Ast { Alt(left, right); Seq(left, right); Star(node); Plus(node); Optional(node); Lit(ch); Class(ranges, negated); Any(marker); Begin(marker); End(marker); Group(node); EpsilonNode(marker) }
+type CharRange { CharRange(lo, hi) }
 type ParsedAt { ParsedAt(ast, pos, error) }
 pub type CompileResult { Compiled(regex); BadPattern(reason) }
 pub type Regex { RegexValue(start, transitions, epsilon) }
@@ -62,8 +65,8 @@ fn class_parse(s, i, neg, acc) {
   if i >= str.length(s) { ParsedAt(Class(list.reverse(acc), neg), i, "unclosed character class") }
   else if c == ']' { ParsedAt(Class(list.reverse(acc), neg), i + 1, "") }
   else if c == '^' && null?(acc) { class_parse(s, i + 1, true, acc) }
-  else if str.char_at(s, i + 1) == '-' && i + 2 < str.length(s) && str.char_at(s, i + 2) != ']' { class_parse(s, i + 3, neg, cons(cons(c, str.char_at(s, i + 2)), acc)) }
-  else { class_parse(s, i + 1, neg, cons(cons(c, c), acc)) }
+  else if str.char_at(s, i + 1) == '-' && i + 2 < str.length(s) && str.char_at(s, i + 2) != ']' { class_parse(s, i + 3, neg, cons(CharRange(c, str.char_at(s, i + 2)), acc)) }
+  else { class_parse(s, i + 1, neg, cons(CharRange(c, c), acc)) }
 }
 fn choose(a, b) { if a != "" { a } else { b } }
 
@@ -138,8 +141,8 @@ fn close(todo, eps, trans, text, pos, seen, acc) {
   if null?(todo) { acc } else {
     let id = car(todo)
     if dict.has_key(seen, id) { close(cdr(todo), eps, trans, text, pos, seen, acc) } else {
-      let more = match dict.get(eps, id) { Some(xs) -> xs; None -> nil }
-      let edge_tos = match dict.get(trans, id) { Some(Edge(Begin(_), target)) -> if pos == 0 { cons(target, nil) } else { nil }; Some(Edge(End(_), target)) -> if pos == str.length(text) { cons(target, nil) } else { nil }; _ -> nil }
+      let more = match dict.get(eps, id) { option.Some(xs) -> xs; option.None -> nil }
+      let edge_tos = match dict.get(trans, id) { option.Some(Edge(Begin(_), target)) -> if pos == 0 { cons(target, nil) } else { nil }; option.Some(Edge(End(_), target)) -> if pos == str.length(text) { cons(target, nil) } else { nil }; _ -> nil }
       close(list.append(cdr(todo), list.append(more, edge_tos)), eps, trans, text, pos, dict.insert(seen, id, true), cons(id, acc))
     }
   }
@@ -148,8 +151,8 @@ fn step(active, trans, ch, pos, acc) {
   if null?(active) { list.reverse(acc) } else {
     let id = car(active)
     let next = match dict.get(trans, id) {
-      Some(Edge(matcher, target)) -> if accepts(matcher, ch, pos) { cons(target, acc) } else { acc }
-      None -> acc
+      option.Some(Edge(matcher, target)) -> if accepts(matcher, ch, pos) { cons(target, acc) } else { acc }
+      option.None -> acc
     }
     step(cdr(active), trans, ch, pos, next)
   }
@@ -164,14 +167,19 @@ fn accepts(matcher, ch, pos) {
     _ -> false
   }
 }
-fn class_has(rs, ch) { if null?(rs) { false } else { let r = car(rs); if ch >= car(r) && ch <= cdr(r) { true } else { class_has(cdr(rs), ch) } } }
+fn class_has(rs, ch) {
+  match rs {
+    nil -> false
+    cons(CharRange(lo, hi), rest) -> if ch >= lo && ch <= hi { true } else { class_has(rest, ch) }
+  }
+}
 fn has(xs, x) { if null?(xs) { false } else if car(xs) == x { true } else { has(cdr(xs), x) } }
 
 pub fn find(pattern : string, text : string) -> string { match compile(pattern) { Compiled(re) -> match find_range(re, text, 0) { FoundRange(a, b) -> str.substr(text, a, b - a); NotFound -> "" }; BadPattern(_) -> "" } }
-pub fn find_all(pattern : string, text : string) -> list(string) {
+pub fn find_all(pattern : string, text : string) -> List(string) {
   match compile(pattern) { Compiled(re) -> all_ranges(re, text, 0, nil); BadPattern(_) -> nil }
 }
-fn all_ranges(re : Regex, text : string, pos : int, acc : list(string)) -> list(string) {
+fn all_ranges(re : Regex, text : string, pos : int, acc : List(string)) -> List(string) {
   if pos > str.length(text) { list.reverse(acc) } else {
     match find_range(re, text, pos) {
       NotFound -> list.reverse(acc)

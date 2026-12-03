@@ -38,6 +38,12 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
+type SnkCmd {
+  SCmdDump(from: Pid)
+  SCmdCount(from: Pid)
+  SCmdExit(from: Pid)
+}
+
 
 const NCHECKS = 19
 
@@ -50,15 +56,15 @@ const PATH = "/tmp/t5a-m1-x.txt"
 // ---- sink actor: latest Screen dump ----
 fn sink(last, cnt) {
   match recv() {
-    cons('dump, from) -> { send(from, last); sink(last, cnt) }
-    cons('count, from) -> { send(from, cnt); sink(last, cnt) }
+    SCmdDump(from) -> { send(from, last); sink(last, cnt) }
+    SCmdCount(from) -> { send(from, cnt); sink(last, cnt) }
     scr -> sink(screen.dump(scr), cnt + 1)
   }
 }
 
-fn sdump(snk) { send(snk, cons('dump, self())); let r = recv_after(8000) if null?(r) { "<to>" } else { r } }
+fn sdump(snk) { send(snk, SCmdDump(self())); let r = recv_after(8000) if null?(r) { "<to>" } else { r } }
 
-fn scount(snk) { send(snk, cons('count, self())); let r = recv_after(8000) if null?(r) { -1 } else { r } }
+fn scount(snk) { send(snk, SCmdCount(self())); let r = recv_after(8000) if null?(r) { -1 } else { r } }
 
 fn quiesce(snk, ms) {
   let c1 = scount(snk)
@@ -134,11 +140,11 @@ fn wait_has(snk, needle, ms) {
 }
 
 // ---- buffer access ----
-fn seed(pid, txt) { send(pid, BInsert(0, txt)); send(pid, BSlice(0, 0, self())); recv_after(5000) }
+fn seed(pid, txt) { send(pid, buffer.BInsert(0, txt)); send(pid, buffer.BSlice(0, 0, self())); recv_after(5000) }
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(8000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -158,7 +164,7 @@ fn mkex(rows, cols, txt, pth) {
   let snk = spawn(fn { sink("", 0) })
   let ed = editor.start(buf, snk, pth, 0, rows, cols)
   let ex = exec.start()
-  let _l = send(ed, EdExecLink(ex))
+  let _l = send(ed, editor.EdExecLink(ex))
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
@@ -166,7 +172,7 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn main() {
   let _rm = file.remove(PATH)

@@ -30,7 +30,7 @@
  *     --virtual(collect) 与真 tty 下的帧字节逐字节相同。
  *
  * poller 外部 fd 核实（task 第一步，结论已记 .pge/progress.md）：
- *   ta.h 公开 vm_watch_fd(vm, fd, events) + vm_yield(vm)；C 函数返回时宿主
+ *   ta.h 公开 vm_watch_fd(vm, p, fd, events) + vm_yield(vm, p)；C 函数返回时宿主
  *   检查 yield_requested，把 pc 撤回 CALL 指令起点、proc 进 PROC_WAIT_IO，
  *   fd 就绪后整条 C 调用重执行（net.c EAGAIN 路径同款）。term.c 的 stdin
  *   与 self-pipe 读端均走此协议 → design D3 主路线成立，无需 winsz 轮询退路。
@@ -166,7 +166,8 @@ static Val sym_eof(VM *vm) {
 /* ---------- 导出函数 ---------- */
 
 /* init：self-pipe + SIGWINCH handler + atexit 兜底。幂等，成功返回 1。 */
-static Val term_init(VM *vm, Val *args, int nargs) {
+static Val term_init(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
@@ -197,7 +198,8 @@ static Val term_init(VM *vm, Val *args, int nargs) {
 /* enter：raw mode（stdin 是 tty 时）+ 模式启用序列。序列无条件发出——
  * 与 termios 解耦，管道环境下测试仍可收集断言；T8 --virtual 不调用 enter。
  * 未 init 或重复 enter → -1（防双重启用/序列重复）。 */
-static Val term_enter(VM *vm, Val *args, int nargs) {
+static Val term_enter(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
@@ -247,7 +249,8 @@ static Val term_enter(VM *vm, Val *args, int nargs) {
  * --headless 用：虚拟模式不进 alt-screen、不隐藏光标（headless 帧收集不应
  * 混入终端控制序列）；调用方以 nil → recv_after 短轮询实现无输入等待。
  * 已 init 且 fd0 已非阻塞 → 幂等返回 1；未 init → -1。 */
-static Val term_nontty(VM *vm, Val *args, int nargs) {
+static Val term_nontty(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
@@ -268,7 +271,8 @@ static Val term_nontty(VM *vm, Val *args, int nargs) {
 
 /* leave：完整还原（序列逆序 + termios + fd flags）。1 = 还原了，
  * 0 = 本就没进入（幂等）。 */
-static Val term_leave(VM *vm, Val *args, int nargs) {
+static Val term_leave(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
@@ -284,7 +288,8 @@ static Val term_leave(VM *vm, Val *args, int nargs) {
  * 挂进 g_pend、注册 POLLOUT、vm_yield，唤醒后宿主重执行本条 CALL 续写
  * （返回值 nil，协议同 read）。若把返回值当"已写全"丢弃、或遇 EAGAIN 直接
  * 失败，帧尾（caret CUP + ?25h）就消失：光标一直隐藏、已画的行留旧内容。 */
-static Val term_write(VM *vm, Val *args, int nargs) {
+static Val term_write(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)nargs;
     if (!val_is_string(args[0]))
         return val_int(-1);
@@ -328,8 +333,8 @@ static Val term_write(VM *vm, Val *args, int nargs) {
                 }
                 memcpy(g_pend.buf, src, g_pend.len);
             }
-            vm_watch_fd(vm, STDOUT_FILENO, POLLOUT);
-            vm_yield(vm);
+            vm_watch_fd(vm, p, STDOUT_FILENO, POLLOUT);
+            vm_yield(vm, p);
             return val_nil(); /* 唤醒后重执行本条 CALL，从 off 续写 */
         }
         /* 硬错误（stdout 断了 / write 返回 0）：丢态报错，帧确实送不出去 */
@@ -352,14 +357,14 @@ static Val term_write(VM *vm, Val *args, int nargs) {
  * 返回 nil 不挂起 —— 把 fd0 park 进 WAIT_IO 会压住调度器的 recv_after
  * 截止期扫描，editor 的 40ms ESC 消歧定时器无法触发；调用方用
  * nil → recv_after 短轮询自挂（该路径落在 WAIT_RECV，定时器可正常触发）。 */
-static Val term_read(VM *vm, Val *args, int nargs) {
+static Val term_read(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)args;
     (void)nargs;
     char buf[4096];
     for (;;) {
         ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
-        if (n > 0) {
-            Proc *p = tls_current_proc;
+                if (n > 0) {
             return val_string(p, buf, (int)n);
         }
         if (n == 0)
@@ -369,8 +374,8 @@ static Val term_read(VM *vm, Val *args, int nargs) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             if (g_nontty)
                 return val_nil();
-            vm_watch_fd(vm, STDIN_FILENO, POLLIN);
-            vm_yield(vm);
+            vm_watch_fd(vm, p, STDIN_FILENO, POLLIN);
+            vm_yield(vm, p);
             return val_nil();
         }
         return val_int(-1);
@@ -380,7 +385,8 @@ static Val term_read(VM *vm, Val *args, int nargs) {
 /* wait_resize：阻塞等一个 SIGWINCH（self-pipe 读端进 poller，协议同
  * read）。1 = 消费了一个 resize 通知；-1 = 未 init，或 TIOCGWINSZ 失败
  *（无 TTY）。拿到 1 后 TA 用 term.size() 取新尺寸、发 Resize 事件。 */
-static Val term_wait_resize(VM *vm, Val *args, int nargs) {
+static Val term_wait_resize(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)args;
     (void)nargs;
     if (!g_inited)
@@ -394,27 +400,28 @@ static Val term_wait_resize(VM *vm, Val *args, int nargs) {
         return val_int(1);
     }
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
-        vm_watch_fd(vm, g_sp[0], POLLIN);
-        vm_yield(vm);
+        vm_watch_fd(vm, p, g_sp[0], POLLIN);
+        vm_yield(vm, p);
         return val_nil();
     }
     return val_int(-1);
 }
 
 /* size：TIOCGWINSZ → (rows . cols) pair；无 TTY/失败 → -1。 */
-static Val term_size(VM *vm, Val *args, int nargs) {
+static Val term_size(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
     struct winsize ws;
     if (ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) != 0)
         return val_int(-1);
-    Proc *p = tls_current_proc;
     return val_pair(p, val_int(ws.ws_row), val_int(ws.ws_col));
 }
 
 /* isatty：stdin 是否为终端（T8 选择 virtual/真实路径、测试分支用）。 */
-static Val term_isatty(VM *vm, Val *args, int nargs) {
+static Val term_isatty(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
@@ -424,14 +431,16 @@ static Val term_isatty(VM *vm, Val *args, int nargs) {
 /* stamp_t0 / stamp_t1：CLOCK_MONOTONIC 毫秒打点（design §P0-7 按键延迟
  * 测量：t0 = term.read 返回后打点，t1 = term.write 前打点；--virtual 下
  * replay 驱动同样用这两个函数）。返回打点时刻（ms），延迟 = t1 - t0。 */
-static Val term_stamp_t0(VM *vm, Val *args, int nargs) {
+static Val term_stamp_t0(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;
     return val_int(now_ms());
 }
 
-static Val term_stamp_t1(VM *vm, Val *args, int nargs) {
+static Val term_stamp_t1(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     (void)args;
     (void)nargs;

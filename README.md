@@ -270,14 +270,14 @@ fid 与挂起读，重连是全新 fid 表。
 `make` / `make test` 开头会各打一行状态（日志自带上下文）：
 
 ```
-toolchain: 3f2e450 @ $HOME/project/tinyactor-pin [PASS]
+toolchain: 9f9e101 @ $HOME/project/tinyactor-pin [PASS]
 ```
 
 ### 校验：`make ta-check`
 
 ```
 $ make ta-check
-toolchain: 3f2e450 @ $HOME/project/tinyactor-pin [PASS]
+toolchain: 9f9e101 @ $HOME/project/tinyactor-pin [PASS]
 ```
 
 状态词（多个问题并列时报最严重的那个当状态，其余逐条列出）：
@@ -376,14 +376,14 @@ canary <sha> vs pin <sha>：2 件红（buffer r3_keys）    # 有红时：件数
 
 ### 代价（实测，M-series macOS）
 
-状态行不是免费但很便宜（单次 `shasum`，不逐文件 fork；只哈希消费面 64 个文件、
+状态行不是免费但很便宜（单次 `shasum`，不逐文件 fork；只哈希消费面 67 个文件、
 约 1.7MB，不扫整棵树）：
 
 | 动作 | 耗时 |
 |------|------|
 | `git -C <pin> rev-parse HEAD` | 2.5 ms |
 | `git -C <pin> status --porcelain -uno` | 6 ms |
-| 消费面哈希（64 文件 / 1.51 MB，单次 `shasum`） | 18 ms |
+| 消费面哈希（67 文件 / 1.71 MB，单次 `shasum`） | 18 ms |
 | `make ta-status`（整条，含 make 启动） | 50 ms |
 | 一次 `make` 的总增量（相对不带状态行） | ≈50 ms（见注解） |
 
@@ -392,32 +392,26 @@ canary <sha> vs pin <sha>：2 件红（buffer r3_keys）    # 有红时：件数
 
 ### 新机器/新 clone 怎么起步
 
-`toolchain.pin` 钉的是 `3f2e450df90115d2239678f52de8a617fe5a5b3b`。这个提交在
-tinyactor 的本地分支 `m35/compile-heap` 上，**不在** GitHub 的 `main` 上（`main`
-已前进到 `9f9e101`，领先 71 条）。所以只 clone tinyactor 后直接 `make ta-pin`
-会钉到 `main` head，不是本仓库钉的版本。随仓库带了一份只含该提交的 bundle
-`toolchain/tinyactor-3f2e450.bundle`（约 1.6 KiB，基线是公开提交 `64d1a4e`），
-用它把 pin 提交导入同一棵 tinyactor 主仓库即可：
+`toolchain.pin` 钉的是 `9f9e101dc99c380a4491c750648c6208f7f4d000`，它是
+`https://github.com/tiancaiamao/tinyactor.git` 的公开提交（`main` 上）。
+不再需要 bundle 或私有分支：clone 公开主仓库，用同一个 `TA_REF` 建 pin worktree 即可。
 
 ```sh
-# 1. 公开 tinyactor 主仓库（bundle 的基线 64d1a4e 在 main 上）
+# 1. 公开 tinyactor 主仓库
 git clone https://github.com/tiancaiamao/tinyactor.git "$HOME/project/tinyactor"
 
-# 2. 导入 adme 钉住的提交（从你 clone 的 adme 目录执行）
-git -C "$HOME/project/tinyactor" fetch \
-  toolchain/tinyactor-3f2e450.bundle \
-  refs/heads/m35/compile-heap:refs/heads/m35/compile-heap
-
-# 3. 用该提交建 pin worktree + 工具链（不要省略 TA_REF）
+# 2. 用 adme 记录的 commit 建 pin worktree + 工具链（必须显式 TA_REF）
 make ta-pin TA_PIN_ORIGIN="$HOME/project/tinyactor" \
-            TA_REF=3f2e450df90115d2239678f52de8a617fe5a5b3b
+            TA_REF=9f9e101dc99c380a4491c750648c6208f7f4d000
 
-# 4. 检查 / 构建 / 验收
+# 3. 检查 / 构建 / 验收
 make ta-check
 make
 make test_m1
 ```
 
+`make ta-pin` 缺省 `TA_REF` 是上游 `main` 当前 head；上游继续前进时，请先用
+`make ta-canary` 验证新 head，再用 `make ta-pin TA_REF=<新 sha>` 显式升级。
 若 `make ta-pin` 用了自定义 `TA_PIN_DIR`，后续命令也要带同一个值，否则会报
 `PATH`：`TA_PIN_DIR=<dir> make ta-check`。`ta-pin` 会按本机重建出的 `tavm`
 重写本地 `toolchain.pin`（`path` 行 + 本机 `tavm` 哈希；relink 会换 LC_UUID），

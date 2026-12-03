@@ -43,6 +43,12 @@ import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type SnkCmd {
+  SCmdDump(from: Pid)
+  SCmdCount(from: Pid)
+  SCmdExit(from: Pid)
+}
+
 
 const NCHECKS = 21
 const PAT = "0123456789012345678901234567890123456789"
@@ -51,16 +57,16 @@ const PAT = "0123456789012345678901234567890123456789"
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    SCmdDump(from) -> {
       send(from, last)
       sink(last, ex, cnt)
     }
-    cons('count, from) -> {
+    SCmdCount(from) -> {
       send(from, cnt)
       sink(last, ex, cnt)
     }
-    cons('exit, from) -> {
+    SCmdExit(from) -> {
       send(from, ex)
       sink(last, ex, cnt)
     }
@@ -69,19 +75,19 @@ fn sink(last, ex, cnt) {
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, SCmdDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, SCmdCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, SCmdExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -189,15 +195,15 @@ fn has_at(txt, sub, i) {
 // ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -218,15 +224,15 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn inj(ed, txt) { send(ed, EdExec(txt)) }
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn inj(ed, txt) { send(ed, editor.EdExec(txt)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn main() {
   // ---- C1: an unlinked editor refuses, loudly and without a window ----
   let q = mk(24, 80)
   inj(p_ed(q), "printf NL1")
   let d1 = wait_dump(p_snk(q), "exec: no exec actor linked", 2000)
-  let c1a = check_bool("C1 an unlinked editor answers EdExec with a status line",
+  let c1a = check_bool("C1 an unlinked editor answers editor.EdExec with a status line",
     has(d1, "exec: no exec actor linked"))
   let c1b = check_bool("C1 ... and creates no +output window (nothing ran)",
     lacks(d1, "--- [win"))
@@ -240,9 +246,9 @@ fn main() {
   let buf = p_buf(p)
   let before = quiesce(snk, 2000)
   let ex = exec.start()
-  send(ed, EdExecLink(ex))
+  send(ed, editor.EdExecLink(ex))
   let after = wait_frames(snk, before + 1, 200)
-  let c2 = check_bool("C2 EdExecLink is silent: adopting the exec actor draws no frame",
+  let c2 = check_bool("C2 editor.EdExecLink is silent: adopting the exec actor draws no frame",
     after == before)
 
   inj(ed, "printf HX1")

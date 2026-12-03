@@ -67,6 +67,8 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/file"
 import "tinyactor:lib/outq"
 import "tinyactor:lib/time"
+import "tinyactor:lib/result"
+import "tinyactor:lib/option"
 
 // Where the child's output goes. §4.7.2 has two rows; M1-T1b implements the
 // append row (`+output`) and only SHAPES the replace row (stdout replaces the
@@ -179,8 +181,8 @@ pub fn start() {
   let fp = new_flag_path()
   Link(spawn(fn {
     match process.run("/bin/sh", ["-c", "find -H /tmp -maxdepth 1 \\( -name 'adme-err-*.err' -o -name 'adme-kill-*.flag' \\) -mmin +60 -delete 2>/dev/null; exit 0"]) {
-      Err(_) -> 0
-      Ok(p) -> {
+      result.Err(_) -> 0
+      result.Ok(p) -> {
         let fd = process.stdout_r(p)
         let _n = drain(fd, self(), nil, 0)
         let _c = process.wait(p)
@@ -281,8 +283,8 @@ fn start_feeder(w, s) {
 // random source err_path uses (two VMs must not pick the same name).
 fn new_flag_path() {
   match random.rand_int(1000000000) {
-    Ok(n) -> str.concat("/tmp/adme-kill-", str.concat(str.from_int(n), ".flag"))
-    Err(_) -> "/tmp/adme-kill-anon.flag"
+    result.Ok(n) -> str.concat("/tmp/adme-kill-", str.concat(str.from_int(n), ".flag"))
+    result.Err(_) -> "/tmp/adme-kill-anon.flag"
   }
 }
 
@@ -350,8 +352,8 @@ fn sh_quote(s) {
 
 fn cwd_prefix() {
   match os.getenv("ADME_CWD") {
-    Some(cwd) -> if str.eq(cwd, "") { "" } else { str.concat("cd ", str.concat(sh_quote(cwd), "; ")) }
-    None -> ""
+    option.Some(cwd) -> if str.eq(cwd, "") { "" } else { str.concat("cd ", str.concat(sh_quote(cwd), "; ")) }
+    option.None -> ""
   }
 }
 
@@ -379,8 +381,8 @@ fn spawn_sh(fp, script, who, rl) {
   // their stdin). `exec </dev/null` runs before the child script: EOF at once.
   let script2 = str.concat(cwd_prefix(), str.concat("exec </dev/null; exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none())))
   match process.run("/bin/sh", ["-c", script2]) {
-    Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
-    Ok(p) -> {
+    result.Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
+    result.Ok(p) -> {
       let fd = process.stdout_r(p)
       let _n = drain(fd, who, rl, 0)
       // 'eof ⇒ the child closed its stdout, i.e. it has exited or is about to:
@@ -476,8 +478,8 @@ fn spawn_pipe(fp, cmd, input, who, rl) {
   // spawn_sh. Inner if/match branch values stay Int (bare `0`s) because those
   // unify only among themselves, as plain statements.
   match process.run("/bin/sh", ["-c", script]) {
-    Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
-    Ok(p) -> {
+    result.Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
+    result.Ok(p) -> {
       let w = process.stdin_w(p)
       let fd = process.stdout_r(p)
       // The two pipe directions run in two procs (M1-T5a): the feeder owns
@@ -537,8 +539,8 @@ fn feed_stdin(fd, s, off) {
 // the same name); the file exists only inside spawn_pipe and is removed there.
 fn err_path() {
   match random.rand_int(1000000000) {
-    Ok(n) -> str.concat("/tmp/adme-err-", str.concat(str.from_int(n), ".err"))
-    Err(_) -> "/tmp/adme-err-anon.err"
+    result.Ok(n) -> str.concat("/tmp/adme-err-", str.concat(str.from_int(n), ".err"))
+    result.Err(_) -> "/tmp/adme-err-anon.err"
   }
 }
 

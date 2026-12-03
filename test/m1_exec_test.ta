@@ -56,6 +56,18 @@ import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type SnkCmd {
+  SCmdGet(from: Pid)
+  SCmdDump(from: Pid)
+  SCmdCount(from: Pid)
+  SCmdExit(from: Pid)
+}
+
+type FakeCmd {
+  FCmdLog(ask: Pid)
+  FCmdFinish(ask: Pid)
+}
+
 
 const NCHECKS = 43
 
@@ -72,16 +84,16 @@ const FIXS = "echo 'printf H; printf I'; echo\nplain"
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    SCmdDump(from) -> {
       send(from, last)
       sink(last, ex, cnt)
     }
-    cons('count, from) -> {
+    SCmdCount(from) -> {
       send(from, cnt)
       sink(last, ex, cnt)
     }
-    cons('exit, from) -> {
+    SCmdExit(from) -> {
       send(from, ex)
       sink(last, ex, cnt)
     }
@@ -90,19 +102,19 @@ fn sink(last, ex, cnt) {
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, SCmdDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, SCmdCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, SCmdExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -119,13 +131,13 @@ fn sexit(snk) {
 //   'finish  -> send ExecExit(0) to the last request's reply address
 fn fx(log, pend, from) {
   match recv() {
-    ExecReq(script, dest, who) ->
+    exec.ExecReq(script, dest, who) ->
       fx(str.concat(log, req_rec(dest, script)), 1, who)
-    cons('log, ask) -> {
+    FCmdLog(ask) -> {
       send(ask, log)
       fx(log, pend, from)
     }
-    cons('finish, ask) -> {
+    FCmdFinish(ask) -> {
       fx_finish(pend, from)
       send(ask, "ok")
       fx(log, 0, from)
@@ -141,11 +153,11 @@ fn req_rec(dest, script) {
 
 fn dmark(dest) {
   match dest {
-    XAppend -> "A"
-    XReplace -> "R"
-    XDiscard -> "D"
-    XInsert -> "I"
-    XArgv -> "G"
+    exec.XAppend -> "A"
+    exec.XReplace -> "R"
+    exec.XDiscard -> "D"
+    exec.XInsert -> "I"
+    exec.XArgv -> "G"
   }
 }
 
@@ -153,16 +165,16 @@ fn fx_finish(pend, from) {
   if pend == 1 { fx_exit(from) } else { nil }
 }
 
-fn fx_exit(from) { send(from, ExecExit(0)) }
+fn fx_exit(from) { send(from, exec.ExecExit(0)) }
 
 fn fxlog(fx1) {
-  send(fx1, cons('log, self()))
+  send(fx1, FCmdLog(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn fx_finish_now(fx1) {
-  send(fx1, cons('finish, self()))
+  send(fx1, FCmdFinish(self()))
   recv_after(5000)
 }
 
@@ -291,15 +303,15 @@ fn count_sub_at(txt, sub, i) {
 // ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ---
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -312,7 +324,7 @@ fn mkfx(rows, cols, txt) {
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "t3.txt", 0, rows, cols)
   let fx1 = spawn(fn { fx("", 0, nil) })
-  let _l = send(ed, EdExecLink(fx1))
+  let _l = send(ed, editor.EdExecLink(fx1))
   cons(buf, cons(ed, cons(snk, cons(fx1, nil))))
 }
 
@@ -322,7 +334,7 @@ fn mkex(rows, cols, txt) {
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "t3.txt", 0, rows, cols)
   let ex = exec.start()
-  let _l = send(ed, EdExecLink(ex))
+  let _l = send(ed, editor.EdExecLink(ex))
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
@@ -344,7 +356,7 @@ fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 fn p_fx(p) { car(cdr(cdr(cdr(p)))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn main() {
   // ---- E1–E5b: the exact bytes of [sel_lo, sel_hi), one actor, one editor ----
@@ -425,7 +437,7 @@ fn main() {
   let e8b = check_str("E8 a second `@` while that child runs sends NOTHING yet (queued, not concurrent)",
     fxlog(p_fx(p9)), "<A|8|echo hi\n>")
   let _f9 = fx_finish_now(p_fx(p9))
-  let e8c = check_str("E8 ... and it goes out after the first ExecExit, in order",
+  let e8c = check_str("E8 ... and it goes out after the first exec.ExecExit, in order",
     wait_log(p_fx(p9), "<A|8|echo hi\n><A|8|echo hi\n>", 3000),
     "<A|8|echo hi\n><A|8|echo hi\n>")
 

@@ -389,13 +389,18 @@ pub fn close_at(t, wid) {
 // focus is not under any split of that axis — the caller turns that into a
 // loud "Not enough room" no-op. Recursing FIRST makes "nearest" mean the
 // DEEPEST matching node, not the outermost one.
+pub type SplitFor {
+  NoSplit
+  SplitFor(tree: LTree, base: int, count: int)
+}
+
 pub fn split_for(t, wid, axis) {
   split_for0(t, wid, axis, 0)
 }
 
 fn split_for0(t, wid, axis, base) {
   match t {
-    LLeaf(_) -> nil
+    LLeaf(_) -> NoSplit
     LSplit(d, _, _, a, b) -> {
       let na = nleaves(a)
       let deeper = if has_wid(a, wid) {
@@ -404,10 +409,10 @@ fn split_for0(t, wid, axis, base) {
         split_for0(b, wid, axis, base + na)
       }
       match deeper {
-        nil -> if (axis < 0 || d == axis) && has_wid(t, wid) {
-          cons(t, cons(base, cons(na + nleaves(b), nil)))
+        NoSplit -> if (axis < 0 || d == axis) && has_wid(t, wid) {
+          SplitFor(t, base, na + nleaves(b))
         } else {
-          nil
+          NoSplit
         }
         _ -> deeper
       }
@@ -419,39 +424,44 @@ fn split_for0(t, wid, axis, base) {
 // the target node to 1:1 (eq=1). Only the deepest matching split is touched;
 // every ancestor/other node is returned byte-for-byte. The caller pre-checks
 // the MIN sizes on a candidate tree before keeping the result.
+type WeightOp { WeightOp(changed: int, tree: LTree) }
+
 pub fn adjust_weight(t, wid, axis, delta) {
-  cdr(weight_op0(t, wid, axis, delta, 0))
+  match weight_op0(t, wid, axis, delta, 0) { WeightOp(_, tree) -> tree }
 }
 
 pub fn equalize_at(t, wid, axis) {
-  cdr(weight_op0(t, wid, axis, 0, 1))
+  match weight_op0(t, wid, axis, 0, 1) { WeightOp(_, tree) -> tree }
 }
 
-// cons(changed, tree) — a child's write wins; only if no child changed does
-// this node get to be the target.
+// WeightOp(changed, tree) — a child's write wins; only if no child changed
+// does this node get to be the target.
 fn weight_op0(t, wid, axis, delta, eq) {
   match t {
-    LLeaf(_) -> cons(0, t)
+    LLeaf(_) -> WeightOp(0, t)
     LSplit(d, wa, wb, a, b) -> {
       let down = if has_wid(a, wid) {
         weight_op0(a, wid, axis, delta, eq)
       } else {
         weight_op0(b, wid, axis, delta, eq)
       }
-      if car(down) == 1 {
-        if has_wid(a, wid) {
-          cons(1, LSplit(d, wa, wb, cdr(down), b))
-        } else {
-          cons(1, LSplit(d, wa, wb, a, cdr(down)))
-        }
-      } else {
-        if d == axis || axis < 0 {
-          let nwa = if eq == 1 { 1 } else { if has_wid(a, wid) { pos(wa + delta) } else { wa } }
-          let nwb = if eq == 1 { 1 } else { if has_wid(b, wid) { pos(wb + delta) } else { wb } }
-          cons(1, LSplit(d, nwa, nwb, a, b))
-        } else {
-          cons(0, t)
-        }
+      match down {
+        WeightOp(ch, dt) ->
+          if ch == 1 {
+            if has_wid(a, wid) {
+              WeightOp(1, LSplit(d, wa, wb, dt, b))
+            } else {
+              WeightOp(1, LSplit(d, wa, wb, a, dt))
+            }
+          } else {
+            if d == axis || axis < 0 {
+              let nwa = if eq == 1 { 1 } else { if has_wid(a, wid) { pos(wa + delta) } else { wa } }
+              let nwb = if eq == 1 { 1 } else { if has_wid(b, wid) { pos(wb + delta) } else { wb } }
+              WeightOp(1, LSplit(d, nwa, nwb, a, b))
+            } else {
+              WeightOp(0, t)
+            }
+          }
       }
     }
   }

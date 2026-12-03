@@ -23,8 +23,8 @@ fn cks(name, got, want) {
   }
 }
 
-fn wrec(id, nm, ls) { win.win_new(id, self(), ls, 0, 0, 0, 0, nm, 0, 0, SelNone, "1,$") }
-fn pane(ls, nm) { Pane(ls, 0, nm, 0, 0, list.length(ls)) }
+fn wrec(id, nm, ls) { win.win_new(id, self(), ls, 0, 0, 0, 0, nm, 0, 0, win.SelNone, "1,$") }
+fn pane(ls, nm) { screen.Pane(ls, 0, nm, 0, 0, list.length(ls)) }
 
 fn first_lines() { cons("ONLY", nil) }
 fn second_lines() { cons("SECOND-ONE", cons("SECOND-TWO", cons("SECOND-THREE", nil))) }
@@ -35,9 +35,9 @@ fn panes3() {
       cons(pane(third_lines(), "third"), nil)))
 }
 fn tree3() {
-  LSplit(0, 1, 1, LLeaf(wrec(1, "first", first_lines())),
-    LSplit(0, 1, 1, LLeaf(wrec(2, "second", second_lines())),
-      LLeaf(wrec(3, "third", third_lines()))))
+  win.LSplit(0, 1, 1, win.LLeaf(wrec(1, "first", first_lines())),
+    win.LSplit(0, 1, 1, win.LLeaf(wrec(2, "second", second_lines())),
+      win.LLeaf(wrec(3, "third", third_lines()))))
 }
 
 // 24 rows: bh=21. Top split 7 + separator(row 8) + 6 + separator(row 15) + 6.
@@ -64,7 +64,7 @@ fn cur(d) { find_pref(all_lines(d), "cursor ") }
 
 fn rect(gs, i) {
   match list.nth(gs, i - 1) {
-    Geo(y, x, h, w) -> cons(y, cons(x, cons(h, cons(w, nil))))
+    win.Geo(y, x, h, w) -> cons(y, cons(x, cons(h, cons(w, nil))))
     _ -> nil
   }
 }
@@ -110,7 +110,7 @@ fn main() {
 
   // one pane in the panes list but a split tree still emits its separator row
   let solo = cons(pane(first_lines(), "first"), nil)
-  let st = LSplit(0, 1, 1, LLeaf(wrec(1, "first", first_lines())), LLeaf(wrec(2, "ghost", third_lines())))
+  let st = win.LSplit(0, 1, 1, win.LLeaf(wrec(1, "first", first_lines())), win.LLeaf(wrec(2, "ghost", third_lines())))
   let ss = screen.build_panes_sel(24, 40, "t.txt", solo, st, 1, 0, 0, "", "", 0, nil, "normal", nil)
   let e5 = ck("one-pane split body", body_n(screen.dump(ss)), 21)
   let e5r = cks("one-pane split row 11 is separator",
@@ -118,7 +118,7 @@ fn main() {
 
   // vertical split: underfilled left pane must not move the '|' gutter column
   let vl = cons(pane(first_lines(), "left"), cons(pane(second_lines(), "right"), nil))
-  let vt = LSplit(1, 1, 1, LLeaf(wrec(1, "left", first_lines())), LLeaf(wrec(2, "right", second_lines())))
+  let vt = win.LSplit(1, 1, 1, win.LLeaf(wrec(1, "left", first_lines())), win.LLeaf(wrec(2, "right", second_lines())))
   let vs = screen.build_panes_sel(8, 20, "t.txt", vl, vt, 2, 0, 0, "", "", 0, nil, "normal", nil)
   let vd = screen.dump(vs)
   let e6 = ck("vertical body", body_n(vd), 5)

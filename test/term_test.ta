@@ -42,6 +42,11 @@ import "tinyactor:lib/process"
 import "tinyactor:lib/result"
 import "tinyactor:lib/option"
 import "tinyactor:lib/time"
+type CaptureRes { Capture(code: Int, out: String) }
+
+fn cap_code(r) { match r { Capture(c, _) -> c } }
+fn cap_out(r) { match r { Capture(_, o) -> o } }
+
 
 fn check_int(label, got, want) {
   let pass = got == want
@@ -82,21 +87,21 @@ fn read_all(fd, acc) {
   }
 }
 
-// sh_capture(cmd) -> cons(exit_code, stdout); nil process handles (dylib
-// missing, #203) degrade to cons(-1, "") — no read on a nil fd.
+// sh_capture(cmd) -> Capture(exit_code, stdout); nil process handles (dylib
+// missing, #203) degrade to Capture(-1, "") — no read on a nil fd.
 fn sh_capture(cmd) {
   let r = process.run("/bin/sh", ["-c", cmd])
   match r {
-    Ok(p) -> {
+    result.Ok(p) -> {
       let fd = process.stdout_r(p)
       if null?(fd) {
-        cons(-1, "")
+        Capture(-1, "")
       } else {
         let out = read_all(fd, "")
-        cons(process.wait(p), out)
+        Capture(process.wait(p), out)
       }
     }
-    Err(e) -> cons(-1, "")
+    result.Err(e) -> Capture(-1, "")
   }
 }
 
@@ -105,7 +110,7 @@ fn sh_capture(cmd) {
 // spawn failure, so the rest of the test can trust process.run.
 fn proc_ok() {
   match process.run("/bin/sh", ["-c", "echo __CANARY__"]) {
-    Ok(p) -> {
+    result.Ok(p) -> {
       let fd = process.stdout_r(p)
       if null?(fd) {
         0
@@ -115,7 +120,7 @@ fn proc_ok() {
         if code == 0 && contains(out, "__CANARY__") { 1 } else { 0 }
       }
     }
-    Err(e) -> 0
+    result.Err(e) -> 0
   }
 }
 
@@ -123,7 +128,7 @@ fn proc_ok() {
 // Requires a working process module (callers gate on proc_ok).
 fn stty_g() {
   let c = sh_capture("stty -g 2>/dev/null < /dev/tty")
-  if car(c) == 0 { cdr(c) } else { "" }
+  if cap_code(c) == 0 { cap_out(c) } else { "" }
 }
 
 fn has_arg(args, name) {
@@ -138,15 +143,15 @@ fn has_arg(args, name) {
 
 fn unwrap_home(o) {
   match o {
-    Some(h) -> h
-    None -> ""
+    option.Some(h) -> h
+    option.None -> ""
   }
 }
 
 fn env_or_empty(name) {
   match os.getenv(name) {
-    Some(v) -> v
-    None -> ""
+    option.Some(v) -> v
+    option.None -> ""
   }
 }
 
@@ -176,11 +181,11 @@ fn toolchain_cli() {
 fn executable(path) {
   let r = process.run("/bin/sh", ["-c", "test -x \"$0\"", path])
   match r {
-    Ok(p) -> {
+    result.Ok(p) -> {
       let c = process.wait(p)
       if c == 0 { 1 } else { 0 }
     }
-    Err(e) -> 0
+    result.Err(e) -> 0
   }
 }
 
@@ -213,7 +218,7 @@ fn probe_checks() {
   } else {
     let run = process.run(tiny, ["run", "test/term_test.ta", "probe"])
     match run {
-      Ok(p) -> {
+      result.Ok(p) -> {
         let w = process.stdin_w(p)
         let fd = process.stdout_r(p)
         if null?(w) || null?(fd) {
@@ -244,7 +249,7 @@ fn probe_checks() {
           c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11
         }
       }
-      Err(e) -> skipn("probe spawn failed (tinyactor at HOME missing?) — 11 checks skipped", 11)
+      result.Err(e) -> skipn("probe spawn failed (tinyactor at HOME missing?) — 11 checks skipped", 11)
     }
   }
 }
@@ -306,7 +311,7 @@ fn parent() {
   } else {
     let killer = process.run("/bin/sh", ["-c", "sleep 0.4; /bin/kill -WINCH $PPID"])
     match killer {
-      Ok(k) -> {
+      result.Ok(k) -> {
         let kw = process.stdin_w(k)
         let kf = process.stdout_r(k)
         if null?(kw) || null?(kf) {
@@ -322,7 +327,7 @@ fn parent() {
           w1 + w2 + w3
         }
       }
-      Err(e) -> skipn("cannot spawn /bin/sh — 3 SIGWINCH poller checks skipped", 3)
+      result.Err(e) -> skipn("cannot spawn /bin/sh — 3 SIGWINCH poller checks skipped", 3)
     }
   }
 

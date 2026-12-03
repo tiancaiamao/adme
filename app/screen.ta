@@ -19,6 +19,11 @@ import "github.com/tiancaiamao/adme:app/win"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 
+type Cell { Cell(x: int, w: int, text: string, runs: List(StyleRun)) }
+type Vis { Vis(gw: int, top: int, lft: int, lines: List(String)) }
+type Vis0 { Vis0(top: int, lines: List(String)) }
+type DumpLayout { DumpLayout(si: int, li: int, tops: List(Int), lines: List(String)) }
+
 // M1-T2 (design §4.7.3): the part of a SELECTION that lands on one body line —
 // the absolute line index and the byte range inside that line. The editor derives
 // one per body line (editor.sel_spans) and the layout turns each into an inverse
@@ -200,13 +205,13 @@ pub fn geo(rows, cols, t) {
 pub fn dump_layout(rows, cols, t, tops) {
   let r = dl(t, 1, 0, body_h(rows), cols, 0, 0, tops)
   let head = str.concat(str.concat("layout ", str.from_int(rows)), str.concat(" ", str.from_int(cols)))
-  str.join(list.append(cons(head, nil), cdr(cdr(cdr(r)))), "\n")
+  match r { DumpLayout(_, _, _, ls) -> str.join(list.append(cons(head, nil), ls), "\n") }
 }
 
 // cons(split_no, cons(leaf_no, cons(remaining_tops, lines)))
 fn dl(t, y, x, h, w, si, li, tops) {
   match t {
-    LLeaf(wr) -> {
+    win.LLeaf(wr) -> {
       let tp = match tops {
         cons(v, rt) -> cons(v, rt)
         nil -> cons(0, nil)
@@ -214,7 +219,7 @@ fn dl(t, y, x, h, w, si, li, tops) {
       let top = car(tp)
       let rest = cdr(tp)
       match wr {
-        Win(id, _, _, _, _, _, _, _, _, _, _, ae, _, _) -> {
+        win.Win(id, _, _, _, _, _, _, _, _, _, _, ae, _, _) -> {
           let s1 = str.concat("leaf ", str.from_int(li))
           let s2 = str.concat(s1, str.concat(" wid=", str.from_int(id)))
           let s3 = str.concat(s2, str.concat(" y=", str.from_int(y)))
@@ -222,11 +227,11 @@ fn dl(t, y, x, h, w, si, li, tops) {
           let s5 = str.concat(s4, str.concat(" h=", str.from_int(h)))
           let s6 = str.concat(s5, str.concat(" w=", str.from_int(w)))
           let line = str.concat(s6, str.concat(" top=", str.from_int(top)))
-          cons(si, cons(li + 1, cons(rest, cons(line, nil))))
+          DumpLayout(si, li + 1, rest, cons(line, nil))
         }
       }
     }
-    LSplit(d, wa, wb, a, b) -> {
+    win.LSplit(d, wa, wb, a, b) -> {
       let sep = if d == 0 { h_sep(h) } else { 1 }
       let avail = if d == 0 { h - sep } else { w - 1 }
       let sb = share_of(a, b, wa, wb, avail, d)
@@ -245,21 +250,24 @@ fn dl(t, y, x, h, w, si, li, tops) {
       let s7 = str.concat(s6, str.concat(" avail=", str.from_int(avail)))
       let s8 = str.concat(s7, str.concat(" a=", str.from_int(sa)))
       let line = str.concat(s8, str.concat(" b=", str.concat(str.from_int(sb), out)))
-      let ra = dl(a, y, x, if d == 0 { sa } else { h }, if d == 0 { w } else { sa }, si + 1, li, tops)
-      let ra_tops = car(cdr(cdr(ra)))
-      let rb = dl(b, if d == 0 { y + sa + sep } else { y }, if d == 0 { x } else { x + sa + 1 },
-        if d == 0 { sb } else { h }, if d == 0 { w } else { sb },
-        car(ra), car(cdr(ra)), ra_tops)
-      let lines = list.append(cons(line, nil), list.append(cdr(cdr(cdr(ra))), cdr(cdr(cdr(rb)))))
-      cons(car(rb), cons(car(cdr(rb)), cons(car(cdr(cdr(rb))), lines)))
+      match dl(a, y, x, if d == 0 { sa } else { h }, if d == 0 { w } else { sa }, si + 1, li, tops) {
+        DumpLayout(ra_si, ra_li, ra_tops, ra_lines) ->
+          match dl(b, if d == 0 { y + sa + sep } else { y }, if d == 0 { x } else { x + sa + 1 },
+            if d == 0 { sb } else { h }, if d == 0 { w } else { sb },
+            ra_si, ra_li, ra_tops) {
+            DumpLayout(rb_si, rb_li, rb_tops, rb_lines) ->
+              DumpLayout(rb_si, rb_li, rb_tops,
+                list.append(cons(line, nil), list.append(ra_lines, rb_lines)))
+          }
+      }
     }
   }
 }
 
 fn solve(t, y, x, h, w) {
   match t {
-    LLeaf(_) -> cons(Geo(y, x, h, w), nil)
-    LSplit(d, wa, wb, a, b) ->
+    win.LLeaf(_) -> cons(win.Geo(y, x, h, w), nil)
+    win.LSplit(d, wa, wb, a, b) ->
       if d == 0 {
         let sep = h_sep(h)
         let avail = h - sep
@@ -296,9 +304,9 @@ fn share_of(a, b, wa, wb, avail, dir) {
   let tot = aa + bb
   let sb = if tot <= 0 { 0 } else { (avail * bb) / tot }
   match b {
-    LLeaf(w) ->
+    win.LLeaf(w) ->
       match w {
-        Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) ->
+        win.Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) ->
           if dir == 0 && io == 1 { out_h(avail) } else { sb }
       }
     _ -> sb
@@ -320,7 +328,7 @@ pub fn leaf_w(rows, cols, t, wid) {
 fn nth_rect(gs, i, f) {
   match gs {
     nil -> 0
-    cons(Geo(y, x, hh, ww), t) ->
+    cons(win.Geo(y, x, hh, ww), t) ->
       if i <= 0 {
         if f == 0 { y } else {
           if f == 1 { x } else {
@@ -342,6 +350,11 @@ pub type SepC {
 }                                // (§4.7.8 — an `inv` field used to live here; it
                                 // had no other consumer and was removed, see sc_cells)
 
+type SepWalk { SepWalk(rows: List(SepR), cols: List(SepC), cells: int) }
+fn sw_rows(r) { match r { SepWalk(a, _, _) -> a } }
+fn sw_cols(r) { match r { SepWalk(_, b, _) -> b } }
+fn sw_cells(r) { match r { SepWalk(_, _, c) -> c } }
+
 // the separator cells of a solved tree, for the renderer and the sweep:
 //   dir=0 node -> one row "--- [win k/n] name *" spanning the node's width,
 //                 pointing at the b side's DFS-FIRST window (k = its DFS
@@ -361,8 +374,8 @@ pub fn seps(rows, cols, t, fw, panes) {
 
 fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) {
   match t {
-    LLeaf(_) -> cons(ar, cons(ac, cons(cells, nil)))
-    LSplit(d, wa, wb, a, b) ->
+    win.LLeaf(_) -> SepWalk(ar, ac, cells)
+    win.LSplit(d, wa, wb, a, b) ->
       if d == 0 {
         let sep = h_sep(h)
         let avail = h - sep
@@ -370,12 +383,12 @@ fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) {
         let sa = avail - sb
         let na = win.nleaves(a)
         let r1 = sep_walk(a, y, x, sa, w, base, fw, panes, n, ar, ac, cells)
-        let r2 = sep_walk(b, y + sa + sep, x, sb, w, base + na, fw, panes, n, car(r1), car(cdr(r1)), car(cdr(cdr(r1))))
+        let r2 = sep_walk(b, y + sa + sep, x, sb, w, base + na, fw, panes, n, sw_rows(r1), sw_cols(r1), sw_cells(r1))
         if sep == 1 {
           let inv = if win.has_wid(b, fw) { 1 } else { 0 }
           let p = pane_idx(panes, base + na)
-          cons(cons(SepR(y + sa, x, w, inv, sep_tag(p, base + na + 1, n)), car(r2)),
-            cons(car(cdr(r2)), cons(car(cdr(cdr(r2))) + w, nil)))
+          SepWalk(cons(SepR(y + sa, x, w, inv, sep_tag(p, base + na + 1, n)), sw_rows(r2)),
+            sw_cols(r2), sw_cells(r2) + w)
         } else {
           r2
         }
@@ -385,12 +398,11 @@ fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) {
         let sa = avail - sb
         let na = win.nleaves(a)
         let r1 = sep_walk(a, y, x, h, sa, base, fw, panes, n, ar, ac, cells)
-        let r2 = sep_walk(b, y, x + sa + 1, h, sb, base + na, fw, panes, n, car(r1), car(cdr(r1)), car(cdr(cdr(r1))))
+        let r2 = sep_walk(b, y, x + sa + 1, h, sb, base + na, fw, panes, n, sw_rows(r1), sw_cols(r1), sw_cells(r1))
         // NOTE: SepC carries NO inverse flag — the vertical gutter is plain
         // ASCII with zero SGR (§4.7.8); the old "does the gutter border the
         // focus" bit had no consumer and is gone (sc_cells below).
-        cons(car(r2), cons(cons(SepC(x + sa, y, h), car(cdr(r2))),
-          cons(car(cdr(cdr(r2))) + h, nil)))
+        SepWalk(sw_rows(r2), cons(SepC(x + sa, y, h), sw_cols(r2)), sw_cells(r2) + h)
       }
   }
 }
@@ -422,7 +434,7 @@ fn trunc_at(s, i, cols, col, acc) {
     acc
   } else {
     match view.step(s, i) {
-      Cp(cp, k) -> {
+      view.Cp(cp, k) -> {
         let w = view.advw(cp, col)
         if col + w > cols {
           acc
@@ -511,7 +523,7 @@ fn runs_of_syn(hits, sel, syn, abs, line_str, cols) {
 fn syn_runs(syn, abs, cols) {
   match syn {
     nil -> nil
-    cons(SynRun(ln, c, l, tag), t) -> {
+    cons(syntax.SynRun(ln, c, l, tag), t) -> {
       let rest = syn_runs(t, abs, cols)
       if ln != abs { rest } else {
         let c2 = if c < 0 { 0 } else { c }
@@ -686,7 +698,7 @@ pub fn build_panes_sel(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmd
 // with runs).
 pub fn build_panes_sel_syn(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   match t {
-    LLeaf(_) -> build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn)
+    win.LLeaf(_) -> build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn)
     _ -> build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn)
   }
 }
@@ -844,8 +856,8 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
 fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   let rects = geo(rows, cols, t)
   let sp = seps(rows, cols, t, fw, panes)
-  let srws = car(sp)
-  let scls = car(cdr(sp))
+  let srws = sw_rows(sp)
+  let scls = sw_cols(sp)
   let fi = win.idx(t, fw)
   let vis = vis_all(panes, rects)
   let vis0 = vis_strip_all(vis)
@@ -880,10 +892,7 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
 // the focus leaf's visible slice (lines only — the top rides along in the
 // pair but the cursor wants the slice)
 fn vis_strip(v) {
-  match v {
-    cons(_, cons(tp, cons(_, ls))) -> cons(tp, ls)
-    _ -> nil
-  }
+  match v { Vis(_, tp, _, ls) -> Vis0(tp, ls) }
 }
 
 fn vis_strip_all(vs) {
@@ -894,10 +903,10 @@ fn vis_strip_all(vs) {
 }
 
 fn vis_gw(v) {
-  match v { cons(gw, _) -> gw; _ -> 0 }
+  match v { Vis(gw, _, _, _) -> gw; _ -> 0 }
 }
 fn vis_lft(v) {
-  match v { cons(_, cons(_, cons(lf, _))) -> lf; _ -> 0 }
+  match v { Vis(_, _, lf, _) -> lf; _ -> 0 }
 }
 
 // each leaf's visible slice paired with its viewport top (the top rides along
@@ -907,9 +916,9 @@ fn vis_all(panes, rects) {
     nil -> nil
     cons(p, t) ->
       match rects {
-        cons(Geo(_, _, hh, rw2), rt) ->
-          cons(cons(gutter_width(pane_ntot(p), rw2),
-                cons(top_of(p), cons(lft_of_pane(p), view.visible(pane_lines(p), top_of(p), hh)))), vis_all(t, rt))
+        cons(win.Geo(_, _, hh, rw2), rt) ->
+          cons(Vis(gutter_width(pane_ntot(p), rw2), top_of(p), lft_of_pane(p),
+                view.visible(pane_lines(p), top_of(p), hh)), vis_all(t, rt))
         nil -> nil
       }
   }
@@ -948,7 +957,7 @@ fn rows2_g(y, bh, rects, vis, srws, scls, fi, hits, sel, syn, acc) {
 
 fn nth_vis(vs, i) {
   match vs {
-    nil -> nil
+    nil -> Vis(0, 0, 0, nil)
     cons(h, t) -> if i <= 0 { h } else { nth_vis(t, i - 1) }
   }
 }
@@ -957,11 +966,11 @@ fn nth_vis(vs, i) {
 fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
   match rects {
     nil -> acc
-    cons(Geo(ry, rx, rh, rw2), rt) ->
+    cons(win.Geo(ry, rx, rh, rw2), rt) ->
       match vis {
         cons(v, vt) -> {
-          let tp = car(v)
-          let lines = cdr(v)
+          match v {
+            Vis0(tp, lines) -> {
           let oy = y - ry
           if oy >= 0 && oy < rh {
             match nth_line_p(lines, oy) {
@@ -973,11 +982,13 @@ fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
                   nil
                 }
                 leaf_cells(y, rt, vt, fi - 1, hits, sel,
-                  cons(cons(rx, cons(rw2, cons(truncate(ln, rw2), cons(runs, nil)))), acc))
+                  cons(Cell(rx, rw2, truncate(ln, rw2), runs), acc))
               }
             }
           } else {
             leaf_cells(y, rt, vt, fi - 1, hits, sel, acc)
+          }
+            }
           }
         }
         nil -> acc
@@ -996,14 +1007,12 @@ fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
 fn leaf_cells_g(y, rects, vis, fi, hits, sel, syn, acc) {
   match rects {
     nil -> acc
-    cons(Geo(ry, rx, rh, rw2), rt) ->
+    cons(win.Geo(ry, rx, rh, rw2), rt) ->
       match vis {
         nil -> acc
         cons(v, vt) -> {
-          let gw = vis_gw(v)
-          let tp = car(cdr(v))
-          let lf = vis_lft(v)
-          let lines = cdr(cdr(cdr(v)))
+          match v {
+            Vis(gw, tp, lf, lines) -> {
           let oy = y - ry
           if oy >= 0 && oy < rh {
             match nth_line_p(lines, oy) {
@@ -1017,11 +1026,13 @@ fn leaf_cells_g(y, rects, vis, fi, hits, sel, syn, acc) {
                 }
                 let sruns = if gw > 0 { cons(StyleRun(rx, gw, "signcol"), nil) } else { nil }
                 leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn,
-                  cons(cons(rx, cons(rw2, cons(str.concat(num_prefix(tp + oy + 1, gw), slice_cols(ln, lf, tw)), cons(list.append(sruns, runs), nil)))), acc))
+                  cons(Cell(rx, rw2, str.concat(num_prefix(tp + oy + 1, gw), slice_cols(ln, lf, tw)), list.append(sruns, runs)), acc))
               }
             }
           } else {
             leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn, acc)
+          }
+            }
           }
         }
       }
@@ -1059,7 +1070,7 @@ fn sr_cells(y, srws, acc) {
             } else {
               nil
             }
-            sr_cells(y, t, cons(cons(sx, cons(sw, cons(txt, cons(runs, nil)))), acc))
+            sr_cells(y, t, cons(Cell(sx, sw, txt, runs), acc))
           } else {
             sr_cells(y, t, acc)
           }
@@ -1077,13 +1088,15 @@ fn sc_cells(y, scls, acc) {
             // C1: the vertical '|' column is the `sep` tag (minibuffer_hl
             // fg on bg); no more "zero SGR by design" — that was the
             // four-hardcoded-SGR era. The tag is semantic, never RGB.
-            sc_cells(y, t, cons(cons(sx, cons(1, cons("|", cons(cons(StyleRun(sx, 1, "sep"), nil), nil)))), acc))
+            sc_cells(y, t, cons(Cell(sx, 1, "|", cons(StyleRun(sx, 1, "sep"), nil)), acc))
           } else {
             sc_cells(y, t, acc)
           }
       }
   }
 }
+
+fn cell_x(c) { match c { Cell(x, _, _, _) -> x } }
 
 // cells sorted by x (they are disjoint by construction; few per row)
 fn sort_cells(cells) {
@@ -1097,7 +1110,7 @@ fn ins_cell(c, cs) {
   match cs {
     nil -> cons(c, nil)
     cons(h, t) ->
-      if car(c) <= car(h) {
+      if cell_x(c) <= cell_x(h) {
         cons(c, cs)
       } else {
         cons(h, ins_cell(c, t))
@@ -1115,10 +1128,9 @@ fn compose_row(cells, xcur, txt, runs) {
   match cells {
     nil -> Row(txt, runs)
     cons(c, t) -> {
-      let cx = car(c)
-      let cw = car(cdr(c))
-      let ctext = truncate(car(cdr(cdr(c))), cw)
-      let cruns = car(cdr(cdr(cdr(c))))
+      match c {
+        Cell(cx, cw, ctext0, cruns) -> {
+      let ctext = truncate(ctext0, cw)
       let pad = sp_n(cx - xcur)
             let txt2 = str.concat(txt, str.concat(pad, ctext))
       let runs2 = list.append(runs, cruns)
@@ -1126,6 +1138,8 @@ fn compose_row(cells, xcur, txt, runs) {
       // advancing by it would steal a multibyte cell's trailing padding from
       // the next cell (CJK gutter shifted left). ctext is already expanded.
       compose_row(t, cx + view.width(ctext), txt2, runs2)
+        }
+      }
     }
   }
 }

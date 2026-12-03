@@ -7,39 +7,63 @@
 //   after  D: inverse body row=15, caret=(15,3)
 // The caret column is unaffected (3 in both). expect: PASS
 import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/list"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type ProbeRep {
+  PR2(a: screen.Screen, b: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR2(a, _) -> a
+  }
+}
+fn rep1(r) {
+  match r {
+    PR2(_, b) -> b
+  }
+}
+fn rep2(r) {
+  match r {
+  }
+}
+
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
 
 fn sink(last, cnt) {
   match recv() {
-    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
+    PCGet(from) -> { send(from, PR2(last, cnt)); sink(last, cnt) }
     scr -> sink(scr, cnt + 1)
   }
 }
-fn query(snk) { send(snk, cons('get, self())); recv_after(5000) }
-fn get(snk) { car(query(snk)) }
+fn query(snk) { send(snk, PCGet(self())); recv_after(5000) }
+fn get(snk) { rep0(query(snk)) }
 fn quiesce(snk, ms) {
-  let c1 = car(cdr(query(snk)))
+  let c1 = rep1(query(snk))
   if ms <= 0 { c1 } else {
     let _t = recv_after(250)
-    let c2 = car(cdr(query(snk)))
+    let c2 = rep1(query(snk))
     if c1 == c2 { c2 } else { quiesce(snk, ms - 250) }
   }
 }
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   let _r = recv_after(5000)
   0
 }
 fn fx() {
   match recv() {
-    ExecReq(s, d, w) -> {
-      let _o = send(w, ExecOut("HELLO\n"))
-      let _e = send(w, ExecExit(0))
+    exec.ExecReq(s, d, w) -> {
+      let _o = send(w, exec.ExecOut("HELLO\n"))
+      let _e = send(w, exec.ExecExit(0))
       fx()
     }
     _ -> fx()
@@ -50,14 +74,14 @@ fn fx() {
 fn inv_of_runs(rs, idx) {
   match rs {
     nil -> nil
-    cons(StyleRun(c, l, st), t) ->
+    cons(screen.StyleRun(c, l, st), t) ->
             if str.eq(st, "dot") && c > 0 && l < 80 { cons(idx, cons(c, cons(l, nil))) } else { inv_of_runs(t, idx) }
   }
 }
 fn inv_of_rows(rows, idx) {
   match rows {
     nil -> nil
-    cons(Row(_, runs), t) -> {
+    cons(screen.Row(_, runs), t) -> {
       let found = inv_of_runs(runs, -1)
       if null?(found) { inv_of_rows(t, idx + 1) } else {
         cons(idx, cdr(found))
@@ -70,16 +94,16 @@ fn inv(scr) { inv_of_rows(screen.disp_rows(scr), 1) }
 fn main() {
   let b = buffer.start()
   let _s = seed(b, "echo HELLO\nabcdefghij\nsecond line here\n")
-  let snk = spawn(fn { sink(Screen(0, 0, nil, "", Cursor(0, 0), Row("", nil), Row("", nil), "", Disp(nil, Cursor(0, 0))), 0) })
+  let snk = spawn(fn { sink(screen.Screen(0, 0, nil, "", screen.Cursor(0, 0), screen.Row("", nil), screen.Row("", nil), "", screen.Disp(nil, screen.Cursor(0, 0))), 0) })
   let ed = editor.start(b, snk, "sel.txt", 0, 24, 80)
   let f = spawn(fn { fx() })
-  let _l = send(ed, EdExecLink(f))
+  let _l = send(ed, editor.EdExecLink(f))
   let _q0 = quiesce(snk, 300)
-  let _k1 = send(ed, Bytes("V@"))
+  let _k1 = send(ed, editor.Bytes("V@"))
   let _q1 = quiesce(snk, 600)
-  let _k2 = send(ed, Bytes(" wj"))
+  let _k2 = send(ed, editor.Bytes(" wj"))
   let _q2 = quiesce(snk, 300)
-  let _k3 = send(ed, Bytes("vl"))
+  let _k3 = send(ed, editor.Bytes("vl"))
   let _q3 = quiesce(snk, 600)
 
   let scr = get(snk)
@@ -87,7 +111,7 @@ fn main() {
   let found = inv(scr)
   print(str.concat("inverse body row=", str.from_int(car(found))))
   match cur {
-    Cursor(r, c) -> {
+    screen.Cursor(r, c) -> {
       match found {
         cons(i, cons(ic, cons(il, _))) -> {
                     if i != 15 || r != 15 || c != 3 || ic + il - 1 != 3 {

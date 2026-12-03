@@ -4,6 +4,7 @@
 // renderer（和这里的默认表），语义层只有 tag 字符串。
 
 import "tinyactor:lib/str"
+import "tinyactor:lib/option"
 
 pub type Color {
   Color(r: int, g: int, b: int)
@@ -18,7 +19,7 @@ pub type Syn {
 }
 
 pub type ColorScheme {
-  ColorScheme(bg: Color, fg: Color, bar_bg: Color, signcol_fg: Color, minibuffer_hl: Color, syntax: list)
+  ColorScheme(bg: Color, fg: Color, bar_bg: Color, signcol_fg: Color, minibuffer_hl: Color, syntax: List(Syn))
 }
 
 // 坏输入 = None（调用方 pattern-match 就知道坏了）；合法输入接受可选 '#'
@@ -26,7 +27,7 @@ pub type ColorScheme {
 pub fn from_hex(s) {
   let h = if str.length(s) > 0 && str.char_at(s, 0) == 35 { str.substr(s, 1, str.length(s) - 1) } else { s }
   if str.length(h) != 6 {
-    None
+    option.None
   } else {
     parse3(h, 0, 0)
   }
@@ -34,10 +35,10 @@ pub fn from_hex(s) {
 
 fn parse3(h, i, acc) {
   if i == 6 {
-    Some(Color(acc / 65536, (acc / 256) % 256, acc % 256))
+    option.Some(Color(acc / 65536, (acc / 256) % 256, acc % 256))
   } else {
     let d = hexd(str.char_at(h, i))
-    if d < 0 { None } else { parse3(h, i + 1, acc * 16 + d) }
+    if d < 0 { option.None } else { parse3(h, i + 1, acc * 16 + d) }
   }
 }
 
@@ -81,8 +82,8 @@ pub fn as_ansi(st) {
 
 fn chan(code, o) {
   match o {
-    None -> ""
-    Some(c) -> match c {
+    option.None -> ""
+    option.Some(c) -> match c {
       Color(r, g, b) -> str.concat("\x1b[", str.concat(code,
         str.concat(";2;", str.concat(str.from_int(r), str.concat(";",
           str.concat(str.from_int(g), str.concat(";", str.concat(str.from_int(b), "m"))))))))
@@ -99,30 +100,30 @@ pub fn default_scheme() {
   let bg = rgb("#1B1720")
   let fg = rgb("#E6D29E")
   ColorScheme(bg, fg, rgb("#4E415C"), rgb("#544863"), rgb("#3E3549"),
-    cons(Syn("default", Styles(Some(fg), Some(bg), false, false, false)),
-    cons(Syn("dot", Styles(Some(fg), Some(rgb("#336677")), false, false, false)),
-    cons(Syn("load", Styles(Some(fg), Some(rgb("#957FB8")), false, false, false)),
-    cons(Syn("exec", Styles(Some(fg), Some(rgb("#Bf616A")), false, false, false)),
-    cons(Syn("character", Styles(Some(rgb("#61DCA5")), None, true, false, false)),
-    cons(Syn("comment", Styles(Some(rgb("#624354")), None, false, true, false)),
-    cons(Syn("constant", Styles(Some(rgb("#FF9E3B")), None, false, false, false)),
-    cons(Syn("function", Styles(Some(rgb("#957FB8")), None, false, false, false)),
-    cons(Syn("keyword", Styles(Some(rgb("#Bf616A")), None, false, false, false)),
-    cons(Syn("module", Styles(Some(rgb("#2D4F67")), None, false, false, false)),
-    cons(Syn("punctuation", Styles(Some(rgb("#9CABCA")), None, false, false, false)),
-    cons(Syn("string", Styles(Some(rgb("#61DCA5")), None, false, false, false)),
-    cons(Syn("type", Styles(Some(rgb("#7E9CD8")), None, false, false, false)),
-    cons(Syn("variable", Styles(Some(rgb("#DCA561")), None, false, false, false)),
-    cons(Syn("search", Styles(Some(bg), Some(rgb("#DCA561")), false, false, false)),
-    cons(Syn("error", Styles(Some(rgb("#Bf616A")), None, true, false, false)),
+    cons(Syn("default", Styles(option.Some(fg), option.Some(bg), false, false, false)),
+    cons(Syn("dot", Styles(option.Some(fg), option.Some(rgb("#336677")), false, false, false)),
+    cons(Syn("load", Styles(option.Some(fg), option.Some(rgb("#957FB8")), false, false, false)),
+    cons(Syn("exec", Styles(option.Some(fg), option.Some(rgb("#Bf616A")), false, false, false)),
+    cons(Syn("character", Styles(option.Some(rgb("#61DCA5")), option.None, true, false, false)),
+    cons(Syn("comment", Styles(option.Some(rgb("#624354")), option.None, false, true, false)),
+    cons(Syn("constant", Styles(option.Some(rgb("#FF9E3B")), option.None, false, false, false)),
+    cons(Syn("function", Styles(option.Some(rgb("#957FB8")), option.None, false, false, false)),
+    cons(Syn("keyword", Styles(option.Some(rgb("#Bf616A")), option.None, false, false, false)),
+    cons(Syn("module", Styles(option.Some(rgb("#2D4F67")), option.None, false, false, false)),
+    cons(Syn("punctuation", Styles(option.Some(rgb("#9CABCA")), option.None, false, false, false)),
+    cons(Syn("string", Styles(option.Some(rgb("#61DCA5")), option.None, false, false, false)),
+    cons(Syn("type", Styles(option.Some(rgb("#7E9CD8")), option.None, false, false, false)),
+    cons(Syn("variable", Styles(option.Some(rgb("#DCA561")), option.None, false, false, false)),
+    cons(Syn("search", Styles(option.Some(bg), option.Some(rgb("#DCA561")), false, false, false)),
+    cons(Syn("error", Styles(option.Some(rgb("#Bf616A")), option.None, true, false, false)),
         nil)))))))))))))))))
 
 }
 
 fn rgb(hex) {
   match from_hex(hex) {
-    Some(c) -> c
-    None -> Color(0, 0, 0) // 上表全是字面常量；这臂只保证函数全函数
+    option.Some(c) -> c
+    option.None -> Color(0, 0, 0) // 上表全是字面常量；这臂只保证函数全函数
   }
 }
 
@@ -132,13 +133,13 @@ pub fn styles_for(sch, tag) {
   match sch {
     ColorScheme(bg, fg, bar_bg, signcol_fg, minibuffer_hl, syntax) ->
       if str.eq(tag, "signcol") {
-        Styles(Some(signcol_fg), Some(bg), false, false, false)
+        Styles(option.Some(signcol_fg), option.Some(bg), false, false, false)
       } else {
         if str.eq(tag, "sep") {
-          Styles(Some(minibuffer_hl), Some(bg), false, false, false)
+          Styles(option.Some(minibuffer_hl), option.Some(bg), false, false, false)
         } else {
           if str.eq(tag, "bar") {
-            Styles(Some(fg), Some(bar_bg), false, false, false)
+            Styles(option.Some(fg), option.Some(bar_bg), false, false, false)
           } else {
             lookup(syntax, tag)
           }
@@ -149,13 +150,13 @@ pub fn styles_for(sch, tag) {
 
 fn lookup(syn, tag) {
   match find(syn, tag) {
-    Some(st) -> st
-    None -> {
+    option.Some(st) -> st
+    option.None -> {
       let k = rdot(tag, str.length(tag) - 1)
       if k < 0 {
         match find(syn, "default") {
-          Some(d) -> d
-          None -> Styles(None, None, false, false, false)
+          option.Some(d) -> d
+          option.None -> Styles(option.None, option.None, false, false, false)
         }
       } else {
         lookup(syn, str.substr(tag, 0, k))
@@ -166,8 +167,8 @@ fn lookup(syn, tag) {
 
 fn find(syn, tag) {
   match syn {
-    nil -> None
-    cons(Syn(k, st), t) -> if str.eq(k, tag) { Some(st) } else { find(t, tag) }
+    nil -> option.None
+    cons(Syn(k, st), t) -> if str.eq(k, tag) { option.Some(st) } else { find(t, tag) }
   }
 }
 

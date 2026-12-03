@@ -127,7 +127,7 @@ fn main() {
 
 fn err_count(l) {
   match l {
-    Loaded(_, es) -> len(es)
+    theme.Loaded(_, es) -> len(es)
   }
 }
 fn len(xs) {
@@ -160,14 +160,14 @@ fn trunc_ok(txt, i, step) {
 }
 fn sty(sc, tag) {
   match color.styles_for(sc, tag) {
-    Styles(fg, bg, bold, italic, underline) -> str.concat(hx(fg), str.concat("/", str.concat(hx(bg),
+    color.Styles(fg, bg, bold, italic, underline) -> str.concat(hx(fg), str.concat("/", str.concat(hx(bg),
       str.concat("/", str.concat(bit(bold), str.concat("/", str.concat(bit(italic), str.concat("/", bit(underline)))))))))
   }
 }
 fn hx(o) {
   match o {
-    None -> "<none>"
-    Some(c) -> color.to_hex(c)
+    option.None -> "<none>"
+    option.Some(c) -> color.to_hex(c)
   }
 }
 fn bit(b) { if b { "1" } else { "0" } }

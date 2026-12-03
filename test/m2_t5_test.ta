@@ -30,6 +30,7 @@
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
 import "github.com/tiancaiamao/adme:app/editor"
+import "github.com/tiancaiamao/adme:app/input"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
 import "github.com/tiancaiamao/adme:app/view"
@@ -37,21 +38,27 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+type ProbeCmd {
+  PCExit(from: Pid)
+  PCDump(from: Pid)
+  PCCount(from: Pid)
+}
+
 
 // ---- sink actor: records latest Screen dump, frame count, exit count ----
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCDump(from) -> {
       send(from, last)
       sink(last, ex, cnt)
     }
-    cons('count, from) -> {
+    PCCount(from) -> {
       send(from, cnt)
       sink(last, ex, cnt)
     }
-    cons('exit, from) -> {
+    PCExit(from) -> {
       send(from, ex)
       sink(last, ex, cnt)
     }
@@ -60,19 +67,19 @@ fn sink(last, ex, cnt) {
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, PCDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, PCCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, PCExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -88,15 +95,15 @@ fn quiesce(snk, idle) {
 // ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -117,10 +124,10 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // the internal injection interface (spec §2.6): append to `+output`
-fn inj(ed, txt) { send(ed, EdOutput(txt)) }
+fn inj(ed, txt) { send(ed, editor.EdOutput(txt)) }
 
 // esc disambiguation window (input.ESC_TIMEOUT_MS = 40)
 fn wait_esc() { recv_after(250) }
@@ -256,7 +263,7 @@ fn has(txt, sub) { if contains(txt, sub) { 1 } else { 0 } }
 // its CURRENT tree (no frame, no state write), so assertions read geometry
 // instead of guessing ANSI.
 fn layout(ed) {
-  send(ed, EdLayout(self()))
+  send(ed, editor.EdLayout(self()))
   let r = recv_after(5000)
   if null?(r) { "<layout-timeout>" } else { r }
 }
@@ -849,9 +856,9 @@ fn main() {
   let qT0 = quiesce(sT1, 250)
   // M2: an identical internal event is a COMPLETE early return. In the §4.4
   // settle loop one request produces exactly one frame, so frames == requests.
-  send(eT1, Resize(24, 80))
+  send(eT1, input.Resize(24, 80))
   let qT1 = quiesce(sT1, 250)
-  let t02z = check_int("T2/M2 same-size Resize: request count +0 (frames +0)", qT1 - qT0, 0)
+  let t02z = check_int("T2/M2 same-size input.Resize: request count +0 (frames +0)", qT1 - qT0, 0)
 
   keys(eT1, " wv")
   quiesce(sT1, 250)
@@ -890,20 +897,20 @@ fn main() {
     idxt(vrow(sT1, 0), "|"), 40)
 
   // M1/S5: passive resize is weight-free; 80 -> 60 -> 80 restores the exact dump.
-  send(eT1, Resize(24, 60))
+  send(eT1, input.Resize(24, 60))
   quiesce(sT1, 250)
   let lT60 = layout(eT1)
   let t05a = check_str("T5/S5 at 60 columns: a=30 / gutter 31 / b=29, weight still 1:1",
     dline(lT60, "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=59 a=30 b=29")
   let t05b = check_str("T5/S5 at 60 columns: left leaf is 30 wide",
     dline(lT60, "leaf 0 "), "leaf 0 wid=0 y=1 x=0 h=21 w=30 top=0")
-  send(eT1, Resize(24, 80))
+  send(eT1, input.Resize(24, 80))
   quiesce(sT1, 250)
   let t05c = check_str("T5/S5 back at 80: layout is byte-identical to the first 80",
     layout(eT1), lT1)
 
   // M6/S6: below MIN still draws; the resize KEY refuses, the passive Resize does not.
-  send(eT1, Resize(24, 20))
+  send(eT1, input.Resize(24, 20))
   quiesce(sT1, 250)
   let lT20 = layout(eT1)
   let t06a = check_str("T6/S6 at 20 columns: 10 / gutter 11 / 9 (below MIN, still drawn)",
@@ -918,7 +925,7 @@ fn main() {
   let t06c = check_str("T6/S6 ... and the weight is untouched",
     dline(layout(eT1), "split 0 "), "split 0 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=19 a=10 b=9")
   let t06d = check_int("T6/S6 ... a refusal is loud: exactly one frame", qT6b - qT6, 1)
-  send(eT1, Resize(24, 80))
+  send(eT1, input.Resize(24, 80))
   quiesce(sT1, 250)
   let t06e = check_str("T6/S6 back at 80: same dump as before the shrink",
     layout(eT1), lT1)
@@ -1047,7 +1054,7 @@ fn main() {
   let t10c = check_str("T10/S10 ... and geometry is byte-identical",
     layout(eT10), lT10)
   let t10d = check_int("T10/S10 ... with exactly one frame for the refusal", qT10b - qT10, 1)
-  send(eT10, Resize(30, 50))
+  send(eT10, input.Resize(30, 50))
   quiesce(sT10, 250)
   let lT10b = layout(eT10)
   let t10e = check_str("T10/M7 passive resize still respects out_h: 17 / 9 at rows 30",
@@ -1072,7 +1079,7 @@ fn main() {
   let lT11a = layout(eT11)
   let t11a = check_str("T11/M5 before shrink: non-focus leaf is scrolled to top=50",
     dline(lT11a, "leaf 1 "), "leaf 1 wid=1 y=12 x=0 h=10 w=80 top=50")
-  send(eT11, Resize(12, 80))
+  send(eT11, input.Resize(12, 80))
   quiesce(sT11, 250)
   let lT11b = layout(eT11)
   let t11b = check_str("T11/M5 rows 24->12: non-focus top clamps to max(0,60-4)=56",

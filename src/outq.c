@@ -29,28 +29,32 @@ static int ack_one(void) {
     return 0;
 }
 
-static Val outq_enable(VM *vm, Val *args, int nargs) {
+static Val outq_enable(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm; (void)args; (void)nargs;
     __atomic_store_n(&g_outstanding, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&g_enabled, 1, __ATOMIC_SEQ_CST);
     return val_int(0);
 }
 
-static Val outq_sent(VM *vm, Val *args, int nargs) {
+static Val outq_sent(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm; (void)args; (void)nargs;
     if (!__atomic_load_n(&g_enabled, __ATOMIC_SEQ_CST))
         return val_int(0);
     return val_int(fetch_add(1));
 }
 
-static Val outq_ack(VM *vm, Val *args, int nargs) {
+static Val outq_ack(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm; (void)args; (void)nargs;
     if (!__atomic_load_n(&g_enabled, __ATOMIC_SEQ_CST))
         return val_int(0);
     return val_int(ack_one());
 }
 
-static Val outq_space(VM *vm, Val *args, int nargs) {
+static Val outq_space(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm;
     if (!__atomic_load_n(&g_enabled, __ATOMIC_SEQ_CST))
         return val_int(1);
@@ -59,7 +63,8 @@ static Val outq_space(VM *vm, Val *args, int nargs) {
     return val_int(n < window ? 1 : 0);
 }
 
-static Val outq_outstanding(VM *vm, Val *args, int nargs) {
+static Val outq_outstanding(VM *vm, Proc *p, Val *args, int nargs) {
+    (void)p;
     (void)vm; (void)args; (void)nargs;
     return val_int(__atomic_load_n(&g_outstanding, __ATOMIC_SEQ_CST));
 }

@@ -61,6 +61,12 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+type ProbeCmd {
+  PCExit(from: Pid)
+  PCDump(from: Pid)
+  PCCount(from: Pid)
+}
+
 
 const NCHECKS = 203
 
@@ -68,16 +74,16 @@ const NCHECKS = 203
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCDump(from) -> {
       send(from, last)
       sink(last, ex, cnt)
     }
-    cons('count, from) -> {
+    PCCount(from) -> {
       send(from, cnt)
       sink(last, ex, cnt)
     }
-    cons('exit, from) -> {
+    PCExit(from) -> {
       send(from, ex)
       sink(last, ex, cnt)
     }
@@ -89,19 +95,19 @@ fn sink(last, ex, cnt) {
 // exit count (Int) each come back with a type that is concrete inside its own
 // function, so the (lenient) checker never has to reconcile a shared generic.
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, PCDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, PCCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, PCExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -117,27 +123,27 @@ fn quiesce(snk, idle) {
 // ---- buffer access helpers (all via BufMsg; barriers are FIFO) ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn load(pid, txt) {
-  send(pid, BLoad(txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BLoad(txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
 
 fn txn_count(pid) {
-  send(pid, BUndoLog(self()))
+  send(pid, buffer.BUndoLog(self()))
   match recv_after(5000) {
     nil -> -1
     txs -> cnt_txns(txs)
@@ -173,7 +179,7 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // esc disambiguation window: let the 40ms timer flush before the next key.
 fn wait_esc() { recv_after(250) }

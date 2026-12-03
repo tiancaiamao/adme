@@ -14,16 +14,18 @@
 import "github.com/tiancaiamao/adme:app/toml"
 import "tinyactor-pkgs:regexp/regexp"
 import "tinyactor:lib/file"
+import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/path"
 import "tinyactor:lib/str"
+import "tinyactor:lib/option"
 
 pub type Rule {
   Rule(name: string, pattern: string, action: string)
 }
 
 pub type PConfig {
-  PConfig(rules: list, errors: list, defaults: int, open_cmd: string)
+  PConfig(rules: List(Rule), errors: List(String), defaults: int, open_cmd: string)
 }
 
 pub type Action {
@@ -68,7 +70,7 @@ fn rule_action(r) {
 // text; this function reports only rule-level mistakes.
 pub fn from_text(text) {
   match toml.parse(text) {
-            TomlDoc(es, _) -> collect(es, nil, nil, 1, "open")
+            toml.TomlDoc(es, _) -> collect(es, nil, nil, 1, "open")
   }
 }
 
@@ -85,20 +87,20 @@ fn collect(es, parts, errs, defs, cmd) {
     cons(e, rest) -> match toml.entry_path(e) {
       cons("plumber", cons("defaults", nil)) ->
         match toml.as_bool(toml.entry_val(e)) {
-          Some(b) -> collect(rest, parts, errs, b, cmd)
-          None -> collect(rest, parts, cons("plumber: defaults: bad value", errs), defs, cmd)
+          option.Some(b) -> collect(rest, parts, errs, b, cmd)
+          option.None -> collect(rest, parts, cons("plumber: defaults: bad value", errs), defs, cmd)
         }
       cons("plumber", cons("open_cmd", nil)) ->
         match toml.as_str(toml.entry_val(e)) {
-          Some(s) -> if str.eq(s, "") {
+          option.Some(s) -> if str.eq(s, "") {
                        collect(rest, parts, cons("plumber: open_cmd: bad value", errs), defs, cmd)
                      } else { collect(rest, parts, errs, defs, s) }
-          None -> collect(rest, parts, cons("plumber: open_cmd: bad value", errs), defs, cmd)
+          option.None -> collect(rest, parts, cons("plumber: open_cmd: bad value", errs), defs, cmd)
         }
       cons("plumber", cons("rule", cons(name, cons(field, nil)))) ->
         if str.eq(field, "pattern") || str.eq(field, "action") {
           let v = toml.entry_val(e)
-          let s = match toml.as_str(v) { Some(x) -> x; None -> "" }
+          let s = match toml.as_str(v) { option.Some(x) -> x; option.None -> "" }
           collect(rest, set_field(parts, name, field, s), errs, defs, cmd)
         } else { collect(rest, parts, errs, defs, cmd) }
       _ -> collect(rest, parts, errs, defs, cmd)
@@ -122,7 +124,7 @@ fn set_field(parts, name, field, val) {
 
 fn finish(parts, rules, errs, defs, cmd) {
   match parts {
-    nil -> PConfig(list_rev(rules), list_rev(errs), defs, cmd)
+    nil -> PConfig(list.reverse(rules), list.reverse(errs), defs, cmd)
     cons(p, rest) -> match p {
       Partial(name, pat, act, hp, ha) ->
         if hp == 0 || str.eq(pat, "") {
@@ -145,11 +147,11 @@ fn rule_err(name, why) {
 
 fn valid_pattern(p) {
   match regexp.compile(p) {
-    Compiled(re0) -> {
+    regexp.Compiled(re0) -> {
       let _re = re0
       true
     }
-    BadPattern(why) -> {
+    regexp.BadPattern(why) -> {
       let _why = why
       false
     }
@@ -170,22 +172,22 @@ fn after_exec(a) {
 // yields NoRule rather than falling through to a later rule.
 pub fn choose(c, payload, cwd, bufdir) {
   match choose_user(rules(c), payload, cwd, bufdir) {
-    Some(a) -> a
-    None -> if defaults(c) == 1 { builtin(c, payload, cwd, bufdir) } else { NoRule }
+    option.Some(a) -> a
+    option.None -> if defaults(c) == 1 { builtin(c, payload, cwd, bufdir) } else { NoRule }
   }
 }
 
 fn choose_user(rs, payload, cwd, bufdir) {
   match rs {
-    nil -> None
+    nil -> option.None
     cons(r, rest) -> {
       match regexp.compile(rule_pattern(r)) {
-        BadPattern(why) -> {
+        regexp.BadPattern(why) -> {
           let _why = why
           choose_user(rest, payload, cwd, bufdir)
         }
-        Compiled(re) -> if regexp.matches(re, payload) {
-                                 Some(action_of(rule_action(r), payload, cwd, bufdir))
+        regexp.Compiled(re) -> if regexp.matches(re, payload) {
+                                 option.Some(action_of(rule_action(r), payload, cwd, bufdir))
                                } else {
                                  choose_user(rest, payload, cwd, bufdir)
                                }
@@ -295,8 +297,8 @@ fn expand_home(p) {
 
 fn home(rest) {
   match os.getenv("HOME") {
-    None -> ""
-    Some(h) -> str.concat(str.concat(h, "/"), str.substr(rest, 1, str.length(rest) - 1))
+    option.None -> ""
+    option.Some(h) -> str.concat(str.concat(h, "/"), str.substr(rest, 1, str.length(rest) - 1))
   }
 }
 
@@ -373,11 +375,3 @@ fn starts_with(s, prefix) {
   else { str.eq(str.substr(s, 0, str.length(prefix)), prefix) }
 }
 
-fn list_rev(xs) { rev_into(xs, nil) }
-
-fn rev_into(xs, acc) {
-  match xs {
-    nil -> acc
-    cons(x, rest) -> rev_into(rest, cons(x, acc))
-  }
-}

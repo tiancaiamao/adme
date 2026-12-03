@@ -38,8 +38,8 @@ import "tinyactor:lib/vm"
 
 fn sfind(t, p, from) {
   match addr.search_fwd(t, p, from) {
-    AAt(lo, hi, e) -> lo
-    AFailed(f) -> -1
+    addr.AAt(lo, hi, e) -> lo
+    addr.AFailed(f) -> -1
   }
 }
 

@@ -13,6 +13,29 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+type ProbeRep {
+  PR2(a: String, b: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR2(a, _) -> a
+  }
+}
+fn rep1(r) {
+  match r {
+    PR2(_, b) -> b
+  }
+}
+fn rep2(r) {
+  match r {
+  }
+}
+
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
 
 const PF = "/tmp/adme-b312-file.txt"
 const PN = "/tmp/adme-b312-none.txt"
@@ -21,13 +44,13 @@ const CFG = "[keys.normal]\n\"<space> b c\" = { builtin = \"buf-create\" }\n\"<s
 
 fn sink(last, cnt) {
   match recv() {
-    cons('get, from) -> { send(from, cons(last, cons(cnt, nil))); sink(last, cnt) }
-    EdExit -> sink(last, cnt)
+    PCGet(from) -> { send(from, PR2(last, cnt)); sink(last, cnt) }
+    editor.EdExit -> sink(last, cnt)
     scr -> sink(screen.dump(scr), cnt + 1)
   }
 }
-fn sget(snk) { send(snk, cons('get, self())); recv_after(5000) }
-fn scount(snk) { car(cdr(sget(snk))) }
+fn sget(snk) { send(snk, PCGet(self())); recv_after(5000) }
+fn scount(snk) { rep1(sget(snk)) }
 fn quiesce(snk, ms) {
   let c1 = scount(snk)
   if ms <= 0 { c1 } else {
@@ -38,23 +61,42 @@ fn quiesce(snk, ms) {
 }
 fn mk(path, cfg) {
   let b = buffer.start()
-  send(b, BLoad(TEXT))
-  let _x = send(b, BSlice(0, 0, self()))
+  send(b, buffer.BLoad(TEXT))
+  let _x = send(b, buffer.BSlice(0, 0, self()))
   let _r = recv_after(5000)
   let snk = spawn(fn { sink("", 0) })
   cons(b, cons(snk, cons(editor.start_syntax_cfg(b, snk, path, 0, 24, 80, syntax.off(), cfg, "", ""), nil)))
 }
 fn psnk(p) { car(cdr(p)) }
 fn ped(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, Bytes(s)) }
-fn snap(ed) { send(ed, EdSnapshot(self())); recv_after(5000) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
+fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
+fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
+fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
+fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
+fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
+fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
+fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
+fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
+fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
+fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
+fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
+fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
+fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
+fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
+fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
+fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
+fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
+fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
+fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
+
 fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
-fn fwid(ed) { car(snap(ed)) }
-fn infos(ed) { car(cdr(snap(ed))) }
-fn bregs(ed) { nth(snap(ed), 3) }
-fn iw(r) { nth(r, 0) }
-fn ipid(r) { nth(r, 3) }
-fn idot(r) { nth(r, 5) }
+fn fwid(ed) { sn_focus(snap(ed)) }
+fn infos(ed) { sn_wins(snap(ed)) }
+fn bregs(ed) { sn_bufs(snap(ed)) }
+fn iw(r) { wr_wid(r) }
+fn ipid(r) { wr_bufs(r) }
+fn idot(r) { wr_dot(r) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
@@ -62,16 +104,16 @@ fn find_info(rs, wid) {
   }
 }
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
 fn body(ed) { whole(ipid(find_info(infos(ed), fwid(ed)))) }
 fn dot(ed) { idot(find_info(infos(ed), fwid(ed))) }
 fn set_body(ed, txt) {
-  send(ed, EdDataSet(fwid(ed), txt, self()))
+  send(ed, editor.EdDataSet(fwid(ed), txt, self()))
   recv_after(5000)
 }
 
@@ -105,8 +147,8 @@ fn name_end(p, i) {
   else { name_end(p, i + 1) }
 }
 fn step(ed, st, frame) { fs9pedge.step(ed, st, frame) }
-fn st_of(r) { car(r) }
-fn out_of(r) { car(cdr(r)) }
+fn st_of(r) { fs9p.step_state(r) }
+fn out_of(r) { fs9p.step_reply(r) }
 fn fs0() { fs9p.fresh(4096) }
 fn fs_attach(ed) {
   let r1 = step(ed, fs0(), fs9p.request(1, fs9p.version_req(4096, "9P2000")))
@@ -265,7 +307,7 @@ fn output_case() {
   let ed = ped(p)
   let snk = psnk(p)
   let _q = quiesce(snk, 500)
-  send(ed, EdOutput("out\n"))
+  send(ed, editor.EdOutput("out\n"))
   let _q1 = quiesce(snk, 500)
   let f1 = ck_int("O1 +output got its own window", list.length(infos(ed)), 2)
   let f2 = ck_str("O2 +output is present in /buffers", buffers(ed),
@@ -383,7 +425,7 @@ fn delete_case() {
     str.concat("1 ", str.concat(PF, " 0 0\n3  1 1\n")))
   let f4 = ck_int("D4 no window was created or destroyed", list.length(infos(ed)), 1)
   let f5 = ck_int("D5 focus wid never moved", fwid(ed), w0)
-  send(old, BView(0, 1, 1, self()))
+  send(old, buffer.BView(0, 1, 1, self()))
   let reply = recv_after(300)
   let f6 = ck("D6 deleted buffer actor no longer answers", reply == nil)
   f1 + f2 + f3 + f4 + f5 + f6

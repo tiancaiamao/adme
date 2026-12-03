@@ -42,6 +42,12 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type SnkCmd {
+  SCmdDump(from: Pid)
+  SCmdCount(from: Pid)
+  SCmdExit(from: Pid)
+}
+
 
 const NCHECKS = 73
 
@@ -62,12 +68,12 @@ const CLL = "llllllllllllllllllllllllllllll"
 
 fn sink(last, cnt) {
   match recv() {
-    EdExit -> sink(last, cnt)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last, cnt)
+    SCmdDump(from) -> {
       send(from, last)
       sink(last, cnt)
     }
-    cons('count, from) -> {
+    SCmdCount(from) -> {
       send(from, cnt)
       sink(last, cnt)
     }
@@ -76,13 +82,13 @@ fn sink(last, cnt) {
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, SCmdDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, SCmdCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -194,15 +200,15 @@ fn find_pre(l, p) {
 // ---- buffer / editor ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -224,7 +230,7 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // at: a CLEAN start (Esc drops any selection — absorbed, no frame, when there is
 // none) then `gg` plus the case's keys as ONE batch (§4.4: one frame), returning
@@ -386,7 +392,7 @@ fn main() {
   let _q2 = quiesce(snk2, 2000)
   let dF0 = at(ed2, snk2, "V")
   let f1 = check_str("F1 window 1: `V` selects line 0 (0:7:dot)", runs_i(dF0, 0), "0:7:dot")
-  send(ed2, EdOutput("out one"))
+  send(ed2, editor.EdOutput("out one"))
   let _fo = recv_after(500)
   let dF1 = sdump(snk2)
   // M1.5 U2 B: creating `+output` does NOT move the focus, so the FILE pane is

@@ -21,7 +21,7 @@ fn main() {
   let script = str.concat("seq 1 ", str.from_int(n))
     let ex = exec.link_pid(exec.start())
 
-  send(ex, ExecReq(script, XAppend, self()))
+  send(ex, exec.ExecReq(script, exec.XAppend, self()))
   let r = gather(n, 0, 0, 0)
   let bytes = car(r)
   let chunks = car(cdr(r))
@@ -45,9 +45,9 @@ fn main() {
 // string, never an accumulating copy of the whole output.
 fn gather(n, bytes, chunks, code) {
   match recv_after(60000) {
-    ExecOut(t) -> gather(n, bytes + str.length(t), chunks + 1, code)
-    ExecExit(c) -> cons(bytes, cons(chunks, cons(c, nil)))
-    ExecErr(w) -> cons(-1, cons(chunks, cons(-2, nil)))
+    exec.ExecOut(t) -> gather(n, bytes + str.length(t), chunks + 1, code)
+    exec.ExecExit(c) -> cons(bytes, cons(chunks, cons(c, nil)))
+    exec.ExecErr(w) -> cons(-1, cons(chunks, cons(-2, nil)))
     _ -> cons(-1, cons(chunks, cons(-3, nil)))
   }
 }

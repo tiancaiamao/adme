@@ -23,13 +23,21 @@ import "tinyactor:lib/list"
 
 const BODY_LINES = 1000000
 
+fn is_snapshot(s) {
+  match s {
+    editor.Snapshot(_, _, _, _) -> true
+    _ -> false
+  }
+}
+
 fn ask(pid, msg) {
   let _s = send(pid, msg)
   // Router mail (FsFrame/FsDrop/EdEventPush) may land between request and
   // reply. A plain recv_after would steal it and the router would then lose
   // that client frame forever. Selective receive leaves it queued.
   receive {
-    m when pair?(m) -> m
+    m when cons?(m) -> m
+    s when is_snapshot(s) -> s
   }
 }
 
@@ -44,20 +52,39 @@ fn ask_sync(pid, msg) {
 
 // snapshot = (focus, wins, body, buffers); win row = (wid,path,dirty,bufs,ae,dot,lines,isout,cf)
 // buf row = (bid,path,dirty,isout,bufs)
-fn snap_focus(s) { car(s) }
-fn snap_wins(s) { car(cdr(s)) }
-fn snap_body(s) { car(cdr(cdr(s))) }
-fn snap_bufs(s) { car(cdr(cdr(cdr(s)))) }
+fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
+fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
+fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
+fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
+fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
+fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
+fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
+fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
+fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
+fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
+fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
+fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
+fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
+fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
+fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
+fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
+fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
+fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
 
-fn win_wid(w) { car(w) }
-fn win_path(w) { car(cdr(w)) }
-fn win_dirty(w) { car(cdr(cdr(w))) }
-fn win_bufs(w) { car(cdr(cdr(cdr(w)))) }
-fn win_ae(w) { car(cdr(cdr(cdr(cdr(w))))) }
-fn win_dot(w) { car(cdr(cdr(cdr(cdr(cdr(w)))))) }
-fn win_lines(w) { car(cdr(cdr(cdr(cdr(cdr(cdr(w))))))) }
-fn win_isout(w) { car(cdr(cdr(cdr(cdr(cdr(cdr(cdr(w)))))))) }
-fn win_cf(w) { car(cdr(cdr(cdr(cdr(cdr(cdr(cdr(cdr(w))))))))) }
+fn snap_focus(s) { sn_focus(s) }
+fn snap_wins(s) { sn_wins(s) }
+fn snap_body(s) { sn_body(s) }
+fn snap_bufs(s) { sn_bufs(s) }
+
+fn win_wid(w) { wr_wid(w) }
+fn win_path(w) { wr_path(w) }
+fn win_dirty(w) { wr_dirty(w) }
+fn win_bufs(w) { wr_bufs(w) }
+fn win_ae(w) { wr_ae(w) }
+fn win_dot(w) { wr_dot(w) }
+fn win_lines(w) { wr_lines(w) }
+fn win_isout(w) { wr_isout(w) }
+fn win_cf(w) { wr_cf(w) }
 
 fn info_of(snap, wid) { find_info(snap_wins(snap), wid) }
 
@@ -73,12 +100,12 @@ fn find_info(ws, wid) {
 // body is one EdBody + one BView to that window's bufs actor, never a scan.
 fn body_of(ed, snap, wid) {
   if str.eq(wid, str.from_int(snap_focus(snap))) { snap_body(snap) } else {
-    match ask(ed, EdBody(str.to_int(wid), self())) {
+    match ask(ed, editor.EdBody(str.to_int(wid), self())) {
       cons("body", cons(txt, _)) -> txt
       cons("buf", cons(bu, _)) -> {
-        let _s = send(bu, BView(0, BODY_LINES, 991, self()))
+        let _s = send(bu, buffer.BView(0, BODY_LINES, 991, self()))
         match recv_after(10000) {
-          BViewOk(lines, _) -> str.join(lines, "\n")
+          buffer.BViewOk(lines, _) -> str.join(lines, "\n")
           _ -> ""
         }
       }
@@ -147,11 +174,11 @@ fn addr_interval_text(expr, body, d) {
     str.concat("0,", str.from_int(str.length(body)))
   } else {
     match addr.parse(expr) {
-      AParsed(a) -> match addr.eval(a, body, d) {
-        AAt(lo, hi, _) -> str.concat(str.from_int(lo), str.concat(",", str.from_int(hi)))
-        AFailed(_) -> "0,0"
+      addr.AParsed(a) -> match addr.eval(a, body, d) {
+        addr.AAt(lo, hi, _) -> str.concat(str.from_int(lo), str.concat(",", str.from_int(hi)))
+        addr.AFailed(_) -> "0,0"
       }
-      ABadAddr(_) -> "0,0"
+      addr.ABadAddr(_) -> "0,0"
     }
   }
 }
@@ -160,11 +187,11 @@ fn addr_range(expr, body, d) {
   if str.eq(str.trim(expr), "1,$") { cons(0, cons(str.length(body), nil)) }
   else {
     match addr.parse(expr) {
-      AParsed(a) -> match addr.eval(a, body, d) {
-        AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
-        AFailed(_) -> cons(0, cons(str.length(body), nil))
+      addr.AParsed(a) -> match addr.eval(a, body, d) {
+        addr.AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
+        addr.AFailed(_) -> cons(0, cons(str.length(body), nil))
       }
-      ABadAddr(_) -> cons(0, cons(str.length(body), nil))
+      addr.ABadAddr(_) -> cons(0, cons(str.length(body), nil))
     }
   }
 }
@@ -200,10 +227,10 @@ fn buf_acc(br, ws, acc) {
   match br {
     nil -> acc
     cons(r, tl) -> {
-      let bid = list.nth(r, 0)
-      let path = list.nth(r, 1)
-      let dy = list.nth(r, 2)
-      let pid = list.nth(r, 4)
+      let bid = br_bid(r)
+      let path = br_path(r)
+      let dy = br_dirty(r)
+      let pid = br_pid(r)
       let shown = if buf_shown(ws, pid) { 1 } else { 0 }
       buf_acc(tl, ws, str.concat(acc, cat5(str.from_int(bid), " ", path, " ",
         cat3(str.from_int(dy), " ", str.concat(str.from_int(shown), "\n")))))
@@ -240,52 +267,52 @@ fn clip(s, off, n) {
   else { str.substr(s, off, if off + n > str.length(s) { str.length(s) - off } else { n }) }
 }
 
-fn readonly(name) { FWriteErr(str.concat("9p: readonly: ", name)) }
+fn readonly(name) { fs9p.FWriteErr(str.concat("9p: readonly: ", name)) }
 
 fn read_data(ed, snap, logtext, path, off, n) {
   let wid = win_part(path)
   let leaf = leaf_part(path)
-  if str.eq(path, "/index") { FReadOk(clip(index_text(snap), off, n)) }
-  else if str.eq(path, "/buffers") { FReadOk(clip(buffers_text(snap), off, n)) }
-  else if str.eq(path, "/ctl") { FReadOk(clip(ctl_text(snap), off, n)) }
-  else if str.eq(path, "/log") { FReadOk(clip(logtext, off, n)) }
+  if str.eq(path, "/index") { fs9p.FReadOk(clip(index_text(snap), off, n)) }
+  else if str.eq(path, "/buffers") { fs9p.FReadOk(clip(buffers_text(snap), off, n)) }
+  else if str.eq(path, "/ctl") { fs9p.FReadOk(clip(ctl_text(snap), off, n)) }
+  else if str.eq(path, "/log") { fs9p.FReadOk(clip(logtext, off, n)) }
   else if is_num(wid) {
     if str.eq(leaf, "tag") {
       match info_of(snap, wid) {
-        cons(w, _) -> FReadOk(clip(tag_text(w), off, n))
-        _ -> FReadErr("9p: no such file")
+        cons(w, _) -> fs9p.FReadOk(clip(tag_text(w), off, n))
+        _ -> fs9p.FReadErr("9p: no such file")
       }
     } else if str.eq(leaf, "xdata") { xdata_data(ed, str.to_int(wid), off, n) }
     else {
       let body = body_of(ed, snap, wid)
       if str.eq(leaf, "addr") {
         match info_of(snap, wid) {
-          cons(w, _) -> FReadOk(clip(addr_text(win_ae(w), body, win_dot(w)), off, n))
-          _ -> FReadErr("9p: no such file")
+          cons(w, _) -> fs9p.FReadOk(clip(addr_text(win_ae(w), body, win_dot(w)), off, n))
+          _ -> fs9p.FReadErr("9p: no such file")
         }
-      } else if str.eq(leaf, "body") { FReadOk(clip(body, off, n)) }
+      } else if str.eq(leaf, "body") { fs9p.FReadOk(clip(body, off, n)) }
       else if str.eq(leaf, "data") {
         match info_of(snap, wid) {
-          cons(w, _) -> FReadOk(clip(range_text(body, addr_range(win_ae(w), body, win_dot(w))), off, n))
-          _ -> FReadErr("9p: no such file")
+          cons(w, _) -> fs9p.FReadOk(clip(range_text(body, addr_range(win_ae(w), body, win_dot(w))), off, n))
+          _ -> fs9p.FReadErr("9p: no such file")
         }
-      } else { FReadErr("9p: no such file") }
+      } else { fs9p.FReadErr("9p: no such file") }
     }
-  } else { FReadErr("9p: no such file") }
+  } else { fs9p.FReadErr("9p: no such file") }
 }
 
 fn reply_data(ed, msg, okmsg) {
   match ask(ed, msg) {
-    cons("err", cons(m, _)) -> FWriteErr(m)
-    cons("ok", _) -> FWriteOk(str.length(okmsg))
-    _ -> FWriteErr("9p: bridge: bad reply")
+    cons("err", cons(m, _)) -> fs9p.FWriteErr(m)
+    cons("ok", _) -> fs9p.FWriteOk(str.length(okmsg))
+    _ -> fs9p.FWriteErr("9p: bridge: bad reply")
   }
 }
 
 fn xdata_data(ed, wid, off, n) {
-  match ask(ed, EdXData(wid, self())) {
-    cons("xdata", cons(txt, _)) -> FReadOk(clip(txt, off, n))
-    _ -> FReadErr("9p: xdata failed")
+  match ask(ed, editor.EdXData(wid, self())) {
+    cons("xdata", cons(txt, _)) -> fs9p.FReadOk(clip(txt, off, n))
+    _ -> fs9p.FReadErr("9p: xdata failed")
   }
 }
 
@@ -297,13 +324,13 @@ fn ctl_prefix(c, prefix) {
 fn ctl_write(ed, data) {
   let c = trim_nl(data)
   if str.eq(c, "put") || str.eq(c, "get") || str.eq(c, "del") || str.eq(c, "dot=addr") {
-    reply_data(ed, EdCtl(c, self()), c)
+    reply_data(ed, editor.EdCtl(c, self()), c)
     } else if str.eq(c, "new") || ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "echo ") || str.eq(c, "focus") || ctl_prefix(c, "focus ") || str.eq(c, "display") || ctl_prefix(c, "display ") {
-    reply_data(ed, EdCtl(c, self()), c)
+    reply_data(ed, editor.EdCtl(c, self()), c)
   } else {
     match str.split(c, "=") {
-      cons("addr", cons(expr, _)) -> reply_data(ed, EdCtl(c, self()), expr)
-      _ -> FWriteErr(str.concat("9p: unsupported: ", first_word(c, 0)))
+      cons("addr", cons(expr, _)) -> reply_data(ed, editor.EdCtl(c, self()), expr)
+      _ -> fs9p.FWriteErr(str.concat("9p: unsupported: ", first_word(c, 0)))
     }
   }
 }
@@ -349,8 +376,8 @@ fn tag_no_c0(s, i) {
 fn tag_utf8_ok(s, i) {
   if i >= str.length(s) { true } else {
     match view.step(s, i) {
-      Cp(65533, 1) -> false
-      Cp(_, n) -> tag_utf8_ok(s, i + n)
+      view.Cp(65533, 1) -> false
+      view.Cp(_, n) -> tag_utf8_ok(s, i + n)
     }
   }
 }
@@ -365,14 +392,14 @@ fn write_data(ed, snap, path, data) {
     let leaf = leaf_part(path)
     if is_num(wid) {
       if str.eq(leaf, "body") || str.eq(leaf, "event") || str.eq(leaf, "xdata") { readonly(leaf) }
-      else if str.eq(leaf, "addr") { reply_data(ed, EdAddrSet(str.to_int(wid), trim_nl(data), self()), data) }
-      else if str.eq(leaf, "data") { reply_data(ed, EdDataSet(str.to_int(wid), data, self()), data) }
+      else if str.eq(leaf, "addr") { reply_data(ed, editor.EdAddrSet(str.to_int(wid), trim_nl(data), self()), data) }
+      else if str.eq(leaf, "data") { reply_data(ed, editor.EdDataSet(str.to_int(wid), data, self()), data) }
       else if str.eq(leaf, "tag") {
-        if tag_ok(snap, wid, data) { reply_data(ed, EdTagSet(str.to_int(wid), trim_nl(data), self()), data) }
-        else { FWriteErr("9p: bad tag") }
+        if tag_ok(snap, wid, data) { reply_data(ed, editor.EdTagSet(str.to_int(wid), trim_nl(data), self()), data) }
+        else { fs9p.FWriteErr("9p: bad tag") }
       }
-      else { FWriteErr("9p: no such file") }
-    } else { FWriteErr("9p: no such file") }
+      else { fs9p.FWriteErr("9p: no such file") }
+    } else { fs9p.FWriteErr("9p: no such file") }
   }
 }
 
@@ -404,7 +431,7 @@ fn stat_data(ed, snap, path) {
 }
 
 fn mk_provider(ed, snap, logtext) {
-  Provider(
+  fs9p.Provider(
     fn(path, off, n) { read_data(ed, snap, logtext, path, off, n) },
     fn(path) { stat_data(ed, snap, path) },
     fn() { wids_of(snap) },
@@ -414,10 +441,10 @@ fn mk_provider(ed, snap, logtext) {
 
 // Defensive only: ed_step has an explicit arm for EdSnapshot, so the real
 // branch is always taken. Never falls back to the T2 golden stub.
-fn bad_read(path, off, n) { FReadErr("9p: bridge: no snapshot") }
+fn bad_read(path, off, n) { fs9p.FReadErr("9p: bridge: no snapshot") }
 fn bad_stat(path) { 0 }
 fn bad_wins() { nil }
-fn bad_write(path, off, data) { FWriteErr("9p: bridge: no snapshot") }
+fn bad_write(path, off, data) { fs9p.FWriteErr("9p: bridge: no snapshot") }
 
 // M3-T4: editor -> fs wakeup with NO 9p frame. Unlike step(), this is called
 // only after the editor has observed a positive pend count, so a call with no
@@ -425,7 +452,7 @@ fn bad_write(path, off, data) { FWriteErr("9p: bridge: no snapshot") }
 // The result keeps the same (state, reply-or-nil) shape as step().
 pub fn push_event(ed, fsst, wid, payload) {
   let out = fs9p.push_event(fsst, wid, payload)
-  let _s = sync_watch(ed, fsst, car(out))
+  let _s = sync_watch(ed, fsst, fs9p.step_state(out))
   out
 }
 
@@ -441,7 +468,7 @@ fn sync_watch_acc(ed, wids, seen, newst) {
     nil -> seen
     cons(w, t) ->
       if wid_seen(seen, w) == 1 { sync_watch_acc(ed, t, seen, newst) } else {
-        let _s = send(ed, EdEventListen(str.to_int(w), self(), fs9p.pend_count(newst, w)))
+        let _s = send(ed, editor.EdEventListen(str.to_int(w), self(), fs9p.pend_count(newst, w)))
         sync_watch_acc(ed, t, cons(w, seen), newst)
       }
   }
@@ -467,30 +494,30 @@ pub fn watch_sync(ed, wid, count) {
   // Mirror EVERY count, including 0 and wid 0. fanout() clears the last
   // suspended read without going through step()/sync_watch, so skipping either
   // leaves a stale watcher (or no watcher at all) in the editor.
-  let _s = send(ed, EdEventListen(wid, self(), count))
+  let _s = send(ed, editor.EdEventListen(wid, self(), count))
   0
 }
 
 pub fn disconnect(ed, fsst) {
   let newst = fs9p.drop_client(fsst)
   let _s = sync_watch(ed, fsst, newst)
-  let _a = ask_sync(ed, EdWatchSync(self()))
+  let _a = ask_sync(ed, editor.EdWatchSync(self()))
   newst
 }
 
 pub fn step(ed, fsst, frame) {
-  let snap = ask(ed, EdSnapshot(self()))
+  let snap = ask(ed, editor.EdSnapshot(self()))
   let logtext = fs9p.log_read(fsst, 0, 65536)
   let out = if null?(snap) {
-        fs9p.step(fsst, frame, Provider(bad_read, bad_stat, bad_wins, bad_write, 1))
+        fs9p.step(fsst, frame, fs9p.Provider(bad_read, bad_stat, bad_wins, bad_write, 1))
   } else {
     fs9p.step(fsst, frame, mk_provider(ed, snap, logtext))
   }
-  let _s = sync_watch(ed, fsst, car(out))
+  let _s = sync_watch(ed, fsst, fs9p.step_state(out))
   // Editor-mailbox barrier: the client's next reply byte is emitted only after
   // the watch count above is visible to ed_step, so an input key that follows
   // that reply cannot take the built-in fallback by racing the EdEventListen.
-  let _a = ask_sync(ed, EdWatchSync(self()))
+  let _a = ask_sync(ed, editor.EdWatchSync(self()))
   out
 }
 

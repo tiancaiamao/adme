@@ -21,7 +21,7 @@ const NCHECKS = 3
 
 fn sink(n) {
   match recv() {
-    EdExit -> sink(n)
+    editor.EdExit -> sink(n)
     scr -> sink(n + 1)
   }
 }
@@ -74,8 +74,8 @@ fn main() {
   let run = process.run("/usr/bin/env",
     ["/usr/bin/env", "python3", "test/m3_a9_client.py", sock, result])
   let proc = match run {
-    Ok(p) -> p
-    Err(e) -> {
+    result.Ok(p) -> p
+    result.Err(e) -> {
       print(str.concat("FAIL - spawn a9 client: ", e))
       os.exit(1)
       nil

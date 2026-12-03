@@ -61,7 +61,7 @@ pub fn render(s) {
 pub fn render_with(s, scheme) {
   let cache = make_cache(scheme)
   match s {
-    Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) -> {
+    screen.Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) -> {
       let cur = eff_cursor(cursor, disp)
       str.concat(str.concat(str.concat(ESC, "[?25l"), shape(mode)),
         str.concat(str.concat(draw(s, 0, cache, scheme), cup(rows, cols, cur)),
@@ -98,13 +98,13 @@ fn cached(cache, scheme, tag) {
 // from body/cursor verbatim.
 fn eff_rows(body, disp) {
   match disp {
-    Disp(rs, _) -> if null?(rs) { body } else { rs }
+    screen.Disp(rs, _) -> if null?(rs) { body } else { rs }
   }
 }
 
 fn eff_cursor(cursor, disp) {
   match disp {
-    Disp(rs, c) -> if null?(rs) { cursor } else { c }
+    screen.Disp(rs, c) -> if null?(rs) { cursor } else { c }
   }
 }
 
@@ -118,7 +118,7 @@ fn shape(mode) {
 // a well-formed frame: hide + shape + caret + show).
 fn draw(s, r, cache, scheme) {
   match s {
-    Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) ->
+    screen.Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) ->
       if r >= rows {
         ""
       } else {
@@ -139,9 +139,9 @@ fn draw(s, r, cache, scheme) {
 // What screen row r shows — geometry shared with layout via screen.*_row.
 fn row_at(s, r) {
   match s {
-    Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) ->
+    screen.Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) ->
       if r == screen.cmdline_row(rows) {
-        Row(cmdline, nil)
+        screen.Row(cmdline, nil)
       } else {
         if r == screen.message_row(rows) {
           message
@@ -158,7 +158,7 @@ fn row_at(s, r) {
 
 fn nth_row(rs, i) {
   match rs {
-    nil -> Row("", nil)
+    nil -> screen.Row("", nil)
     cons(h, t) -> if i <= 0 { h } else { nth_row(t, i - 1) }
   }
 }
@@ -168,7 +168,7 @@ fn nth_row(rs, i) {
 // transition and a final reset if a style is still active.
 fn styled(r, cols, base, cache, scheme) {
   match r {
-    Row(t, runs) ->
+    screen.Row(t, runs) ->
       str.join(list.reverse(walk(screen.truncate(t, cols), 0, 0, base, base, runs, cache, scheme, nil)), "")
   }
 }
@@ -178,7 +178,7 @@ fn walk(t, i, col, base, cur, runs, cache, scheme, acc) {
     tail(cur, acc)
   } else {
     match view.step(t, i) {
-      Cp(cp, k) -> plain(t, i, k, cp, col, view.advw(cp, col), base, cur, runs, cache, scheme, acc)
+      view.Cp(cp, k) -> plain(t, i, k, cp, col, view.advw(cp, col), base, cur, runs, cache, scheme, acc)
     }
   }
 }
@@ -212,7 +212,7 @@ fn run_key(runs, col) {
     nil -> ""
     cons(h, t) ->
       match h {
-        StyleRun(c, l, tag) ->
+        screen.StyleRun(c, l, tag) ->
           if col >= c && col < c + l { tag } else { run_key(t, col) }
       }
   }
@@ -232,7 +232,7 @@ fn transition(cur, next) {
 // Absolute caret placement, clamped: never outside the terminal.
 fn cup(rows, cols, cursor) {
   match cursor {
-    Cursor(r, c) -> {
+    screen.Cursor(r, c) -> {
       let rr = view.clamp(r, 0, if rows > 0 { rows - 1 } else { 0 })
       let cc = view.clamp(c, 0, if cols > 0 { cols - 1 } else { 0 })
       str.concat(ESC, str.concat("[",

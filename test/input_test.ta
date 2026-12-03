@@ -27,6 +27,8 @@ import "github.com/tiancaiamao/adme:app/input"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 import "tinyactor:lib/list"
+type FeedRes { FeedRes(st: input.DState, evs: List(input.Event)) }
+
 
 fn check_int(label, got, want) {
   let pass = got == want
@@ -56,12 +58,12 @@ fn b2i(b) {
 // prove every Event constructor is visible to importers.
 fn ev_str(ev) {
   match ev {
-    KeyCh(ch) -> str.concat("ch:", ch)
-    Key(name) -> str.concat("key:", name)
-    Ctrl(code) -> str.concat("ctrl:", str.from_int(code))
-    Paste(text) -> str.concat("paste:", text)
-    Resize(rows, cols) -> str.concat("resize:", str.concat(str.from_int(rows), str.concat("x", str.from_int(cols))))
-    Mouse(btn, x, y, kind) -> str.concat("mouse:", kind)
+    input.KeyCh(ch) -> str.concat("ch:", ch)
+    input.Key(name) -> str.concat("key:", name)
+    input.Ctrl(code) -> str.concat("ctrl:", str.from_int(code))
+    input.Paste(text) -> str.concat("paste:", text)
+    input.Resize(rows, cols) -> str.concat("resize:", str.concat(str.from_int(rows), str.concat("x", str.from_int(cols))))
+    input.Mouse(btn, x, y, kind) -> str.concat("mouse:", kind)
   }
 }
 
@@ -81,10 +83,10 @@ fn join_evs(evs) {
 // events in reverse order of production).
 fn feed(state, chunks, evs) {
   match chunks {
-    nil -> cons(state, evs)
+    nil -> FeedRes(state, evs)
     cons(h, t) ->
       match input.decode(state, h) {
-        Decoded(st, new_evs) -> feed(st, t, cons_all(new_evs, evs))
+        input.Decoded(st, new_evs) -> feed(st, t, cons_all(new_evs, evs))
       }
   }
 }
@@ -97,38 +99,35 @@ fn cons_all(add, acc) {
 }
 
 // Rendered events of a fresh decoder fed the chunks, in stream order.
-// feed() always returns a cons cell; the nil arms exist only because the
-// pinned toolchain's typecheck (#236 strictness) demands exhaustive matches.
+// feed() always returns a FeedRes.
 fn evs_of(chunks) {
   match feed(input.new(), chunks, nil) {
-    cons(st, evs) -> join_evs(list.reverse(evs))
-    nil -> ""
+    FeedRes(_, evs) -> join_evs(list.reverse(evs))
   }
 }
 
 fn state_of(chunks) {
   match feed(input.new(), chunks, nil) {
-    cons(st, evs) -> st
-    nil -> input.new()
+    FeedRes(st, _) -> st
   }
 }
 
 fn is_ground(st) {
   match st {
-    Ground -> true
+    input.Ground -> true
     _ -> false
   }
 }
 
 fn flush_evs_of(chunks) {
   match input.flush(state_of(chunks)) {
-    Decoded(st, evs) -> join_evs(evs)
+    input.Decoded(st, evs) -> join_evs(evs)
   }
 }
 
 fn flush_st_of(chunks) {
   match input.flush(state_of(chunks)) {
-    Decoded(st, evs) -> st
+    input.Decoded(st, evs) -> st
   }
 }
 
@@ -143,12 +142,12 @@ fn rep(s, n, acc) {
 
 fn main() {
   // ---- import assertion: Event usable from another module -----------------
-  let ok1 = check_str("import: KeyCh roundtrip", ev_str(KeyCh("z")), "ch:z")
-  let ok2 = check_str("import: Key roundtrip", ev_str(Key("esc")), "key:esc")
-  let ok3 = check_str("import: Ctrl roundtrip", ev_str(Ctrl(3)), "ctrl:3")
-  let ok4 = check_str("import: Paste roundtrip", ev_str(Paste("t")), "paste:t")
-  let ok5 = check_str("import: Resize roundtrip", ev_str(Resize(24, 80)), "resize:24x80")
-  let ok6 = check_str("import: Mouse roundtrip", ev_str(Mouse(0, 1, 2, "press")), "mouse:press")
+  let ok1 = check_str("import: KeyCh roundtrip", ev_str(input.KeyCh("z")), "ch:z")
+  let ok2 = check_str("import: Key roundtrip", ev_str(input.Key("esc")), "key:esc")
+  let ok3 = check_str("import: Ctrl roundtrip", ev_str(input.Ctrl(3)), "ctrl:3")
+  let ok4 = check_str("import: Paste roundtrip", ev_str(input.Paste("t")), "paste:t")
+  let ok5 = check_str("import: Resize roundtrip", ev_str(input.Resize(24, 80)), "resize:24x80")
+  let ok6 = check_str("import: Mouse roundtrip", ev_str(input.Mouse(0, 1, 2, "press")), "mouse:press")
   let ok7 = check_int("ESC_TIMEOUT_MS == 40", input.ESC_TIMEOUT_MS, 40)
 
   // ---- fresh state --------------------------------------------------------

@@ -15,14 +15,38 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type ProbeRep {
+  PR3(a: String, b: Int, c: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR3(a, _, _) -> a
+  }
+}
+fn rep1(r) {
+  match r {
+    PR3(_, b, _) -> b
+  }
+}
+fn rep2(r) {
+  match r {
+    PR3(_, _, c) -> c
+  }
+}
+
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
 
 const NCHECKS = 28
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('get, from) -> {
-      send(from, cons(last, cons(cnt, cons(ex, nil))))
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCGet(from) -> {
+      send(from, PR3(last, cnt, ex))
       sink(last, ex, cnt)
     }
     scr -> sink(screen.dump(scr), ex, cnt + 1)
@@ -30,29 +54,29 @@ fn sink(last, ex, cnt) {
 }
 
 fn sget(snk) {
-  send(snk, cons('get, self()))
+  send(snk, PCGet(self()))
   let r = recv_after(5000)
-  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+  if null?(r) { PR3("<timeout>", -1, -1) } else { r }
 }
-fn sdump(snk) { car(sget(snk)) }
+fn sdump(snk) { rep0(sget(snk)) }
 
 fn quiesce(snk, idle) {
-  let c1 = car(cdr(sget(snk)))
+  let c1 = rep1(sget(snk))
   let w1 = recv_after(idle)
-  let c2 = car(cdr(sget(snk)))
+  let c2 = rep1(sget(snk))
   if c2 == c1 { c2 } else { quiesce(snk, idle) }
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
 
 fn txn_count(pid) {
-  send(pid, BUndoLog(self()))
+  send(pid, buffer.BUndoLog(self()))
   match recv_after(5000) {
     nil -> 0
     txs -> cnt(txs)
@@ -67,8 +91,8 @@ fn cnt(txs) {
 
 fn mkpair(txt) {
   let buf = buffer.start()
-  send(buf, BInsert(0, txt))
-  send(buf, BSlice(0, 0, self()))
+  send(buf, buffer.BInsert(0, txt))
+  send(buf, buffer.BSlice(0, 0, self()))
   let bar = recv_after(5000)
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "f.txt", 0, 12, 40)
@@ -77,7 +101,7 @@ fn mkpair(txt) {
 fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 fn wait_esc() { recv_after(250) }
 
 fn cur_of(dump) { cur_walk(str.split(dump, "\n")) }

@@ -14,14 +14,38 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type ProbeRep {
+  PR3(a: String, b: Int, c: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR3(a, _, _) -> a
+  }
+}
+fn rep1(r) {
+  match r {
+    PR3(_, b, _) -> b
+  }
+}
+fn rep2(r) {
+  match r {
+    PR3(_, _, c) -> c
+  }
+}
+
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
 
 // ---- actor helpers (same shape as test/editor_test.ta) -------------------
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('get, from) -> {
-      send(from, cons(last, cons(cnt, cons(ex, nil))))
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCGet(from) -> {
+      send(from, PR3(last, cnt, ex))
       sink(last, ex, cnt)
     }
     scr -> sink(screen.dump(scr), ex, cnt + 1)
@@ -29,13 +53,13 @@ fn sink(last, ex, cnt) {
 }
 
 fn sget(snk) {
-  send(snk, cons('get, self()))
+  send(snk, PCGet(self()))
   let r = recv_after(5000)
-  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+  if null?(r) { PR3("<timeout>", -1, -1) } else { r }
 }
 
-fn sdump(snk) { car(sget(snk)) }
-fn scount(snk) { car(cdr(sget(snk))) }
+fn sdump(snk) { rep0(sget(snk)) }
+fn scount(snk) { rep1(sget(snk)) }
 
 fn quiesce(snk, idle) {
   let c1 = scount(snk)
@@ -45,17 +69,17 @@ fn quiesce(snk, idle) {
 }
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   let bar = recv_after(5000)
   bar
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   let r = recv_after(5000)
   match r {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -72,7 +96,7 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn paste(ed, text) {
   keys(ed, str.concat("\x1b[200~", str.concat(text, "\x1b[201~")))

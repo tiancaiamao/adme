@@ -37,15 +37,15 @@ fn check_int(label, got, want) {
 
 fn sink(n) {
   match recv() {
-    EdExit -> sink(n)
+    editor.EdExit -> sink(n)
     scr -> sink(n + 1)
   }
 }
 
 fn step(ed, st, frame) { fs9pedge.step(ed, st, frame) }
-fn st_of(r) { car(r) }
-fn out_of(r) { car(cdr(r)) }
-fn no_reply(r) { match out_of(r) { nil -> 1; _ -> 0 } }
+fn st_of(r) { fs9p.step_state(r) }
+fn out_of(r) { fs9p.step_reply(r) }
+fn no_reply(r) { if str.length(out_of(r)) == 0 { 1 } else { 0 } }
 
 fn names_acc(p, i, acc) {
   if i >= str.length(p) { acc } else {

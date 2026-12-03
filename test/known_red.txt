@@ -22,6 +22,9 @@
 # clear a line as soon as its cause is actually fixed. Full cost/benefit and the
 # rest of the B3 evidence: .pge/eval-b3.md.
 #
+# Under the public tinyactor pin 9f9e101 the two bench-1mb fixture entries
+# pass (arena exhaustion is gone), so they were cleared; term.ta remains.
+#
 # Measured 2026-10-18 on HEAD 8928044 (full suite; 4 reds, 0 others):
 # (input_test.ta's line was cleared in B3-6: its E0005 non-exhaustive-match
 # typecheck was fixed by adding the (unreachable) nil arms in
@@ -38,5 +41,3 @@ ta:test/term_test.ta                      # "FAIL - stty state restored after le
                                           # child itself exits 1 ("probe child exit 0: got 1") and 11 more
                                           # checks cascade, i.e. 12 of 29 fail. Measured on both HEAD and
                                           # the B3 tree. All shapes land in this same KNOWN-RED bucket.
-replay:test/replay/bench-1mb.jsonl        # bench fixture aborts: actor heap arena exhausted
-bench:bench-1mb.jsonl --bench             # same fixture under --bench: Abort trap 6

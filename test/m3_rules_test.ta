@@ -20,6 +20,16 @@ import "github.com/tiancaiamao/adme:app/rules"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+type ProbeCmd {
+  PCScript(from: Pid)
+  PCCount(from: Pid)
+  PCLog(from: Pid)
+  PCDest(from: Pid)
+  PCEchoCount(from: Pid)
+  PCWho(from: Pid)
+  PCEchoTo(rl: Pid)
+}
+
 
 
 const HIT = "M3RULE ping\n"
@@ -48,19 +58,19 @@ fn check_int(label, got, want) {
 // ['echo_to, rl] makes each request also post the action's output back to rl.
 fn fx_loop(n, script, dest, who, echo_to, echoes) {
   match recv() {
-    ExecReq(s, d, w) -> {
+    exec.ExecReq(s, d, w) -> {
       let ne = if null?(echo_to) { echoes } else {
-        let _x = send(echo_to, ExecOut("m3rule-hit\n"))
+        let _x = send(echo_to, exec.ExecOut("m3rule-hit\n"))
         echoes + 1
       }
       fx_loop(n + 1, s, d, w, echo_to, ne)
     }
-    cons('count, from) -> { send(from, n); fx_loop(n, script, dest, who, echo_to, echoes) }
-    cons('script, from) -> { send(from, script); fx_loop(n, script, dest, who, echo_to, echoes) }
-    cons('dest, from) -> { send(from, dest); fx_loop(n, script, dest, who, echo_to, echoes) }
-    cons('who, from) -> { send(from, who); fx_loop(n, script, dest, who, echo_to, echoes) }
-    cons('echo_count, from) -> { send(from, echoes); fx_loop(n, script, dest, who, echo_to, echoes) }
-    cons('echo_to, rl) -> fx_loop(n, script, dest, who, rl, echoes)
+    PCCount(from) -> { send(from, n); fx_loop(n, script, dest, who, echo_to, echoes) }
+    PCScript(from) -> { send(from, script); fx_loop(n, script, dest, who, echo_to, echoes) }
+    PCDest(from) -> { send(from, dest); fx_loop(n, script, dest, who, echo_to, echoes) }
+    PCWho(from) -> { send(from, who); fx_loop(n, script, dest, who, echo_to, echoes) }
+    PCEchoCount(from) -> { send(from, echoes); fx_loop(n, script, dest, who, echo_to, echoes) }
+    PCEchoTo(rl) -> fx_loop(n, script, dest, who, rl, echoes)
     _ -> fx_loop(n, script, dest, who, echo_to, echoes)
   }
 }
@@ -70,17 +80,13 @@ fn ask(p, m) {
   recv_after(5000)
 }
 
-fn get_int(p, tag) {
-  ask(p, cons(tag, self()))
-}
-
 fn wait_count(fx, want) {
   wait_count_n(fx, want, 0)
 }
 
 fn wait_count_n(fx, want, n) {
   if n > 200 { -1 } else {
-    let c = get_int(fx, 'count)
+    let c = ask(fx, PCCount(self()))
     if c == want { c } else {
       let _t = recv_after(10)
       wait_count_n(fx, want, n + 1)
@@ -93,37 +99,37 @@ fn main() {
   let fx = spawn(fn { fx_loop(0, "", -1, me, nil, 0) })
   let rl = rules.start(me, fx)
 
-  let _h = send(rl, ExecOut(HIT))
+  let _h = send(rl, exec.ExecOut(HIT))
   let c1 = wait_count(fx, 1)
-  let s1 = get_int(fx, 'script)
-  let d1 = get_int(fx, 'dest)
-  let w1 = get_int(fx, 'who)
-  let e1 = check_int("hit -> exactly one ExecReq", c1, 1)
+  let s1 = get_str(fx)
+  let d1 = ask(fx, PCDest(self()))
+  let w1 = ask(fx, PCWho(self()))
+  let e1 = check_int("hit -> exactly one exec.ExecReq", c1, 1)
   let e2 = check_str("action script is the hardcoded lowercase echo", get_str(fx), ACTION)
-  let e3 = check_int("action dest is XAppend", if d1 == XAppend { 1 } else { 0 }, 1)
+  let e3 = check_int("action dest is exec.XAppend", if d1 == exec.XAppend { 1 } else { 0 }, 1)
   let e4 = check_int("action replies to the editor that supplied the event", if w1 == me { 1 } else { 0 }, 1)
 
-  let _h2 = send(rl, ExecOut(HIT))
+  let _h2 = send(rl, exec.ExecOut(HIT))
   let c2 = wait_count(fx, 2)
   let e5 = check_int("two identical events -> two requests (no dedup)", c2, 2)
 
-  let _m = send(rl, ExecOut("ordinary output\n"))
+  let _m = send(rl, exec.ExecOut("ordinary output\n"))
   let _t = recv_after(50)
-  let c3 = get_int(fx, 'count)
+  let c3 = ask(fx, PCCount(self()))
   let e6 = check_int("non-matching event -> zero extra requests", c3, 2)
 
   // Isolated depth-guard case: the action's own output is echoed back to the
   // rules actor. It must be observed (echoes=1) but must NOT re-trigger (n=1).
   let fx2 = spawn(fn { fx_loop(0, "", -1, me, nil, 0) })
   let rl2 = rules.start(me, fx2)
-  let _bind = send(fx2, cons('echo_to, rl2))
-  let _h3 = send(rl2, ExecOut(HIT))
+  let _bind = send(fx2, PCEchoTo(rl2))
+  let _h3 = send(rl2, exec.ExecOut(HIT))
   let c4 = wait_count(fx2, 1)
   let _t2 = recv_after(80)
-  let ec = get_int(fx2, 'echo_count)
-  let c5 = get_int(fx2, 'count)
+  let ec = ask(fx2, PCEchoCount(self()))
+  let c5 = ask(fx2, PCCount(self()))
     let e7 = check_int("depth guard: the action output really came back", ec, 1)
-  let e8 = check_int("depth guard: it did NOT trigger a second ExecReq", c5, 1)
+  let e8 = check_int("depth guard: it did NOT trigger a second exec.ExecReq", c5, 1)
 
   // Real exec + real rules, wired exactly like app/main.ta. The first child's
   // ExecOut is the only trigger; the rule's own action must land once and its
@@ -134,9 +140,9 @@ fn main() {
   let exl = exec.start()
   let xp = exec.link_pid(exl)
   let rrl = rules.start(red, xp)
-  let _link = send(xp, ExecRulesLink(rrl))
-  let _wire = send(red, EdExecLink(exl))
-  let _run = send(xp, ExecReq("echo M3RULE ping", XAppend, red))
+  let _link = send(xp, exec.ExecRulesLink(rrl))
+  let _wire = send(red, editor.EdExecLink(exl))
+  let _run = send(xp, exec.ExecReq("echo M3RULE ping", exec.XAppend, red))
   let e9 = check_int("real exec: trigger line reached +output", wait_dump(rsnk, "M3RULE ping", 400), 1)
   let e10 = check_int("real exec: rule action reached +output", wait_dump(rsnk, "m3rule-hit", 400), 1)
   let _qr = quiesce(rsnk, 100)
@@ -155,7 +161,7 @@ fn main() {
 }
 
 fn get_str(fx) {
-  ask(fx, cons('script, self()))
+  ask(fx, PCScript(self()))
 }
 
 // ---- real exec + real rules, wired exactly like app/main.ta -------------
@@ -164,8 +170,8 @@ fn get_str(fx) {
 // to rules and sends ExecRulesLink to that SAME pid. No socket is involved.
 fn rsink(log, cnt) {
   match recv() {
-    cons('log, from) -> { send(from, log); rsink(log, cnt) }
-    cons('count, from) -> { send(from, cnt); rsink(log, cnt) }
+    PCLog(from) -> { send(from, log); rsink(log, cnt) }
+    PCCount(from) -> { send(from, cnt); rsink(log, cnt) }
     scr -> rsink(str.concat(log, screen.dump(scr)), cnt + 1)
   }
 }
@@ -175,7 +181,7 @@ fn rask(p, m) {
   recv_after(5000)
 }
 
-fn rlog(snk) { rask(snk, cons('log, self())) }
+fn rlog(snk) { rask(snk, PCLog(self())) }
 
 fn wait_dump(snk, needle, n) {
   if str.index_of(rlog(snk), needle) >= 0 { 1 } else {
@@ -187,9 +193,9 @@ fn wait_dump(snk, needle, n) {
 }
 
 fn quiesce(snk, idle) {
-  let c1 = rask(snk, cons('count, self()))
+  let c1 = rask(snk, PCCount(self()))
   let _t = recv_after(idle)
-  let c2 = rask(snk, cons('count, self()))
+  let c2 = rask(snk, PCCount(self()))
   if c2 == c1 { c2 } else { quiesce(snk, idle) }
 }
 
@@ -201,25 +207,44 @@ fn count_of(s, needle) {
   }
 }
 
+fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
+fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
+fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
+fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
+fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
+fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
+fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
+fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
+fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
+fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
+fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
+fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
+fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
+fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
+fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
+fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
+fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
+fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
+
 fn find_out_wid(ws) {
   match ws {
     nil -> -1
-    cons(w, t) -> if str.eq(car(cdr(w)), "+output") { car(w) } else { find_out_wid(t) }
+    cons(w, t) -> if str.eq(wr_path(w), "+output") { wr_wid(w) } else { find_out_wid(t) }
     _ -> -1
   }
 }
 
 fn out_text(ed) {
-  let snap = rask(ed, EdSnapshot(self()))
+  let snap = rask(ed, editor.EdSnapshot(self()))
   if null?(snap) { "" } else {
-    let wid = find_out_wid(car(cdr(snap)))
+    let wid = find_out_wid(sn_wins(snap))
     if wid < 0 { "" } else {
-      match rask(ed, EdBody(wid, self())) {
+      match rask(ed, editor.EdBody(wid, self())) {
         cons("body", cons(txt, _)) -> txt
         cons("buf", cons(bu, _)) -> {
-          let _s = send(bu, BView(0, 1000000, 991, self()))
+          let _s = send(bu, buffer.BView(0, 1000000, 991, self()))
           match recv_after(5000) {
-            BViewOk(lines, _) -> str.join(lines, "\n")
+            buffer.BViewOk(lines, _) -> str.join(lines, "\n")
             _ -> ""
           }
         }

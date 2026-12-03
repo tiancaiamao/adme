@@ -47,12 +47,14 @@
 //      before exiting; term.c's atexit covers panics (design §5 s2).
 
 import "tinyactor:lib/arg"
+import "tinyactor:lib/down"
 import "tinyactor:lib/bool"
 import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/editor"
 import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/fs9psrv"
 import "github.com/tiancaiamao/adme:app/fs9pcli"
+import "github.com/tiancaiamao/adme:app/input"
 import "tinyactor:lib/file"
 import "github.com/tiancaiamao/adme:app/fileio"
 import "github.com/tiancaiamao/adme:app/keyscfg"
@@ -66,6 +68,8 @@ import "github.com/tiancaiamao/adme:app/theme"
 import "github.com/tiancaiamao/adme:app/syntax"
 import "github.com/tiancaiamao/adme:app/vterm"
 import "tinyactor:lib/unixsock"
+import "tinyactor:lib/option"
+import "tinyactor:lib/result"
 
 const USAGE = "usage: adme [-9p[=<path>]] [--no-9p] [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
 
@@ -77,30 +81,30 @@ fn caller_path(s) {
   else if str.eq(str.substr(s, 0, 1), "/") { s }
   else {
     match os.getenv("ADME_CWD") {
-      Some(cwd) -> if str.length(cwd) == 0 { s } else {
+      option.Some(cwd) -> if str.length(cwd) == 0 { s } else {
         if str.eq(cwd, "/") { str.concat(cwd, s) }
         else { str.concat(str.concat(trim_slash(cwd), "/"), s) }
       }
-      None -> s
+      option.None -> s
     }
   }
 }
 
 fn main() {
-  let spec = [Flag("9p", "string", "", "listen 9p on PATH (bare form uses the default path)"),
-              Flag("no-9p", "bool", false, "disable 9p (B3-6: a real tty turns it ON by default)"),
-              Flag("virtual", "bool", false, "VirtualTerm: no real tty"),
-              Flag("headless", "bool", false, "no tty at all (implies --virtual)"),
-              Flag("replay", "string", "", "replay an event fixture (T9)"),
-              Flag("record", "string", "", "record session events to a fixture (T9)"),
-              Flag("bench", "bool", false, "print latency stats (T9, with --replay)")]
+  let spec = [arg.Flag("9p", "string", "", "listen 9p on PATH (bare form uses the default path)"),
+              arg.Flag("no-9p", "bool", false, "disable 9p (B3-6: a real tty turns it ON by default)"),
+              arg.Flag("virtual", "bool", false, "VirtualTerm: no real tty"),
+              arg.Flag("headless", "bool", false, "no tty at all (implies --virtual)"),
+              arg.Flag("replay", "string", "", "replay an event fixture (T9)"),
+              arg.Flag("record", "string", "", "record session events to a fixture (T9)"),
+              arg.Flag("bench", "bool", false, "print latency stats (T9, with --replay)")]
   let raw = match os.args() {
     nil -> nil
     cons(_, rest) -> rest
   }
   match arg.parse_args(spec, norm9p(raw)) {
-    Err(m) -> fail(str.concat(str.concat("adme: ", m), str.concat("\n", USAGE)), 2)
-    Ok(p) -> {
+    result.Err(m) -> fail(str.concat(str.concat("adme: ", m), str.concat("\n", USAGE)), 2)
+    result.Ok(p) -> {
       let want9p = has_9p_token(raw)
             // B3-6: an explicit -9p together with --no-9p must not be resolved
       // silently — refuse instead of picking one ("失败必须响"). env +
@@ -176,8 +180,8 @@ fn cli_socket(ts) {
   let ex = explicit_9p(ts)
   if str.length(ex) > 0 { ex } else {
     match os.getenv("ADME_9P_PATH") {
-      Some(v) -> v
-      None -> ""
+      option.Some(v) -> v
+      option.None -> ""
     }
   }
 }
@@ -223,8 +227,8 @@ fn ninep_eq(s) {
 fn np_path(p, want9p) {
   let cli = flag_str(p, "9p")
   let envp = match os.getenv("ADME_9P_PATH") {
-    Some(v) -> v
-    None -> ""
+    option.Some(v) -> v
+    option.None -> ""
   }
   if flag_bool(p, "no-9p") {
     ""
@@ -253,10 +257,10 @@ fn real_tty_flags(p) -> bool {
 
 fn np_default() {
   match os.getenv("TMPDIR") {
-    Some(t) -> if str.length(t) > 0 {
+    option.Some(t) -> if str.length(t) > 0 {
       str.concat(trim_slash(t), str.concat("/adme-", str.concat(str.from_int(unixsock.pid()), ".sock")))
     } else { np_fallback() }
-    None -> np_fallback()
+    option.None -> np_fallback()
   }
 }
 
@@ -391,7 +395,7 @@ fn run_term(path, np) {
       fail("adme: cannot enter terminal mode (no tty? try --virtual)", 1)
     } else {
       let sz = term.size()
-      if pair?(sz) {
+      if cons?(sz) {
         let rows = car(sz)
         let cols = cdr(sz)
         if rows < 3 {
@@ -420,7 +424,7 @@ fn open_and_go(path, rows, cols, md, rec, np) {
     let e = fileio.fd_err(fd)
     if str.eq(e, "") {
       let txt = fileio.fd_text(fd)
-      send(buf, BLoad(txt))
+      send(buf, buffer.BLoad(txt))
       go(buf, path, fileio.fd_crlf(fd), rows, cols, md, rec, np)
     } else {
       fail(str.concat("adme: ", e), 1)
@@ -476,12 +480,12 @@ fn go(buf, path, crlf, rows, cols, md, rec, np) {
   // child inherits it via the editor's sh prefix.
   let kc = if str.eq(md, "term") { keyscfg.load() } else { keyscfg.empty() }
   let cli = match os.getenv("ADME_CLI_CMD") {
-    Some(v) -> v
-    None -> ""
+    option.Some(v) -> v
+    option.None -> ""
   }
   let ed = editor.start_syntax_cfg(buf, snk, path, crlf, rows, cols, syn, kc, np, cli)
     let startup = keys_startup_msg(theme.first_error(th), keyscfg.errors(kc))
-  let _em = if str.eq(startup, "") { false } else { let _s = send(ed, EdStartupMsg(startup)); true }
+  let _em = if str.eq(startup, "") { false } else { let _s = send(ed, editor.EdStartupMsg(startup)); true }
 
   // T5c: only the real term branch gets a SIGWINCH watcher. virtual/replay
   // keep their fixed 24x80 geometry (the vterm contract), and every child is
@@ -495,12 +499,12 @@ fn go(buf, path, crlf, rows, cols, md, rec, np) {
   // with the editor (§4.1's exit handshake below monitors the editor and the
   // sink only).
   let ex = exec.start()
-  let _fo = send(exec.link_pid(ex), ExecFlowOn)
-  let _x = send(ed, EdExecLink(ex))
+  let _fo = send(exec.link_pid(ex), exec.ExecFlowOn)
+  let _x = send(ed, editor.EdExecLink(ex))
   // M3-T5: the compile-time rule actor listens to exec's existing ExecOut
   // notes. It is always attached — the rule must fire with no 9p client.
   let rl = rules.start(ed, exec.link_pid(ex))
-  let _r = send(exec.link_pid(ex), ExecRulesLink(rl))
+  let _r = send(exec.link_pid(ex), exec.ExecRulesLink(rl))
   if bound > 0 { let _s = fs9psrv.start(ed, bound) } else { nil }
   feed(ed, rec)
   quiesce(ed, snk)
@@ -511,7 +515,7 @@ fn go(buf, path, crlf, rows, cols, md, rec, np) {
   if null?(rec) {
     nil
   } else {
-    send(rec, RDone)
+    send(rec, replay.RDone)
     let _mr = monitor(rec)
     down_wait(1)
     os.exit(0)
@@ -526,8 +530,8 @@ fn resize_watch(ed) {
   let r = term.wait_resize()
   if r == 1 {
     let sz = term.size()
-    if pair?(sz) {
-      let _s = send(ed, Resize(car(sz), cdr(sz)))
+    if cons?(sz) {
+      let _s = send(ed, input.Resize(car(sz), cdr(sz)))
       resize_watch(ed)
     } else {
       resize_watch(ed)
@@ -538,7 +542,7 @@ fn resize_watch(ed) {
 }
 
 // quiesce: block until the editor AND the sink actors have both died.
-// monitor() delivers a ('DOWN ref pid reason) message on target death
+// monitor() delivers a down.Down(ref, pid, reason) message on target death
 // (immediately, with reason 'noproc, if the pid is already dead — no
 // race), so main parks in recv like any other actor instead of
 // returning into the scheduler's teardown. Both deaths are required:
@@ -564,7 +568,7 @@ fn down_wait(n) {
         let _w = file.write("/dev/stderr", "adme: warning: editor/sink did not exit, continuing teardown\n")
         nil
       }
-      ['DOWN, _r, _p, _reason] -> down_wait(n - 1)
+      down.Down(_, _, _) -> down_wait(n - 1)
       _other -> down_wait(n)
     }
   }
@@ -606,12 +610,12 @@ fn feed(ed, rec) {
 // of the design §P0-7 pair — recorded as dt, replayed as pacing).
 fn kick(ed, rec, s) {
   if null?(rec) {
-    let _b = send(ed, Bytes(s))
+    let _b = send(ed, editor.Bytes(s))
     nil
   } else {
     let t0 = term.stamp_t0()
-    let _b = send(ed, Bytes(s))
-    let _r = send(rec, RIn(s, t0))
+    let _b = send(ed, editor.Bytes(s))
+    let _r = send(rec, replay.RIn(s, t0))
     nil
   }
 }
@@ -620,15 +624,15 @@ fn kick(ed, rec, s) {
 
 fn flag_bool(p, name) -> bool {
   match arg.get(p, name) {
-    Some(v) -> v
-    None -> false
+    option.Some(v) -> v
+    option.None -> false
   }
 }
 
 fn flag_str(p, name) -> string {
   match arg.get(p, name) {
-    Some(v) -> v
-    None -> ""
+    option.Some(v) -> v
+    option.None -> ""
   }
 }
 

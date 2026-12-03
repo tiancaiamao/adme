@@ -7,14 +7,38 @@ import "github.com/tiancaiamao/adme:app/buffer"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type ProbeRep {
+  PR3(a: String, b: Int, c: Int)
+}
+
+fn rep0(r) {
+  match r {
+    PR3(a, _, _) -> a
+  }
+}
+fn rep1(r) {
+  match r {
+    PR3(_, b, _) -> b
+  }
+}
+fn rep2(r) {
+  match r {
+    PR3(_, _, c) -> c
+  }
+}
+
+type ProbeCmd {
+  PCGet(from: Pid)
+}
+
 
 const NCHECKS = 12
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('get, from) -> {
-      send(from, cons(last, cons(cnt, cons(ex, nil))))
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    PCGet(from) -> {
+      send(from, PR3(last, cnt, ex))
       sink(last, ex, cnt)
     }
     scr -> sink(screen.dump_disp(scr), ex, cnt + 1)
@@ -22,12 +46,12 @@ fn sink(last, ex, cnt) {
 }
 
 fn query(snk) {
-  send(snk, cons('get, self()))
+  send(snk, PCGet(self()))
   let r = recv_after(5000)
-  if null?(r) { cons("<timeout>", cons(-1, cons(-1, nil))) } else { r }
+  if null?(r) { PR3("<timeout>", -1, -1) } else { r }
 }
-fn dump(snk) { car(query(snk)) }
-fn frames(snk) { car(cdr(query(snk))) }
+fn dump(snk) { rep0(query(snk)) }
+fn frames(snk) { rep1(query(snk)) }
 
 fn quiesce(snk) {
   let c1 = frames(snk)
@@ -38,8 +62,8 @@ fn quiesce(snk) {
 
 fn pair(txt) {
   let buf = buffer.start()
-  send(buf, BLoad(txt))
-  send(buf, BSlice(0, 0, self()))
+  send(buf, buffer.BLoad(txt))
+  send(buf, buffer.BSlice(0, 0, self()))
   recv_after(5000)
   let snk = spawn(fn { sink("", 0, 0) })
   cons(buf, cons(editor.start(buf, snk, "f.txt", 0, 8, 40), cons(snk, nil)))
@@ -48,7 +72,7 @@ fn pair(txt) {
 fn ed(p) { car(cdr(p)) }
 fn psnk(p) { car(cdr(cdr(p))) }
 
-fn press(p, s) { send(ed(p), Bytes(s)) }
+fn press(p, s) { send(ed(p), editor.Bytes(s)) }
 
 fn cur(d) { cur_walk(str.split(d, "\n")) }
 fn cur_walk(ls) {
@@ -65,7 +89,7 @@ fn crow(d) { car(cur(d)) }
 fn ccol(d) { car(cdr(cur(d))) }
 
 fn txns(buf) {
-  send(buf, BUndoLog(self()))
+  send(buf, buffer.BUndoLog(self()))
   match recv_after(5000) { nil -> 0; t -> txlen(t) }
 }
 fn txlen(t) { match t { nil -> 0; cons(_, x) -> 1 + txlen(x) } }

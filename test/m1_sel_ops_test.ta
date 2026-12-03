@@ -51,6 +51,13 @@ import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+type SnkCmd {
+  SCmdGet(from: Pid)
+  SCmdDump(from: Pid)
+  SCmdCount(from: Pid)
+  SCmdExit(from: Pid)
+}
+
 
 const NCHECKS = 93
 
@@ -74,16 +81,16 @@ const PIPE_KILL = "sh -c 'printf x > /tmp/adme-m11-kstart; printf QQ; sleep 1; p
 
 fn sink(last, ex, cnt) {
   match recv() {
-    EdExit -> sink(last, ex + 1, cnt)
-    cons('dump, from) -> {
+    editor.EdExit -> sink(last, ex + 1, cnt)
+    SCmdDump(from) -> {
       send(from, last)
       sink(last, ex, cnt)
     }
-    cons('count, from) -> {
+    SCmdCount(from) -> {
       send(from, cnt)
       sink(last, ex, cnt)
     }
-    cons('exit, from) -> {
+    SCmdExit(from) -> {
       send(from, ex)
       sink(last, ex, cnt)
     }
@@ -92,19 +99,19 @@ fn sink(last, ex, cnt) {
 }
 
 fn sdump(snk) {
-  send(snk, cons('dump, self()))
+  send(snk, SCmdDump(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
 
 fn scount(snk) {
-  send(snk, cons('count, self()))
+  send(snk, SCmdCount(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
 
 fn sexit(snk) {
-  send(snk, cons('exit, self()))
+  send(snk, SCmdExit(self()))
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
@@ -259,15 +266,15 @@ fn body_walk(ls) {
 // ---- buffer / editor fixtures ----
 
 fn seed(pid, txt) {
-  send(pid, BInsert(0, txt))
-  send(pid, BSlice(0, 0, self()))
+  send(pid, buffer.BInsert(0, txt))
+  send(pid, buffer.BSlice(0, 0, self()))
   recv_after(5000)
 }
 
 fn whole(pid) {
-  send(pid, BView(0, 1000000, 999, self()))
+  send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
-    BViewOk(lines, _e) -> str.join(lines, "\n")
+    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
     _ -> "<timeout>"
   }
 }
@@ -275,16 +282,16 @@ fn whole(pid) {
 // redo_rp (M1.5 U1): "ops/pos" like buffer_test's helper; "0/-1" = nothing
 // to redo.
 fn redo_rp(pid) {
-  send(pid, BRedo(self()))
+  send(pid, buffer.BRedo(self()))
   match recv_after(5000) {
-    BRedoned(o, p, _dr) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
+    buffer.BRedoned(o, p, _dr) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
     _ -> "<timeout>"
   }
 }
 
 // txn_count: how many undo transactions the buffer would undo next
 fn txn_count(pid) {
-  send(pid, BUndoLog(self()))
+  send(pid, buffer.BUndoLog(self()))
   match recv_after(5000) {
     nil -> -1
     txs -> cnt_txns(txs)
@@ -318,7 +325,7 @@ fn mkex(txt) {
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "f.txt", 0, ROWS, COLS)
   let ex = exec.start()
-  let _l = send(ed, EdExecLink(ex))
+  let _l = send(ed, editor.EdExecLink(ex))
   let _q = recv_after(300)
   cons(buf, cons(ed, cons(snk, nil)))
 }
@@ -331,7 +338,7 @@ fn mkex_path(txt, path) {
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, path, 0, ROWS, COLS)
   let ex = exec.start()
-  let _l = send(ed, EdExecLink(ex))
+  let _l = send(ed, editor.EdExecLink(ex))
   let _q = recv_after(300)
   cons(buf, cons(ed, cons(snk, nil)))
 }
@@ -340,7 +347,7 @@ fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
-fn keys(ed, s) { send(ed, Bytes(s)) }
+fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 // esc + the 40ms Alt window (input.ta): the next byte must not be eaten
 fn esc(ed) {
@@ -398,7 +405,7 @@ fn check_bool(label, ok) {
 }
 
 // the "+output" fixture: the internal append interface of §2.6 (no key, no `:`)
-fn inj(ed, txt) { send(ed, EdOutput(txt)) }
+fn inj(ed, txt) { send(ed, editor.EdOutput(txt)) }
 
 fn main() {
   // ============ A: empty selection = the one-character selection ============
@@ -579,7 +586,7 @@ fn main() {
   // bytes, and the redo stack is then empty (no half-step hiding behind the
   // group — the pre-M1.1 bug would leave the insert replayable separately).
   let _c2r = redo_rp(bC)
-  let ok29b = check_str("C3b ONE BRedo replays the whole grouped `c` (G1 nail)",
+  let ok29b = check_str("C3b ONE buffer.BRedo replays the whole grouped `c` (G1 nail)",
     whole(bC), "XYdef\nghijkl\nmnopqr\nlast")
     let ok29c = check_str("C3c ... and the redo stack is empty afterwards", redo_rp(bC), "0/-1")
   keys(eC, "u")
