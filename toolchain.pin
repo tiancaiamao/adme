@@ -1,19 +1,19 @@
 # toolchain.pin — adme 消费的 tinyactor 工具链的单一真相（git 跟踪；生成者 = make ta-pin）。
 #
 # 工具链不是 import 依赖，是我们用的工具: tavm + tinyactor CLI + lib/*.ta + lib/*.dylib。
-# 它来自一棵 detach 在下面 commit 上的 git worktree（path 那行；默认 $HOME/project/tinyactor-pin），
+# 它来自一棵 detach 在下面 commit 上的 git worktree（默认 $HOME/project/tinyactor-pin），
 # 并且那棵树自己 make 过（源码 ≠ 工具链）。
 #
 # commit 只说明源码树在哪；file 行才说明我们吃进去的字节是什么 ——
 # worktree 里手改源码/产物能骗过 commit 比对，骗不过这里的 sha256。
 #
 # 校验: make ta-check（报告）；门禁: make ta-gate（非 PASS 即非零，TA_LOOSE=1 显式降级）
+# 本机 path 行由 make ta-pin 写入，不随公开仓库发布；缺 path 时跳过物理路径比对。
 # 升级: make ta-pin [TA_REF=<sha|branch|tag>]     跟进: make ta-canary
 # 手改这个文件 = 制造假证据: ta-check 会报 STALE/DRIFT，别改。
 pin 1
 commit 3f2e450df90115d2239678f52de8a617fe5a5b3b
 ref 3f2e450
-# path 由 make ta-pin 在本机写入；公开历史不包含本机绝对路径
 origin git@github.com:tiancaiamao/tinyactor.git
 pinned 2026-11-19T05:56:23Z
 dirty no

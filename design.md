@@ -674,7 +674,7 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 | **M2 可组合与结构化编辑** | `s///`；**sam 地址文法 + `a/i/d/p`**（地址 + 动词，dot 选区是其特例；「结构化编辑的基础」，用户 2026-10-18 同意后挪）；`\|`/`<`/`>` 三向补齐（acme §4.7.1）；tag 行；多窗/列完善（任意分列、resize） | 结构化编辑成立：地址 + 动词驱动文本；tag 行可点/可执行 |
 | **M3 可编程（9p）** | fs actor（unix socket 9p：ctl/body/addr/data/event/rdsel/wrsel 子集）；`adme -9p` CLI；**把 M1 的 exec 协议按 `ExecuteBody`/`ExecuteScratch` 形状暴露到 9p**（§4.7.1「执行协议与 9p 同形」）；plumb 式规则 actor；**9p wire 层测试：TA 侧 fake client + golden 报文序列进常规测试套件（审查 M11——旧死因 3「协议层零测试」的直接对策）** | 外部脚本可驱动编辑器（含：**外部客户端替编辑器执行 dot**）+ 9p golden 测试全绿 |
 | **M3.5 基础打磨**（用户 2026-11-18 定优先级：先把手感与「buffer 里跑命令」打磨到能用，plumb/9p 后续） | ①**行号列**（每窗左侧一列，宽度随总行数而定，默认开；列宽在**行构造时**进绝对列换算，与 §6 的样式 run 同一套）②**水平滚动**（仍不软换行；视口多一个左偏移 `lft`，光标越界即跟随，`0` 归零；§4.8）③**`e` 词尾**（§5.1 R3；与 `w`/`b` 共用同一份字符分类）④`$`/`l` 在超宽行的落点与视口跟随（§4.8）⑤两个执行链路 bug：**同一 buffer 第二次 `*`+`@` 无输出**、**新窗出现后 `v` 选区/光标与真实位置偏移** ⑥`+output` 保持只读（用户 2026-11-18 裁定 A，§4.7.1）+ 新增 **`:w <path>` 导出**（只读窗/无名字 buffer 唯一写出路径）⑦`+output` 容量上限（最新 20,000 行 / 2 MiB，丢头按行边界 + 一条一次性标记行）+ **`:oclear`**（清内容与 undo 历史），§4.7.1 | 真 pty：80 列终端打开 200 字符单行，一路 `l` 到行尾每帧新内容都可见（不是停在屏幕右缘）；行号列与文本首列对齐（含 CJK 宽行）；同一 buffer 连续两次 `ls` + `*` + `@` **两次都出结果**；新窗出现后 `v` 的反显区间 = 实际选区字节区间；`+output` 上 `:w /tmp/x` 能落盘且 buffer 仍 `dirty=false`；`make test` 全绿 + `e`/行号/水平滚动新增 case |
-| **M3.6 工具链迁移（独立成期）** | **M3.5 一绿就开工**（用户 2026-11-18 裁定：先打磨完再做迁移）。把 `toolchain.pin` 从 `64d1a4e` 升到当时的 `origin/main`。度量已做（`.pge/gen-ta-canary-report.md`）：pin 之后**紧邻第一个** 提交就构建红（bisect `first bad = 22e7924`）⇒ 没有中间安全点；`4c7ad5f` 全量 **564 条 E 错误**（E0004 401 / E0001 128 / E0005 32 / 其它 3，命中 14 模块 ~11k 行）。四类工作：A 裸构造名加模块前缀（机械、可脚本）；B 类型语义收紧（逐函数）；C 穷尽性 match（逐处）；D/E `external fn` 类型收紧、DOWN 改 `lib/down.ta` 声明 ADT、`.kl` 点对删除 + named records。**迁移只能走 `make ta-pin`**（手改 `toolchain.pin` = 伪造证据）；不允许改测试口径去凑绿 | 迁移后：`toolchain.pin` 由 `make ta-pin` 写入且 `make ta-check` PASS；`make test` 案数与迁移前**逐项对照**（新红 0、`known_red.txt` 内容不动）；金标 13/13 逐字节不变（语言迁移不得改变显示行为）；`test/tty_*` 真 pty 全绿；`make test_bench` 数字不劣于迁移前（不含既有 over-budget 项） |
+| **M3.6 工具链迁移（独立成期）** | **M3.5 一绿就开工**（用户 2026-11-18 裁定：先打磨完再做迁移）。把 `toolchain.pin` 从 `64d1a4e` 升到当时的 `origin/main`。度量已做（内部评审记录）：pin 之后**紧邻第一个** 提交就构建红（bisect `first bad = 22e7924`）⇒ 没有中间安全点；`4c7ad5f` 全量 **564 条 E 错误**（E0004 401 / E0001 128 / E0005 32 / 其它 3，命中 14 模块 ~11k 行）。四类工作：A 裸构造名加模块前缀（机械、可脚本）；B 类型语义收紧（逐函数）；C 穷尽性 match（逐处）；D/E `external fn` 类型收紧、DOWN 改 `lib/down.ta` 声明 ADT、`.kl` 点对删除 + named records。**迁移只能走 `make ta-pin`**（手改 `toolchain.pin` = 伪造证据）；不允许改测试口径去凑绿 | 迁移后：`toolchain.pin` 由 `make ta-pin` 写入且 `make ta-check` PASS；`make test` 案数与迁移前**逐项对照**（新红 0、`known_red.txt` 内容不动）；金标 13/13 逐字节不变（语言迁移不得改变显示行为）；`test/tty_*` 真 pty 全绿；`make test_bench` 数字不劣于迁移前（不含既有 over-budget 项） |
 | **M4 语法高亮（tree-sitter）** | **直连 libtree-sitter**（`external fn` 到 `ts_parser_*`/`ts_query_*`/`ts_node_*`/`ts_tree_*` 子集）+ 按扩展名加载 `tree_sitter_<lang>` 动态库 + `highlights.scm` 查询 ⇒ 颜色 run；查询/grammar 缺失或 dlopen 失败 ⇒ 该语言不高亮、不崩（用户 2026-11-29 裁定取消 regex 兜底：没有 grammar 无从兜底，§4.7.13）；**不做**自写 tokenizer；CJK 长尾（组合字符/ZWJ emoji——基础 wcwidth 已在 M0/M1 必达，审查 M9）；config（键位重映射/主题）。**mouse 非目标**（历史里程碑范围；`K` look/plumb 已在 B3-3 落地，§4.7.16；session dump 仍推迟） | 打开 `.ta`/`.rs`/`.md` 三种文件，颜色 run 与对应 `highlights.scm` 命中一致；删掉某语言的 grammar ⇒ 该语言不高亮但编辑/保存不崩（regex 兜底已取消）；`make test` 全绿且 `--bench` 按键延迟无回归 |
 
 ### 4.7.1 「执行」在 acme / ad 里的参照语义（M1 的直接依据）
@@ -782,7 +782,7 @@ exec `time.sleep(1)` 再读。测试用的假 caller 不收 `ExecFlowOn`，协�
 152,880 → 9,456 KiB（≲40 MiB）；3M 输出结束后 6 s 回落到 33,936 KiB（基线稳态
 132 MiB 未变差）。200k 的 +2.9 MiB 是采样抖动（同档另一次为 26,496 KiB），不影响口径。
 
-**tinyactor 现状约束（M1-T0 spike 实测，2026-10-18；证据 `.pge/m1-t0-spike.md`，独立复核 `.pge/eval-m1-t0.md`；工具链 `~/project/tinyactor@8ac759e`）**：
+**tinyactor 现状约束（M1-T0 spike 实测，2026-10-18；证据 内部复核记录；工具链 `~/project/tinyactor@8ac759e`）**：
 
 - **流式成立**：`process.run(cmd, argv)` ⇒ child 的 **stdin/stdout 是管道**，父端 **O_NONBLOCK**，fd 裸交给 `net.read`/`net.write` + VM poller（词汇：`string`=数据 / `'eof`=子进程关闭 / `nil`=未就绪需重试 / `-1`=错误）。3 段输出实测**分时到达**（+2ms / +1014ms / +2024ms）⇒ **「live in the editor」不靠「退出后一次性读」**；纯读循环期间调度器不阻塞（ticker 每 ~102ms 连续跳）。
 - **`wait`/`close` 阻塞 worker 线程**（`lib/process.c` 里是阻塞 `waitpid(…,0)`）：NWORKERS=1 时 `wait` 期间**整个 VM 冻结** ≈2s ⇒ **绝不能放在 editor 的关键路径上**；`close` 阻塞到子进程自行退出且**不杀**它（重复调用返回 1，别当信号用）。**NWORKERS 默认 1 是 tinyactor 的刻意设计**（源码 `src/main.c:575-593` + `api.c:213-215`：单线程是语义基准，池只加并行度、不改语义；多核是显式开的能力，宿主可用环境变量覆盖）⇒ adme 启动器**可以**选择 export `NWORKERS=nproc`（真并行：编辑器不再被 `wait` 冻住、大 buffer 渲染有并行度），代价是 MT 路径成为我们的新失败面（我们的 C 模块 `term.c`/`text.c` 靠「对象归一个 actor 所有」的纪律保 MT 安全）⇒ **列为 M1 收口前的探针（先报数字，不默认改）**。**注（2026-10-19 实测）**：多 worker 并发 `spawn` 目前在 tinyactor 里存在**真实数据竞争**（`lib/process.c` 的全局槽位注册表 `procs[]/next_slot/free_head/free_next[]` 全文无锁，TSAN 直报；伴随 fd 串台与卡死），我们已带上 TSAN 原文、最小复现与对照结论提上游 **issue #385**（https://github.com/tiancaiamao/tinyactor/issues/385）⇒ M1-T5 的 `NWORKERS=nproc` 探针**只报数字**，不因「能买到并行度」就打开多 worker。
@@ -794,7 +794,7 @@ exec `time.sleep(1)` 再读。测试用的假 caller 不收 `ExecFlowOn`，协�
 
 ⇒ **M1 不需要任何 tinyactor 改动，也就不触发 G2 上游 PR（决策来自实测，不是保守估计）**。
 
-**例外：并发 spawn 的竞争值得单独记录到上游**（用户 2026-10-18 问「有没有提交 issue」→ 当时**没有**，证据只落在本设计/`.pge/m1-t0-spike.md` §2.5/§3.3）。已复核：当前 tinyactor HEAD `b662626` 的 `lib/process.c` **仍然无锁**（`free_head`/`free_next`/`procs[]`/`next_slot`，站点 134/135/137/139/295/296/332 原样）。M1 靠串行化规避 ⇒ **不阻塞 M1**；但「实测到真实数据损坏」这种结论该留在上游，做法 = 最小复现（2 actor 并发 spawn × N 轮 + `bad` 校验，TSAN 构建必现）+ issue（**不是** PR：修法涉及全局表加锁，属 M1 范围外）。
+**例外：并发 spawn 的竞争值得单独记录到上游**（用户 2026-10-18 问「有没有提交 issue」→ 当时**没有**，证据只落在本设计/内部评审记录 §2.5/§3.3）。已复核：当前 tinyactor HEAD `b662626` 的 `lib/process.c` **仍然无锁**（`free_head`/`free_next`/`procs[]`/`next_slot`，站点 134/135/137/139/295/296/332 原样）。M1 靠串行化规避 ⇒ **不阻塞 M1**；但「实测到真实数据损坏」这种结论该留在上游，做法 = 最小复现（2 actor 并发 spawn × N 轮 + `bad` 校验，TSAN 构建必现）+ issue（**不是** PR：修法涉及全局表加锁，属 M1 范围外）。
 
 ### 4.7.3 dot / 选区模型（M1-T2 依据；用户 2026-10-18 选型：**统一 dot 模型 + 正交选择键**）
 
@@ -922,7 +922,7 @@ exec `time.sleep(1)` 再读。测试用的假 caller 不收 `ExecFlowOn`，协�
 「比较复杂」，要对标 vim（undo tree / undo 块 / 持久 undo）与 emacs（undo list、redo = undo 的 undo、
 amalgamate）—— 业界公认 acme 弱、ad 也弱。**M1.1 只保证新动作各自是「一个事务」，不引入 undo tree**；
 M1.5 U1 先把线性栈补全：`ctrl+r` redo（`und` 栈 + ack 回带 dirty，见 §4.3），**仍不引入 undo tree**；
-模型选型的独立设计笔记另出（`.pge/design-undo-keymap.md`），定稿后再改本节。
+模型选型的独立设计笔记另出（内部设计记录），定稿后再改本节。
 
 ### 4.8 文件 I/O 语义（审查 M7，原稿完全缺失）
 
@@ -1032,7 +1032,7 @@ vyi dos 式正确），而直接 `BInsert` 带 `\r\n` 的文本时行体含 `\r`
   **与 `@`/`!` 同为无截止**。原因不是偏好而是既有缺陷：`spawn_pipe` 的 wrapper 会把多行 stdout 的
   **chunk 顺序打乱**再进 `+output`（同一段字节走 `spawn_sh` 逐字节正确），而 `+output` 的正确性比超时保护更要紧；
   `:|` 是唯一"stdout 只进 `+output`"的 sigil，故它单独走无截止那条路。要收这个不一致，得先修 `spawn_pipe` 的
-  排序（属 exec actor 的账，记在 `.pge/gen-t4-report.md` §6.2 与本文件 T4 记账）。
+  排序（属 exec actor 的账，记在 内部 T4 评审记录 §6.2 与本文件 T4 记账）。
   - **`:|cmd` 的参数化**：选区按**空白（空格/制表/换行）切成多个参数**，每个参数经**单引号转义**后拼进
     `sh -c` 的命令行（等价于 `sh -c '<cmd> "$@"'` 的 argv 语义）。硬要求：**参数内容里的 `$()`/反引号/`'`/换行
     一律不得被 shell 解释**（`$(id)` 必须原样传进去）。零宽选区 = **零个参数**（`:|ls` 照常跑，不算无选区错误）。
@@ -1074,7 +1074,7 @@ vyi dos 式正确），而直接 `BInsert` 带 `\r\n` 的文本时行体含 `\r`
    得让 `cf` 在"空缓冲"这一种情况下例外 —— 目前判定不值得（会让 `cf` 又变成"可被子进程影响"）。
 
 
-### 4.7.8 窗口树（切分）落地口径（M2-T5；2026-11-11 定稿，提案 `.pge/gen-t5a-report.md` 经裁决）
+### 4.7.8 窗口树（切分）落地口径（M2-T5；2026-11-11 定稿，提案 内部提案记录 经裁决）
 
 **形状（批准，`Wins` 组换成树 + 焦点身份）**
 
@@ -1107,7 +1107,7 @@ pub type Win { Win(wid: int, bufs, lines, dot, top, isout, wname, dirty, cf, sel
 - 等式（逐 split 节点成立）：`dir=0` ⇒ `h_a + h_b + 1 == h`（+1 = 分隔行）；`dir=1` ⇒ `w_a + w_b + 1 == w`（+1 = 分隔列）。
   这是 §4.7「screen 层是唯一几何来源」那条等式在 2D 上的推广，**不是**新契约。
 - **不把几何存进 `Win`**：几何 = `(rows, cols, tree)` 的函数，下一帧自动新布局。
-- **份额存在 split 节点上（T5c，2026-11-17 定，提案 `.pge/gen-t5c-proposal.md`）**：`LSplit.wa/wb` 是**每叶**权重，
+- **份额存在 split 节点上（T5c，2026-11-17 定，提案 内部提案记录）**：`LSplit.wa/wb` 是**每叶**权重，
   节点目标份额 = `leaf_count(a)×wa : leaf_count(b)×wb`；`sb = floor(avail×B/(A+B))`、`sa = avail − sb`（**余数恒给 a 侧**），
   `avail` 已扣掉该节点的 1 行/列分隔。三条不变量：
   ① **被动 resize 对权重零写入**（终端 80→60→80 必须回到同一布局；权重的语义是"用户意图"）；
@@ -1193,7 +1193,7 @@ C 侧基建早就在且闲置：`src/term.c` 装 self-pipe + SIGWINCH handler，
   `bench_10mb` 每帧一次 ~10MB 分配 ⇒ actor arena 爆（`rc=134`），是真实回归不是理论风险。
 - **帧路径两条并存**：n==1 走 `build1`（legacy 路径，golden 闸钉字节 —— 别删），n≥2 走 `build2`。
 
-### 4.7.9 M3「可编程（9p）」落地口径（2026-11-17 定稿；提案 `.pge/gen-m3-proposal.md` 经裁决）
+### 4.7.9 M3「可编程（9p）」落地口径（2026-11-17 定稿；提案 内部提案记录 经裁决）
 
 里程碑定义见 §4.7 表 M3 行（`:671`）与 §7 的映射表（`:1314-1336`）。本节是**裁决后的口径**，与提案的差异都在这里；
 提案里标【建议】而本节没写的，就是没被采纳。

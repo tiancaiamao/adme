@@ -1,5 +1,31 @@
 # adme
 
+adme 是一个终端里的 acme 风格文本编辑器 / 文件管理器：buffer 中的文字就是
+可操作对象。选区可以通过 `|` 过滤、`@` 执行，光标下的路径可以用 `K` plumb
+打开；打开目录会得到一张可直接 plumb 的纯文本条目列表。
+
+## 快速开始
+
+需要 macOS 与 tinyactor 工具链（首次构建按 `toolchain.pin` 准备 pin worktree）：
+
+```sh
+git clone https://github.com/tiancaiamao/adme.git
+cd adme
+make
+./scripts/adme README.md   # 打开文件
+./scripts/adme .           # 目录视图：列出当前目录，名字可直接 plumb
+```
+
+常用命令：`make test`（全套测试）、`make ta-check`（校验工具链 pin）、
+`make ta-pin`（在本机重新钉工具链；相关内容不提交到公开历史）。
+
+## 文档地图
+
+- `README.md`：交互速查、9p 控制面、测试与工具链 pin
+- `design.md`：完整设计与历史裁决；§5.1 是键位权威表
+- `app/`、`src/`、`lib/`：编辑器主体、终端 / 显示层、tinyactor 模块声明
+- `test/`：`.ta` 单元、golden、真 pty、replay 与 bench
+
 ## 管道命令 `|`
 
 选区上按 `V` 后 `|<cmd><Enter>`：选区文本作为 stdin 喂给命令，stdout **原地替换**选区。
@@ -63,6 +89,21 @@
 - `+output` 与文件 buffer 并存互不串扰；`u`（undo）/`ctrl+r`（redo）在文件窗
   里只管那个文件的文本，在 `+output` 窗里走的是「每次执行的输出片段」。不串。
 
+## 目录视图
+
+打开目录（例如 `./scripts/adme .`）会把条目按字典序列成纯文本：一行一个名字，
+不给子目录补 `/`，避免装饰符混进 plumb 载荷。列表里的名字可以直接选中后按
+`K` 打开；在目录 buffer 里裸光标的 `*` 扩展为整个空白分隔 token，所以
+`design.md` 不会被截成 `design`。条目按**所显示的目录**解析，不会被
+`ADME_CWD` 里的同名文件抢先匹配；`:w` 会拒绝写回目录。
+
+## Plumb：`K`
+
+`K` 把选区（或光标下的词 / 路径）交给进程内 plumber，按配置里的规则表匹配：
+默认规则可打开文件或 `路径:行号`，并执行配置的 `exec` 动作；无命中时只在状态行
+提示，正文与焦点不变。规则文件格式见 `design.md` §4.7.16；`[keys.normal]`
+里可用 `{ builtin = "plumb" }` 改绑。
+
 ## 地址（`:3` `:$` `:/re/`）与正则搜索
 
 `:` 后面除了 M0 的 `:w` `:q` `:wq` `:kill`，还认 sam 地址文法（design §D5）：
@@ -102,7 +143,7 @@
   `s` 的 `n` 数的是**实际替换次数**（非零宽匹配各计 1；零宽匹配每行最多计 1）；正则引擎与 `/` 同一套（`^` 锚**搜索起点**、`$` 锚**文本末尾**、无 `\` 转义，逐行切块后 `^`/`$` 即行首/行尾口径，见 M2-T3 报告 §6）。
 
   每个动词 = **一个 undo 事务**（一次 `u` 完整回退）；`p` / `!` 不产生 undo、不改脏标记。
-  `<` 产生一个事务；`>` / `|`（argv 形态）不动正文，也无 undo。已知限制：`|`（argv 形态）走 spawn_sh 直通流，**没有 10s watchdog**（同 `!`/`@`，挂住用 `:kill`）；`+output` 流式分帧可能在行末字节前断行（显示面老债，见 `.pge/gen-t4-report.md`）；`<` / `|` 在只读 `+output` 窗被拒（`+output 是只读暂存窗`），`>` / `p` / `!` 照常可用。
+  `<` 产生一个事务；`>` / `|`（argv 形态）不动正文，也无 undo。已知限制：`|`（argv 形态）走 spawn_sh 直通流，**没有 10s watchdog**（同 `!`/`@`，挂住用 `:kill`）；`+output` 流式分帧可能在行末字节前断行（显示面老债）；`<` / `|` 在只读 `+output` 窗被拒（`+output 是只读暂存窗`），`>` / `p` / `!` 照常可用。
   `a` 落在「末行且文件没有尾 `\n`」时先补一个 `\n`，**插入文本自成一行**（`n` 含它）。
   `p` 追加 range 的原始字节，末尾不是 `\n` 就补一个（零宽 range ⇒ 追加一个空行）。
 - **余文的分隔符 = 第一个空白（空格或制表）**：紧跟动词的那个 `Tab` 是分隔符、
@@ -211,7 +252,7 @@ fid 与挂起读，重连是全新 fid 表。
 ### pin 是什么
 
 - **`toolchain.pin`**（git 跟踪，唯一真相）：记 `commit`（钉的 sha）、`path`
-  （pin worktree 在哪 —— 物理路径；它**参与判定**，不一致就 `PATH` 非 PASS）、
+  （pin worktree 在哪 —— 本机路径；由 `make ta-pin` 写入，公开历史不携带本机绝对路径），
   `origin`（上游主仓库）、`dirty yes|no` + 若干 `dirtyfile <path>`（这 pin 是从干净树
   还是脏树钉的、脏了哪几个文件），以及
   **消费面哈希** —— 我们真正吃进构建的那批文件（`tavm` + `tinyactor` +
@@ -229,26 +270,26 @@ fid 与挂起读，重连是全新 fid 表。
 `make` / `make test` 开头会各打一行状态（日志自带上下文）：
 
 ```
-toolchain: 64d1a4e @ $HOME/project/tinyactor-pin [PASS]
+toolchain: 3f2e450 @ $HOME/project/tinyactor-pin [PASS]
 ```
 
 ### 校验：`make ta-check`
 
 ```
 $ make ta-check
-toolchain: 64d1a4e @ $HOME/project/tinyactor-pin [PASS]
+toolchain: 3f2e450 @ $HOME/project/tinyactor-pin [PASS]
 ```
 
 状态词（多个问题并列时报最严重的那个当状态，其余逐条列出）：
 
 | 状态 | 含义 | 怎么办 |
 |------|------|--------|
-| `PASS` | 树在、HEAD==pin、`path` 一致、消费面哈希一致；工作区干净 —— 或脏得**与记录一致**（`dirty yes` 且清单相同，另给一条 `NOTE`） | 什么都不用做 |
+| `PASS` | 树在、HEAD==pin、消费面哈希一致；工作区干净 —— 或脏得**与记录一致**（`dirty yes` 且清单相同，另给一条 `NOTE`） | 什么都不用做 |
 | `MISSING` | pin worktree 不存在或没建（缺 `tavm`/`tinyactor`） | `make ta-pin` |
 | `DRIFT` | 树在，但 HEAD ≠ pin 的 commit（列出 `旧..新` 的条数与首行） | 想跟上去就 `ta-pin`；不想就用 `ta-canary` 先测 |
 | `DIRTY` | 已跟踪文件有未提交改动，且不是记录里那份脏清单（手改会骗过 commit 比对） | 处理掉那些改动，或重钉 |
 | `STALE` | 文件内容与 pin 记录的 sha256 不符（产物被重建/手改） | 查原因；确认无误就 `make ta-pin` 重钉 |
-| `PATH` | 实际消费的树 ≠ 记录里的 `path` 行（两侧都做过物理路径规范化） | 用记录里那棵树（别再传 `TINYACTOR`），或 `make ta-pin` 重钉 |
+| `PATH` | 实际消费的树 ≠ 本机 pin 记录里的 `path` 行（两侧都做过物理路径规范化；仅当本机记录含 `path` 时检查） | 用记录里那棵树（别再传 `TINYACTOR`），或 `make ta-pin` 重钉 |
 | `NOPIN` | 没有 `toolchain.pin` 的 commit 行（首次） | `make ta-pin` |
 
 #### 哪些入口守门、哪些放行
@@ -326,7 +367,7 @@ canary <sha> vs pin <sha>：2 件红（buffer r3_keys）    # 有红时：件数
    `tavm` 二进制 + `tinyactor` CLI + `lib/*.dylib`，这三样 lock 管不到；而工具链
    二进制才是"同一份交付跑在两套工具上"的那一层。
 3. 想把工具链也变成 lock 可锁的 git 树，得先解决"从源码构建工具链"的代价问题
-   （见 `.pge/gen-tchain-report.md` 的上游跟进建议）。
+   （上游跟进建议未公开）。
 
 顺带一条：`tinyactor` 那行的来源**必须**是派生树 `.build/tinyactor-view`（本仓
 `lib/{text,term}.ta` 的 C 模块声明要落在工具链树名之下，否则 mangle；

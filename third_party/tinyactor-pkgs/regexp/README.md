@@ -1,6 +1,6 @@
 > **vendored 副本** — 上游 `github.com/tiancaiamao/tinyactor-pkgs` @ `2301a671d70216c2c6412a09d36f0cda51524ffa`（`regexp/regexp.ta`、`regexp/README.md`、`regexp/test-regexp.ta`）。
 > adme 的改动：`regexp.ta` 3 行 import、`test-regexp.ta` 4 行 import 改成单根 import 契约（详见各文件头部注释）。
-> 同步：`git -C ~/project/tinyactor-pkgs show HEAD:regexp/regexp.ta | diff - third_party/tinyactor-pkgs/regexp/regexp.ta`。
+> 同步：`git -C $HOME/project/tinyactor-pkgs show HEAD:regexp/regexp.ta | diff - third_party/tinyactor-pkgs/regexp/regexp.ta`。
 
 # regexp
 
