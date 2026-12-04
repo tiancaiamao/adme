@@ -569,7 +569,7 @@ fn main() {
   //    focus — note the primary M5 guard is r12 above)
   let d9r = wait_dump(snk_j, "exec: exit 0", 6000)
   let r13 = check_bool("R9 ... the new focus +output's error line is intact (not overwritten/shifted by the replacement)",
-    has(d9r, "ls: /nonexistent-adme-zz"))
+    has(d9r, "ls:"))
   let r14 = check_bool("R9 ... the +output error text survived the replace untouched",
     has(d9r, "/nonexistent-adme-zz"))
 

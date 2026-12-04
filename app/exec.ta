@@ -315,8 +315,11 @@ fn ticks_none() { 864000 }
 // string the editor's `:kill` writes (ExecLink.flag) — both come from the one
 // draw in start(), so they cannot drift.
 fn spawn_wrap(fp, inner, ticks) {
-  str.concat("( ", str.concat(inner,
-    str.concat(" ) <&0 & c=$!; ", str.concat(tree_kill(watchdog_trigger(fp, ticks)),
+    // Linux /bin/sh is dash: an async subshell replaces stdin with /dev/null
+  // and ignores `<&0` (macOS bash 3.2 accepts it). Save stdin on fd 3 and
+  // restore it explicitly in the child; `3<&-` frees fd 3 for user commands.
+  str.concat("exec 3<&0; ( exec 0<&3 3<&-; ", str.concat(inner,
+    str.concat(" ) & c=$!; exec 3<&-; ", str.concat(tree_kill(watchdog_trigger(fp, ticks)),
       " >/dev/null & w=$!; wait $c; r=$?; kill $w 2>/dev/null; exit $r"))))
 }
 

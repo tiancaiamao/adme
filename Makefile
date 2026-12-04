@@ -229,11 +229,24 @@ ta_gate() { TA_DETAIL=$$(mktemp "$${TMPDIR:-/tmp}/adme-tastat.XXXXXX") || TA_DET
 endef
 
 
-TS_PREFIX := /opt/homebrew/opt/tree-sitter@0.25
+# tree-sitter 0.25 dev files: brew on macOS, distro package on Linux
+# (apt install libtree-sitter-dev). Override with TS_PREFIX=<prefix> make.
+ifeq ($(UNAME_S),Darwin)
+TS_PREFIX ?= /opt/homebrew/opt/tree-sitter@0.25
+else
+# Distro packages install under /usr; a user-local prefix works without sudo.
+TS_PREFIX ?= $(if $(wildcard /usr/include/tree_sitter/api.h),/usr,$(HOME)/.local)
+endif
 TS_INCLUDE := $(TS_PREFIX)/include
-TS_STATIC := $(TS_PREFIX)/lib/libtree-sitter.a
+# Linux multiarch puts the static lib under lib/<triplet>/; brew uses lib/.
+TS_STATIC := $(firstword $(wildcard $(TS_PREFIX)/lib/libtree-sitter.a $(TS_PREFIX)/lib/*/libtree-sitter.a) $(TS_PREFIX)/lib/libtree-sitter.a)
 
 CFLAGS := -Wall -Wextra -std=c99 -O2 -I$(TA_ROOT) -I$(TS_INCLUDE)
+# -std=c99 hides POSIX declarations on glibc; upstream tinyactor defines the
+# same macro for non-Darwin builds.
+ifneq ($(UNAME_S),Darwin)
+CFLAGS += -D_DEFAULT_SOURCE
+endif
 
 MODS := text term unixsock ts outq
 DYLIBS := $(MODS:%=lib/%.$(EXT))
@@ -324,7 +337,7 @@ vendor: | ta-gate
 TS_EXTRA :=
 TS_PRECHECK = :
 lib/ts.$(EXT): TS_EXTRA := $(TS_STATIC)
-lib/ts.$(EXT): TS_PRECHECK = [ -f "$(TS_STATIC)" ] && [ -f "$(TS_INCLUDE)/tree_sitter/api.h" ] || { echo "make: ERROR tree-sitter 0.25 dev files missing under $(TS_PREFIX); install with: brew install tree-sitter@0.25" >&2; exit 1; }
+lib/ts.$(EXT): TS_PRECHECK = [ -f "$(TS_STATIC)" ] && [ -f "$(TS_INCLUDE)/tree_sitter/api.h" ] || { echo "make: ERROR tree-sitter 0.25 dev files missing under $(TS_PREFIX); macOS: brew install tree-sitter@0.25; Linux: apt install libtree-sitter-dev" >&2; exit 1; }
 
 lib/%.$(EXT): src/%.c $(TA_ROOT)/ta.h $(TA_ROOT)/ta_inline.h src $(TA_ROOT) | ta-gate
 	@echo "  CC    $@"
@@ -549,6 +562,8 @@ ta-pin:
 			exit 1; fi; \
 	fi; \
 	rm -f "$$log"; \
+	if ! make -C "$$dir" vendor >/dev/null 2>&1; then \
+		echo "ta-pin: toolchain vendor generation failed (driver.ta needs <tree>/vendor); pin record unchanged" >&2; exit 1; fi; \
 	if [ ! -x "$$dir/tavm" ] || [ ! -x "$$dir/tinyactor" ]; then \
 		echo "ta-pin: 构建后缺 tavm 或 tinyactor —— 钉记录未改" >&2; exit 1; fi; \
 	if [ -n "$$old" ] && [ "$$old" != "$$target" ]; then \
