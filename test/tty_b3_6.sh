@@ -153,9 +153,13 @@ rc=$(rc_of "$d/rc4")
 [ "$rc" = "ADME-RC=0" ] && ok 'session 4 exits cleanly' || bad "session 4 exit: $rc"
 
 # ---- 5. SPC f f popup with the default-on socket (fake tmux on PATH, same
-#         shim shape as tty_b3_2.sh: the popup env whitelist is simulated by
-#         stripping ADME_* before the popup program runs — the editor must
-#         have embedded them into the program text).
+#         shim shape as tty_b3_2.sh, plus this shim HONORS -d by cd'ing into
+#         it: the popup env whitelist is simulated by stripping ADME_* before
+#         the popup program runs — the editor must have embedded them into
+#         the program text). OPEN_PATH is RELATIVE: the popup must start in
+#         the focused buffer's directory and resolve its own input to an
+#         absolute path before writing /ctl (a bare relative path would hit
+#         ADME_CWD = the repo root and open nothing).
 shim="$d/bin/tmux"
 plog="$d/tmux.log"
 mkdir -p "$d/bin"
@@ -164,24 +168,27 @@ mkdir -p "$d/bin"
   printf 'printf "=== tmux ===\\n" >> "${TMUX_LOG:-%s}"\n' "$plog"
   printf 'for a in "$@"; do printf "ARG=[%%s]\\n" "$a" >> "${TMUX_LOG:-%s}"; done\n' "$plog"
   printf 'echo "B36TMUX-HIT $1" > /dev/tty 2>/dev/null || echo "B36TMUX-HIT $1"\n'
-  printf 'if [ "$1" = display-popup ]; then\n'
-  printf '  prog=; while [ $# -gt 0 ]; do if [ "$1" = -c ]; then shift; prog=$1; break; fi; shift; done\n'
+    printf 'if [ "$1" = display-popup ]; then\n'
+  printf '  prog=; pdir=; while [ $# -gt 0 ]; do if [ "$1" = -c ]; then shift; prog=$1; break; fi; if [ "$1" = -d ]; then shift; pdir=$1; shift; continue; fi; shift; done\n'
+  printf '  [ -n "$pdir" ] && cd "$pdir" >/dev/null 2>&1\n'
   printf '  printf "%%s\\n" "$OPEN_PATH" | env -u ADME_CLI_CMD -u ADME_9P_PATH bash -c "$prog" >> "${TMUX_LOG:-%s}" 2>&1\n' "$plog"
   printf 'fi\n'
   printf 'exit 0\n'
 } > "$shim"
 chmod +x "$shim"
-popuped="$d/popup-opened.txt"
+popuped="$d/work/popup-opened.txt"
 printf 'B36-POPUP-OPENED\n' > "$popuped"
 pty_drive --log "$d/s5.log" --rows 24 --cols 80 \
-    --shell "env -u ADME_9P_PATH PATH=\"$d/bin:\$PATH\" TMUX_LOG='$plog' OPEN_PATH='$popuped' TMUX=fake sh ./scripts/adme '$fixture'; echo ADME-RC=\$? > '$d/rc5'" \
+    --shell "env -u ADME_9P_PATH PATH=\"$d/bin:\$PATH\" TMUX_LOG='$plog' OPEN_PATH='popup-opened.txt' TMUX=fake sh ./scripts/adme '$fixture'; echo ADME-RC=\$? > '$d/rc5'" \
   --wait 'ADME_9P_PATH=' \
   --send ' ff' --wait 'B36TMUX-HIT display-popup' --wait 'B36-POPUP-OPENED' \
   --send ':q!\r' > "$d/drive5.log" 2>&1
 check $? 'pty session 5: SPC f f popup over the default-on socket'
 grep -q '^ARG=\[display-popup\]$' "$plog" && ok 'SPC f f calls display-popup' || bad 'SPC f f calls display-popup'
+grep -q '^ARG=\[-d\]$' "$plog" && ok 'SPC f f passes -d to display-popup' || bad 'SPC f f passes -d to display-popup'
+grep -q "^ARG=\[$d/work\]$" "$plog" && ok 'popup -d is the focused buffer directory' || bad 'popup -d is the focused buffer directory'
 grep -q 'open file>' "$plog" && ok 'popup program reads a path with read -e' || bad 'popup program reads a path with read -e'
-grep -aq 'B36-POPUP-OPENED' "$d/s5.log" && ok 'popup wrote ctl open through the embedded CLI env (window opened)' || bad 'popup wrote ctl open through the embedded CLI env (window opened)'
+grep -aq 'B36-POPUP-OPENED' "$d/s5.log" && ok 'popup resolved its RELATIVE input against the buffer dir and opened the window' || bad 'popup resolved its RELATIVE input against the buffer dir and opened the window'
 rc=$(rc_of "$d/rc5")
 [ "$rc" = "ADME-RC=0" ] && ok 'session 5 exits cleanly' || bad "session 5 exit: $rc"
 

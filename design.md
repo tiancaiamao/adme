@@ -1725,17 +1725,21 @@ golden/replay 帧逐字节不变（同 §4.7.11/§4.7.13 的 `md` 闸）。
 转义的 argv 项交给 tmux。裸 tinyactor 启动时两个 env 都可能缺，run 机制照常，只是依赖它们的两个内建按
 下面规则降级。回写只有 9p ctl `open` 一条通道。
 
-**内建 `SPC f f`（找文件）**：条件 = `$TMUX` 非空、`ADME_CLI_CMD` 非空且 9p 已开。程序形状
-（tmux 收到的 argv）为：
+**内建 `SPC f f`（找文件）**：条件 = `$TMUX` 非空、`ADME_CLI_CMD` 非空且 9p 已开。popup 的
+**基准目录跟随焦点 buffer**：文件 buffer ⇒ 该文件所在目录（裸 `deps.ta` 就在它旁边补全和命中）；
+目录视图 ⇒ 所列目录本身（与 plumb 的 B3-18 口径一致）；无路径 buffer ⇒ 回退调用方 cwd
+（`ADME_CWD`）。程序形状（tmux 收到的 argv）为：
 
 ```
-argv:    display-popup -E -d "$PWD" bash -c <program>
-program: export ADME_9P_PATH='…'; export ADME_CLI_CMD='…'; p=; read -e -p "open file> " p || exit 0; [ -n "$p" ] || exit 0; printf "open %s\n" "$p" | "$ADME_CLI_CMD" -9p write /ctl
+argv:    display-popup -E -d <基准目录> bash -c <program>
+program: export ADME_9P_PATH='…'; export ADME_CLI_CMD='…'; p=; read -e -p "open file> " p || exit 0; [ -n "$p" ] || exit 0; case "$p" in /*) ;; ~*) ;; *) p="$PWD/$p";; esac; printf "open %s\n" "$p" | "$ADME_CLI_CMD" -9p write /ctl
 ```
 
 `<program>` 是一个 POSIX 单引号转义后的 argv 项（外层再转义一次，路径含空格/`'` 也安全）。
-`$PWD` 在 editor 的 `sh -c` 里展开成编辑器 cwd；**不再**有「popup 里的 bash 从继承 env 拿到变量」
-这回事（真机白名单会丢掉它们）。空输入或 `read` 失败（取消）⇒ 不写 ctl、零副作用。
+`<基准目录>` 在 editor 的 `sh -c` 里展开成上表规则的绝对路径；popup bash **在写 ctl 前自己把
+非绝对、非 `~` 的输入转成 `$PWD/$p`**——`/ctl open` 对其他 9p 客户端保持「相对 = 调用方
+`ADME_CWD`」的契约不变（`fs_open`/`caller_path` 未动）。**不再**有「popup 里的 bash 从继承
+env 拿到变量」这回事（真机白名单会丢掉它们）。空输入或 `read` 失败（取消）⇒ 不写 ctl、零副作用。
 
 任一前置不满足 ⇒ 状态行 `SPC f f: needs tmux / run via scripts/adme with -9p`，零副作用。
 

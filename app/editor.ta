@@ -3195,13 +3195,34 @@ fn caller_dir() {
   if str.eq(cwd, "") { env_s("PWD") } else { cwd }
 }
 
-// 9p `open <path>` and SPC f f hand us a path typed relative to the caller's
-// directory (the popup now starts there); fileio resolves relative paths
+// 9p `open <path>` hands us a path typed relative to the caller's directory;
+// fileio resolves relative paths
 // against the VM's cwd = repo root, so join it with ADME_CWD first.
+// (SPC f f no longer relies on this: its popup resolves its own input to an
+// absolute path before writing /ctl, see builtin_open_file.)
 fn caller_path(p) {
   if str.length(p) == 0 { p }
   else if str.char_at(p, 0) == 47 { p }
   else { path.join(caller_dir(), p) }
+}
+
+// The popup's base directory follows the FOCUSED buffer: a file buffer opens
+// in its own directory (so a bare `deps.ta` tab-completes and opens next to
+// it), a directory view opens in the listed directory, a buffer without a
+// path falls back to the caller's directory. To keep the `/ctl open`
+// ADME_CWD-relative contract untouched for every other client, the popup bash
+// itself turns non-absolute input into "$PWD/$p" before writing /ctl.
+fn open_base_dir(st) {
+  match st {
+    Ed(_, Doc(_, _, _, pa, _, _, _, _, _, _, _), _, _, _) -> {
+      if str.eq(pa, "") { caller_dir() }
+      else if fileio.is_dir(pa) == 1 { pa }
+      else {
+        let d = path_dir_of(st)
+        if str.eq(d, "") { caller_dir() } else { d }
+      }
+    }
+  }
 }
 
 // SPC f f: tmux popup, bash reads a path with completion, and the ONLY
@@ -3213,9 +3234,9 @@ fn builtin_open_file(st) {
         // tmux hands popups only its server env whitelist, so the editor's
     // exported ADME_* never reach this bash. Embed the values (same sh_quote
     // spelling as env_prefix) into the program text instead.
-    let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; printf \"open %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
+    let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; case \"$p\" in /*) ;; ~*) ;; *) p=\"$PWD/$p\";; esac; printf \"open %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
     let inner = str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), body)
-    let cwd = env_s("ADME_CWD")
+    let cwd = open_base_dir(st)
     let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
     let script = str.concat("tmux display-popup -E -d ", str.concat(dir, str.concat(" bash -c ", argv_quote(inner))))
 
