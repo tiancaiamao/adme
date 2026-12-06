@@ -2432,7 +2432,7 @@ fn addr_lt(st, cmd, lo, hi) {
           // E11: `<` is a §4.7.7 sigil, so a listener takes over the WHOLE
           // body (dest = src = focus), not just the selected dot.
           if event_push(st, "body", focus_of(st), b) == 1 { st }
-          else { x_send(st, XJob(cmd, "", exec.XInsert, lo, lo, "", bufs, 0)) }
+          else { x_send(st, XJob(cmd, "", exec.XInsert, lo, lo, "", bufs, job_wd(st), 0)) }
       }
     }
   }
@@ -2447,7 +2447,7 @@ fn addr_gt(st, cmd, lo, hi) {
     } else {
       match st {
         Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
-          x_send(st, XJob(cmd, str.substr(b, lo, hi - lo), exec.XDiscard, 0 - 1, 0 - 1, "", bufs, 0))
+          x_send(st, XJob(cmd, str.substr(b, lo, hi - lo), exec.XDiscard, 0 - 1, 0 - 1, "", bufs, job_wd(st), 0))
       }
     }
   }
@@ -2464,7 +2464,7 @@ fn addr_argv(st, cmd, lo, hi) {
   } else {
     match st {
       Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
-        x_send(st, XJob(argv_join(cmd, str.substr(b, lo, hi - lo)), "", exec.XArgv, 0 - 1, 0 - 1, "", bufs, 0))
+        x_send(st, XJob(argv_join(cmd, str.substr(b, lo, hi - lo)), "", exec.XArgv, 0 - 1, 0 - 1, "", bufs, job_wd(st), 0))
     }
   }
 }
@@ -2770,9 +2770,9 @@ fn do_kill(st) {
         match xq {
           nil ->
             Ed(cmd_st, doc_st, wins_st, Msg("exec: nothing running", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          cons(XJob(s, inp, dst, lo, hi, acc, bu, _kl), rest) -> {
+          cons(XJob(s, inp, dst, lo, hi, acc, bu, wd, _kl), rest) -> {
             let _f = exec.kill_now(exec.link_flag(xp))
-            Ed(cmd_st, doc_st, wins_st, Msg("exec: killed", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, cons(XJob(s, inp, dst, lo, hi, acc, bu, 1), rest), ws))
+            Ed(cmd_st, doc_st, wins_st, Msg("exec: killed", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, cons(XJob(s, inp, dst, lo, hi, acc, bu, wd, 1), rest), ws))
           }
         }
       }
@@ -4116,7 +4116,11 @@ type XJob {
   // `kl` = `:kill` was asked for while this job ran (M1.1, design §4.7.4): the
   // exit code of a TERMed child is 143 either way, so only this bit can tell
   // `exec: killed` from the watchdog's `exec: timeout`.
-  XJob(script, input, dest, lo, hi, acc, bu, kl)
+  // `wd` (B3-19) = the directory the child runs in, pinned at request time
+  // from the FOCUSED buffer (open_base_dir's table: file ⇒ its dir, directory
+  // view ⇒ the listed dir, pathless ⇒ "" and exec falls back to ADME_CWD).
+  // Queued jobs keep the directory they were typed in.
+  XJob(script, input, dest, lo, hi, acc, bu, wd, kl)
 }
 
 // EdExecLink: adopt the exec actor. What arrives from the assembler
@@ -4142,7 +4146,7 @@ fn x_request(st, script) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
       x_send(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st),
-        XJob(script, "", exec.XAppend, 0 - 1, 0 - 1, "", bufs, 0))
+        XJob(script, "", exec.XAppend, 0 - 1, 0 - 1, "", bufs, job_wd(st), 0))
   }
 }
 
@@ -4152,7 +4156,7 @@ fn x_request_in(st, cmd, input, lo, hi) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
       x_send(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st),
-        XJob(cmd, input, exec.XReplace, lo, hi, "", bufs, 0))
+        XJob(cmd, input, exec.XReplace, lo, hi, "", bufs, job_wd(st), 0))
   }
 }
 
@@ -4173,6 +4177,17 @@ fn x_send(st, job) {
   }
 }
 
+// The exec cwd follows the FOCUSED buffer (acme semantics): a file buffer's
+// commands run in that file's directory, a directory view's in the listed
+// directory, a pathless buffer sends "" so exec falls back to the caller's
+// ADME_CWD — exactly open_base_dir's table, so `@`/`|`/`<`/`>`/`!`/plumb-exec
+// all share it. The directory rides in the request's own `wd` field (script
+// stays byte-for-byte the selection) and is pinned here, at request time: a
+// job queued behind a running child keeps the directory it was typed in.
+fn job_wd(st) {
+  open_base_dir(st)
+}
+
 // x_emit: the one place that turns an XJob into a protocol message — XAppend
 // keeps the T1b shape, XReplace carries its stdin bytes (M1-T4).
 //
@@ -4184,15 +4199,15 @@ fn x_send(st, job) {
 // has exactly two variants, so anything that is not XReplace is XAppend.
 fn x_emit(xp, job) {
   match job {
-    XJob(s, inp, exec.XAppend, _, _, _, _, _) -> send(exec.link_pid(xp), exec.ExecReq(s, exec.XAppend, self()))
+    XJob(s, inp, exec.XAppend, _, _, _, _, wd, _) -> send(exec.link_pid(xp), exec.ExecReq(s, wd, exec.XAppend, self()))
     // `|`(argv) rides the XAppend stream instead of ExecReqIn: spawn_pipe's
     // wrapped child scrambles multi-line stdout chunk order into +output
     // (repro: `:|printf '[%s|%s]\n'` -- same bytes are byte-exact through
     // spawn_sh, i.e. `!`'s path). spawn_sh is unbounded (no 10s watchdog) --
     // that ruling is kept by `<`/`>`, whose stdout never streams to +output.
     // Tradeoff recorded in .pge/gen-t4-report.md.
-    XJob(s, _, exec.XArgv, _, _, _, _, _) -> send(exec.link_pid(xp), exec.ExecReq(s, exec.XAppend, self()))
-    XJob(s, inp, dest, _, _, _, _, _) -> send(exec.link_pid(xp), exec.ExecReqIn(s, inp, dest, self()))
+    XJob(s, _, exec.XArgv, _, _, _, _, wd, _) -> send(exec.link_pid(xp), exec.ExecReq(s, wd, exec.XAppend, self()))
+    XJob(s, inp, dest, _, _, _, _, wd, _) -> send(exec.link_pid(xp), exec.ExecReqIn(s, inp, wd, dest, self()))
   }
 }
 
@@ -4208,11 +4223,11 @@ fn x_out(st, txt) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match xq {
-        cons(XJob(s, inp, exec.XReplace, lo, hi, acc, _bu, kl), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XReplace, lo, hi, str.concat(acc, txt), _bu, kl), rest), ws))
-        cons(XJob(s, inp, exec.XInsert, lo, hi, acc, _bu, kl), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XInsert, lo, hi, str.concat(acc, txt), _bu, kl), rest), ws))
-        cons(XJob(_, _, exec.XDiscard, _, _, _, _, _), _) -> st
+        cons(XJob(s, inp, exec.XReplace, lo, hi, acc, _bu, _wd, kl), rest) ->
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XReplace, lo, hi, str.concat(acc, txt), _bu, _wd, kl), rest), ws))
+        cons(XJob(s, inp, exec.XInsert, lo, hi, acc, _bu, _wd, kl), rest) ->
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XInsert, lo, hi, str.concat(acc, txt), _bu, _wd, kl), rest), ws))
+        cons(XJob(_, _, exec.XDiscard, _, _, _, _, _, _), _) -> st
         _ -> output_ev(st, dev_acc(txt))
       }
     }
@@ -4246,7 +4261,7 @@ fn exec_exit_msg(code, kl) {
 fn head_kl(xq) {
   match xq {
     nil -> 0
-    cons(XJob(_, _, _, _, _, _, _, kl), _) -> kl
+    cons(XJob(_, _, _, _, _, _, _, _, kl), _) -> kl
   }
 }
 
@@ -4269,7 +4284,7 @@ fn x_exit(st, code) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match xq {
-        cons(XJob(_, _, exec.XInsert, lo, hi, acc, bu, kl), rest) -> {
+        cons(XJob(_, _, exec.XInsert, lo, hi, acc, bu, _wd, kl), rest) -> {
           // `<`'s exit: same one-BReplace commit shape as `|` — stdout INSERTED at
           // the pinned range's start (range text kept); dot = the start of the
           // inserted text.
@@ -4332,7 +4347,7 @@ fn x_exit(st, code) {
           }
           }
         }
-        cons(XJob(_, _, exec.XReplace, lo, hi, acc, bu, kl), rest) -> {
+        cons(XJob(_, _, exec.XReplace, lo, hi, acc, bu, _wd, kl), rest) -> {
           // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
           // command ourselves — the collected stdout is a truncated fragment
           // of unknown completeness, so it must NOT be written into the

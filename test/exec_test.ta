@@ -112,7 +112,7 @@ fn wait_note(ms) {
 // Returns Slurp(text, code); code -2 = nothing was started (text = the reason),
 // code -3 = the stream went quiet (text = what arrived).
 fn slurp(ex, script, dest) {
-  send(ex, exec.ExecReq(script, dest, self()))
+  send(ex, exec.ExecReq(script, "", dest, self()))
   gather("")
 }
 
@@ -178,7 +178,7 @@ fn main() {
   // A "starts anyway" implementation would have streamed the child's output
   // (note 1 would be ExecOut("NEVER"), which is why the code check above and
   // this silence check are both here).
-  send(ex, exec.ExecReq("printf NEVER", exec.XReplace, self()))
+  send(ex, exec.ExecReq("printf NEVER", "", exec.XReplace, self()))
   let x1 = wait_note(2000)
   let x2 = wait_note(400)
   let t9 = check_bool("E4 ... one error note, then silence (nothing was started, nothing streamed)",
@@ -190,7 +190,7 @@ fn main() {
   let t11 = check_int("E5 ... with code 0", slurp_code(e), 0)
 
   // ---- E6: streaming ----
-  send(ex, exec.ExecReq("printf S1; sleep 1; printf S2", exec.XAppend, self()))
+  send(ex, exec.ExecReq("printf S1; sleep 1; printf S2", "", exec.XAppend, self()))
   let n1 = wait_note(5000)
   let mid = recv_after(600)
   let n2 = wait_note(5000)
@@ -202,8 +202,8 @@ fn main() {
   let t15 = check_str("E6 ... then the code, after the pipe reached EOF", n3, "exit:0")
 
   // ---- E7: serialization (the mailbox IS the queue) ----
-  send(ex, exec.ExecReq("printf QA; sleep 1; printf QB", exec.XAppend, self()))
-  send(ex, exec.ExecReq("printf QC", exec.XAppend, self()))
+  send(ex, exec.ExecReq("printf QA; sleep 1; printf QB", "", exec.XAppend, self()))
+  send(ex, exec.ExecReq("printf QC", "", exec.XAppend, self()))
   let a1 = wait_note(5000)
   let qmid = recv_after(600)
   let a2 = wait_note(5000)

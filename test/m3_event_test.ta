@@ -92,7 +92,7 @@ fn no_event() {
 fn fxexec(n) {
   match recv() {
     PCFxcount(from) -> { send(from, n); fxexec(n) }
-    exec.ExecReqIn(_, _, _, _) -> fxexec(n + 1)
+    exec.ExecReqIn(_, _, _, _, _) -> fxexec(n + 1)
     _ -> fxexec(n)
   }
 }

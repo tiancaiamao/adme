@@ -95,15 +95,21 @@ pub type XDest {
   XArgv
 }
 
-// One request: the script, the destination, the reply address.
+// One request: the script, the working directory, the destination, the reply
+// address.
 // `script` is the whole selection for `sh -c` — multi-line input is ONE script,
 // never split per line (design §4.7.1's ruling).
+// `wd` (B3-19): the directory the child runs in, pinned by the caller. The
+// editor sends the FOCUSED buffer's directory (file ⇒ its dir, directory view
+// ⇒ the listed dir, pathless ⇒ ""); "" falls back to the launcher's ADME_CWD
+// (caller's cwd), and a direct `tinyactor run` without the env keeps the old
+// process-cwd semantics.
 pub type ExecMsg {
-  ExecReq(script, dest, who)
+  ExecReq(script, wd, dest, who)
   // M1-T4 (`|`): the command AND the bytes that go to its stdin. The dot's
   // bytes are NOT shell-quoted into `cmd` — they travel as their own field,
   // byte for byte, and are written to the child's stdin pipe verbatim.
-  ExecReqIn(cmd, input, dest, who)
+  ExecReqIn(cmd, input, wd, dest, who)
   // M3-T5 narrow addition: an optional rules actor that receives a COPY of
   // every ExecOut chunk. Nil in every pre-T5 test; no wire/UI change.
   ExecRulesLink(rl: Pid)
@@ -205,12 +211,12 @@ fn exec_loop(fp, rl) {
       let _e = outq.enable()
       exec_loop(fp, rl)
     }
-    ExecReq(script, dest, who) -> {
-      run_req(fp, script, dest, who, rl)
+    ExecReq(script, wd, dest, who) -> {
+      run_req(fp, script, wd, dest, who, rl)
       exec_loop(fp, rl)
     }
-    ExecReqIn(cmd, input, dest, who) -> {
-      run_req_in(fp, cmd, input, dest, who, rl)
+    ExecReqIn(cmd, input, wd, dest, who) -> {
+      run_req_in(fp, cmd, input, wd, dest, who, rl)
       exec_loop(fp, rl)
     }
     _ -> exec_loop(fp, rl)
@@ -220,9 +226,9 @@ fn exec_loop(fp, rl) {
 // run_req: check the destination before touching the process table. An
 // unsupported request answers ExecErr — answering nothing would be
 // indistinguishable from a child that produced no output.
-fn run_req(fp, script, dest, who, rl) {
+fn run_req(fp, script, wd, dest, who, rl) {
   match dest {
-    XAppend -> spawn_sh(fp, script, who, rl)
+    XAppend -> spawn_sh(fp, script, wd, who, rl)
     // T4: the three new dests all carry stdin, so on THIS path (none
     // attached) they are protocol errors — x_emit routes them to run_req_in.
     XReplace -> send(who, ExecErr("exec: XReplace carries its stdin (M1-T4: use ExecReqIn)"))
@@ -233,7 +239,7 @@ fn run_req(fp, script, dest, who, rl) {
 }
 
 // run_req_in: same dispatch, for the request that carries stdin bytes.
-fn run_req_in(fp, cmd, input, dest, who, rl) {
+fn run_req_in(fp, cmd, input, wd, dest, who, rl) {
   match dest {
     // `<`/`>` (and M1's `|`) take spawn_pipe: 10s watchdog, children-first
     // kill, private stderr file. FIX1 NOTE: the XArgv arm below is DEAD via
@@ -241,10 +247,10 @@ fn run_req_in(fp, cmd, input, dest, who, rl) {
     // no watchdog) because spawn_pipe scrambles stdout chunk order into
     // +output; see the XArgv decl above. It stays for protocol symmetry: it
     // is reachable only if a future caller posts ExecReqIn(XArgv) directly.
-    XReplace -> spawn_pipe(fp, cmd, input, who, rl)
-    XDiscard -> spawn_pipe(fp, cmd, input, who, rl)
-    XInsert -> spawn_pipe(fp, cmd, input, who, rl)
-    XArgv -> spawn_pipe(fp, cmd, input, who, rl)
+    XReplace -> spawn_pipe(fp, cmd, input, wd, who, rl)
+    XDiscard -> spawn_pipe(fp, cmd, input, wd, who, rl)
+    XInsert -> spawn_pipe(fp, cmd, input, wd, who, rl)
+    XArgv -> spawn_pipe(fp, cmd, input, wd, who, rl)
     XAppend -> send(who, ExecErr("exec: XAppend carries no stdin (M1-T4: use ExecReq)"))
   }
 }
@@ -346,17 +352,23 @@ fn tree_kill(trigger) {
 
 // The launcher keeps the VM in the repo root (tavm dlopens lib/<mod>.<ext>
 // relative to cwd) but hands the caller's physical cwd to us as ADME_CWD.
-// Shell children must see the CALLER's directory: `pwd`, relative paths in
-// `@`/`|`/`<`/`>`, and tools launched from a selection all inherit it.
+// Shell children must see the caller's directory by default: `pwd`, relative
+// paths in `@`/`|`/`<`/`>`, and tools launched from a selection all inherit
+// it. B3-19: a request may pin its own `wd` (the focused buffer's directory,
+// acme semantics) — nonempty `wd` wins, "" keeps this env default.
 // Direct `tinyactor run` has no ADME_CWD ⇒ the old cwd semantics stay intact.
 fn sh_quote(s) {
   str.concat("'", str.concat(str.replace(s, "'", "'\\''"), "'"))
 }
 
-fn cwd_prefix() {
-  match os.getenv("ADME_CWD") {
-    option.Some(cwd) -> if str.eq(cwd, "") { "" } else { str.concat("cd ", str.concat(sh_quote(cwd), "; ")) }
-    option.None -> ""
+fn cwd_prefix(wd) {
+  if str.eq(wd, "") {
+    match os.getenv("ADME_CWD") {
+      option.Some(cwd) -> if str.eq(cwd, "") { "" } else { str.concat("cd ", str.concat(sh_quote(cwd), "; ")) }
+      option.None -> ""
+    }
+  } else {
+    str.concat("cd ", str.concat(sh_quote(wd), "; "))
   }
 }
 
@@ -376,13 +388,13 @@ fn cwd_prefix() {
 // `exec 2>/dev/null` (exactly what `|` does at spawn_pipe) drops the wrapper's
 // own noise, and the child's stderr still reaches `+output` through its own
 // `exec 2>&1` — the two gates are one line apart and do different jobs.
-fn spawn_sh(fp, script, who, rl) {
+fn spawn_sh(fp, script, wd, who, rl) {
   let _rm = file.remove(fp)
   // FIX2: the child's stdin must be a controlled fd, never the editor's tty —
   // a zero-arg stdin reader (`:|wc`, `:|cat`) would otherwise steal the user's
   // keystrokes and hang until :q!. `<`/`>` don't need this (spawn_pipe owns
   // their stdin). `exec </dev/null` runs before the child script: EOF at once.
-  let script2 = str.concat(cwd_prefix(), str.concat("exec </dev/null; exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none())))
+  let script2 = str.concat(cwd_prefix(wd), str.concat("exec </dev/null; exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none())))
   match process.run("/bin/sh", ["-c", script2]) {
     result.Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
     result.Ok(p) -> {
@@ -443,7 +455,7 @@ fn drain(fd, who, rl, acc) {
 //            ExecErrMsg (the +output route), never merged into stdout.
 // The same drain->wait order as spawn_sh (spike §2.6/Q6): wait only after
 // stdout reached 'eof, or output is lost and the code is poisoned.
-fn spawn_pipe(fp, cmd, input, who, rl) {
+fn spawn_pipe(fp, cmd, input, wd, who, rl) {
   let errp = err_path()
   // The command runs under an internal POSIX-sh watchdog: `( cmd ) &` with a
   // sibling subshell that SIGTERMs it after 10s (see the bounded-wedge
@@ -474,7 +486,7 @@ fn spawn_pipe(fp, cmd, input, who, rl) {
   // `exec 2>err` inside the inner subshell.
   let inner = str.concat("exec 2>", str.concat(errp, str.concat("; ", cmd)))
   let _rm = file.remove(fp)
-  let script = str.concat(cwd_prefix(), str.concat("exec 2>/dev/null; ", spawn_wrap(fp, inner, ticks_timeout())))
+  let script = str.concat(cwd_prefix(wd), str.concat("exec 2>/dev/null; ", spawn_wrap(fp, inner, ticks_timeout())))
   // NOTE ON BRANCH TYPES: send() returns its message, and the two arms here
   // must unify (run_req_in dispatches `match dest` over spawn_pipe and send
   // side by side), so both arms END with a bare send — the same shape as

@@ -153,9 +153,9 @@ fn sexit(snk) {
 //   'finish -> send ExecExit(0) to the LAST request's reply address
 fn fx(log, pend, from) {
   match recv() {
-    exec.ExecReq(script, dest, who) ->
+    exec.ExecReq(script, _, dest, who) ->
       fx(str.concat(log, req_rec_a(dest, script)), 1, who)
-    exec.ExecReqIn(cmd, input, dest, who) ->
+    exec.ExecReqIn(cmd, input, _, dest, who) ->
       fx(str.concat(log, req_rec_r(dest, cmd, input)), 1, who)
     FCmdLog(ask) -> {
       send(ask, log)
