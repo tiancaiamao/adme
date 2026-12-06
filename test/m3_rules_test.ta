@@ -58,7 +58,7 @@ fn check_int(label, got, want) {
 // ['echo_to, rl] makes each request also post the action's output back to rl.
 fn fx_loop(n, script, dest, who, echo_to, echoes) {
   match recv() {
-    exec.ExecReq(s, d, w) -> {
+    exec.ExecReq(s, _, d, w) -> {
       let ne = if null?(echo_to) { echoes } else {
         let _x = send(echo_to, exec.ExecOut("m3rule-hit\n"))
         echoes + 1
@@ -142,7 +142,7 @@ fn main() {
   let rrl = rules.start(red, xp)
   let _link = send(xp, exec.ExecRulesLink(rrl))
   let _wire = send(red, editor.EdExecLink(exl))
-  let _run = send(xp, exec.ExecReq("echo M3RULE ping", exec.XAppend, red))
+  let _run = send(xp, exec.ExecReq("echo M3RULE ping", "", exec.XAppend, red))
   let e9 = check_int("real exec: trigger line reached +output", wait_dump(rsnk, "M3RULE ping", 400), 1)
   let e10 = check_int("real exec: rule action reached +output", wait_dump(rsnk, "m3rule-hit", 400), 1)
   let _qr = quiesce(rsnk, 100)

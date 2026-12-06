@@ -118,7 +118,7 @@ fn wait_esc() { recv_after(250) }
 // cannot accidentally start a second child and no output window is created.
 fn fx(log, from) {
   match recv() {
-    exec.ExecReq(script, dest, who) -> fx(str.concat(log, script), who)
+    exec.ExecReq(script, _, dest, who) -> fx(str.concat(log, script), who)
     PCLog(ask) -> { send(ask, log) fx(log, from) }
     _ -> fx(log, from)
   }

@@ -24,7 +24,7 @@ fn loop(ed, ex) {
   match recv() {
     exec.ExecOut(txt) -> {
       if has_hit(str.split(txt, "\n"), str.length(PREFIX)) == 1 {
-        let _s = send(ex, exec.ExecReq(ACTION, exec.XAppend, ed))
+                let _s = send(ex, exec.ExecReq(ACTION, "", exec.XAppend, ed))
         nil
       } else {
         nil

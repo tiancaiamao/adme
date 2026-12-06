@@ -57,7 +57,7 @@ fn seed(pid, txt) {
 }
 fn fx() {
   match recv() {
-    exec.ExecReq(s, d, w) -> {
+    exec.ExecReq(s, _, d, w) -> {
       let _o = send(w, exec.ExecOut("HELLO\n"))
       let _e = send(w, exec.ExecExit(0))
       fx()

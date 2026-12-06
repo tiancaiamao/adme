@@ -653,11 +653,16 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   （前缀 = 声明的模块名）后，本仓就能把两处 `tinyactor:lib/{text,term}` 改回
   `github.com/tiancaiamao/adme:lib/{text,term}`，删掉派生树那一层。
 - **C 函数的运行期查找名不受引用形态影响**：仍 `dlopen("lib/text.<ext>")` /
-  `dlopen("lib/term.<ext>")`，所以 `scripts/adme` 让 **VM 的真实 cwd = 仓根** 这条不变。
+    `dlopen("lib/term.<ext>")`，所以 `scripts/adme` 让 **VM 的真实 cwd = 仓根** 这条不变。
   用户侧的“工作目录”另由 launcher 导出 `ADME_CWD`（调用方物理 cwd）：CLI 相对
-  路径、9p `open <path>`、plumber 解析、`@`/`|` 的 shell 子进程、tmux popup /
+  路径、9p `open <path>`、plumber 解析、tmux popup /
   new-window 一律按它解析或启动；只有 tavm 的模块加载还看真实 cwd。直接
-  `tinyactor run`（无 `ADME_CWD`）保持旧语义。
+  `tinyactor run`（无 `ADME_CWD`）保持旧语义。**`@`/`|`/`<`/`>`/`!` 的 shell 子进程例外**
+    （acme 语义，cwd 跟随焦点 buffer）：文件 buffer ⇒ 该文件所在目录，目录视图 ⇒ 所列
+  目录本身，无路径 buffer ⇒ 回退调用方 cwd（实现为**协议字段而非脚本前缀**：`ExecReq`
+  /`ExecReqIn` 各带一个 `wd` 字段，editor 在请求入队时用 `open_base_dir` 钉死——排队中的
+  任务保持它被输入时的目录；脚本字节保持逐字等于选区，单测才能钉住 `<dest|len|script>`。
+  exec actor 侧 `cwd_prefix(wd)`：`wd` 非空用它，空则回退 `ADME_CWD`，再回退进程 cwd）。
 - **`test/*.ta` 符号链接已全部删除**（A1 时代为旧「按导入方目录搜索」准备，契约下
   没有对应路径）：`test/*.ta` 直接写全名导入 `app/*.ta`，一个文件一个单元名，
   `--emit-kl` 里不再出现同一模块的两份（`buffer$…` 与 `buffer~<hash>$…`）——
@@ -1704,9 +1709,10 @@ golden/replay 帧逐字节不变（同 §4.7.11/§4.7.13 的 `md` 闸）。
 
 **动作语义**：
 
-- `run` = 把 `<program>` 交给唯一的 exec actor（`ExecReq(XAppend)`，`sh -c`、异步、串行、无看门狗、
+- `run` = 把 `<program>` 交给唯一的 exec actor（`ExecReq(script, wd, XAppend)`，`sh -c`、异步、串行、无看门狗、
    child 自己的 shell 内 `exec 2>&1`），stdout+stderr 一起流进 `+output`；编辑器只发消息，不轮询、
-  不等待。cwd = 编辑器 cwd。
+    不等待。cwd 跟随焦点 buffer（文件 buffer ⇒ 所在目录，目录视图 ⇒ 所列目录，无路径
+  buffer ⇒ 调用方 cwd；见 §4.6 的 ADME_CWD 段）。
 - `send_keys` = 解码后的 `input.Event` 一次性喂回 `feed()`（与 replay/虚拟键同一入口），可以拼出
   leader 序列。深度封顶 1：展开出的键若又命中另一条 `send_keys` 绑定，该次展开被忽略并写状态行，
   防止自环；命中 `run` 绑定仍允许执行。

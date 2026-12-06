@@ -56,6 +56,7 @@ import "github.com/tiancaiamao/adme:app/exec"
 import "github.com/tiancaiamao/adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "tinyactor:lib/option"
 type SnkCmd {
   SCmdGet(from: Pid)
   SCmdDump(from: Pid)
@@ -66,10 +67,11 @@ type SnkCmd {
 type FakeCmd {
   FCmdLog(ask: Pid)
   FCmdFinish(ask: Pid)
+  FCmdWd(ask: Pid)
 }
 
 
-const NCHECKS = 43
+const NCHECKS = 44
 
 // the fake-actor fixture: short lines, one WIDE-char line, a last line without
 // a trailing "\n" (so `V` there must not invent one)
@@ -129,20 +131,27 @@ fn sexit(snk) {
 //
 //   'log     -> the log so far
 //   'finish  -> send ExecExit(0) to the last request's reply address
-fn fx(log, pend, from) {
+//
+// The request's `wd` (B3-19) is NOT part of the log line — the script must stay
+// byte-for-byte the selection — it is remembered and answered via FCmdWd.
+fn fx(log, pend, wd, from) {
   match recv() {
-    exec.ExecReq(script, dest, who) ->
-      fx(str.concat(log, req_rec(dest, script)), 1, who)
+    exec.ExecReq(script, w, dest, who) ->
+      fx(str.concat(log, req_rec(dest, script)), 1, w, who)
     FCmdLog(ask) -> {
       send(ask, log)
-      fx(log, pend, from)
+      fx(log, pend, wd, from)
+    }
+    FCmdWd(ask) -> {
+      send(ask, wd)
+      fx(log, pend, wd, from)
     }
     FCmdFinish(ask) -> {
       fx_finish(pend, from)
       send(ask, "ok")
-      fx(log, 0, from)
+      fx(log, 0, wd, from)
     }
-    _ -> fx(log, pend, from)
+    _ -> fx(log, pend, wd, from)
   }
 }
 
@@ -169,6 +178,12 @@ fn fx_exit(from) { send(from, exec.ExecExit(0)) }
 
 fn fxlog(fx1) {
   send(fx1, FCmdLog(self()))
+  let r = recv_after(5000)
+  if null?(r) { "<timeout>" } else { r }
+}
+
+fn fxwd(fx1) {
+  send(fx1, FCmdWd(self()))
   let r = recv_after(5000)
   if null?(r) { "<timeout>" } else { r }
 }
@@ -323,7 +338,7 @@ fn mkfx(rows, cols, txt) {
   seed(buf, txt)
   let snk = spawn(fn { sink("", 0, 0) })
   let ed = editor.start(buf, snk, "t3.txt", 0, rows, cols)
-  let fx1 = spawn(fn { fx("", 0, nil) })
+  let fx1 = spawn(fn { fx("", 0, "", nil) })
   let _l = send(ed, editor.EdExecLink(fx1))
   cons(buf, cons(ed, cons(snk, cons(fx1, nil))))
 }
@@ -365,9 +380,19 @@ fn main() {
   let fx1 = p_fx(p)
   let _q = quiesce(p_snk(p), 2000)
 
-  keys(ed, "V@")
+    keys(ed, "V@")
   let e1 = check_str("E1 `V` `@` sends exactly ONE request whose script is the whole line WITH its \"\\n\"",
     wait_log(fx1, "<A|8|echo hi\n>", 3000), "<A|8|echo hi\n>")
+  // B3-19: the request carries the child's working directory in its own field
+  // (the script stays byte-for-byte the selection). The fixture buffer has no
+  // path, so the editor pins ""-fallback semantics: wd = the caller's cwd the
+  // test process inherited (ADME_CWD is unset here; exec falls back to env).
+  let want_wd = match os.getenv("PWD") {
+    option.Some(v) -> v
+    option.None -> ""
+  }
+  let e1b = check_str("E1b the request pins wd = the caller's cwd (pathless buffer ⇒ exec's ADME_CWD fallback)",
+    fxwd(fx1), want_wd)
 
   keys(ed, "@")   // the queue: E8 is elsewhere; here it just must not lose the first
   let _w1 = recv_after(100)
@@ -627,7 +652,7 @@ fn main() {
   let e20b = check_bool("E20 ... and the streamed `xy` is gone from `+output`",
     lacks(d19c, "xy"))
 
-  let total = e1 + e2 + e3 + e4 + e5 + e5b + e6a + e6b + e6c + e6d +
+    let total = e1 + e1b + e2 + e3 + e4 + e5 + e5b + e6a + e6b + e6c + e6d +
     e7a + e7b + e8a + e8b + e8c + e9 + e10a + e10b + e11 + e12a + e12b + e12c +
     e13a + e13b + e13c + e13d + e14a + e14 + e15a + e15b + e15c + e16a + e16b +
     e17a + e17b + e17c + e17c2 + e17d + e18 +
@@ -638,6 +663,6 @@ fn main() {
   } else {
     print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
       str.concat(str.from_int(NCHECKS), " checks passed")))))
-    os.exit(1)
+        os.exit(1)
   }
 }

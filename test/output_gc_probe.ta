@@ -21,7 +21,7 @@ fn main() {
   let script = str.concat("seq 1 ", str.from_int(n))
     let ex = exec.link_pid(exec.start())
 
-  send(ex, exec.ExecReq(script, exec.XAppend, self()))
+  send(ex, exec.ExecReq(script, "", exec.XAppend, self()))
   let r = gather(n, 0, 0, 0)
   let bytes = car(r)
   let chunks = car(cdr(r))
