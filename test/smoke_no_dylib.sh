@@ -9,9 +9,10 @@ root=$(pwd)
 fail=0
 say() { printf '%s\n' "$*"; }
 
-# 直跑 CLI 用的工具链：默认 = lock sha 的安装根（与 Makefile 的 TINYACTOR 默认、
-# scripts/adme **三处同源**，改一处必须同步另两处）；活树不再是默认。
-TINYACTOR="${TINYACTOR:-$HOME/tools/ta-$(awk -F"\t" '$1 == "tinyactor" {print substr($4,1,7)}' tinyactor.lock 2>/dev/null)}"
+# 直跑 CLI 用的工具链：默认 = lock sha 安装根下的 tinyactor CLI（安装根里还有
+# tavm 等其它产物，这里要执行的是 CLI 本身；与 Makefile/scripts/adme **同源
+# 不同形**：那边是根目录，这边 + /tinyactor，改 lock 解析必须同步）。
+TINYACTOR="${TINYACTOR:-$HOME/tools/ta-$(awk -F"\t" '$1 == "tinyactor" {print substr($4,1,7)}' tinyactor.lock 2>/dev/null)/tinyactor}"
 
 mv_dylib() {
   for m in text term; do

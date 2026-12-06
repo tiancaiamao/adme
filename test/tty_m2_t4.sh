@@ -95,7 +95,10 @@ cnt() { # $1 = frame no, $2 = needle -> occurrences
 say "== tty_m2_t4 (M2-T4 sigils at a real pty ${ROWS}x${COLS})"
 
 drive_rc=0
-pty_drive --log "$d/t.log" --rows "$ROWS" --cols "$COLS" \
+# --step-timeout 60：CI runner（3 vCPU）实测就绪/步进比本地慢一个量级（ready
+# 握手有 19.9s 的样本），默认 20s 的单步 --wait 在慢机上贴边（首跑 rc=124）。
+# 会话层 pty_drive 默认 120s、run_all 外层硬超时 240s 仍在内层之前兜底。
+pty_drive --log "$d/t.log" --rows "$ROWS" --cols "$COLS" --step-timeout 60 \
     --shell "stty rows $ROWS cols $COLS
         sh '$PWD/scripts/adme' '$d/f.txt' 2>'$d/t.err'
         echo ADME-RC=\$? > '$d/rc'" \
