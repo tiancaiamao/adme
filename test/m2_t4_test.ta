@@ -560,10 +560,13 @@ fn main() {
 
   // (`|` rides the unbounded spawn_sh stream -- the watchdog ruling is kept
   // by `<`/`>`; see gen-t4-report.md for the tradeoff.)
-  // D1 的等待预算 50s（wait_msg 默认 100×200ms≈20s 贴边）：watchdog 是
-  // 100×sleep 0.1 的逐次 fork 循环，3 vCPU 的 CI runner 上 10s 死限实测膨胀到
-  // ~19s。"10s 死限会杀掉 `<`" 的行为断言不变，只放宽慢机余量。
-  cmd(p4, "1,2<sleep 15")
+    // D1 的 child 必须活得比 watchdog 的任何现实膨胀都久（sleep 120，与
+  // m1_pipe L623 的「不退出」child 同款）：watchdog 是 100×sleep 0.1 的逐次
+  // fork 循环，3 vCPU 的 CI runner 上 10s 死限实测膨胀到 ~19s。首跑用
+  // sleep 15，子进程在 CI 上比 watchdog 先退出（exec: exit 0），timeout 事件
+  // 根本不发生 —— D1 等 50s 也等不到，D4 还多出一笔正常退出的插入 txn。
+  // 行为断言（10s 死限终将杀掉 `<`）不变。
+  cmd(p4, "1,2<sleep 120")
   let m12 = wait_msg_at(p_snk(p4), "exec: timeout", 250)
   let ok33 = check_bool("D1 `<` is watched: a 10s child is killed at 10s (exec: timeout)", m12)
   let ok34 = check_str("D2 ... 143 keeps the buffer intact", whole(p_buf(p4)), t0)
