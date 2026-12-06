@@ -2,10 +2,10 @@
 // buffer's bytes once, leaving dirty/path alone. Covers the read-only
 // `+output` pane (the only way to get its bytes out) and a failure path.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/exec"
+import "adme:app/buffer"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
@@ -35,7 +35,7 @@ type ProbeCmd {
 
 
 fn dump(last, cnt, exits) {
-  match recv() {
+  receive {
     editor.EdExit -> dump(last, cnt, exits + 1)
     PCGet(from) -> { send(from, PR3(last, cnt, exits)); dump(last, cnt, exits) }
     scr -> dump(scr, cnt + 1, exits)

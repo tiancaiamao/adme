@@ -30,9 +30,9 @@
 //
 // 38 checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/adme:app/renderer"
-import "github.com/tiancaiamao/adme:app/view"
+import "adme:app/screen"
+import "adme:app/renderer"
+import "adme:app/view"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 

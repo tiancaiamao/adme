@@ -62,26 +62,36 @@
 // DOT: absolute byte offset into the buffer content (position model — no
 // vim-style Esc back-shift; $ is the line end; x at eol is a no-op).
 
-import "github.com/tiancaiamao/adme:app/addr"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/cmd"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/fileio"
-import "github.com/tiancaiamao/adme:app/fs9p"
-import "github.com/tiancaiamao/adme:app/input"
-import "github.com/tiancaiamao/adme:app/keyscfg"
-import "github.com/tiancaiamao/adme:app/leader"
-import "github.com/tiancaiamao/adme:app/plumber"
-import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/adme:app/syntax"
-import "github.com/tiancaiamao/adme:app/view"
-import "github.com/tiancaiamao/adme:app/win"
+import "adme:app/addr"
+import "adme:app/buffer"
+import "adme:app/cmd"
+import "adme:app/exec"
+import "adme:app/fileio"
+import "adme:app/fs9p"
+import "adme:app/input"
+import "adme:app/keyscfg"
+import "adme:app/leader"
+import "adme:app/plumber"
+import "adme:app/screen"
+import "adme:app/syntax"
+import "adme:app/view"
+import "adme:app/win"
 import "tinyactor:lib/os"
 import "tinyactor:lib/path"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
-import "tinyactor:lib/outq"
+import "adme:lib/outq"
 import "tinyactor:lib/option"
+import "tinyactor:lib/timer"
+
+// Esc 消歧计时器信标（c92a4f8 迁移）：timer.send_after(self(), ESC_TIMEOUT_MS,
+// EdTick) 取代内核 recv_after 的超时返回。独立于 EdMsg 的自有 ADT——receive{}
+// 对模式不做 scrutinee 类型约束（#102），混编邮箱（本模块 + buffer.BViewOk）
+// 只有这条路能写；过期信标落在后续循环的 EdTick 分支里，flush 无 pending 时
+// 是 no-op（input.flush: `_ -> Decoded(state, nil)`），无害。
+type EdTick {
+  EdTick
+}
 // messages the editor receives
 pub type EdMsg {
   Bytes(b: string) // raw input bytes from the terminal layer
@@ -383,135 +393,136 @@ fn wins_mt_set(st, path) {
 
 // ---- main loop ------------------------------------------------------------
 //
-// While an Esc is pending, arm the 40ms disambiguation timer; otherwise
-// block on recv. ed_step consumes the result and tails the loop.
+// 邮箱是异构混合体（键盘 Bytes + buffer 回执 + fs9p/watch 事件），c92a4f8
+// 起 match 的多态类型变量被第一个具体构造子分支钉死（#549），异构选择只能用
+// receive{}（选择性、不匹配的保留）。Esc 消歧超时用 timer.send_after 信标：
+// 真超时 = 信标先到；消息先到时信标滞留邮箱，下一轮被 EdTick 分支吃掉——
+// flush 在无 pending 时是 no-op，语义与旧的 recv_after+null?(r) 等价。
 
 fn ed_loop(syn, st) {
   if str.eq(mode_of(st), "quit") {
     nil
   } else {
-    let arm = input.pending(ist_of(st))
-    let r = if arm { recv_after(input.ESC_TIMEOUT_MS) } else { recv() }
-    ed_step(syn, st, r)
+    ed_step(syn, st, input.pending(ist_of(st)))
   }
 }
 
-fn ed_step(syn, st, r) {
-  if null?(r) {
-    // timer fired: pending Esc becomes Esc key (or a no-op flush)
+fn ed_step(syn, st, esc_arm) {
+  if esc_arm {
+    let _id = timer.send_after(self(), input.ESC_TIMEOUT_MS, EdTick)
+    nil
+  } else {
+    nil
+  }
+  receive {
+  EdTick ->
+    // 计时器到点（或滞留信标被吃掉）：pending Esc 升格成 Esc 键，否则 no-op
     match input.flush(ist_of(st)) {
       input.Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), wrap_inputs(evs))))
-      fs9p.DReq(_, _) -> ed_loop(syn, st)
-      fs9p.DBad(_, _) -> ed_loop(syn, st)
     }
-  } else {
-    match r {
-      Bytes(bt) -> {
-        match input.decode(ist_of(st), bt) {
-          input.Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), wrap_inputs(evs))))
-          fs9p.DReq(_, _) -> ed_loop(syn, st)
-          fs9p.DBad(_, _) -> ed_loop(syn, st)
-        }
-      }
-      buffer.BViewOk(lines, ep2) -> ed_loop(syn, view_ok(syn, st, lines, ep2))
-      // T5c internal resize event from the term watcher (never decoded, so it
-      // does not occupy a §5.1 key). Same dispatch gate as EdOutput: a frame
-      // in flight drains it before applying, never mutating its snapshot.
-      input.Resize(rr, rc) -> ed_loop(syn, settle(feed(st, cons(EvIn(input.Resize(rr, rc)), nil))))
-      EdLayout(from) -> {
-        let _s = send(from, layout_dump(st))
-        ed_loop(syn, st)
-      }
-      // M3-T3: read-only snapshot / per-window body routing. These answer
-      // immediately and never request a frame.
-      EdSnapshot(from) -> {
-        let _s = send(from, fs_snapshot(st))
-        ed_loop(syn, st)
-      }
-      EdBody(wid, from) -> {
-        let _s = send(from, fs_body(st, wid))
-        ed_loop(syn, st)
-      }
-      EdAddrGet(from) -> {
-        let _s = send(from, fs_addr_reply(st))
-        ed_loop(syn, st)
-      }
-      // M3-T3 writes. Only fs_data_set / fs_ctl (get/put/del) can request a
-      // frame; addr/tag writes are register-only and answer with ZERO frames.
-      EdAddrSet(wid, expr, from) -> {
-        match fs_addr_set(st, wid, expr) {
-          FsDone(st2, rep) -> { let _s = send(from, rep); ed_loop(syn, st2) }
-        }
-      }
-      EdDataSet(wid, data, from) -> {
-        match fs_data_set(st, wid, data) {
-          FsDone(st2, rep) -> {
-            let _s = send(from, rep)
-            ed_loop(syn, if cg_of(st2) == 1 { settle(st2) } else { st2 })
-          }
-        }
-      }
-      EdTagSet(wid, tag, from) -> {
-        match fs_tag_set(st, wid, tag) {
-          FsDone(st2, rep) -> { let _s = send(from, rep); ed_loop(syn, st2) }
-        }
-      }
-      EdCtl(cmd, from) -> {
-        match fs_ctl(st, cmd) {
-          FsDone(st2, rep) -> {
-            let _s = send(from, rep)
-            ed_loop(syn, if cg_of(st2) == 1 { settle(st2) } else { st2 })
-          }
-        }
-      }
-          EdXData(wid, from) -> {
-        let _s = send(from, cons("xdata", cons(fs_xdata(st, wid), nil)))
-        ed_loop(syn, st)
-      }
-
-
-      // M3-T4: watch mirror is state-only — no frame, no dispatch-event feed,
-      // no buffer mutation. It lands before the next key from the same sender.
-      EdEventListen(wid, from, count) -> ed_loop(syn, watch_set(st, wid, from, count))
-      EdWatchSync(from) -> { let _s = send(from, 1); ed_loop(syn, st) }
-
-      // an internal `+output` append (spec §2.6): it goes through the SAME
-      // dispatch gate as input, so while a frame is in flight it is queued and
-      // applied in stream order by that frame's drain — the editor never
-      // mutates state the in-flight snapshot was requested for.
-            EdOutput(txt) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdOutput(txt)), nil))))
-      // M1-T1b: the link and the request enter through the same gate (below,
-      // `_` is an idle no-op, so they MUST be named here to be handled at all).
-      EdExecLink(p) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdExecLink(p)), nil))))
-      EdExec(script) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdExec(script)), nil))))
-      EdStartupMsg(txt) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdStartupMsg(txt)), nil))))
-
-      // M1-T1b: the exec actor's notes enter through the SAME gate as input
-      // (they are just events), so a chunk that lands while a frame is in
-      // flight is drained by that frame — never into the state the in-flight
-      // snapshot was requested for.
-            exec.ExecOut(txt) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecOut(txt)), nil))))
-      exec.ExecExit(code) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecExit(code)), nil))))
-      exec.ExecErr(why) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecErr(why)), nil))))
-      // M1-T4: a replace child's stderr — the same gate as the other exec
-      // notes (a chunk that lands while a frame is in flight is drained by
-      // that frame, never applied to the in-flight snapshot's state).
-      exec.ExecErrMsg(txt) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecErrMsg(txt)), nil))))
-      // acks may leave chg=1 (header/dirty/message changed) — settle them
-      // now, not on the next keystroke
-      buffer.BSaved(pth) -> ed_loop(syn, settle(saved_ev(st, pth)))
-      buffer.BUndone(ops, pos, dr) -> ed_loop(syn, settle(undone_ev(st, ops, pos, dr)))
-      buffer.BRedoned(ops, pos, dr) -> ed_loop(syn, settle(redone_ev(st, ops, pos, dr)))
-      // B5: the buffer is the sole owner of the dot record; its ack carries
-      // forward ops (or nil for "nothing to repeat") and the new dot.
-      buffer.BDotRepeated(pos, ops) -> ed_loop(syn, settle(dot_ack(st, pos, ops)))
-
-      // fs9p's Decoded constructors share the global constructor namespace;
-      // name them so a test importing both modules keeps ed_step exhaustive.
-      fs9p.DReq(_, _) -> ed_loop(syn, st)
-      fs9p.DBad(_, _) -> ed_loop(syn, st)
-      _ -> ed_loop(syn, st)
+  Bytes(bt) -> {
+    match input.decode(ist_of(st), bt) {
+      input.Decoded(ist2, evs) -> ed_loop(syn, settle(feed(set_ist(st, ist2), wrap_inputs(evs))))
     }
+  }
+    buffer.BViewOk(lines, ep2) -> ed_loop(syn, view_ok(syn, st, lines, ep2))
+    // T5c internal resize event from the term watcher (never decoded, so it
+    // does not occupy a §5.1 key). Same dispatch gate as EdOutput: a frame
+    // in flight drains it before applying, never mutating its snapshot.
+    input.Resize(rr, rc) -> ed_loop(syn, settle(feed(st, cons(EvIn(input.Resize(rr, rc)), nil))))
+    EdLayout(from) -> {
+      let _s = send(from, layout_dump(st))
+      ed_loop(syn, st)
+    }
+    // M3-T3: read-only snapshot / per-window body routing. These answer
+    // immediately and never request a frame.
+    EdSnapshot(from) -> {
+      let _s = send(from, fs_snapshot(st))
+      ed_loop(syn, st)
+    }
+    EdBody(wid, from) -> {
+      let _s = send(from, fs_body(st, wid))
+      ed_loop(syn, st)
+    }
+    EdAddrGet(from) -> {
+      let _s = send(from, fs_addr_reply(st))
+      ed_loop(syn, st)
+    }
+    // M3-T3 writes. Only fs_data_set / fs_ctl (get/put/del) can request a
+    // frame; addr/tag writes are register-only and answer with ZERO frames.
+    EdAddrSet(wid, expr, from) -> {
+      match fs_addr_set(st, wid, expr) {
+        FsDone(st2, rep) -> { let _s = send(from, rep); ed_loop(syn, st2) }
+      }
+    }
+    EdDataSet(wid, data, from) -> {
+      match fs_data_set(st, wid, data) {
+        FsDone(st2, rep) -> {
+          let _s = send(from, rep)
+          ed_loop(syn, if cg_of(st2) == 1 { settle(st2) } else { st2 })
+        }
+      }
+    }
+    EdTagSet(wid, tag, from) -> {
+      match fs_tag_set(st, wid, tag) {
+        FsDone(st2, rep) -> { let _s = send(from, rep); ed_loop(syn, st2) }
+      }
+    }
+    EdCtl(cmd, from) -> {
+      match fs_ctl(st, cmd) {
+        FsDone(st2, rep) -> {
+          let _s = send(from, rep)
+          ed_loop(syn, if cg_of(st2) == 1 { settle(st2) } else { st2 })
+        }
+      }
+    }
+        EdXData(wid, from) -> {
+      let _s = send(from, cons("xdata", cons(fs_xdata(st, wid), nil)))
+      ed_loop(syn, st)
+    }
+
+
+    // M3-T4: watch mirror is state-only — no frame, no dispatch-event feed,
+    // no buffer mutation. It lands before the next key from the same sender.
+    EdEventListen(wid, from, count) -> ed_loop(syn, watch_set(st, wid, from, count))
+    EdWatchSync(from) -> { let _s = send(from, 1); ed_loop(syn, st) }
+
+    // an internal `+output` append (spec §2.6): it goes through the SAME
+    // dispatch gate as input, so while a frame is in flight it is queued and
+    // applied in stream order by that frame's drain — the editor never
+    // mutates state the in-flight snapshot was requested for.
+          EdOutput(txt) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdOutput(txt)), nil))))
+    // M1-T1b: the link and the request enter through the same gate (below,
+    // `_` is an idle no-op, so they MUST be named here to be handled at all).
+    EdExecLink(p) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdExecLink(p)), nil))))
+    EdExec(script) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdExec(script)), nil))))
+    EdStartupMsg(txt) -> ed_loop(syn, settle(feed(st, cons(EvEd(EdStartupMsg(txt)), nil))))
+
+    // M1-T1b: the exec actor's notes enter through the SAME gate as input
+    // (they are just events), so a chunk that lands while a frame is in
+    // flight is drained by that frame — never into the state the in-flight
+    // snapshot was requested for.
+          exec.ExecOut(txt) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecOut(txt)), nil))))
+    exec.ExecExit(code) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecExit(code)), nil))))
+    exec.ExecErr(why) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecErr(why)), nil))))
+    // M1-T4: a replace child's stderr — the same gate as the other exec
+    // notes (a chunk that lands while a frame is in flight is drained by
+    // that frame, never applied to the in-flight snapshot's state).
+    exec.ExecErrMsg(txt) -> ed_loop(syn, settle(feed(st, cons(EvEx(exec.ExecErrMsg(txt)), nil))))
+    // acks may leave chg=1 (header/dirty/message changed) — settle them
+    // now, not on the next keystroke
+    buffer.BSaved(pth) -> ed_loop(syn, settle(saved_ev(st, pth)))
+    buffer.BUndone(ops, pos, dr) -> ed_loop(syn, settle(undone_ev(st, ops, pos, dr)))
+    buffer.BRedoned(ops, pos, dr) -> ed_loop(syn, settle(redone_ev(st, ops, pos, dr)))
+    // B5: the buffer is the sole owner of the dot record; its ack carries
+    // forward ops (or nil for "nothing to repeat") and the new dot.
+    buffer.BDotRepeated(pos, ops) -> ed_loop(syn, settle(dot_ack(st, pos, ops)))
+
+    // fs9p's Decoded constructors share the global constructor namespace;
+    // name them so a test importing both modules keeps ed_step exhaustive.
+    fs9p.DReq(_, _) -> ed_loop(syn, st)
+        fs9p.DBad(_, _) -> ed_loop(syn, st)
+    _ -> ed_loop(syn, st)
   }
 }
 

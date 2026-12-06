@@ -6,10 +6,10 @@
 //   before D: inverse body row=6, caret=(6,3)
 //   after  D: inverse body row=15, caret=(15,3)
 // The caret column is unaffected (3 in both). expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/exec"
+import "adme:app/buffer"
+import "adme:app/screen"
 import "tinyactor:lib/list"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"

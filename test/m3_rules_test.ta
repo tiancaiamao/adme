@@ -13,11 +13,11 @@
 //   real exec + real rules (main's link_pid wiring): exec output triggers the
 //     rule, the action lands in +output exactly once, and never self-triggers
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/rules"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/exec"
+import "adme:app/rules"
+import "adme:app/screen"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 type ProbeCmd {
@@ -57,7 +57,7 @@ fn check_int(label, got, want) {
 // Fake exec: records ExecReq count / last script / last dest / last who.
 // ['echo_to, rl] makes each request also post the action's output back to rl.
 fn fx_loop(n, script, dest, who, echo_to, echoes) {
-  match recv() {
+  receive {
     exec.ExecReq(s, _, d, w) -> {
       let ne = if null?(echo_to) { echoes } else {
         let _x = send(echo_to, exec.ExecOut("m3rule-hit\n"))

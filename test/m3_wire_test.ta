@@ -8,7 +8,7 @@
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
-import "github.com/tiancaiamao/adme:app/fs9p"
+import "adme:app/fs9p"
 
 const GOLD = "test/golden_wire/"
 const NCHECKS = 62

@@ -26,7 +26,7 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/buffer"
+import "adme:app/buffer"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 

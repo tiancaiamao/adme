@@ -33,7 +33,7 @@
 //
 // N checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/exec"
+import "adme:app/exec"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 type SlurpRes { Slurp(text: String, code: Int) }

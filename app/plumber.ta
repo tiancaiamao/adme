@@ -11,7 +11,7 @@
 // `[...]`, `^`, `$`, `|`, groups, `*`/`+`/`?`); there are no backslash escapes
 // or `\d`-style classes. Patterns are searched anywhere unless anchored.
 
-import "github.com/tiancaiamao/adme:app/toml"
+import "adme:app/toml"
 import "tinyactor-pkgs:regexp/regexp"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"

@@ -10,7 +10,7 @@
 //
 // usage: tinyactor run test/output_gc_probe.ta <N> <expected_bytes>
 // expect: PASS (plus a `PROBE ...` line with the observed byte/chunk counts).
-import "github.com/tiancaiamao/adme:app/exec"
+import "adme:app/exec"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 

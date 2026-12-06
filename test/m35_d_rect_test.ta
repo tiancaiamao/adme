@@ -2,8 +2,8 @@
 // screen rows even when an earlier pane is underfilled. Both dump channels
 // (legacy body + gutter display) must have exactly bh rows; the caret already
 // speaks rect rows and must NOT be compacted. expect: PASS
-import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/adme:app/win"
+import "adme:app/screen"
+import "adme:app/win"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"

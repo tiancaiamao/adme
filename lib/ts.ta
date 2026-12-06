@@ -5,7 +5,7 @@
 // toolchain view via Makefile's TOOLCHAIN_VIEW_LIBS so the verbatim `ts.*`
 // spelling resolves (design §4.6, tinyactor issue #433). Callers:
 //
-//   import "tinyactor:lib/ts"
+//   import "adme:lib/ts"
 //
 // Result encoding (all failures are strings; no process exit, no nil sentinel):
 //   ts.open(so, lang, query)  -> "ok|<handle>"  | "err|<code>|<detail>"

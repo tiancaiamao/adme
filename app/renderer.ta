@@ -39,9 +39,9 @@
 // without a global. Every style transition sends ESC[0m first, then the
 // complete SGR for the new tag, so adjacent runs can't inherit bg.
 
-import "github.com/tiancaiamao/adme:app/color"
-import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/adme:app/view"
+import "adme:app/color"
+import "adme:app/screen"
+import "adme:app/view"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 

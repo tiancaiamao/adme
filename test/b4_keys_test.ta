@@ -54,9 +54,9 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/screen"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
@@ -73,7 +73,7 @@ const NCHECKS = 203
 // ---- sink actor: latest Screen dump, frame count, exit count ----
 
 fn sink(last, ex, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, ex + 1, cnt)
     PCDump(from) -> {
       send(from, last)
@@ -356,7 +356,7 @@ fn bfix() {
   str.concat("    abc\n",
     str.concat("\tkeep\n",
       str.concat("  \t \n",
-        str.concat("  \344\270\255\346\226\207\n",
+        str.concat("  \xe4\xb8\xad\xe6\x96\x87\n",
           str.concat("\n",
             str.concat("     \n", "tail"))))))
 }

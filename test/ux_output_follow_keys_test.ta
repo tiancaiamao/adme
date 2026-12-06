@@ -3,10 +3,10 @@
 // but must not move `dot` (M3.5-C); without re-anchoring `top` at key time the
 // next append follows again and clamps every motion to the pane edge.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/exec"
+import "adme:app/buffer"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
@@ -38,7 +38,7 @@ type ProbeCmd {
 const NCHECKS = 21
 
 fn sink(last, cnt, exits) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, cnt, exits + 1)
     PCGet(from) -> { send(from, PR3(last, cnt, exits)); sink(last, cnt, exits) }
     scr -> sink(screen.dump_disp(scr), cnt + 1, exits)

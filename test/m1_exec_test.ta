@@ -50,10 +50,10 @@
 //
 // 31 checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/exec"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 import "tinyactor:lib/option"
@@ -85,7 +85,7 @@ const FIXS = "echo 'printf H; printf I'; echo\nplain"
 // ---- sink actor: latest Screen dump, frame count, exit count ----
 
 fn sink(last, ex, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, ex + 1, cnt)
     SCmdDump(from) -> {
       send(from, last)
@@ -135,7 +135,7 @@ fn sexit(snk) {
 // The request's `wd` (B3-19) is NOT part of the log line — the script must stay
 // byte-for-byte the selection — it is remembered and answered via FCmdWd.
 fn fx(log, pend, wd, from) {
-  match recv() {
+  receive {
     exec.ExecReq(script, w, dest, who) ->
       fx(str.concat(log, req_rec(dest, script)), 1, w, who)
     FCmdLog(ask) -> {

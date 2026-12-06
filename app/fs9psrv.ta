@@ -8,9 +8,9 @@
 // /log is one shared ring: each operation seeds the acting client from it and
 // publishes the resulting log back to all clients. Watch counts are likewise
 // aggregated before they are mirrored to the editor (one EvWatch per wid).
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/fs9p"
-import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "adme:app/editor"
+import "adme:app/fs9p"
+import "adme:app/fs9pedge"
 import "tinyactor:lib/net"
 import "tinyactor:lib/str"
 
@@ -143,7 +143,7 @@ fn watch_delta(ed, before, after) {
 // ---- router actor --------------------------------------------------------
 
 fn router_loop(ed, cs, shared) {
-  match recv() {
+  receive {
     FsRegister(fd, who) -> {
       let shared2 = fs9p.log_append(shared, "9p: client connected")
       let text = fs9p.log_read(shared2, 0, 65536)

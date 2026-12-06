@@ -3,11 +3,11 @@
 // to `buf-next` on the DFS ring. No kernel default key, no `:` command.
 //
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/keyscfg"
-import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/adme:app/syntax"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/keyscfg"
+import "adme:app/screen"
+import "adme:app/syntax"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
@@ -43,7 +43,7 @@ const CFG = "[keys.normal]\n\"<space> b c\" = { builtin = \"buf-create\" }\n\"<s
 
 // ---- screen sink / editor helpers ---------------------------------------
 fn sink(last, cnt) {
-  match recv() {
+  receive {
     PCGet(from) -> { send(from, PR2(last, cnt)); sink(last, cnt) }
     editor.EdExit -> sink(last, cnt)
     scr -> sink(screen.dump(scr), cnt + 1)

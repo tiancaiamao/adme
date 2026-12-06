@@ -3,7 +3,7 @@
 // bytes/order, empty Styles, and the three derived tags.
 // Expected: "ok - ..." for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/color"
+import "adme:app/color"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 

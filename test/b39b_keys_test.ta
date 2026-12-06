@@ -6,9 +6,9 @@
 // via EdSnapshot / Screen dump.
 //
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/file"
@@ -45,7 +45,7 @@ const DIRTXT = "x a x b x c x d"
 
 // ---- sink / dump helpers ----
 fn sink(last, cnt) {
-  match recv() {
+  receive {
     PCGet(from) -> { send(from, PR2(last, cnt)); sink(last, cnt) }
     editor.EdExit -> sink(last, cnt)
     scr -> sink(screen.dump(scr), cnt + 1)

@@ -71,10 +71,10 @@
 //
 // 39 checks. Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/exec"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 import "tinyactor:lib/time"
@@ -108,7 +108,7 @@ const FIXI = "echo $HOME\nzzz"
 // ---- sink actor: latest Screen dump, frame count, exit count ----
 
 fn sink(last, ex, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, ex + 1, cnt)
     SCmdDump(from) -> {
       send(from, last)
@@ -152,7 +152,7 @@ fn sexit(snk) {
 //   'log    -> the log so far
 //   'finish -> send ExecExit(0) to the LAST request's reply address
 fn fx(log, pend, from) {
-  match recv() {
+  receive {
     exec.ExecReq(script, _, dest, who) ->
       fx(str.concat(log, req_rec_a(dest, script)), 1, who)
     exec.ExecReqIn(cmd, input, _, dest, who) ->

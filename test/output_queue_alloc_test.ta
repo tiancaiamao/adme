@@ -16,8 +16,8 @@
 //
 // usage: tinyactor run test/output_queue_alloc_test.ta
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/editor"
 import "tinyactor:lib/list"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"

@@ -35,12 +35,13 @@ export ADME_CWD
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 
-# 默认工具链 = **钉住的 pin worktree**（task TOOLCHAIN-PIN），与 Makefile 的
-# TA_PIN_DIR **同源**，也与 test/*.sh 的
-#   TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
-# 同源 —— **三处**，改一处必须同步另两处。活树 ~/project/tinyactor 已降级为
-# canary 的对照树（make ta-canary），不再是默认。
-tc=${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}}
+# 默认工具链 = **lock sha 对应的安装根**（上游标准钉法，2026-12 迁移），与
+# Makefile 的 TINYACTOR 默认 **同源**，也与 test/*.sh 的
+#   TINYACTOR="${TINYACTOR:-$HOME/tools/ta-<lock sha7>}"
+# 同源 —— **三处**，改一处必须同步另两处。安装根由上游
+# tinyactor/scripts/install.sh <sha> 或 make toolchain 产出，多版本并存。
+ta_lock_sha=$(awk -F'\t' '$1 == "tinyactor" {print $4; exit}' tinyactor.lock 2>/dev/null)
+tc=${TINYACTOR:-$HOME/tools/ta-$(printf '%s' "$ta_lock_sha" | cut -c1-7)}
 if [ -e "$tc/tavm" ]; then
     tree=$tc                       # 树根形态
 else
@@ -109,7 +110,7 @@ if [ ! -x "$tavm" ]; then
     # 报**用户给的值 + 两个候选**（与 make 侧 $(error) 同口径），不报派生路径
     # （旧写法只报 "$tavm"，对树根形态但 tavm 缺失这种真实损坏会印出 `//tavm`、
     # `/etc/tavm` 这类由 dirname 派生的怪路径，除 R2-小项 a）。
-    echo "adme: TINYACTOR='$tc' 不成工具链树根也不是 <root>/tinyactor: '$tc/tavm' 与 '$tree/tavm' 都不存在; 请传树根（缺省 = 钉住的 pin worktree: ${TA_PIN_DIR:-$HOME/project/tinyactor-pin}；没建就 make ta-pin）" >&2
+        echo "adme: TINYACTOR='$tc' 不成工具链树根也不是 <root>/tinyactor: '$tc/tavm' 与 '$tree/tavm' 都不存在; 请传树根（缺省 = lock sha 的安装根: $HOME/tools/ta-$(printf '%s' "$ta_lock_sha" | cut -c1-7)；没建就 make toolchain，或上游 install.sh $ta_lock_sha）" >&2
     exit 1
 fi
 
@@ -119,7 +120,7 @@ fi
 #   1) **仓库树内任意目录**的 *.ta（递归）+ 目录条目          → 镜像
 #   2) 工具链 tavm / CLI / 种子 bootstrap.tabc、              → 镜像
 #      发行版 stdlib 声明（$tree/lib 递归 *.ta，剪 .dSYM）
-#   3) src/<mod>.c、$tree/ta.h、$tree/ta_inline.h            → lib/<mod>.<ext>
+#   3) src/<mod>.c、vendor/tinyactor/{ta.h,ta_inline.h}       → lib/<mod>.<ext>
 # 判定分两类，缺一类就会静默跑旧产物：
 #   (a) **内容变新**：一律 `find -newer`。实测 bash 3.2 的 `test -nt` 只到秒
 #       （同秒内的改动判 false），find -newer 是亚秒精度 —— 秒级粒度正是
@@ -129,10 +130,11 @@ fi
 #       `rm app/buffer.ta` 后所有 -newer 都不命中 ⇒ 旧镜像照跑）。所以镜像再
 #       比一次「源码集合清单」：make 构建期用**同一个** image_srcs 落
 #       `$srcs_file`，启动时重算同一集合逐行比对，不同即过期。
-#       库的输入集合由 MODS 显式固定，故取「输入文件必须在」+ `src/` 与工具链
-#       树根两个**目录本身**的 mtime（目录项增/删/改名都会推高它；用 `-path`
-#       精确匹配这两个起点，不含它们的子目录 —— 与 Makefile 的 prerequisite
-#       `… src $(TA_ROOT)` 逐项一致）。缺输入 ⇒ 判过期，重建由 make 响亮报错，
+#       库的输入集合由 MODS 显式固定，故取「输入文件必须在」+ `src/` 与
+#       `vendor/tinyactor/`（C 头文件所在，见 Makefile TA_HDRS）两个**目录本身**
+#       的 mtime（目录项增/删/改名都会推高它；用 `-path` 精确匹配这两个起点，
+#       不含它们的子目录 —— 与 Makefile 的 prerequisite
+#       `src/%.c $(TA_HDRS) src` 逐项一致）。缺输入 ⇒ 判过期，重建由 make 响亮报错，
 #       不会静默跑旧库；缺输入时另有一条前置 fail-fast（见下）。
 # find 的 stderr 丢掉：不存在的路径不刷屏。注意这**不是**「缺失有兜底路径」的
 # 全部：缺 dylib 有 L1 预检、缺镜像/清单有 ! -s 与清单比对、缺输入文件有上面的
@@ -151,13 +153,13 @@ stale_targets() {
         printf '%s\n' "$image"
     fi
     for m in $mods; do
-        if [ ! -f "src/$m.c" ] || [ ! -f "$tree/ta.h" ] || [ ! -f "$tree/ta_inline.h" ]; then
+        if [ ! -f "src/$m.c" ] || [ ! -f "vendor/tinyactor/ta.h" ] || [ ! -f "vendor/tinyactor/ta_inline.h" ]; then
             printf 'lib/%s.%s\n' "$m" "$ext"
             continue
         fi
-        if [ -n "$(find src "$tree" -maxdepth 1 \
-            \( -path src -o -path "$tree" -o -path "src/$m.c" \
-               -o -path "$tree/ta.h" -o -path "$tree/ta_inline.h" \) \
+        if [ -n "$(find src vendor/tinyactor -maxdepth 1 \
+            \( -path src -o -path vendor/tinyactor -o -path "src/$m.c" \
+               -o -path vendor/tinyactor/ta.h -o -path vendor/tinyactor/ta_inline.h \) \
             -newer "lib/$m.$ext" -print -quit 2>/dev/null)" ]; then
             printf 'lib/%s.%s\n' "$m" "$ext"
         fi
@@ -176,7 +178,7 @@ if [ -n "$targets" ]; then
     # 隐式规则的 prerequisite 不存在」只会给 rc=0 的 `Nothing to be done`
     # （实测），这种措辞不能糊过去；`make clean && make` 也救不了。
     for m in $mods; do
-        for f in "src/$m.c" "$tree/ta.h" "$tree/ta_inline.h"; do
+        for f in "src/$m.c" vendor/tinyactor/ta.h vendor/tinyactor/ta_inline.h; do
             if [ ! -f "$f" ]; then
                 echo "adme: build input missing: $f — cannot rebuild lib/$m.$ext; restore it (or fix MODS in the Makefile)" >&2
                 exit 1
@@ -193,7 +195,7 @@ if [ -n "$targets" ]; then
     # 所以这条重建调用显式降级（TA_LOOSE=1）；工具链真的非 PASS 时打一行提示到
     # stderr：不静默（你知道你在用带病的工具链），也不阻塞（照样启动）。
     if ! make -s TINYACTOR="$tree" ta-gate >/dev/null 2>&1; then
-        echo "adme: 注意 工具链不是 PASS（看 make ta-check）—— 交互启动放行；手工 make/test 入口仍会拦（TA_LOOSE=1 可临时放行）" >&2
+        echo "adme: 注意 工具链不是 PASS（看 make ta-status）—— 交互启动放行；手工 make/test 入口仍会拦（TA_LOOSE=1 可临时放行）" >&2
     fi
     if ! make -B TINYACTOR="$tree" TA_LOOSE=1 $targets >&2; then
         echo "adme: rebuild failed (make -B$targets in $here)" >&2

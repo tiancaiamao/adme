@@ -2,13 +2,13 @@
 // first-class creation-ordered registry; windows only name the buffer they
 // display. Covers the five rulings plus the two 9p mechanisms (/buffers read,
 // /ctl display <bid>). B3-13 adds the bindable buf-delete cases. expect: PASS
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/fs9p"
-import "github.com/tiancaiamao/adme:app/fs9pedge"
-import "github.com/tiancaiamao/adme:app/keyscfg"
-import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/adme:app/syntax"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/fs9p"
+import "adme:app/fs9pedge"
+import "adme:app/keyscfg"
+import "adme:app/screen"
+import "adme:app/syntax"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
@@ -43,7 +43,7 @@ const TEXT = "alpha\nbeta"
 const CFG = "[keys.normal]\n\"<space> b c\" = { builtin = \"buf-create\" }\n\"<space> b n\" = { builtin = \"buf-next\" }\n\"<space> b p\" = { builtin = \"buf-prev\" }\n\"<space> b d\" = { builtin = \"buf-delete\" }\n"
 
 fn sink(last, cnt) {
-  match recv() {
+  receive {
     PCGet(from) -> { send(from, PR2(last, cnt)); sink(last, cnt) }
     editor.EdExit -> sink(last, cnt)
     scr -> sink(screen.dump(scr), cnt + 1)

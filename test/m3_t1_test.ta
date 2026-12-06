@@ -12,7 +12,7 @@ import "tinyactor:lib/os"
 import "tinyactor:lib/process"
 import "tinyactor:lib/str"
 import "tinyactor:lib/time"
-import "tinyactor:lib/unixsock"
+import "adme:lib/unixsock"
 
 const NCHECKS = 28
 const ERR_BADPATH = -5 // 内嵌 \0：EINVAL，与 -1/-2/-3/-4 互不相同

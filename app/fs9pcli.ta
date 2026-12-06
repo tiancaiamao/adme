@@ -5,7 +5,7 @@
 // peer parks the actor in net.read/net.write's poller instead of being
 // polled by TA code. No actor is spawned: main() stays in this call until the
 // whole command has finished and then exits with its status.
-import "github.com/tiancaiamao/adme:app/fs9p"
+import "adme:app/fs9p"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/net"

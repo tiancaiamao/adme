@@ -6,7 +6,7 @@
 // fixture parser/query, never the user's ~/.adme assets.
 
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/syntax"
+import "adme:app/syntax"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
