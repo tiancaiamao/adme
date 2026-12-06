@@ -171,7 +171,15 @@ TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc 
 #     ⇒ 非 PASS 时 make 在真正动手前就停。
 # 挂的位置见下面三处产物规则（$(DYLIBS) / $(IMAGE) / vendor）：直接点名产物目标
 # （`make lib/text.dylib`、`make app/main.tabc`、`make vendor`）也绕不过门禁。
-all: ta-gate $(DYLIBS) $(IMAGE)
+#
+# vendor 挂 `all` 的**普通** prerequisite（不只是各 dylib 的 order-only）：
+# fresh clone 上 vendor/ 不存在时，dylib 模式规则的可用性预检会因普通前置
+# vendor/tinyactor/ta.h「不存在且无规则可造」把整条 lib/%.dylib 判死
+# （No rule to make target）—— order-only 不参与该预检；先跑 vendor 把
+# vendor/ 落到磁盘，之后对 dylib 做隐式规则搜索时头文件已存在。串行 make
+# 按 prereq 顺序执行 ⇒ vendor 先完成；`make test`（test-deps）本来就是
+# vendor 在 $(DYLIBS) 之前的顺序。vendor 稳态零写（见下），前置化不引入重编。
+all: ta-gate vendor $(DYLIBS) $(IMAGE)
 
 
 # vendor/ = `tinyactor vendor`（按 tinyactor.deps 建链接/浅取，已指对且 sha 一致

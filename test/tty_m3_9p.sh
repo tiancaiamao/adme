@@ -83,9 +83,18 @@ check $? 'L8 session (built-in | with no client)'
 grep -q 'ECHO M3RULE PING' "$l8d/pty.log" && ok 'L8: built-in | really replaced the body' || bad 'L8: built-in | really replaced the body'
 
 # ---- L1/L2/L5/L6: CLI path, stdout, failures ------------------------------
+# TMO: 便携超时（macOS 无 timeout；brew coreutils 叫 gtimeout；perl alarm 兜底 ——
+# alarm 跨 exec 保留，POSIX 行为）。
+TMO() {
+    if command -v timeout >/dev/null 2>&1; then timeout "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+    else perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$@"
+    fi
+}
+
 run_cli() {
   name=$1; shift
-  timeout 30 "$@" </dev/null > "$d/$name.out" 2> "$d/$name.err"
+  TMO 30 "$@" </dev/null > "$d/$name.out" 2> "$d/$name.err"
   printf '%s' "$?" > "$d/$name.rc"
 }
 
@@ -116,10 +125,10 @@ grep -q 'foo.ta' "$d/barefile.out" && ok 'A: bare -9p + file still opened foo.ta
 # L2: opt-in means a bare run has no socket and no stderr path line. Use this
 # same bare run as the "off" leg of the byte-for-byte stdout comparison.
 p5="$d/optout"; mkdir -p "$p5"
-printf ':q\n' | env -u ADME_9P_PATH TMPDIR="$p5" timeout 30 sh ./scripts/adme --virtual "$fixture" > "$d/stdout.off" 2> "$d/stdout.off.err"
+printf ':q\n' | TMO 30 env -u ADME_9P_PATH TMPDIR="$p5" sh ./scripts/adme --virtual "$fixture" > "$d/stdout.off" 2> "$d/stdout.off.err"
 ! grep -q 'ADME_9P_PATH=' "$d/stdout.off.err" && ok 'A7: bare run does not request 9p (no stderr path)' || bad 'A7: bare run does not request 9p (no stderr path)'
 [ -z "$(ls -A "$p5")" ] && ok 'A7: bare run creates no socket in private TMPDIR' || bad 'A7: bare run creates no socket in private TMPDIR'
-printf ':q\n' | env -u ADME_9P_PATH timeout 30 sh ./scripts/adme --virtual -9p="$d/off.sock" "$fixture" > "$d/stdout.on" 2> "$d/stdout.on.err"
+printf ':q\n' | TMO 30 env -u ADME_9P_PATH sh ./scripts/adme --virtual -9p="$d/off.sock" "$fixture" > "$d/stdout.on" 2> "$d/stdout.on.err"
 cmp -s "$d/stdout.off" "$d/stdout.on" && ok 'L2 stdout byte-identical with -9p on/off' || bad 'L2 stdout byte-identical with -9p on/off'
 
 

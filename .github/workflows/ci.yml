@@ -1,0 +1,57 @@
+# adme 仓的持续验证。按 tinyactor.lock 钉住的 sha 现建工具链（装入版本私有根
+# ~/tools/ta-<sha7>，与本地 install.sh 装的根同布局），再跑与本地完全相同的
+# 入口：make（ta-gate fail-closed 门禁）+ make test（全量案例，known-red 基线
+# 在 test/known_red.txt）。CI 不另设标准 —— 本地什么算绿，CI 就什么算绿。
+#
+# bootstrap 说明：上游 install.sh（tinyactor#593）尚未合并，所以这里直接
+# checkout tinyactor @ lock sha 并 `make install`（等价产物，装入同一布局的
+# 安装根）；#593 合并后可换成 install.sh <sha> 一行。
+#
+# 工具链版本来自 `git describe --always`（编译期打进 --version），checkout 到
+# lock sha ⇒ tavm/tinyactor --version 含 e7dff76 形态的 sha 前缀，ta-gate 才认。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 解析 tinyactor.lock 的工具链 sha
+        id: lock
+        run: |
+          sha="$(awk -F'\t' '$1 == "tinyactor" {print $3}' tinyactor.lock)"
+          echo "case(len=40, hex)=$(printf '%s' "$sha" | grep -c '^[0-9a-f]\{40\}$')/1" >&2
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: checkout tinyactor @ lock sha
+        uses: actions/checkout@v4
+        with:
+          repository: tiancaiamao/tinyactor
+          ref: ${{ steps.lock.outputs.sha }}
+          path: ta-src
+          fetch-depth: 1
+
+      - name: 现建工具链并装入 ~/tools/ta-<sha7>
+        run: |
+          sha7="$(printf '%s' "$LOCK_SHA" | cut -c1-7)"
+          make -C ta-src
+          mkdir -p "$HOME/tools/ta-$sha7"
+          make -C ta-src install "PREFIX=$HOME/tools/ta-$sha7"
+          "$HOME/tools/ta-$sha7/tinyactor" --version
+        env:
+          LOCK_SHA: ${{ steps.lock.outputs.sha }}
+
+      - name: tree-sitter 0.25 dev files（lib/ts 的编译输入）
+        run: brew install tree-sitter@0.25
+
+      - name: make（含 ta-gate 门禁 + vendor 浅取）
+        run: make
+
+      - name: make test
+        run: make test
