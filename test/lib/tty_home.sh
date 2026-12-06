@@ -23,10 +23,12 @@ tty_home_init() {
     return 2
   fi
 
-  tty_home_real=$(eval echo ~"$(id -un)" 2>/dev/null) || tty_home_real=$HOME
-    case "${TINYACTOR:-}" in
-    ""|"$HOME/project/tinyactor-pin/tinyactor")
-      TINYACTOR="${TA_PIN_DIR:-$tty_home_real/project/tinyactor-pin}/tinyactor" ;;
+    tty_home_real=$(eval echo ~"$(id -un)" 2>/dev/null) || tty_home_real=$HOME
+  # 默认 = lock sha 的安装根（与 Makefile / scripts/adme / test/*.sh 三处同源）。
+  # case 模式里不能做命令替换，先算进变量。
+  tty_ta_def="$tty_home_real/tools/ta-$(awk -F'\t' '$1 == "tinyactor" {print substr($4,1,7)}' tinyactor.lock 2>/dev/null)/tinyactor"
+  case "${TINYACTOR:-}" in
+    ""|"$tty_ta_def") TINYACTOR="$tty_ta_def" ;;
   esac
   case "$TINYACTOR" in
     /*) ;;

@@ -7,9 +7,9 @@
 //
 // Expected: "ok - ..." for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
@@ -41,7 +41,7 @@ const RO = "+output 是只读暂存窗"
 
 // ---- sink: latest dump + frame count ----
 fn sink(last, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, cnt)
     PCGet(from) -> { send(from, PR2(last, cnt)); sink(last, cnt) }
     scr -> sink(screen.dump(scr), cnt + 1)

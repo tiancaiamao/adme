@@ -5,11 +5,11 @@
 // never a fixed total.
 //
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/fs9p"
-import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/exec"
+import "adme:app/fs9p"
+import "adme:app/fs9pedge"
 import "tinyactor:lib/fs"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
@@ -60,7 +60,7 @@ fn nth(xs, i) {
 // ---- editor + frame-counting sink ---------------------------------------
 
 fn sink(cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(cnt)
     PCCount(from) -> { send(from, cnt); sink(cnt) }
     scr -> sink(cnt + 1)
@@ -90,7 +90,7 @@ fn no_event() {
 // Fake exec actor: record ONLY ExecReqIn arrivals. A listener-owned |/<
 // must send none, so a delta of 0 catches the "silently fell back" mutant.
 fn fxexec(n) {
-  match recv() {
+  receive {
     PCFxcount(from) -> { send(from, n); fxexec(n) }
     exec.ExecReqIn(_, _, _, _, _) -> fxexec(n + 1)
     _ -> fxexec(n)

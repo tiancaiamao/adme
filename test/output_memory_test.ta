@@ -5,9 +5,9 @@
 // marker, byte-exact tail, dot/layout sanity, irrecoverable head, and :oclear
 // (including refusal on a file buffer and undo-history clearing).
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
@@ -20,7 +20,7 @@ const MARK = "[adme: 早期输出已丢弃]"
 const MAX_BYTES = 2097152
 
 fn sink(last, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, cnt)
     PCGet(from) -> { let _s = send(from, last); sink(last, cnt) }
     scr -> sink(screen.dump_disp(scr), cnt + 1)

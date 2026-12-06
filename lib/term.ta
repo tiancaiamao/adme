@@ -3,7 +3,7 @@
 // in lib/). Same reachability story as lib/text.ta: the module name must stay
 // `term` (externals below -> dlopen("lib/term.<ext>")), so callers use the
 // distribution-lib spelling
-//   `import "tinyactor:lib/term"`
+//   `import "adme:lib/term"`
 // resolved to <root>/vendor/tinyactor/lib/term.ta — a link into the toolchain
 // view that `make vendor` builds under .build/ (Makefile, "vendor/ = 派生树"),
 // pointing back to THIS file. The toolchain tree name is forced by `unit_prefix`

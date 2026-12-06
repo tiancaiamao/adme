@@ -146,7 +146,7 @@ ln -sfn "$PWD/vendor" "$pd/vendor" || exit 1
 rm -f "$pd/term.ta"          # pre-contract probe: a bare-name term.ta copy
 cat > "$pd/panic_probe.ta" <<'EOF'
 import "tinyactor:lib/str"
-import "tinyactor:lib/term"
+import "adme:lib/term"
 
 fn main() {
   let _i = term.init()

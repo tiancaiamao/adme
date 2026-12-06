@@ -21,7 +21,7 @@
 //     char's start column (col_of_byte semantics — cursors always sit on
 //     char boundaries anyway).
 
-import "tinyactor:lib/text"
+import "adme:lib/text"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 

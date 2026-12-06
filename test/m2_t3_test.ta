@@ -21,9 +21,9 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/time"
 type ProbeRep {
@@ -58,7 +58,7 @@ const T = "alpha\nbeta\ngamma\ndelta\n"
 // ---- sink actor: latest Screen dump, frame count, exit count ----
 
 fn sink(last, ex, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, ex + 1, cnt)
     PCGet(from) -> {
       send(from, PR3(last, cnt, ex))

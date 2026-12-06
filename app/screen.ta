@@ -13,9 +13,9 @@
 // Long lines truncate to `cols` display columns (no soft wrap, §4.8); a
 // wide char never straddles the cut (if the next char doesn't fit, stop).
 
-import "github.com/tiancaiamao/adme:app/syntax"
-import "github.com/tiancaiamao/adme:app/view"
-import "github.com/tiancaiamao/adme:app/win"
+import "adme:app/syntax"
+import "adme:app/view"
+import "adme:app/win"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 

@@ -14,7 +14,7 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "tinyactor:lib/text"
+import "adme:lib/text"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 

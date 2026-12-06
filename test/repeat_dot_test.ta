@@ -13,10 +13,10 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/exec"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/editor"
+import "adme:app/buffer"
+import "adme:app/exec"
+import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 type ProbeCmd {
@@ -33,7 +33,7 @@ const NCHECKS = 48
 // ---- sink: latest dump, frame count, exit count ----
 
 fn sink(last, ex, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, ex + 1, cnt)
     PCDump(from) -> { send(from, last) sink(last, ex, cnt) }
     PCCount(from) -> { send(from, cnt) sink(last, ex, cnt) }
@@ -117,7 +117,7 @@ fn wait_esc() { recv_after(250) }
 // A fake exec actor: it records requests but never completes them, so `.`
 // cannot accidentally start a second child and no output window is created.
 fn fx(log, from) {
-  match recv() {
+  receive {
     exec.ExecReq(script, _, dest, who) -> fx(str.concat(log, script), who)
     PCLog(ask) -> { send(ask, log) fx(log, from) }
     _ -> fx(log, from)

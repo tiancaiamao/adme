@@ -438,7 +438,12 @@ adme/
 
 launcher 调重建时**永远传规范化后的树根**（`make -B TINYACTOR="$tree" …`），所以两端不会各持一套解释。
 
-**工具链钉版本（`toolchain.pin` + `ta-*` 五件套）。** 默认工具链不再是活动 checkout，而是
+**工具链钉版本（`toolchain.pin` + `ta-*` 五件套）。**（⚠️ 已废弃，2026-12 迁移到
+上游标准钉法：`tinyactor.deps` 写 `git+<url>` + 40-hex sha → `tinyactor.lock` →
+`tinyactor/scripts/install.sh` 版本私有安装根 `~/tools/ta-<sha7>` → 门禁比对
+`--version` 与 lock sha；派生树 `.build/tinyactor-view` 一并退役（#433 已修，
+PR #439）。本节以下内容保留为历史裁决记录，机制描述不再生效。）
+默认工具链不再是活动 checkout，而是
 `$HOME/project/tinyactor-pin`（`TA_PIN_DIR` 可覆盖）—— 一棵 detach 在 `toolchain.pin` 的 `commit` 上、
 并且**自己 `make` 过**的 git worktree（源码 ≠ 工具链）。活树 `~/project/tinyactor` 降级为 **canary 对照**。
 同一个默认值**三处同源**（`Makefile` 的 `TA_PIN_DIR`、`scripts/adme`、`test/` 下的脚本与 `.ta` 用例），改一处必须同步其余。

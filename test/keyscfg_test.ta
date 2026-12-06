@@ -1,7 +1,7 @@
 // test/keyscfg_test.ta — B3-2: [keys.normal] grammar + merged lookup primitives.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/keyscfg"
-import "github.com/tiancaiamao/adme:app/input"
+import "adme:app/keyscfg"
+import "adme:app/input"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 

@@ -6,16 +6,16 @@
 // across two writes, (C) a frame larger than msize. No fixed-sleep sync: the TA
 // side waits on the client's result marker with a deadline.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/fs9psrv"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/fs9psrv"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
 import "tinyactor:lib/process"
 
 import "tinyactor:lib/str"
 import "tinyactor:lib/time"
-import "tinyactor:lib/unixsock"
+import "adme:lib/unixsock"
 
 const NCHECKS = 3
 

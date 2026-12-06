@@ -17,16 +17,15 @@
 // lines or 32KB, a few rows can get wrong colours; we accept that tiny risk
 // rather than turning highlighting off past ~96 lines. Other caps (line,
 // file, frame budget) still degrade that frame to no runs.
-import "github.com/tiancaiamao/adme:app/theme"
-import "github.com/tiancaiamao/adme:app/toml"
-import "github.com/tiancaiamao/adme:app/view"
-import "tinyactor:lib/bool"
+import "adme:app/theme"
+import "adme:app/toml"
+import "adme:app/view"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "tinyactor:lib/time"
-import "tinyactor:lib/ts"
+import "adme:lib/ts"
 import "tinyactor:lib/option"
 
 pub type Cfg {
@@ -286,7 +285,7 @@ fn match_map(m : FileMap, base : string, first : string) -> string {
         lang
       } else {
         let ext = ext_of(base)
-        if bool.not(str.eq(ext, "")) && in_str(ext, exts) == 1 {
+        if !(str.eq(ext, "")) && in_str(ext, exts) == 1 {
           lang
         } else {
           if prefix_in(first, pres) == 1 { lang } else { "" }
@@ -648,7 +647,7 @@ fn caps_from(s, i, n, lo, hi) {
 
 fn toi(s) {
   let n = str.to_int(s)
-  if n < 0 || bool.not(str.eq(str.from_int(n), s)) { -1 } else { n }
+  if n < 0 || !(str.eq(str.from_int(n), s)) { -1 } else { n }
 }
 
 fn clip_all(rs, cols) {

@@ -4,11 +4,11 @@
 // observable path is a SECOND BUFFER pane (+output): its ntot survives from the
 // tree into the renderer. 30-line file + `+output`, then a real Resize.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/input"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/adme:app/exec"
+import "adme:app/editor"
+import "adme:app/input"
+import "adme:app/buffer"
+import "adme:app/screen"
+import "adme:app/exec"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
@@ -30,7 +30,7 @@ fn rep0(r) {
 const NCHECKS = 2
 
 fn sink(last, ex, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, ex + 1, cnt)
     PCGet(from) -> {
       send(from, PR3(last, cnt, ex))

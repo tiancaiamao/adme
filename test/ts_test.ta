@@ -10,7 +10,7 @@
 //
 // Expected: "ok - ..." for every check, then PASS.
 // expect: PASS
-import "tinyactor:lib/ts"
+import "adme:lib/ts"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"

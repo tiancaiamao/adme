@@ -29,11 +29,11 @@
 //
 // Expected: "ok - <label>" for every check, then PASS.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/input"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/screen"
-import "github.com/tiancaiamao/adme:app/view"
+import "adme:app/editor"
+import "adme:app/input"
+import "adme:app/buffer"
+import "adme:app/screen"
+import "adme:app/view"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
@@ -48,7 +48,7 @@ type ProbeCmd {
 // ---- sink actor: records latest Screen dump, frame count, exit count ----
 
 fn sink(last, ex, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, ex + 1, cnt)
     PCDump(from) -> {
       send(from, last)

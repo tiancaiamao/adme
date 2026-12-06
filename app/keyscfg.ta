@@ -8,9 +8,9 @@
 // Bad entries are skipped individually: the errors list carries one message
 // per bad entry and the editor starts with a status line, never a crash.
 
-import "github.com/tiancaiamao/adme:app/input"
-import "github.com/tiancaiamao/adme:app/plumber"
-import "github.com/tiancaiamao/adme:app/toml"
+import "adme:app/input"
+import "adme:app/plumber"
+import "adme:app/toml"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"

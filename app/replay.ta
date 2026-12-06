@@ -80,19 +80,28 @@
 // the writer escapes everything a screen.dump can contain. Objects are
 // (key . JV) pair lists; parse errors are nil.
 
-import "tinyactor:lib/bool"
-import "github.com/tiancaiamao/adme:app/color"
+import "adme:app/color"
 import "tinyactor:lib/down"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/exec"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/exec"
 import "tinyactor:lib/file"
-import "github.com/tiancaiamao/adme:app/fileio"
+import "adme:app/fileio"
 import "tinyactor:lib/list"
 import "tinyactor:lib/str"
-import "tinyactor:lib/term"
-import "github.com/tiancaiamao/adme:app/vterm"
+import "adme:lib/term"
+import "adme:app/vterm"
 import "tinyactor:lib/option"
+import "tinyactor:lib/timer"
+
+// 超时信标（c92a4f8 迁移）：wait_frame / d_alive 的 recv_after 超时改用
+// timer.send_after(self(), ms, RpTick) + receive{}。独立自有 ADT——邮箱混编
+// （vterm.VFrame + down.Down）在 #549 下不能再用 match 钉多态变量。非超时臂
+// 退出前必须 cancel：否则滞留信标会在**下一次** wait 里提前触发超时分支
+// （settle / rec_loop 的兜底臂则天然吞掉滞留信标，无需 cancel）。
+type RpTick {
+  RpTick
+}
 
 // ---- JSON value -----------------------------------------------------------
 
@@ -137,7 +146,7 @@ pub fn rec_start(path) {
 }
 
 fn rec_loop(path, lines, prev) {
-  match recv() {
+  receive {
     RIn(s, t0) -> {
       let head = if prev < 0 {
         str.concat("{\"in\":", str.concat(jstr(s), "}"))
@@ -502,7 +511,7 @@ fn oj(o, k) {
 
 // has: directive tag test for the dispatch chain below.
 fn has(o, k) {
-  bool.not(null?(oj(o, k)))
+  !(null?(oj(o, k)))
 }
 
 fn jstr_of(o, k) {
@@ -921,17 +930,25 @@ fn d_alive(rest, se, bs) {
     NoSess -> err("alive: no session")
     Se(ed, snk, eref, sref, nf, last, esc) -> {
       let r2 = monitor(ed)
-      match recv_after(50) {
-        nil -> loop(rest, se, bs)
-        vterm.VFrame(s, t1) -> loop(rest, Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+      let id = timer.send_after(self(), 50, RpTick)
+      receive {
+        RpTick -> loop(rest, se, bs)
+        vterm.VFrame(s, t1) -> {
+          let _c = timer.cancel(id)
+          loop(rest, Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+        }
         down.Down(d, _, _) -> {
+          let _c = timer.cancel(id)
           if d == r2 {
             err("alive: editor is dead")
           } else {
             d_alive(rest, se, bs)
           }
         }
-        _ -> d_alive(rest, se, bs)
+        _ -> {
+          let _c = timer.cancel(id)
+          d_alive(rest, se, bs)
+        }
       }
     }
   }
@@ -990,20 +1007,24 @@ fn wait_frame(se, bs) {
   match se {
     NoSess -> WErr("no session")
     Se(ed, snk, eref, sref, nf, last, esc) -> {
-      let r = recv_after(10000)
-      if null?(r) {
-        WErr("timeout waiting for frame (10s)")
-      } else {
-        match r {
-          vterm.VFrame(s, t1) -> WOk(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
-          down.Down(d, _, reason) -> {
-            if d == eref || d == sref {
-              WErr(str.concat("session actor died waiting for frame (reason ", str.concat(rsym(reason), ")")))
-            } else {
-              wait_frame(se, bs)
-            }
+      let id = timer.send_after(self(), 10000, RpTick)
+      receive {
+        RpTick -> WErr("timeout waiting for frame (10s)")
+        vterm.VFrame(s, t1) -> {
+          let _c = timer.cancel(id)
+          WOk(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+        }
+        down.Down(d, _, reason) -> {
+          let _c = timer.cancel(id)
+          if d == eref || d == sref {
+            WErr(str.concat("session actor died waiting for frame (reason ", str.concat(rsym(reason), ")")))
+          } else {
+            wait_frame(se, bs)
           }
-          _ -> wait_frame(se, bs)
+        }
+        _ -> {
+          let _c = timer.cancel(id)
+          wait_frame(se, bs)
         }
       }
     }
@@ -1032,7 +1053,7 @@ fn settle(se, bs, ms) {
 fn fv_bs(bs, t1) {
   match bs {
     Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
-      if bool.not(on) {
+      if !(on) {
         bs
       } else {
         let pop = if null?(pend) { nil } else { cdr(pend) }
@@ -1057,7 +1078,7 @@ fn open_sess(path, bs) {
       let st0 = if on { term.stamp_t0() } else { ot0 }
       let fd = fileio.open_file(path)
       let e = fileio.fd_err(fd)
-      if bool.not(str.eq(e, "")) {
+      if !(str.eq(e, "")) {
         OpenErr(str.concat("adme: ", e))
       } else {
         let buf = buffer.start()
@@ -1162,7 +1183,7 @@ fn d_open(o, rest, se, bs) {
 fn fc_check(se, bs) {
   match bs {
     Bs(_, _, _, _, _, _, fc, fexp) -> {
-      if bool.not(fc) {
+      if !(fc) {
         QOk
       } else {
         match se {
@@ -1200,7 +1221,7 @@ fn finish(se, bs) {
 fn report(bs) -> int {
   match bs {
     Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
-      if bool.not(on) {
+      if !(on) {
         0
       } else {
         let _o = list.foldl(fn(acc, om) {

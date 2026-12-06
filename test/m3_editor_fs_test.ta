@@ -7,11 +7,11 @@
 // so "body fetched for this window only" and "one snapshot per frame" are
 // measured, not asserted from shape alone.
 
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/fileio"
-import "github.com/tiancaiamao/adme:app/fs9p"
-import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/fileio"
+import "adme:app/fs9p"
+import "adme:app/fs9pedge"
 import "tinyactor:lib/fs"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
@@ -104,7 +104,7 @@ fn leading_num(s, i) {
 // ---- editor sink (frame counter) ----------------------------------------
 
 fn sink(last, ex, cnt) {
-  match recv() {
+  receive {
     editor.EdExit -> sink(last, ex + 1, cnt)
     PCDump(from) -> { send(from, last); sink(last, ex, cnt) }
     PCCount(from) -> { send(from, cnt); sink(last, ex, cnt) }
@@ -147,7 +147,7 @@ fn proxy(real, nb, ns) { proxy_mode(real, nb, ns, 0) }
 fn noisy_proxy(real, nb, ns) { proxy_mode(real, nb, ns, 1) }
 
 fn proxy_mode(real, nb, ns, noise) {
-  match recv() {
+  receive {
     PCBody(fp) -> { send(fp, nb); proxy_mode(real, nb, ns, noise) }
     PCSnap(fp) -> { send(fp, ns); proxy_mode(real, nb, ns, noise) }
     editor.EdBody(wid, from) -> { let _s = send(real, editor.EdBody(wid, from)); proxy_mode(real, nb + 1, ns, noise) }

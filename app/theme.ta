@@ -2,8 +2,8 @@
 // file it points at) into app/color.ColorScheme. Parsing/validation are pure;
 // only load/load_from touch the filesystem. Unknown sections are ignored.
 
-import "github.com/tiancaiamao/adme:app/color"
-import "github.com/tiancaiamao/adme:app/toml"
+import "adme:app/color"
+import "adme:app/toml"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"

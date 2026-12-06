@@ -18,7 +18,7 @@
 # the script, raw output is the evidence.
 set -u
 cd "$(dirname "$0")/.." || exit 1
-TA=${TA:-$HOME/project/tinyactor-pin/tinyactor}
+TA=${TA:-$HOME/tools/ta-$(awk -F"\t" '$1 == "tinyactor" {print substr($4,1,7)}' tinyactor.lock 2>/dev/null)/tinyactor}
 N=${1:-1000000}
 HEAP=${2:-}
 bytes=$(seq 1 "$N" | wc -c | tr -d ' ')

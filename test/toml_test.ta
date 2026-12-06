@@ -2,7 +2,7 @@
 // CRLF, quoted/dotted keys, escapes, bool/int/array/inline tables, and
 // all-errors-not-first-error behaviour on bad input.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/toml"
+import "adme:app/toml"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"

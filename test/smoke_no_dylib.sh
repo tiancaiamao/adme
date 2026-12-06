@@ -9,9 +9,9 @@ root=$(pwd)
 fail=0
 say() { printf '%s\n' "$*"; }
 
-# 直跑 CLI 用的工具链：默认 = 钉住的 pin worktree（与 Makefile 的 TA_PIN_DIR、
+# 直跑 CLI 用的工具链：默认 = lock sha 的安装根（与 Makefile 的 TINYACTOR 默认、
 # scripts/adme **三处同源**，改一处必须同步另两处）；活树不再是默认。
-TINYACTOR="${TINYACTOR:-${TA_PIN_DIR:-$HOME/project/tinyactor-pin}/tinyactor}"
+TINYACTOR="${TINYACTOR:-$HOME/tools/ta-$(awk -F"\t" '$1 == "tinyactor" {print substr($4,1,7)}' tinyactor.lock 2>/dev/null)}"
 
 mv_dylib() {
   for m in text term; do

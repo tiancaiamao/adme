@@ -3,8 +3,8 @@
 // collection with per-field fallback, path rules, malformed input, truncation,
 // and the three derived tags following the loaded scheme.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/color"
-import "github.com/tiancaiamao/adme:app/theme"
+import "adme:app/color"
+import "adme:app/theme"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"

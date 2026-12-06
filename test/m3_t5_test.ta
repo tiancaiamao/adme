@@ -4,15 +4,15 @@
 // pend without producing a reply (no byte can reach a dead fd); a later event
 // cannot resurrect that pend; the root fid is usable again on reconnect.
 // expect: PASS
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/fs9p"
-import "github.com/tiancaiamao/adme:app/fs9pedge"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/fs9p"
+import "adme:app/fs9pedge"
 import "tinyactor:lib/fs"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
-import "tinyactor:lib/unixsock"
+import "adme:lib/unixsock"
 
 const NCHECKS = 9
 

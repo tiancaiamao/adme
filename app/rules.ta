@@ -10,7 +10,7 @@
 // ExecReq itself is sent straight to exec, never back into this mailbox from
 // us, so one hit = one request; two identical hits are two independent
 // deliveries and therefore two requests (no dedup state by design).
-import "github.com/tiancaiamao/adme:app/exec"
+import "adme:app/exec"
 import "tinyactor:lib/str"
 
 const PREFIX = "M3RULE "

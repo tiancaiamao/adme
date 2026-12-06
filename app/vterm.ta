@@ -44,12 +44,12 @@
 //              alive: returns the list of rendered frames (oldest first), or
 //              nil if the sink did not answer within 2s.
 
-import "github.com/tiancaiamao/adme:app/editor"
+import "adme:app/editor"
 import "tinyactor:lib/os"
-import "github.com/tiancaiamao/adme:app/renderer"
-import "github.com/tiancaiamao/adme:app/screen"
+import "adme:app/renderer"
+import "adme:app/screen"
 import "tinyactor:lib/str"
-import "tinyactor:lib/term"
+import "adme:lib/term"
 
 // message a test/T9 driver sends to read the collected state back
 pub type Vk {
@@ -93,7 +93,7 @@ pub fn start(mode, drv, scheme) {
 // Sink loop. State: scheme (used by renderer.render_with) and frames.
 // The editor sends Screen... Screen EdExit; a driver may send Snap.
 fn sink(mode, drv, scheme, frames) {
-  match recv() {
+  receive {
     Snap(rp) -> {
       send(rp, frames)
       sink(mode, drv, scheme, frames)

@@ -3,7 +3,7 @@
 // dylib in lib/). The C module name must stay exactly `text`: the externals
 // below decide dlopen("lib/text.<ext>"), so callers import it in
 // distribution-lib form —
-//   `import "tinyactor:lib/text"`
+//   `import "adme:lib/text"`
 // which the single-root contract (tinyactor docs/modules.md) resolves to
 //   <root>/vendor/tinyactor/lib/text.ta
 // — a link into the toolchain view that `make vendor` builds under .build/

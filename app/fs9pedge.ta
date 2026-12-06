@@ -13,11 +13,11 @@
 // t2_provider() is TEST-ONLY for the frozen wire goldens and is never called
 // from here: every production request gets the real Provider below.
 
-import "github.com/tiancaiamao/adme:app/addr"
-import "github.com/tiancaiamao/adme:app/buffer"
-import "github.com/tiancaiamao/adme:app/editor"
-import "github.com/tiancaiamao/adme:app/fs9p"
-import "github.com/tiancaiamao/adme:app/view"
+import "adme:app/addr"
+import "adme:app/buffer"
+import "adme:app/editor"
+import "adme:app/fs9p"
+import "adme:app/view"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 

@@ -3,8 +3,8 @@
 //
 // Fixtures live in a fresh /tmp dir (vm.time_us suffix); no repo/HOME files
 // are touched. TDD RED for B3-3: this test is written before app/plumber.ta.
-import "github.com/tiancaiamao/adme:app/keyscfg"
-import "github.com/tiancaiamao/adme:app/plumber"
+import "adme:app/keyscfg"
+import "adme:app/plumber"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
 import "tinyactor:lib/path"

@@ -12,7 +12,7 @@
 # most of its arena in the COMPILE half, which masks the editor-side signal.
 set -u
 cd "$(dirname "$0")/.." || exit 1
-TA=${TA:-$HOME/project/tinyactor-pin/tinyactor}
+TA=${TA:-$HOME/tools/ta-$(awk -F"\t" '$1 == "tinyactor" {print substr($4,1,7)}' tinyactor.lock 2>/dev/null)/tinyactor}
 IMG=${TMPDIR:-/tmp}/adme-output-queue.tabc
 
 TA_COMPILE_HEAP=268435456 "$TA" build test/output_queue_alloc_test.ta "$IMG" || exit $?
