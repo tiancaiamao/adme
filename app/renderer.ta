@@ -48,7 +48,7 @@ import "tinyactor:lib/list"
 const ESC = "\x1b"
 
 pub type Cache {
-  Cache(tag: string, ansi: string)
+  Cache(tag: String, ansi: String)
 }
 
 // Screen -> one full frame with the built-in ad default scheme.

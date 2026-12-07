@@ -17,7 +17,7 @@ const CHUNK = 8000 // Twrite frame = 23 bytes header + data; stay under msize
 const NOFID = 4294967295
 
 type Reply {
-  Reply(fd: int, tag: int, kind: string, value: string)
+  Reply(fd: Int, tag: Int, kind: String, value: String)
 }
 
 pub fn run(path, verb, target, argdata) {

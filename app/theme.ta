@@ -15,7 +15,7 @@ pub type Loaded {
 }
 
 type C2CR { C2CR(c: color.Color, errors: List(String)) }
-type C2BR { C2BR(b: int, errors: List(String)) }
+type C2BR { C2BR(b: Int, errors: List(String)) }
 type C2SR { C2SR(syn: List(color.Syn), errors: List(String)) }
 type C2StR { C2StR(st: color.Styles, errors: List(String)) }
 

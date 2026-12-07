@@ -29,24 +29,24 @@ import "adme:lib/ts"
 import "tinyactor:lib/option"
 
 pub type Cfg {
-  Cfg(on: int, parser_dir: string, query_dir: string, maps: List(FileMap), explicit: List(FileMap))
+  Cfg(on: Int, parser_dir: String, query_dir: String, maps: List(FileMap), explicit: List(FileMap))
 }
 
 pub type FileMap {
-  FileMap(lang: string, extensions: List(String), filenames: List(String), first_lines: List(String))
+  FileMap(lang: String, extensions: List(String), filenames: List(String), first_lines: List(String))
 }
 
 // The semantic layer's line/column run. Screen turns it into its own StyleRun
 // and puts it BELOW search / selection / dot.
 pub type SynRun {
-  SynRun(ln: int, col: int, len: int, tag: string)
+  SynRun(ln: Int, col: Int, len: Int, tag: String)
 }
 
 pub type Frame {
-  Frame(runs: List(SynRun), msg: string)
+  Frame(runs: List(SynRun), msg: String)
 }
 
-type Cap { Cap(start: int, end: int, tag: string) }
+type Cap { Cap(start: Int, end: Int, tag: String) }
 
 // Bounded context window: visible rows + up to CTX_LINES-visible rows above;
 // one parse per frame, never the whole file. The line/byte caps bound cost;
@@ -59,11 +59,11 @@ const FRAME_BUDGET_MS = 16
 
 // start/count are the absolute file lines handed to the parser; clipped=1
 // means context was cut above the visible rows (see the header comment).
-pub type Window { Window(start: int, count: int, clipped: int) }
+pub type Window { Window(start: Int, count: Int, clipped: Int) }
 
 // The visible slice inside the parsed context window: exact rows to colour,
 // plus the byte offset/length of their joined text for the overlap query.
-type Visible { Visible(lines: List(String), base: int, vlen: int) }
+type Visible { Visible(lines: List(String), base: Int, vlen: Int) }
 
 // Byte bounds of exactly `n` newline-separated rows inside `text`, starting
 // at byte `off`. Pure C-level char scans: no prefix string is allocated.
@@ -174,7 +174,7 @@ fn langs(ms : List(FileMap)) -> List(String) {
   }
 }
 
-fn lang_of(m : FileMap) -> string {
+fn lang_of(m : FileMap) -> String {
   match m { FileMap(l, _, _, _) -> l }
 }
 
@@ -207,7 +207,7 @@ fn maps_for(ls, es) {
   }
 }
 
-fn field_vals(es, lang : string, key : string) -> List(string) {
+fn field_vals(es, lang : String, key : String) -> List(String) {
   match es {
     nil -> nil
     cons(toml.Entry(p, toml.VArray(vs)), t) ->
@@ -278,7 +278,7 @@ fn detect_maps(ms, base, first) {
   }
 }
 
-fn match_map(m : FileMap, base : string, first : string) -> string {
+fn match_map(m : FileMap, base : String, first : String) -> String {
   match m {
     FileMap(lang, exts, names, pres) -> {
       if in_str(base, names) == 1 {
@@ -295,14 +295,14 @@ fn match_map(m : FileMap, base : string, first : string) -> string {
   }
 }
 
-fn in_str(s : string, ss : List(string)) -> int {
+fn in_str(s : String, ss : List(String)) -> Int {
   match ss {
     nil -> 0
     cons(h, t) -> if str.eq(s, h) { 1 } else { in_str(s, t) }
   }
 }
 
-fn prefix_in(s : string, ps : List(string)) -> int {
+fn prefix_in(s : String, ps : List(String)) -> Int {
   match ps {
     nil -> 0
     cons(h, t) ->
@@ -314,12 +314,12 @@ fn prefix_in(s : string, ps : List(string)) -> int {
   }
 }
 
-fn base_of(p : string) -> string {
+fn base_of(p : String) -> String {
   let i = last_of(p, 47)
   str.substr(p, i + 1, str.length(p) - i - 1)
 }
 
-fn ext_of(base : string) -> string {
+fn ext_of(base : String) -> String {
   let i = last_of(base, 46)
   if i < 0 || i == str.length(base) - 1 {
     ""
@@ -334,7 +334,7 @@ fn last_from(s, ch, i) {
   if i < 0 { -1 } else { if str.char_at(s, i) == ch { i } else { last_from(s, ch, i - 1) } }
 }
 
-pub fn explicit(c, lang : string) -> int {
+pub fn explicit(c, lang : String) -> Int {
     match c { Cfg(_, _, _, _, xs) -> in_str(lang, langs(xs)) }
 }
 
@@ -492,7 +492,7 @@ fn caps_in_range(s, lo, hi) { caps_from(s, 0, str.length(s), lo, hi) }
 // Byte spans of the visible rows in joined-text coordinates, with their
 // absolute line numbers. Sorted by start; used by both the fast sweep and the
 // out-of-order fallback.
-type LineSpan { LineSpan(no: int, start: int, end: int, text: string) }
+type LineSpan { LineSpan(no: Int, start: Int, end: Int, text: String) }
 
 fn line_spans(lines, base, first) {
   line_spans_at(lines, base, first, nil)
@@ -578,7 +578,7 @@ fn runs_for_hits(text, no, st, en, hits, off, col, acc) {
 // reached: a target inside a multi-byte char lands at that char's END, exactly
 // like view.col_of_byte(). Carrying that boundary prevents the next capture
 // from re-decoding a continuation byte as a separate (width-1) character.
-type ColAt { ColAt(col: int, at: int) }
+type ColAt { ColAt(col: Int, at: Int) }
 
 fn advance_to(text, i, col, target) {
   if i >= target { ColAt(col, i) } else {
@@ -665,7 +665,7 @@ fn clip_all(rs, cols) {
 // ad/neovim "later wins": each new run clips every earlier run on its line.
 // Runs live in per-line buckets, so a 100-run frame clips ~5 peers instead of
 // re-walking all 100 runs for every insertion (O(runs²) -> O(runs × lines)).
-type Bucket { Bucket(line: int, runs: List(SynRun)) }
+type Bucket { Bucket(line: Int, runs: List(SynRun)) }
 
 pub fn merge_runs(rs) { sort_runs(flatten_buckets(merge_buckets(rs, nil))) }
 

@@ -28,7 +28,7 @@ import "tinyactor:lib/list"
 // One decoded character: Unicode codepoint + bytes consumed (>=1 whenever
 // i < length; Cp(-1, 0) only past the end).
 pub type Cp {
-  Cp(cp: int, n: int)
+  Cp(cp: Int, n: Int)
 }
 
 // Clamp v into [lo, hi] (hi < lo -> lo, so callers may pass any bounds).

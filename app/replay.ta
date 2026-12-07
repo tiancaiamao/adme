@@ -106,17 +106,17 @@ type RpTick {
 // ---- JSON value -----------------------------------------------------------
 
 type JV {
-  JS(s: string)
-  JI(n: int)
+  JS(s: String)
+  JI(n: Int)
 }
 
 // Typed parse pairs. TA's cons is monomorphic in a function, so a parser
 // returning (value . next-index) needs a named constructor per value type.
-type PStr { PStr(s: string, next: int) }
-type PInt { PInt(n: int, next: int) }
-type PMem { PMem(items: List(JMem), next: int) }
-type PVal { PVal(v: JV, next: int) }
-type JMem { JMem(key: string, val: JV) }
+type PStr { PStr(s: String, next: Int) }
+type PInt { PInt(n: Int, next: Int) }
+type PMem { PMem(items: List(JMem), next: Int) }
+type PVal { PVal(v: JV, next: Int) }
+type JMem { JMem(key: String, val: JV) }
 fn ps_next(r) { match r { PStr(_, i) -> i } }
 fn ps_s(r) { match r { PStr(x, _) -> x } }
 fn pi_n(r) { match r { PInt(n, _) -> n } }
@@ -133,7 +133,7 @@ fn jm_val(e) { match e { JMem(_, v) -> v } }
 // RIn: a stdin batch with its send-side stamp (record-mode t0); RDone:
 // main has quiesced the session — write the accumulated jsonl and end.
 pub type RMsg {
-  RIn(s: string, t0: int)
+  RIn(s: String, t0: Int)
   RDone
 }
 
@@ -538,7 +538,7 @@ fn jint_of(o, k, dflt) {
 // ended in a lone ESC (the 41ms rule above).
 type Se {
   NoSess
-  Se(ed, snk, eref, sref, nf: int, last: string, esc: bool)
+  Se(ed, snk, eref, sref, nf: Int, last: String, esc: Bool)
 }
 
 // Bs: bench accounting (nil when --bench is off). ot0 = stamp taken right
@@ -546,24 +546,24 @@ type Se {
 // FIFO of send-side t0s awaiting their frame; lats/opens accumulate
 // newest-first, reversed once for the report.
 type Bs {
-  Bs(on: bool, ot0: int, obytes: int, pend, lats, opens, fc: bool, fexp: int)
+  Bs(on: Bool, ot0: Int, obytes: Int, pend, lats, opens, fc: Bool, fexp: Int)
 }
 
 // Wf: wait_frame/settle outcome (a typed pair — the ad-hoc cons('ok, ...)
 // protocol typechecks but leaves the inference order-fragile).
 type Wf {
   WOk(se, bs)
-  WErr(m: string)
+  WErr(m: String)
 }
 type QRes {
   QOk
-  QErr(m: string)
+  QErr(m: String)
 }
 type OpenRes {
   OpenOk(se, bs)
-  OpenErr(m: string)
+  OpenErr(m: String)
 }
-type OpenLat { OpenLat(bytes: int, ms: int) }
+type OpenLat { OpenLat(bytes: Int, ms: Int) }
 fn ol_bytes(r) { match r { OpenLat(n, _) -> n } }
 fn ol_ms(r) { match r { OpenLat(_, m) -> m } }
 
@@ -577,10 +577,10 @@ fn bs_off() { Bs(false, -1, 0, nil, nil, nil, false, 0) }
 // in this process's mailbox (self() was handed to vterm.start at open).
 type Load {
   LoadOk(dirs: List(List(JMem)))
-  LoadErr(line: int)
+  LoadErr(line: Int)
 }
 
-pub fn run(fixture, bench) -> int {
+pub fn run(fixture, bench) -> Int {
   let txt = file.read(fixture)
   if null?(txt) {
     err(str.concat("cannot read fixture ", fixture))
@@ -1218,7 +1218,7 @@ fn finish(se, bs) {
 // report: bench lines (perf marks never flip the exit code — overruns are
 // recorded in state.md Known Issues by the acceptance run, not hidden
 // behind a red suite).
-fn report(bs) -> int {
+fn report(bs) -> Int {
   match bs {
     Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
       if !(on) {

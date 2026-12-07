@@ -62,7 +62,7 @@ pub type Vk {
 // Defined here (not in replay.ta) because vterm must not import replay
 // (import cycle: replay -> vterm).
 pub type VFrame_msg {
-  VFrame(summary: string, t1: int)
+  VFrame(summary: String, t1: Int)
 }
 
 // default virtual geometry (design §4.9 baseline; no TIOCGWINSZ without tty)

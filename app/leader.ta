@@ -30,13 +30,13 @@
 import "tinyactor:lib/str"
 
 pub type LBind {
-  LGroup(path: string, key: string)
-  LCommand(path: string, key: string, name: string)
+  LGroup(path: String, key: String)
+  LCommand(path: String, key: String, name: String)
 }
 
 pub type LStep {
-  LMore(path: string)
-  LRun(cmd: string)
+  LMore(path: String)
+  LRun(cmd: String)
   LCancel
 }
 

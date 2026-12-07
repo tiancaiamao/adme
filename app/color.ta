@@ -7,7 +7,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
 pub type Color {
-  Color(r: int, g: int, b: int)
+  Color(r: Int, g: Int, b: Int)
 }
 
 pub type Styles {
@@ -15,7 +15,7 @@ pub type Styles {
 }
 
 pub type Syn {
-  Syn(tag: string, styles: Styles)
+  Syn(tag: String, styles: Styles)
 }
 
 pub type ColorScheme {

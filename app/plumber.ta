@@ -21,17 +21,17 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
 pub type Rule {
-  Rule(name: string, pattern: string, action: string)
+  Rule(name: String, pattern: String, action: String)
 }
 
 pub type PConfig {
-  PConfig(rules: List(Rule), errors: List(String), defaults: int, open_cmd: string)
+  PConfig(rules: List(Rule), errors: List(String), defaults: Int, open_cmd: String)
 }
 
 pub type Action {
-  ActOpen(path: string)
-  ActOpenLine(path: string, line: string)
-  ActExec(script: string)
+  ActOpen(path: String)
+  ActOpenLine(path: String, line: String)
+  ActExec(script: String)
   NoRule
 }
 
@@ -78,7 +78,7 @@ pub fn from_text(text) {
 // becomes ONE entry whose path is plumber/rule/web/pattern. Rules are therefore
 // accumulated by table name, in first-seen order, and validated at the end.
 type Partial {
-  Partial(name: string, pattern: string, action: string, has_p: int, has_a: int)
+  Partial(name: String, pattern: String, action: String, has_p: Int, has_a: Int)
 }
 
 fn collect(es, parts, errs, defs, cmd) {

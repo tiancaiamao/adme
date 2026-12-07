@@ -28,7 +28,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/result"
 
 pub type FileData {
-  FileData(text: string, crlf: int, mtime: int, err: string)
+  FileData(text: String, crlf: Int, mtime: Int, err: String)
 }
 
 // open_file: a directory opens as a sorted, plain-text listing (acme-style:

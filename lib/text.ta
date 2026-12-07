@@ -17,14 +17,14 @@
 // Do NOT "fix" this spelling to …adme:lib/text until tinyactor stops mangling
 // pure-external declaration units (tinyactor issue #433).
 //
-external fn text.new() -> int
-external fn text.free(int) -> int
-external fn text.insert(int, int, string) -> int
-external fn text.delete(int, int, int) -> string
-external fn text.length(int) -> int
-external fn text.slice(int, int, int) -> string
-external fn text.line_of(int, int) -> int
-external fn text.pos_of_line(int, int) -> int
-external fn text.char_width(int) -> int
-external fn text.dirty(int) -> int
-external fn text.set_clean(int) -> int
+external fn text.new() -> Int
+external fn text.free(Int) -> Int
+external fn text.insert(Int, Int, String) -> Int
+external fn text.delete(Int, Int, Int) -> String
+external fn text.length(Int) -> Int
+external fn text.slice(Int, Int, Int) -> String
+external fn text.line_of(Int, Int) -> Int
+external fn text.pos_of_line(Int, Int) -> Int
+external fn text.char_width(Int) -> Int
+external fn text.dirty(Int) -> Int
+external fn text.set_clean(Int) -> Int

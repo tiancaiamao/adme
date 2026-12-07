@@ -19,10 +19,10 @@ import "adme:app/win"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 
-type Cell { Cell(x: int, w: int, text: string, runs: List(StyleRun)) }
-type Vis { Vis(gw: int, top: int, lft: int, lines: List(String)) }
-type Vis0 { Vis0(top: int, lines: List(String)) }
-type DumpLayout { DumpLayout(si: int, li: int, tops: List(Int), lines: List(String)) }
+type Cell { Cell(x: Int, w: Int, text: String, runs: List(StyleRun)) }
+type Vis { Vis(gw: Int, top: Int, lft: Int, lines: List(String)) }
+type Vis0 { Vis0(top: Int, lines: List(String)) }
+type DumpLayout { DumpLayout(si: Int, li: Int, tops: List(Int), lines: List(String)) }
 
 // M1-T2 (design §4.7.3): the part of a SELECTION that lands on one body line —
 // the absolute line index and the byte range inside that line. The editor derives
@@ -30,7 +30,7 @@ type DumpLayout { DumpLayout(si: int, li: int, tops: List(Int), lines: List(Stri
 // run, so "which cells are selected" is a pure function of the span list and the
 // line text, exactly like a search Hit.
 pub type SelSpan {
-  SelSpan(line: int, start: int, end: int)
+  SelSpan(line: Int, start: Int, end: Int)
 }
 
 // design §4.2 verbatim. col/len are DISPLAY columns (non-overlapping,
@@ -40,30 +40,30 @@ pub type SelSpan {
 // it through ColorScheme. Tags follow the §4.7.11 vocabulary — default /
 // dot / search / error / signcol / sep / bar.
 pub type StyleRun {
-  StyleRun(col: int, len: int, tag: string)
+  StyleRun(col: Int, len: Int, tag: String)
 }
 
 // design §4.2 verbatim.
 pub type Row {
-  Row(text: string, runs: list)
+  Row(text: String, runs)
 }
 
 // Screen-space caret: 0-based row/col (renderer adds the +1 for CUP).
 pub type Cursor {
-  Cursor(row: int, col: int)
+  Cursor(row: Int, col: Int)
 }
 
 // design §4.2 five fields verbatim + header/message extras (see header) +
 // `mode` (P2-T1: the editor's mode string, editor.ta mode_of).
 pub type Screen {
-  Screen(rows: int, cols: int, body: list, cmdline: string, cursor: Cursor, header: Row, message: Row, mode: string, disp: Disp)
+  Screen(rows: Int, cols: Int, body, cmdline: String, cursor: Cursor, header: Row, message: Row, mode: String, disp: Disp)
 }
 
 // M3.5: the gutter/lft view is built at construction time but kept beside the
 // legacy `body`/`cursor` so screen.dump() (goldens, replay, unit tests) keeps
 // the pre-M3.5 structure. Only renderer.render() consumes `disp`.
 pub type Disp {
-  Disp(rows: list, cursor: Cursor)
+  Disp(rows, cursor: Cursor)
 }
 
 // ---- mode indicator + native-cursor shape (A1-R1', user ruling Q1) ----
@@ -106,7 +106,7 @@ pub fn mode_cursor(mode) {
 // A search hit: absolute line index + byte range [start, end) of the match
 // (byte ranges, because text.c and input are byte-indexed).
 pub type Hit {
-  Hit(line: int, start: int, end: int)
+  Hit(line: Int, start: Int, end: Int)
 }
 
 // ---- geometry (shared by layout + renderer) ----
@@ -342,15 +342,15 @@ fn nth_rect(gs, i, f) {
 }
 
 pub type SepR {
-  SepR(y: int, x: int, w: int, inv: int, tag: string)
+  SepR(y: Int, x: Int, w: Int, inv: Int, tag: String)
 }
 
 pub type SepC {
-  SepC(x: int, y: int, h: int)  // dir=1 gutter column: plain ASCII '|', no SGR
+  SepC(x: Int, y: Int, h: Int)  // dir=1 gutter column: plain ASCII '|', no SGR
 }                                // (§4.7.8 — an `inv` field used to live here; it
                                 // had no other consumer and was removed, see sc_cells)
 
-type SepWalk { SepWalk(rows: List(SepR), cols: List(SepC), cells: int) }
+type SepWalk { SepWalk(rows: List(SepR), cols: List(SepC), cells: Int) }
 fn sw_rows(r) { match r { SepWalk(a, _, _) -> a } }
 fn sw_cols(r) { match r { SepWalk(_, b, _) -> b } }
 fn sw_cells(r) { match r { SepWalk(_, _, c) -> c } }
@@ -667,7 +667,7 @@ pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, messag
 // editor.any_file_dirty). Lines/top come from the window (design §4.2 BView
 // snapshot); `wname` is the file path or the non-file buffer name (`+output`).
 pub type Pane {
-  Pane(lines: list, top: int, wname: string, dirty: int, lft: int, ntot: int)
+  Pane(lines, top: Int, wname: String, dirty: Int, lft: Int, ntot: Int)
 }
 
 // build_panes_sel(rows, cols, header, panes, t, fw, cur_line, cur_byte,

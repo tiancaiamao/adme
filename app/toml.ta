@@ -6,29 +6,29 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
 pub type Val {
-  VStr(string)
-  VBool(int)
-  VInt(int)
+  VStr(String)
+  VBool(Int)
+  VInt(Int)
   VTable(List(Field))
   VArray(List(Val))
 }
 
-pub type Field { Field(key: string, val: Val) }
+pub type Field { Field(key: String, val: Val) }
 pub type Entry { Entry(path: List(String), val: Val) }
 pub type TomlDoc { TomlDoc(entries: List(Entry), errors: List(String)) }
 
 type C2PV {
-  C2Ok(val: Val, next: int)
-  C2Err(msg: string, next: int)
+  C2Ok(val: Val, next: Int)
+  C2Err(msg: String, next: Int)
 }
 type C2KP {
-  C2KP(path: List(String), err: string)
+  C2KP(path: List(String), err: String)
 }
 type C2Res {
   C2Res(entries: List(Entry), errors: List(String))
 }
 type C2US {
-  C2US(val: string, err: string)
+  C2US(val: String, err: String)
 }
 
 // parse: normalize CRLF, walk lines, keep a table-header prefix. Each entry
@@ -124,7 +124,7 @@ fn assign(txt, no, prefix, acc, errs, rest, nno) {
   }
 }
 
-fn err_at(no : int, msg : string, errs : List(string)) -> List(string) {
+fn err_at(no : Int, msg : String, errs : List(String)) -> List(String) {
   cons(str.concat("line ", str.concat(str.from_int(no), str.concat(": ", msg))), errs)
 }
 

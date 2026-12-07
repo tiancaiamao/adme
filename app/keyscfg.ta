@@ -18,7 +18,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
 pub type Bind {
-  Bind(tokens: List(String), kind: string, payload: string)
+  Bind(tokens: List(String), kind: String, payload: String)
 }
 
 pub type Config {

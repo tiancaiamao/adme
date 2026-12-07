@@ -31,15 +31,15 @@ import "tinyactor:lib/str"
 // design §5.1 command ADT; Unknown(msg) carries the offending word (or ""
 // for an empty cmdline) for the status line.
 pub type Cmd {
-  Write(path: string) // path may be "" = current file (resolve_write)
-  ForceWrite(path: string) // explicit overwrite; no path argument
-  Quit(force: int)    // 0 = plain :q, 1 = :q!
+  Write(path: String) // path may be "" = current file (resolve_write)
+  ForceWrite(path: String) // explicit overwrite; no path argument
+  Quit(force: Int)    // 0 = plain :q, 1 = :q!
   WriteQuit
     // M1.1 (design §4.7.4): an EXTRA command, deliberately not a window key —
   // it kills the child the exec actor is running right now, nothing else.
   Kill
-  Search(pattern: string)
-  Unknown(msg: string)
+  Search(pattern: String)
+  Unknown(msg: String)
 }
 
 // parse: cmdline buffer content (with or without leading ':' / '/') -> Cmd.
