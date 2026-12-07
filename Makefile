@@ -303,8 +303,8 @@ test-deps: ta-gate toolchain-check $(DYLIBS) vendor
 IS_TEST_GOAL := $(filter test,$(MAKECMDGOALS))
 
 test: $(if $(IS_TEST_GOAL),test-deps)
-	@$(if $(IS_TEST_GOAL),echo "  TEST  all groups ($(TEST_GROUPS)) — TINYACTOR=$(TA_CLI)",:)
-	@$(if $(IS_TEST_GOAL),$(TEST_ENV) $(RUN_ALL),:)
+	@$(if $(IS_TEST_GOAL),echo "  TEST  all groups ($(TEST_GROUPS))$(if $(SHARD), [shard $(SHARD)]) — TINYACTOR=$(TA_CLI)",:)
+	@$(if $(IS_TEST_GOAL),$(TEST_ENV) $(RUN_ALL) $(SHARD),:)
 
 # 单组：$(@:test_%=%) 把目标名折成组名（变量名 `@` 的替换引用）
 test_ta test_golden test_tty test_contrib test_replay test_bench: test-deps
