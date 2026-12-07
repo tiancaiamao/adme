@@ -6,6 +6,7 @@
 # Usage:
 #   sh test/run_all.sh                # all groups (same as `make test`)
 #   sh test/run_all.sh ta golden      # only the named groups
+#   sh test/run_all.sh 'ta@1/3'       # ta 组切片 I/N（CI 矩阵并行用；切片合起来 = 全量）
 #
 # Groups are an EXCLUSIVE partition (every case runs exactly once):
 #   ta      test/*_test.ta minus the golden one
@@ -63,10 +64,25 @@ for g in $SELECTED; do
         [ "$g" = "$k" ] && ok=1
     done
     [ "$g" = "m1" ] && ok=1    # meta-group: the M1 subset, selected alone
+    case "$g" in ta@*) ok=1 ;; esac    # ta@I/N: ta 组切片（下面解析，非法值在 ta 块前报错）
     if [ "$ok" -eq 0 ]; then
         echo "error: unknown group '$g' (known: $ALL_GROUPS)" >&2
         exit 2
     fi
+done
+# 解析 ta@I/N 切片（CI 矩阵把 ta 组拆到多个 job 并行；本地缺省不切片）。
+# round-robin（idx % N）而非连续切块：ta 里单文件耗时重尾，轮转分摊更匀。
+# 非法值（非数字、越界）fail-loud，静默全跑会让 CI 假装并行了。
+TA_CHUNK_I="" TA_CHUNK_N=""
+for g in $SELECTED; do
+    case "$g" in
+        ta@*)
+            i="${g#ta@}"; n="${i#*/}"; i="${i%%/*}"
+            case "$i$n" in *[!0-9]*) echo "error: bad slice '$g' (want ta@I/N, I=1..N)" >&2; exit 2 ;; esac
+            [ "$n" -ge 1 ] && [ "$i" -ge 1 ] && [ "$i" -le "$n" ] || { echo "error: bad slice '$g' (want 1<=I<=N)" >&2; exit 2; }
+            TA_CHUNK_I="$i" TA_CHUNK_N="$n"
+            ;;
+    esac
 done
 selected() { for g in $SELECTED; do [ "$g" = "$1" ] && return 0; done; return 1; }
 
@@ -246,10 +262,15 @@ case_replay() { # $1 = fixture, $2 = case id
 }
 
 # ---- ta: every test/*_test.ta except the golden one ----------------------
-if selected ta; then
-    echo "== group ta: tinyactor unit tests (test/*_test.ta)"
+if selected ta || [ -n "$TA_CHUNK_N" ]; then
+    echo "== group ta: tinyactor unit tests (test/*_test.ta)${TA_CHUNK_N:+ [shard $TA_CHUNK_I/$TA_CHUNK_N]}"
+    idx=0
     for t in test/*_test.ta; do
         [ -f "$t" ] || continue
+        idx=$((idx + 1))
+        if [ -n "$TA_CHUNK_N" ] && [ $((idx % TA_CHUNK_N)) -ne $((TA_CHUNK_I - 1)) ]; then
+            continue    # 切片：轮转分配（列表 = glob 排序，各 shard 一致）
+        fi
         if [ "$t" = "test/screen_test.ta" ]; then
             continue    # golden group
         fi
