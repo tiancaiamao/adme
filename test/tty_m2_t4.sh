@@ -8,7 +8,7 @@
 #      LITERAL (single-quote escaping is a screen fact)
 #   2. `<` = stdout INSERTED at the range's start, range text kept:
 #      `:1,2<printf 'XY\n'` -> `XYaba` on row 1, `exec: exit 0`
-#   3. `>` = stdout DISCARDED: `:3,3>wc -l` runs, exits 0, the body and
+#   3. `>` = stdout DISCARDED: `:3,3>false` runs, exits 1, the body and
 #      `+output` show nothing new
 #   4. CRLF (FIX2): a child that writes \r\n lands in the buffer as \n-only
 #      (dev_acc), but the FILE's own convention is never flipped by output —
@@ -95,14 +95,20 @@ cnt() { # $1 = frame no, $2 = needle -> occurrences
 say "== tty_m2_t4 (M2-T4 sigils at a real pty ${ROWS}x${COLS})"
 
 drive_rc=0
-pty_drive --log "$d/t.log" --rows "$ROWS" --cols "$COLS" \
+# 每步的 --wait 必须用本步独有的标记：消息行会一直显示上一条命令的
+# 'exec: exit 0'，等这个串的 wait 会被残留消息立即满足 —— 同步形同虚设，
+# 后续 --send 全部拥成一次按键突发；空闲机器靠 --sleep 1 的时序运气过关，
+# 慢机/负载下命令没跑完就被发下一串，序列直接发散（CI 二/三跑的 '[aba'
+# 60s 不出现就是选区落在了第 1 行的 XY 上）。--step-timeout 60 只是慢机
+# 余量；会话层 pty_drive 默认 120s、run_all 外层硬超时 240s 仍在内层之前兜底。
+pty_drive --log "$d/t.log" --rows "$ROWS" --cols "$COLS" --step-timeout 60 \
     --shell "stty rows $ROWS cols $COLS
         sh '$PWD/scripts/adme' '$d/f.txt' 2>'$d/t.err'
         echo ADME-RC=\$? > '$d/rc'" \
-    --send ':1,3|echo\r' --wait 'exec: exit 0' \
-    --send ':1,2<printf '"'"'XY\\n'"'"'\r' --wait 'exec: exit 0' \
-    --send ':3,3>wc -l\r' --wait 'exec: exit 0' \
-    --send ':3,3|echo\r' --wait 'exec: exit 0' \
+    --send ':1,3|echo\r' --wait 'aba aba $(id -u)' \
+    --send ':1,2<printf '"'"'XY\\n'"'"'\r' --wait 'XY' \
+    --send ':3,3>false\r' --wait 'exec: exit 1' \
+    --send ':3,3|echo Q4\r' --wait 'Q4' \
     --send ':2\r' --sleep 1 \
     --send 'vll' --sleep 1 \
     --send ':|printf '"'"'[%s|%s]\\n'"'"'\r' --wait '[aba' \
@@ -189,7 +195,7 @@ fi
 # ---- 3. `>` = stdout discarded, body untouched ---------------------------
 f3=$(frame_of '$(id -u)')
 if [ -n "$f3" ]; then
-    ok "GT: after wc -l the body is intact (dollar-line still drawn, frame $f3)"
+    ok "GT: after false the body is intact (dollar-line still drawn, frame $f3)"
 else
     bad "GT: the dollar-line vanished — GT mutated the body"
 fi

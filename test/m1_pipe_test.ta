@@ -664,10 +664,14 @@ fn main() {
   let _qr = quiesce(snk_r, 2000)
   let t_r18 = time.monotonic_ms()
   keys(p_ed(pr), "V|sh -c 'printf 0123456789; sleep 300'\r")
+  // 有界性的预算：watchdog 是 100×sleep 0.1 的逐次 fork 循环，3 vCPU 的 CI
+  // runner 上实测膨胀到 ~19s（本地 ~10s）。"10s 死限"的行为断言不变 ——
+  // 事件必须在 30s 内到达（watchdog 若死掉，wait_dump 的 30s 先失败），
+  // 只把墙钟上界放到与 wait_dump 同一预算（CI 慢机余量）。
   let _wr = wait_dump(snk_r, "exec: timeout", 30000)
   let el_r18 = time.monotonic_ms() - t_r18
-    let r26 = check_bool(str.concat("R18 a grandchild holding the stdout pipe cannot outrun the deadline within 12s (got ", str.concat(str.from_int(el_r18), "ms) (`sh -c` + sleep 300)")),
-    has(_wr, "exec: timeout") && el_r18 <= 12000)
+    let r26 = check_bool(str.concat("R18 a grandchild holding the stdout pipe cannot outrun the deadline within 30s (got ", str.concat(str.from_int(el_r18), "ms) (`sh -c` + sleep 300)")),
+    has(_wr, "exec: timeout") && el_r18 <= 30000)
   let r27 = check_str("R18b ... and the truncated partial stdout is NOT written into the buffer (143 semantics)",
     wait_whole(p_buf(pr), "abcdefghij\n", 4000), "abcdefghij\n")
 

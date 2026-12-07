@@ -27,15 +27,17 @@
 # delete the line). The summary always prints "known red N / new red M".
 #
 # Override the tinyactor CLI with TINYACTOR=/path/to/tinyactor (both shapes
-# work: the CLI path or the toolchain tree root). 缺省 = 钉住的 pin worktree
-# （见下面 TINYACTOR 那行）。
+# work: the CLI path or the toolchain tree root）。缺省 = lock sha 安装根里的
+# tinyactor CLI（见下面 TINYACTOR 那行）—— case_ta 直接执行它（`$TINYACTOR run`），
+# 所以缺省必须是**二进制**而不是根目录；make 侧 TEST_ENV 传的也是 $(TA_CLI)。
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 
-# 默认工具链 = lock sha 的安装根（与 Makefile、scripts/adme **三处同源**，
-# 改一处必须同步另两处）；多版本并存：一个安装根一个 ta-<sha7> 目录，互不覆盖。
-TINYACTOR="${TINYACTOR:-$HOME/tools/ta-$(awk -F"\t" '$1 == "tinyactor" {print substr($4,1,7)}' tinyactor.lock 2>/dev/null)}"
+# 默认工具链 = lock sha 的安装根下的 tinyactor CLI（与 Makefile、scripts/adme
+# **三处同源**，改一处必须同步另两处）；多版本并存：一个安装根一个 ta-<sha7>
+# 目录，互不覆盖。
+TINYACTOR="${TINYACTOR:-$HOME/tools/ta-$(awk -F"\t" '$1 == "tinyactor" {print substr($4,1,7)}' tinyactor.lock 2>/dev/null)/tinyactor}"
 # C2: tty cases get an empty HOME (below), so resolve the toolchain against the
 # real HOME first and make it absolute before that override takes effect.
 case "$TINYACTOR" in
