@@ -79,7 +79,7 @@ mods="text term unixsock ts"
 #      （工具链自测产出的 DWARF bundle，绝不可能是 .ta；剪掉后递归开销回到顶层量级）
 # 只列路径、不读内容、不 hash —— 代价见 design §4.6（2 次 find + 1 次读清单）。
 image_srcs() {
-    find . \( -path ./.git -o -path ./.pge \) -prune -o \
+        find . \( -path ./.git -o -path ./.pge -o -path ./.build/tinyactor-view \) -prune -o \
         \( -name '*.ta' -o -type d \) -print 2>/dev/null
     find "$tree/lib" \( -name '*.dSYM' -o -name .git \) -prune -o \
         -name '*.ta' -print 2>/dev/null
@@ -147,7 +147,7 @@ stale_targets() {
     # (a)  内容变新：`find -newer`（亚秒精度）扫仓内全部 .ta + 工具链 .ta/种子。
     if [ ! -s "$image" ] \
     || [ "$(image_srcs)" != "$(cat "$srcs_file" 2>/dev/null)" ] \
-    || [ -n "$(find . \( -path ./.git -o -path ./.pge \) -prune -o -name '*.ta' -newer "$image" -print -quit 2>/dev/null)" ] \
+        || [ -n "$(find . \( -path ./.git -o -path ./.pge -o -path ./.build/tinyactor-view \) -prune -o -name '*.ta' -newer "$image" -print -quit 2>/dev/null)" ] \
     || [ -n "$(find "$tree/lib" \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -newer "$image" -print -quit 2>/dev/null)" ] \
     || [ -n "$(find "$tavm" "$tinyactor" "$tree/lib/bootstrap.tabc" -newer "$image" -print -quit 2>/dev/null)" ]; then
         printf '%s\n' "$image"

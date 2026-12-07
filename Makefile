@@ -136,10 +136,11 @@ SRCS_DUMP := TINYACTOR='$(TA_ROOT)' ./scripts/adme --print-image-srcs
 # 新增目录本身也触发。排除 .git/ .pge/（`-path` 是**根相对**路径，只剪根这两处；理由见
 # design §4.6「覆盖范围」）；`.build/` **不**排除（R2-FIX3：其下清单/tmp 产物都不是 .ta
 # ⇒ 扫根 .build/ 的 .ta 不会自我触发；排除它会让放进 .build/ 的可导入源静默跑旧镜像）。
+#   例外：退役树 .build/tinyactor-view（悬空 symlink 视图，见下方注释）必须剪。
 # 末尾 sed 把路径里的空格转义成 `\ `：否则 make 会把含空格的文件名拆成两个
 # prerequisite 而报 `No rule to make target 'app/r2'`（R2-小项 c）；image_srcs 侧
 # 按行输出，天然不怕空格。
-TA_SRCS := $(shell find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \) -print 2>/dev/null | sed 's/ /\\ /g')
+TA_SRCS := $(shell find . \( -path ./.git -o -path ./.pge -o -path ./.build/tinyactor-view \) -prune -o \( -name '*.ta' -o -type d \) -print 2>/dev/null | sed 's/ /\\ /g')
 # import 单根契约的落点（tinyactor docs/modules.md）：`import
 # "<树名>:<树内路径>"` 只解析到 `<根>/vendor/<树名>/<路径>.ta`，根 = 入口文件
 # 向上第一个含 vendor/ 的祖先，候选恒 1 —— 没有裸名糖、没有按导入方目录搜索。
@@ -152,6 +153,12 @@ TA_SRCS := $(shell find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name 
 # `adme .`，本仓 lib/{text,term,unixsock,ts,outq}.ta 的声明 import 写
 # `adme:lib/*`；工具链的 stdlib（str/list/…）仍在 tinyactor 树名下，由
 # vendored 浅取树提供。#433 是真 bug 还是错修：上游已在 PR #439 修复。
+# 旧 checkout 上残留的 tinyactor-view 树**必须剪出 TA_SRCS**（ta-srcs-stale-view）：
+# 它是 12/3 时代的 symlink 视图，指向已删除的 tinyactor-pin ⇒ 悬空 symlink 被
+# find 按**文件名**匹配（-name 不探测可迂性）⇒ 成为 $(IMAGE) 的前置，make 眼里
+# 文件不存在且无规则可造 ⇒ `make -B` 硬错 `No rule to make target`，启动即死
+# （2026-07 主 checkout 实录）。该树不在镜像 import 图里（恒非输入），剪掉后
+# 与 scripts/adme 的 image_srcs 同步（同源纪律）。
 #
 # C 模块编译头文件（ta.h / ta_inline.h）来自 vendor/tinyactor：lock 钉住的源码
 # 树，与运行期 tavm（ta-gate 保证同 sha 的安装根）永远同版本。
@@ -238,6 +245,8 @@ $(IMAGE): $(TA_SRCS) $(TOOLCHAIN) | ta-gate vendor
 # 只删构建产物（含镜像与清单），不碰 lib/*.ta 声明文件、不碰源码/符号链接
 clean:
 	rm -f lib/*.dylib lib/*.so $(IMAGE) $(MANIFEST)
+	# 退役树善后（ta-srcs-stale-view）：旧 checkout 上的悬空 symlink 视图，纯垃圾
+	rm -rf .build/tinyactor-view
 
 # ---------------------------------------------------------------------------
 # 测试入口（task B3）：`make test` / `make test_<组>`
