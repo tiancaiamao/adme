@@ -104,13 +104,13 @@ pub type Provider {
 // Provider results. Errors are VALUES so the stub provider can keep emitting
 // the exact T2 error strings while the real bridge returns editor data.
 pub type ReadRes {
-  FReadOk(data: string)
-  FReadErr(msg: string)
+  FReadOk(data: String)
+  FReadErr(msg: String)
 }
 
 pub type WriteRes {
-  FWriteOk(count: int)
-  FWriteErr(msg: string)
+  FWriteOk(count: Int)
+  FWriteErr(msg: String)
 }
 
 pub type State {
@@ -118,7 +118,7 @@ pub type State {
 }
 
 pub type Step {
-  Reply(st: State, text: string)
+  Reply(st: State, text: String)
   NoReply(st: State)
 }
 
@@ -131,7 +131,7 @@ pub fn step_reply(r) {
 }
 
 type Taken {
-  Taken(tag: string, rest: List(Pend))
+  Taken(tag: String, rest: List(Pend))
   NoTaken
 }
 

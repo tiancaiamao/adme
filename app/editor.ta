@@ -94,12 +94,12 @@ type EdTick {
 }
 // messages the editor receives
 pub type EdMsg {
-  Bytes(b: string) // raw input bytes from the terminal layer
+  Bytes(b: String) // raw input bytes from the terminal layer
   // EdOutput(txt): INTERNAL append to the `+output` buffer (spec §2.6). It is
   // not a key and not a `:` command — the terminal layer never produces it;
   // M1-T1a's tests send it directly, and M1-T1b's exec plumbing will send the
   // same message with the child's output (one append path, not two).
-  EdOutput(txt: string)
+  EdOutput(txt: String)
   // M1-T1b (spec/design §4.7.1): the exec actor lives outside this file, so the
   // editor needs a way to reach it before it can ask for anything.
   // EdExecLink(link) is that one-shot wiring step, sent by app/main.ta (and by
@@ -112,35 +112,35 @@ pub type EdMsg {
   // EdOutput above (no user key, no `:` command; §5.1's list is untouched, `@`
   // is M1-T3). One script = one `sh -c`; multi-line input is still ONE script
   // (design §4.7.1), never split per line.
-  EdExec(script: string)
+  EdExec(script: String)
   // T5c TEST-ONLY read-only observation: reply with screen.dump_layout(...)
   // of the CURRENT tree/tops. No state change, no frame, no buffer access.
   EdLayout(reply: Pid)
   // M3-T3: the 9p bridge's ONLY door into editor state. Every read gets one
   // FSSnapshot; writes enter here and are the sole mutation entry point.
   EdSnapshot(reply: Pid)
-  EdBody(wid: int, reply: Pid)
+  EdBody(wid: Int, reply: Pid)
   EdAddrGet(reply: Pid)
-  EdAddrSet(wid: int, expr: string, reply: Pid)
-  EdDataSet(wid: int, data: string, reply: Pid)
-  EdTagSet(wid: int, tag: string, reply: Pid)
-  EdCtl(cmd: string, reply: Pid)
+  EdAddrSet(wid: Int, expr: String, reply: Pid)
+  EdDataSet(wid: Int, data: String, reply: Pid)
+  EdTagSet(wid: Int, tag: String, reply: Pid)
+  EdCtl(cmd: String, reply: Pid)
   // B3-1: read-only dot selection of one window, independent of the addr
   // register. Plain-list reply: cons("xdata", cons(bytes, nil)).
-  EdXData(wid: int, reply: Pid)
+  EdXData(wid: Int, reply: Pid)
   // M3-T4: the bridge mirrors which windows have a suspended /event read.
   // The editor uses this ONLY to choose external vs. builtin execution; it
   // never draws a frame for it. `from` is the bridge pid that owns the read.
-  EdEventListen(wid: int, from: Pid, on: int)
+  EdEventListen(wid: Int, from: Pid, on: Int)
   // The reverse direction: editor -> bridge, no 9p frame involved.
-  EdEventPush(wid: int, payload: string)
+  EdEventPush(wid: Int, payload: String)
   // M3-T5: editor-mailbox barrier used by the bridge on connection loss.
   // No frame, no state change: its only job is to be handled AFTER the
   // EdEventListen(count=0) messages sent just before it.
   EdWatchSync(reply: Pid)
   // C2: one-shot startup status line (e.g. a theme load error), sent by main
   // right after start. No key, no command; it only replaces the message row.
-  EdStartupMsg(txt: string)
+  EdStartupMsg(txt: String)
 }
 
 // M3-T3 replies are plain lists (the module boundary cannot pattern-match
@@ -253,7 +253,7 @@ type DocState {
 // check (§4.8): a list of MtEntry(path, mtime), global to the editor and
 // carried in Wins so a focus switch never loses a file's baseline.
 type MtEntry {
-  MtEntry(path: string, mt: int)
+  MtEntry(path: String, mt: Int)
 }
 
 type WinsState {
@@ -261,14 +261,14 @@ type WinsState {
 }
 
 pub type WinRow {
-  WinRow(wid: int, path: string, dirty: int, bufs: Pid, ae: string, dot: int,
-    lines: List(string), isout: int, cf: int)
+  WinRow(wid: Int, path: String, dirty: Int, bufs: Pid, ae: String, dot: Int,
+    lines: List(String), isout: Int, cf: Int)
 }
 pub type BufRow {
-  BufRow(bid: int, path: string, dirty: int, isout: int, pid: Pid)
+  BufRow(bid: Int, path: String, dirty: Int, isout: Int, pid: Pid)
 }
 pub type Snapshot {
-  Snapshot(focus: int, wins: List(WinRow), body: string, bufs: List(BufRow))
+  Snapshot(focus: Int, wins: List(WinRow), body: String, bufs: List(BufRow))
 }
 
 type FeedEv {
@@ -2105,7 +2105,7 @@ fn ed_msg(st, m) {
 // 显式行/正则地址永远优先（`:2,3|cmd` 与选区无关）；其余动词（d/a/i/s/p/!）与
 // 裸 goto 拿到的 (lo, hi) 一个字节不动。下游的门（只读/空命令/零宽提示）位置
 // 不变：无 standing selection 时本函数原样返回 (lo, hi)。
-fn sigil_sel_range(a, verb, lo : int, hi : int, b, d : int, sl) -> List(int) {
+fn sigil_sel_range(a, verb, lo : Int, hi : Int, b, d : Int, sl) -> List(Int) {
   match a {
     addr.ADot -> match addr.head_sig(verb) {
       "" -> cons(lo, cons(hi, nil))
@@ -3280,7 +3280,7 @@ fn selection_text(st) {
 }
 
 type LHandler {
-  LHandler(name: string, run: list)
+  LHandler(name: String, run)
 }
 
 // Walk the handler table and APPLY the named handler. The walk returns the new
@@ -3586,10 +3586,9 @@ fn win_close(st) {
         let br1 = win.buf_put_view(br, bufs, pa, wio, dy,
           out_mirror(str.split(b, "\n"), wio), d, t, win.tree_lft(tr, fw), sl, ae, cf)
         match win.close_at(tr, fw) {
-          nil ->
+          option.None ->
             Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Only one window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          cons(tr2, rest2) -> {
-            let fw2 = car(rest2)
+          option.Some(win.CloseRes(tr2, fw2)) -> {
             apply_focus(park_add(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br1, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), cw), tr2, fw2)
           }
         }
@@ -3813,7 +3812,7 @@ const OUT_BACKLOG_K = 8
 
 // Result of one append: retained lines (marker included), dropped head lines,
 // dropped head bytes, and the NEW incremental (lines, joined-bytes) stats.
-type OutCap { OutCap(lines: List(String), dl: int, db: int, nl: int, nb: int) }
+type OutCap { OutCap(lines: List(String), dl: Int, db: Int, nl: Int, nb: Int) }
 
 fn out_over(nl, nb) { or(nl > OUT_MAX_LINES, nb > OUT_MAX_BYTES) }
 
@@ -4507,7 +4506,7 @@ fn clampi(n, lo, hi) {
 //   win_ins_tree:  dot at the START of the inserted text (`<`, zero-width
 //                  insertion feel, like a/i)
 // Each answers ReplWalk(tree2, sent) — sent = 1 once the BReplace has gone out.
-type ReplWalk { ReplWalk(tree: win.LTree, sent: int) }
+type ReplWalk { ReplWalk(tree: win.LTree, sent: Int) }
 fn rw_tree(r) { match r { ReplWalk(t, _) -> t } }
 fn rw_sent(r) { match r { ReplWalk(_, n) -> n } }
 
@@ -4656,6 +4655,13 @@ type FsDone {
   FsDone(st, rep)
 }
 
+// The addr reply is a typed result, not an untyped list: a successful range
+// carries two Ints, a rejected address carries its diagnostic String.
+type AddrReply {
+  AddrRange(lo: Int, hi: Int)
+  AddrErr(msg: String)
+}
+
 pub fn ok_reply() { cons("ok", nil) }
 pub fn err_reply(m) { cons("err", cons(m, nil)) }
 pub fn msg_kind(m) {
@@ -4735,8 +4741,8 @@ fn fs_addr_reply(st) {
   match st {
     Ed(_, Doc(b, _, _, _, _, _, _, _, _, _, ae), _, _, _) ->
       match fs_range(ae, b, dot_of_state(st)) {
-        cons(lo, cons(hi, _)) -> cons(lo, cons(hi, nil))
-        _ -> err_reply("9p: bad addr")
+        cons(lo, cons(hi, _)) -> AddrRange(lo, hi)
+        _ -> AddrErr("9p: bad addr")
       }
   }
 }
@@ -4775,11 +4781,11 @@ fn xdata_of(b, d, sl) {
   }
 }
 
-fn dot_of_state(st) -> int {
+fn dot_of_state(st) -> Int {
   match st { Ed(_, Doc(_, d, _, _, _, _, _, _, _, _, _), _, _, _) -> d }
 }
 
-fn fs_range(expr : string, body : string, d : int) -> List(int) {
+fn fs_range(expr : String, body : String, d : Int) -> List(Int) {
   match addr.parse(expr) {
     addr.AParsed(a) -> match addr.eval(a, body, d) {
       addr.AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
@@ -4803,7 +4809,7 @@ fn fs_set_ae(st, expr) {
   }
 }
 
-fn fs_set_dot(st, d2 : int) -> Editor {
+fn fs_set_dot(st, d2 : Int) -> Editor {
   match st {
     Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bu, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), ms, io) ->
       Ed(cm, Doc(b, d2, t, pa, cf, dy, wio, bu, an, sl, ae),
@@ -4854,7 +4860,7 @@ fn fs_dot_addr(st) {
   }
 }
 
-fn fs_data_set(st, wid : int, data : string) -> FsDone {
+fn fs_data_set(st, wid : Int, data : String) -> FsDone {
   if wid != focus_of(st) { FsDone(st, err_reply("9p: window not focused")) } else { match st {
     Ed(_, Doc(b, _, _, _, _, _, _, bu, _, _, ae), _, _, _) -> {
       let d = dot_of_state(st)
@@ -6390,8 +6396,8 @@ fn paste_more(piece, k) {
 // is a value, not a position" is one function here and not a convention spread
 // over the handlers (`@`/`|` of M1-T3/T4 will read dot_of, not the fields).
 pub type Dot {
-  Cur(cur: int)
-  Range(anchor: int, cur: int, line: int)
+  Cur(cur: Int)
+  Range(anchor: Int, cur: Int, line: Int)
 }
 
 fn dot_of(d, sl) {
@@ -6568,7 +6574,7 @@ fn sel_expand(st) {
 // cursor (§4.7.3's single dot value) — so `*` sets the pair and never invents a
 // third piece of state.
 type Exp {
-  Exp(anchor: int, dot: int)
+  Exp(anchor: Int, dot: Int)
   ExpNone
 }
 

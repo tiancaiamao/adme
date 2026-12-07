@@ -197,7 +197,7 @@ fn explicit_9p(ts) {
   }
 }
 
-fn has_9p_token(ts) -> int {
+fn has_9p_token(ts) -> Int {
   match ts {
     nil -> 0
     cons(h, t) ->
@@ -248,7 +248,7 @@ fn np_path(p, want9p) {
 // the branch that reads ~/.adme/config.toml) exactly when none of these hold.
 // bench is not listed: bench implies --replay, and a non-empty np with
 // --replay/--record/--bench already fails loudly in check_np_combo.
-fn real_tty_flags(p) -> bool {
+fn real_tty_flags(p) -> Bool {
   !(flag_bool(p, "virtual")) && !(flag_bool(p, "headless")) &&
   str.eq(flag_str(p, "replay"), "") && str.eq(flag_str(p, "record"), "")
 }
@@ -621,16 +621,16 @@ fn kick(ed, rec, s) {
 
 // ---- CLI accessors --------------------------------------------------------
 
-fn flag_bool(p, name) -> bool {
+fn flag_bool(p, name) -> Bool {
   match arg.get(p, name) {
-    option.Some(v) -> v
+    option.Some(v) -> arg.value(v)
     option.None -> false
   }
 }
 
-fn flag_str(p, name) -> string {
+fn flag_str(p, name) -> String {
   match arg.get(p, name) {
-    option.Some(v) -> v
+    option.Some(v) -> arg.value(v)
     option.None -> ""
   }
 }

@@ -56,22 +56,22 @@ import "tinyactor:lib/list"
 // BUndo/BUndoSettle/BDirty/BUndoLog (task-sanctioned extras, see
 // progress.md).
 pub type BufMsg {
-  BInsert(pos: int, text: string)
-  BDelete(pos: int, len: int)
+  BInsert(pos: Int, text: String)
+  BDelete(pos: Int, len: Int)
   // M1-T4 (`|`): replace [pos, pos+len) with text in ONE undo transaction
   // (one `u` takes the whole replacement back; a BDelete+BInsert pair would
   // be two transactions — the merge rules only chain same-direction ops).
   // Protocol addition, registered in .pge/progress.md like BUndo/BUndoSettle.
-  BReplace(pos: int, len: int, text: string)
-  BLoad(text: string)               // replace the content + drop the undo log (R3)
+  BReplace(pos: Int, len: Int, text: String)
+  BLoad(text: String)               // replace the content + drop the undo log (R3)
   // Card 3 head-drop: delete [0, len) and prepend `prefix`, then drop the
   // whole log like BLoad. Carries only an int + the small marker, never the
   // retained 2 MiB, so a trim cannot resend the buffer or rebuild C text from
   // scratch. No reply: `+output` appends are fire-and-forget.
-  BTrimHead(len: int, prefix: string)
-  BView(from_line: int, count: int, epoch: int, reply: Pid)
-  BSlice(pos: int, len: int, reply: Pid)
-  BSave(path: string, reply: Pid)
+  BTrimHead(len: Int, prefix: String)
+  BView(from_line: Int, count: Int, epoch: Int, reply: Pid)
+  BSlice(pos: Int, len: Int, reply: Pid)
+  BSave(path: String, reply: Pid)
   BUndo(reply: Pid)
   // M1.5 U1 (G2): the redo counterpart of BUndo — pop `undone`, replay the
   // transaction FORWARD, push it back onto `closed`. Reply BRedoned.
@@ -86,7 +86,7 @@ pub type BufMsg {
   // B5: replay the ONE text-change record at `pos`, `times` times, in ONE
   // undo transaction. The reply carries the forward ops so the editor can
   // mirror the bytes without ever seeing a key sequence or spawning anything.
-  BDotRepeat(pos: int, times: int, reply: Pid)
+  BDotRepeat(pos: Int, times: Int, reply: Pid)
   // B3-13: the editor deleted this buffer; the actor stops owning its text
   // handle. No reply — deletion is fire-and-forget, like `bd!`.
   BQuit
@@ -95,38 +95,38 @@ pub type BufMsg {
 // Structured replies (protocol additions — plain replies are bare values:
 // BSlice -> string, BDirty -> 0/1, BUndoLog -> list of UndoTxn).
 pub type BufReply {
-  BViewOk(lines: List(String), epoch: int)  // one-shot render snapshot, epoch echoed verbatim
+  BViewOk(lines: List(String), epoch: Int)  // one-shot render snapshot, epoch echoed verbatim
   // dirty rides on the undo/redo acks (G3/G7): the editor drives the header
   // `*` and the `:q` gate from it. ops == 0 = nothing left on that stack.
-  BUndone(ops: int, pos: int, dirty: int)
-  BRedoned(ops: int, pos: int, dirty: int)
-  BSaved(path: string)              // BSave ack (T4 does no IO, see header)
-  BDotRepeated(pos: int, ops: List(UndoOp)) // B5 ack; ops are forward (application) order
+  BUndone(ops: Int, pos: Int, dirty: Int)
+  BRedoned(ops: Int, pos: Int, dirty: Int)
+  BSaved(path: String)              // BSave ack (T4 does no IO, see header)
+  BDotRepeated(pos: Int, ops: List(UndoOp)) // B5 ack; ops are forward (application) order
 }
 
 // Undo record — data only, never the handle (design §4.3).
 pub type UndoOp {
-  UndoIns(pos: int, text: string)
-  UndoDel(pos: int, text: string)
+  UndoIns(pos: Int, text: String)
+  UndoDel(pos: Int, text: String)
 }
 
 // One undo transaction; ops newest-first = undo application order.
 pub type UndoTxn {
-  UndoTxn(id: int, ops: List(UndoOp))
+  UndoTxn(id: Int, ops: List(UndoOp))
 }
 
 // close_txn / dot_apply used to return heterogeneous two-cell lists; the
 // current typechecker rejects those, so they return named records instead.
 pub type CloseResult {
-  CloseResult(closed: List(UndoTxn), next: int)
+  CloseResult(closed: List(UndoTxn), next: Int)
 }
 
 pub type DotResult {
-  DotResult(pos: int, ops: List(UndoOp))
+  DotResult(pos: Int, ops: List(UndoOp))
 }
 
 type DelLines {
-  DelLines(start: int, removed: string)
+  DelLines(start: Int, removed: String)
 }
 
 
@@ -135,12 +135,12 @@ type DelLines {
 // never the original key sequence or the old absolute position.
 pub type DotAct {
   DotNone
-  DotIns(text: string)
-  DotDel(len: int)
-  DotLines(count: int)
-  DotChange(dellen: int, text: string)
-  DotLinesIns(count: int, text: string)
-  DotOpen(above: int, text: string)
+  DotIns(text: String)
+  DotDel(len: Int)
+  DotLines(count: Int)
+  DotChange(dellen: Int, text: String)
+  DotLinesIns(count: Int, text: String)
+  DotOpen(above: Int, text: String)
 }
 
 // Spawn a fresh buffer actor owning a fresh text handle; returns its Pid.
@@ -613,9 +613,12 @@ fn apply_fwd(h, ops) {
 }
 
 fn redo_op(h, op) {
+  // Replay only needs the side effect: both text operations answer a position,
+  // but that value was already discarded by the old list-based caller. Return
+  // one uniform sentinel so insert/delete branches share a single type.
   match op {
-    UndoIns(p, s) -> text.insert(h, p, s)
-    UndoDel(p, s) -> text.delete(h, p, str.length(s))
+    UndoIns(p, s) -> { let _pos = text.insert(h, p, s); 0 }
+    UndoDel(p, s) -> { let _pos = text.delete(h, p, str.length(s)); 0 }
   }
 }
 

@@ -39,6 +39,7 @@
 // and the buffer actor stays the truth.
 
 import "tinyactor:lib/list"
+import "tinyactor:lib/option"
 
 // M1-T2 (design §4.7.3): the SELECTION a window carries. The dot itself stays an
 // int byte offset (the moving end: every motion, the viewport and the Screen
@@ -57,14 +58,14 @@ import "tinyactor:lib/list"
 // rest).
 pub type Sel {
   SelNone
-  SelChar(anchor: int)
-  SelLine(anchor: int)
+  SelChar(anchor: Int)
+  SelLine(anchor: Int)
 }
 
 // One window. `wid` (first field, M2-T5) is its stable identity; everything
 // else is the M1 record unchanged.
 pub type Win {
-  Win(wid: int, bufs: Pid, lines: list, dot: int, top: int, lft: int, isout: int, wname: string, dirty: int, cf: int, sel: Sel, ae: string, ntot: int, nbytes: int)
+  Win(wid: Int, bufs: Pid, lines, dot: Int, top: Int, lft: Int, isout: Int, wname: String, dirty: Int, cf: Int, sel: Sel, ae: String, ntot: Int, nbytes: Int)
 }
 
 // B3-12a: buffers are FIRST-CLASS and independent of the window tree. A
@@ -72,7 +73,7 @@ pub type Win {
 // the viewport to restore when no window displays the buffer any more. Windows
 // only carry `bufs: Pid`; two windows may show one pid (twin views).
 pub type BufEnt {
-  BufEnt(bid: int, pid: Pid, path: string, isout: int, dirty: int, lines: list, dot: int, top: int, lft: int, sel: Sel, ae: string, cf: int)
+  BufEnt(bid: Int, pid: Pid, path: String, isout: Int, dirty: Int, lines, dot: Int, top: Int, lft: Int, sel: Sel, ae: String, cf: Int)
 }
 
 pub fn ent_pid(e) {
@@ -193,7 +194,7 @@ pub fn buf_set_dirty(br, pid, dirty) {
 // (only the active resize keys write them), and the two subtrees.
 pub type LTree {
   LLeaf(w: Win)
-  LSplit(dir: int, wa: int, wb: int, a: LTree, b: LTree)
+  LSplit(dir: Int, wa: Int, wb: Int, a: LTree, b: LTree)
 }
 
 // One solved rectangle (screen row/col of the pane's top-left corner, then its
@@ -201,7 +202,7 @@ pub type LTree {
 // solver and the tree walks over solved rectangles (`neighbor`) can speak
 // about it without a module cycle.
 pub type Geo {
-  Geo(y: int, x: int, h: int, w: int)
+  Geo(y: Int, x: Int, h: Int, w: Int)
 }
 
 pub fn wid_of(w) {
@@ -353,30 +354,34 @@ pub fn split_at(t, wid, dir, w) {
 }
 
 // close the leaf `wid` (§4.7.8): the SIBLING takes the parent's place; a
-// sibling subtree hands the focus to its DFS-first leaf. Answers
-//   nil                            the focus is the root leaf — nothing to
-//                                  close (the caller says "Only one window")
-//   cons(tree2, cons(fw2, nil))    the new tree and the new focus wid
+// sibling subtree hands the focus to its DFS-first leaf. The result is a
+// typed option: `None` = the focus is the root leaf — nothing to close (the
+// caller says "Only one window"); `Some(CloseRes(tree2, fw2))` = the new tree
+// and the new focus wid.
+pub type CloseRes {
+  CloseRes(t: LTree, fw: Int)
+}
+
 pub fn close_at(t, wid) {
   match t {
-    LLeaf(_) -> nil
+    LLeaf(_) -> option.None
     LSplit(d, wa, wb, a, b) ->
       if has_wid(a, wid) {
         match a {
-          LLeaf(_) -> cons(b, cons(dfs_first(b), nil))
+          LLeaf(_) -> option.Some(CloseRes(b, dfs_first(b)))
           _ ->
             match close_at(a, wid) {
-              nil -> nil
-              cons(t2, f2) -> cons(LSplit(d, wa, wb, t2, b), f2)
+              option.None -> option.None
+              option.Some(CloseRes(t2, f2)) -> option.Some(CloseRes(LSplit(d, wa, wb, t2, b), f2))
             }
         }
       } else {
         match b {
-          LLeaf(_) -> cons(a, cons(dfs_first(a), nil))
+          LLeaf(_) -> option.Some(CloseRes(a, dfs_first(a)))
           _ ->
             match close_at(b, wid) {
-              nil -> nil
-              cons(t2, f2) -> cons(LSplit(d, wa, wb, a, t2), f2)
+              option.None -> option.None
+              option.Some(CloseRes(t2, f2)) -> option.Some(CloseRes(LSplit(d, wa, wb, a, t2), f2))
             }
         }
       }
@@ -391,7 +396,7 @@ pub fn close_at(t, wid) {
 // DEEPEST matching node, not the outermost one.
 pub type SplitFor {
   NoSplit
-  SplitFor(tree: LTree, base: int, count: int)
+  SplitFor(tree: LTree, base: Int, count: Int)
 }
 
 pub fn split_for(t, wid, axis) {
@@ -424,7 +429,7 @@ fn split_for0(t, wid, axis, base) {
 // the target node to 1:1 (eq=1). Only the deepest matching split is touched;
 // every ancestor/other node is returned byte-for-byte. The caller pre-checks
 // the MIN sizes on a candidate tree before keeping the result.
-type WeightOp { WeightOp(changed: int, tree: LTree) }
+type WeightOp { WeightOp(changed: Int, tree: LTree) }
 
 pub fn adjust_weight(t, wid, axis, delta) {
   match weight_op0(t, wid, axis, delta, 0) { WeightOp(_, tree) -> tree }

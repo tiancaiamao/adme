@@ -21,6 +21,6 @@
 // libtree-sitter is linked statically into lib/ts.<ext>; parser `.so` files
 // and query files are caller-owned paths, never synthesized by the module.
 
-external fn ts.open(string, string, string) -> string
-external fn ts.captures(string, string, int, int) -> string
-external fn ts.captures_overlap(string, string, int, int) -> string
+external fn ts.open(String, String, String) -> String
+external fn ts.captures(String, String, Int, Int) -> String
+external fn ts.captures_overlap(String, String, Int, Int) -> String

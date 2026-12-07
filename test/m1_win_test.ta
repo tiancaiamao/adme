@@ -56,6 +56,7 @@ import "adme:app/win"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
+import "tinyactor:lib/option"
 import "tinyactor:lib/os"
 type SnkCmd {
   SCmdDump(from: Pid)
@@ -338,10 +339,18 @@ fn nm_of(w) { match w { win.Win(_, _, _, _, _, _, _, nm, _, _, _, ae, _, _) -> n
 // draws, top/left first; the order `[k/n]` counts)
 fn njoin(t) { str.join(list.map(nm_of, win.flatten(t)), "/") }
 
-fn is_nil(x) {
-  match x {
-    nil -> 1
-    _ -> 0
+// close_at now answers a typed option(CloseRes), not a heterogeneous list.
+fn close_tree(t, wid) {
+  match win.close_at(t, wid) {
+    option.Some(win.CloseRes(tr, _)) -> tr
+    option.None -> t
+  }
+}
+
+fn close_fw(t, wid) {
+  match win.close_at(t, wid) {
+    option.Some(win.CloseRes(_, fw)) -> fw
+    option.None -> -1
   }
 }
 
@@ -938,13 +947,16 @@ fn main() {
   let t122 = check_str("G6 split keeps the focus pane first (C over D), the rest untouched", njoin(sp), "B/C/D/A")
   let t123 = check_int("G7 ... and the focus wid keeps its DFS index", win.idx(sp, 3), 1)
   let t124 = check_str("G8 close removes the leaf, the SIBLING takes the parent's place",
-    njoin(car(win.close_at(gtree(), 3))), "B/A")
-  let t125 = check_int("G9 ... and the focus lands on the sibling subtree's DFS-first leaf", car(cdr(win.close_at(gtree(), 3))), 1)
+    njoin(close_tree(gtree(), 3)), "B/A")
+  let t125 = check_int("G9 ... and the focus lands on the sibling subtree's DFS-first leaf", close_fw(gtree(), 3), 1)
   let sub = win.LSplit(0, 1, 1, win.LLeaf(wof(1, "A")), win.LSplit(1, 1, 1, win.LLeaf(wof(2, "B")), win.LLeaf(wof(3, "C"))))
   let t126 = check_str("G10 close with a subtree sibling hands the focus to ITS DFS-first leaf",
-    str.concat(njoin(car(win.close_at(sub, 1))), str.concat("/", str.from_int(car(cdr(win.close_at(sub, 1)))))), "B/C/2")
-  let t127 = check_int("G11 closing the root leaf is nothing to close (nil -> the caller says Only one window)",
-    is_nil(win.close_at(win.LLeaf(wof(1, "A")), 1)), 1)
+    str.concat(njoin(close_tree(sub, 1)), str.concat("/", str.from_int(close_fw(sub, 1)))), "B/C/2")
+  let t127 = check_int("G11 closing the root leaf is nothing to close (None -> the caller says Only one window)",
+    match win.close_at(win.LLeaf(wof(1, "A")), 1) {
+      option.None -> 1
+      option.Some(_) -> 0
+    }, 1)
   let twins = win.LSplit(0, 1, 1, win.LLeaf(win.win_new(1, self(), cons("A", nil), 0, 0,0, 0, "A", 0, 0, win.SelNone, "1,$")), win.LLeaf(win.win_new(2, self(), cons("B", nil), 0, 0,0, 0, "B", 1, 0, win.SelNone, "1,$")))
   let t128 = check_int("G12 max_dirty_buf sees the twin's fresh dirty bit when leaving wid 1", win.max_dirty_buf(twins, self(), 1), 1)
   let t129 = check_int("G13 ... and stays clean when the only dirty twin is the exception", win.max_dirty_buf(twins, self(), 2), 0)

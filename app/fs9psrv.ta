@@ -17,10 +17,10 @@ import "tinyactor:lib/str"
 const MAXCLIENTS = 8
 
 pub type FsMsg {
-  FsRegister(fd: int, reply: Pid)
-  FsFrame(frame: string, fd: int, reply: Pid)
-  FsLogLine(line: string)
-  FsDrop(fd: int, reply: Pid)
+  FsRegister(fd: Int, reply: Pid)
+  FsFrame(frame: String, fd: Int, reply: Pid)
+  FsLogLine(line: String)
+  FsDrop(fd: Int, reply: Pid)
 }
 
 type RegMsg {
@@ -30,7 +30,7 @@ type RegMsg {
 }
 
 type Cli {
-  Cli(fd: int, pid: Pid, st)
+  Cli(fd: Int, pid: Pid, st)
 }
 
 fn ask(pid, msg) {

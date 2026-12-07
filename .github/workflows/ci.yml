@@ -3,12 +3,12 @@
 # 入口：make（ta-gate fail-closed 门禁）+ make test（全量案例，known-red 基线
 # 在 test/known_red.txt）。CI 不另设标准 —— 本地什么算绿，CI 就什么算绿。
 #
-# bootstrap 说明：上游 install.sh（tinyactor#593）尚未合并，所以这里直接
-# checkout tinyactor @ lock sha 并 `make install`（等价产物，装入同一布局的
-# 安装根）；#593 合并后可换成 install.sh <sha> 一行。
+# bootstrap 说明：上游 install.sh（tinyactor#593）已随本次钉版合入，可直接
+# `tinyactor/scripts/install.sh <lock sha>`；这里保留 checkout @ lock sha +
+# `make install` 的等价写法（产物布局与 install.sh 一致）。
 #
 # 工具链版本来自 `git describe --always`（编译期打进 --version），checkout 到
-# lock sha ⇒ tavm/tinyactor --version 含 e7dff76 形态的 sha 前缀，ta-gate 才认。
+# lock sha ⇒ tavm/tinyactor --version 含 f0f6d37 形态的 sha 前缀，ta-gate 才认。
 name: ci
 
 on:

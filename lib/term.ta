@@ -34,14 +34,14 @@
 //                 termios、不动 g_entered。供 --virtual/--headless 用；幂等 1 / 未 init -1
 //   stamp_t0()    单调时钟毫秒打点（按键延迟 t0；design §P0-7）
 //   stamp_t1()    单调时钟毫秒打点（按键延迟 t1）
-external fn term.init() -> int
-external fn term.enter() -> int
-external fn term.leave() -> int
-external fn term.write(string) -> int
+external fn term.init() -> Int
+external fn term.enter() -> Int
+external fn term.leave() -> Int
+external fn term.write(String) -> Int
 external fn term.read() -> a
-external fn term.wait_resize() -> int
+external fn term.wait_resize() -> Int
 external fn term.size() -> a
-external fn term.isatty() -> int
-external fn term.nontty() -> int
-external fn term.stamp_t0() -> int
-external fn term.stamp_t1() -> int
+external fn term.isatty() -> Int
+external fn term.nontty() -> Int
+external fn term.stamp_t0() -> Int
+external fn term.stamp_t1() -> Int
