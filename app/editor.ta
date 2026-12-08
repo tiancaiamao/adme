@@ -3245,7 +3245,13 @@ fn builtin_open_file(st) {
         // tmux hands popups only its server env whitelist, so the editor's
     // exported ADME_* never reach this bash. Embed the values (same sh_quote
     // spelling as env_prefix) into the program text instead.
-    let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; case \"$p\" in /*) ;; ~*) ;; *) p=\"$PWD/$p\";; esac; printf \"open %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
+    // Clean the path before writing /ctl: `.`/`..` must never reach the
+    // editor verbatim, or they ACCUMULATE — the opened directory view stores
+    // "/x/./" as its path, the next SPC f f popup uses it as `-d`/PWD, and
+    // "../a.txt" grows into "/x/./../a.txt". `cd + pwd -P` folds both; a
+    // not-yet-existing file keeps its raw path (its parent may not exist
+    // yet); `~*` is left to the editor's expand_home, as before.
+    let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; case \"$p\" in ~*) ;; *) case \"$p\" in /*) ;; *) p=\"$PWD/$p\";; esac; if [ -d \"$p\" ]; then p=$(cd -- \"$p\" && pwd -P) || exit 0; else d=$(cd -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -P) && p=\"$d/$(basename -- \"$p\")\"; fi;; esac; printf \"open %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
     let inner = str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), body)
     let cwd = open_base_dir(st)
     let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
