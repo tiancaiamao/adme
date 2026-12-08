@@ -196,16 +196,21 @@ rc=$(rc_of "$d/rc5")
 #          DIRECTORY. The editor must store it CLEAN — the directory view's
 #          path feeds the NEXT popup's -d (open_base_dir), so a verbatim
 #          `.`/`..` would accumulate hop after hop (`/x/work/./../work/...`).
-#          The logged ARG lines of BOTH popups are the assertion surface: no
-#          ARG may carry a `/.` or `/..` component, and the second popup's -d
-#          (the dir view's stored path) must be flat.
+#          pty_drive --wait greps the ACCUMULATED output, so the shim
+#          numbers its invocations (B36TMUX-HIT ... #n): waiting on the plain
+#          "B36TMUX-HIT display-popup" would return instantly the second time
+#          and `:q!` could race the second x_request. The logged ARG lines of
+#          BOTH popups are the assertion surface: no ARG may carry a `/.` or
+#          `/..` component (the second popup's -d IS the dir view's stored
+#          path).
 popuplog2="$d/tmux2.log"
 mkdir -p "$d/bin2"
 {
   printf '#!/bin/sh\n'
   printf 'printf "=== tmux ===\\n" >> "${TMUX_LOG:-%s}"\n' "$popuplog2"
   printf 'for a in "$@"; do printf "ARG=[%%s]\\n" "$a" >> "${TMUX_LOG:-%s}"; done\n' "$popuplog2"
-  printf 'echo "B36TMUX-HIT $1" > /dev/tty 2>/dev/null || echo "B36TMUX-HIT $1"\n'
+  printf 'cn="${TMUX_LOG:-/dev/null}.n"; n=$(($(cat "$cn" 2>/dev/null || echo 0) + 1)); echo "$n" > "$cn"\n'
+  printf 'echo "B36TMUX-HIT $1 #%s" > /dev/tty 2>/dev/null || echo "B36TMUX-HIT $1 #%s"\n' '$n' '$n'
   printf 'if [ "$1" = display-popup ]; then\n'
   printf '  prog=; pdir=; while [ $# -gt 0 ]; do if [ "$1" = -c ]; then shift; prog=$1; break; fi; if [ "$1" = -d ]; then shift; pdir=$1; shift; continue; fi; shift; done\n'
   printf '  [ -n "$pdir" ] && cd "$pdir" >/dev/null 2>&1\n'
@@ -217,14 +222,16 @@ chmod +x "$d/bin2/tmux"
 pty_drive --log "$d/s6.log" --rows 24 --cols 80 \
   --shell "env -u ADME_9P_PATH PATH=\"$d/bin2:\$PATH\" TMUX_LOG='$popuplog2' OPEN_PATH='../work' TMUX=fake sh ./scripts/adme '$fixture'; echo ADME-RC=\$? > '$d/rc6'" \
   --wait 'ADME_9P_PATH=' \
-  --send ' ff' --wait 'B36TMUX-HIT display-popup' --wait 'seq40.txt' \
-  --send ' ff' --wait 'B36TMUX-HIT display-popup' \
+  --send ' ff' --wait 'B36TMUX-HIT display-popup #1' --wait 'seq40.txt' \
+  --send ' ff' --wait 'B36TMUX-HIT display-popup #2' \
   --send ':q!\r' > "$d/drive6.log" 2>&1
 check $? 'pty session 5b: two SPC f f hops through the opened directory view'
 grep -aq 'seq40.txt' "$d/s6.log" \
   && ok 'the popup `../work` input opened the directory listing' \
   || bad 'the popup `../work` input never opened the directory listing'
-if grep -Eq 'ARG=\[[^]]*(/\.(/|$)|/\.\.(/|$))' "$popuplog2"; then
+if ! grep -q '^ARG=\[' "$popuplog2"; then
+  bad 'the fake tmux never logged any ARG (shim broken?)'
+elif grep -Eq 'ARG=\[[^]]*(/\.(]|/|$)|/\.\.(]|/|$))' "$popuplog2"; then
   bad 'popup -d / ctl path carries an unfolded . or .. component'
 else
   ok 'every popup -d path is clean (no . or .. components survive)'
