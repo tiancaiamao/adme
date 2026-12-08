@@ -1743,14 +1743,18 @@ golden/replay 帧逐字节不变（同 §4.7.11/§4.7.13 的 `md` 闸）。
 
 ```
 argv:    display-popup -E -d <基准目录> bash -c <program>
-program: export ADME_9P_PATH='…'; export ADME_CLI_CMD='…'; p=; read -e -p "open file> " p || exit 0; [ -n "$p" ] || exit 0; case "$p" in /*) ;; ~*) ;; *) p="$PWD/$p";; esac; printf "open %s\n" "$p" | "$ADME_CLI_CMD" -9p write /ctl
+program: export ADME_9P_PATH='…'; export ADME_CLI_CMD='…'; p=; read -e -p "open file> " p || exit 0; [ -n "$p" ] || exit 0; case "$p" in ~*) ;; *) case "$p" in /*) ;; *) p="$PWD/$p";; esac; if [ -d "$p" ]; then p=$(cd -- "$p" && pwd -L) || exit 0; else d=$(cd -- "$(dirname -- "$p")" 2>/dev/null && pwd -L) && p="$d/$(basename -- "$p")"; fi;; esac; printf "open %s\n" "$p" | "$ADME_CLI_CMD" -9p write /ctl
 ```
 
 `<program>` 是一个 POSIX 单引号转义后的 argv 项（外层再转义一次，路径含空格/`'` 也安全）。
 `<基准目录>` 在 editor 的 `sh -c` 里展开成上表规则的绝对路径；popup bash **在写 ctl 前自己把
-非绝对、非 `~` 的输入转成 `$PWD/$p`**——`/ctl open` 对其他 9p 客户端保持「相对 = 调用方
-`ADME_CWD`」的契约不变（`fs_open`/`caller_path` 未动）。**不再**有「popup 里的 bash 从继承
-env 拿到变量」这回事（真机白名单会丢掉它们）。空输入或 `read` 失败（取消）⇒ 不写 ctl、零副作用。
+非绝对、非 `~` 的输入转成 `$PWD/$p`，并用 `cd + pwd -L` 把 `.`/`..` 文本折叠掉**（bash 会
+校验折叠结果；symlink 拼写不变，`find_path_win` 的窗口去重不受影响；父目录尚不存在的新
+文件保留原样）。折叠是**必须**的：目录视图会原样存下 ctl 收到的路径，下一次 popup 的
+`-d`/`$PWD` 继承它，不折叠则 `/x/./../x` 形态逐跳累积。`/ctl open` 对其他 9p 客户端保持
+「相对 = 调用方 `ADME_CWD`」的契约不变（`fs_open`/`caller_path` 未动）。**不再**有「popup
+里的 bash 从继承 env 拿到变量」这回事（真机白名单会丢掉它们）。空输入或 `read` 失败
+（取消）⇒ 不写 ctl、零副作用。
 
 任一前置不满足 ⇒ 状态行 `SPC f f: needs tmux / run via scripts/adme with -9p`，零副作用。
 
