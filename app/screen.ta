@@ -621,15 +621,20 @@ fn nth_line(lines, i) {
 // byte for byte). Degenerate windows (no body): caret drops to the cmdline row.
 fn place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines) {
   let maxrow = if rows > 0 { rows - 1 } else { 0 }
-  let maxcol = fx + fw - 1
   if str.length(cmdline) > 0 {
+    // the cmdline is ONE global screen row (drawn by row_at from Screen.cmdline,
+    // not per pane) — its caret is a global column, never a pane-local one
     Cursor(view.clamp(cmdline_row(rows), 0, maxrow),
-      view.clamp(view.width(cmdline), fx, maxcol))
+      view.clamp(view.width(cmdline), 0, cols - 1))
   } else {
     if bh > 0 {
       let idx = view.clamp(cur_line - top, 0, bh - 1)
       let ln = nth_line(lines, top + idx)
-      Cursor(bot + idx, view.clamp(view.col_of_byte(ln, cur_byte), fx, maxcol))
+      // col_of_byte is a PANE-LOCAL column: clamp it inside the pane's own
+      // width first, THEN translate by fx — clamping a local column against
+      // the absolute bounds [fx, fx+fw-1] pushes every column left of fx
+      // back onto the pane's first column (the fx>0 caret-never-moves bug).
+      Cursor(bot + idx, fx + view.clamp(view.col_of_byte(ln, cur_byte), 0, fw - 1))
     } else {
       let r = cmdline_row(rows)
       let r2 = if r >= 0 { r } else { header_row(rows) }
@@ -814,16 +819,19 @@ fn pane_rows_g(panes, bh, cols, hits, sel, syn, acc) {
 
 // same clamp as place_cursor, plus the gutter/left-offset translation
 fn place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines, gw, lf) {
-  let maxrow = if rows > 0 { rows - 1 } else { 0 }
-  let maxcol = fx + fw - 1
   if str.length(cmdline) > 0 {
     place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines)
   } else {
     if bh > 0 {
       let idx = view.clamp(cur_line - top, 0, bh - 1)
       let ln = nth_line(lines, top + idx)
-      let c = view.col_of_byte(ln, cur_byte) - lf + gw
-      Cursor(bot + idx, view.clamp(c, fx + gw, maxcol))
+      // Same local-then-translate discipline as place_cursor: c lives in the
+      // pane's own columns [gw (the caret never sits in the gutter), fw-1]
+      // and only afterwards gains fx. Clamping it straight against the
+      // absolute [fx+gw, fx+fw-1] pinned an fx>0 pane's caret to its left
+      // edge no matter how far right the dot moved.
+      let c = view.clamp(view.col_of_byte(ln, cur_byte) - lf + gw, gw, fw - 1)
+      Cursor(bot + idx, fx + c)
     } else {
       place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines)
     }

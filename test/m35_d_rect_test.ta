@@ -8,7 +8,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 
-const NCHECKS = 33
+const NCHECKS = 35
 
 fn ck(name, got, want) {
   if got == want { 1 } else {
@@ -126,8 +126,19 @@ fn main() {
   let vg5 = cks("vertical gutter row 5", row(vd, 5), "row \"          |\" 10:1:sep")
   let v5 = cks("vertical line stays at rect row 2", row(vd, 2), "row \"          |SECOND-TW\" 10:1:sep")
 
+  // regression (fx>0 caret clamp): the caret column is a PANE-LOCAL column —
+  // it must be clamped inside the pane's own width and THEN translated by the
+  // pane's x. Clamping it straight against the absolute bounds [fx, fx+fw-1]
+  // pinned an fx>0 pane's caret to its left edge: the dot moved (provable via
+  // `x` deleting the right char) but the caret never moved right. Focus pane 2
+  // (x=11, w=9), dot on byte 2 of "SECOND-ONE": legacy caret 11+2=13, the
+  // gutter display adds gw=2 -> 11+(2-0+2)=15.
+  let vs2 = screen.build_panes_sel(8, 20, "t.txt", vl, vt, 2, 0, 2, "", "", 0, nil, "normal", nil)
+  let vc1 = cks("vertical caret legacy col", cur(screen.dump(vs2)), "cursor 1 13")
+  let vc2 = cks("vertical caret disp col", cur(screen.dump_disp(vs2)), "cursor 1 15")
+
   let total = g1 + g2 + g3 + lens + r8 + r9 + r9g + r11 + r12 + r16 + r16g + r21 +
-    c1 + c2 + e2 + e3 + e2c + e3c + e4 + e4r + e5 + e5r + e6 + vg1 + vg5 + v5
+    c1 + c2 + e2 + e3 + e2c + e3c + e4 + e4r + e5 + e5r + e6 + vg1 + vg5 + v5 + vc1 + vc2
   if total == NCHECKS { print("PASS") } else {
     print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/", str.from_int(NCHECKS)))))
     os.exit(1)
