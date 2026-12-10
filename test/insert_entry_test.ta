@@ -1,10 +1,11 @@
 // test/insert_entry_test.ta — B1 acceptance: NORMAL `I` / `A` / `O`.
 //
 // Every check is assertion-level (byte-exact buffer text, cursor row/col from
-// the real Screen dump, undo-transaction counts, and the shared read-only
-// refusal). The three keys are checked to use the EXISTING INSERT entry: no
-// settle on `I`/`A` entry, one transaction for `O` + its typed bytes, and the
-// same `+output` gate as i/a/o. Regression checks pin ^/i/a/o unchanged.
+// the real Screen dump, undo-transaction counts). The three keys are checked to
+// use the EXISTING INSERT entry: no settle on `I`/`A` entry, one transaction for
+// `O` + its typed bytes. The `+output` gate is gone (2026-11-24: +output is
+// editable), so the ro block pins I/A/O really applying there. Regression checks
+// pin ^/i/a/o unchanged.
 //
 // Expected: "ok - ..." for every check, then PASS.
 // expect: PASS
@@ -367,7 +368,7 @@ fn main() {
   let d12u = settle(s12)
   let fails = fails + ck_str("O: single u restores the one-newline file", whole(b12), "\n")
 
-  // ============ read-only +output: same refusal as i/a/o ====================
+  // ============ +output is editable (2026-11-24): I/A/O use the INSERT entry ==
   let p13 = mkload("keep\n")
   let b13 = p_buf(p13)
   let e13 = p_ed(p13)
@@ -377,26 +378,26 @@ fn main() {
   let d13b = settle(s13)
   keys(e13, " ww")
   let d13c = settle(s13)
-  let fails = fails + ck("ro: focus moved into +output", has(d13c, "NORMAL +output"))
+  let fails = fails + ck("ed: focus moved into +output", has(d13c, "NORMAL +output"))
   let ob13 = out_buf(e13)
-  let ro_text0 = whole(ob13)
-  let ro_txn0 = txns(ob13)
-  keys(e13, "I")
-  let d13I = settle(s13)
-  let fails = fails + ck("ro: I refused with the shared message", has(d13I, RO))
-  let fails = fails + ck("ro: I leaves +output text unchanged", str.eq(whole(ob13), ro_text0))
-  let fails = fails + ck_int("ro: I leaves +output undo unchanged", txns(ob13), ro_txn0)
-  keys(e13, "A")
-  let d13A = settle(s13)
-  let fails = fails + ck("ro: A refused with the shared message", has(d13A, RO))
-  let fails = fails + ck("ro: A leaves +output text unchanged", str.eq(whole(ob13), ro_text0))
-  let fails = fails + ck_int("ro: A leaves +output undo unchanged", txns(ob13), ro_txn0)
-  keys(e13, "O")
-  let d13O = settle(s13)
-  let fails = fails + ck("ro: O refused with the shared message", has(d13O, RO))
-  let fails = fails + ck("ro: O leaves +output text unchanged", str.eq(whole(ob13), ro_text0))
-  let fails = fails + ck_int("ro: O leaves +output undo unchanged", txns(ob13), ro_txn0)
-  let fails = fails + ck_str("ro: file buffer untouched", whole(b13), "keep\n")
+  keys(e13, "gg")
+  let _d13g = settle(s13)
+  keys(e13, "IZ\x1b")
+  let d13I = settle_esc(s13)
+  let fails = fails + ck("ed: I enters INSERT in +output (no refusal)", not(has(d13I, RO)))
+  let fails = fails + ck_str("ed: I inserted at line start", whole(ob13), "Zro\n")
+  keys(e13, "u")
+  let _d13u = settle(s13)
+  let fails = fails + ck_str("ed: u undoes the +output edit", whole(ob13), "ro\n")
+  keys(e13, "AZ\x1b")
+  let d13A = settle_esc(s13)
+  let fails = fails + ck("ed: A enters INSERT at line end (no refusal)", not(has(d13A, RO)))
+  let fails = fails + ck_str("ed: A appended at line end", whole(ob13), "roZ\n")
+  keys(e13, "OZ\x1b")
+  let d13O = settle_esc(s13)
+  let fails = fails + ck("ed: O opens a line above (no refusal)", not(has(d13O, RO)))
+  let fails = fails + ck_str("ed: O inserted a line above", whole(ob13), "Z\nroZ\n")
+  let fails = fails + ck_str("ed: file buffer untouched", whole(b13), "keep\n")
 
   // ============ regressions: ^ / i / a / o are byte-for-byte unchanged =======
   let p14 = mkload("   abc\n")

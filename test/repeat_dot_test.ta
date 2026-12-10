@@ -135,7 +135,7 @@ fn mkfx(txt) {
   FxPair(p, f)
 }
 
-// A real exec actor, only used to create the read-only `+output` pane.
+// A real exec actor, only used to create the `+output` pane.
 fn mkreal(txt) {
   let p = mkpair(txt)
   let ex = exec.start()
@@ -406,7 +406,7 @@ fn main() {
     has(sdump(sJn), "No search pattern"))
   let j7 = check_int("J6 ... and paints exactly one frame", jnafter - jnbefore, 1)
 
-  // ---- K: +output refuses . but N stays live ----
+  // ---- K: +output is editable (2026-11-24); `.` has nothing to repeat and N stays live ----
     let pK = mkreal("echo READONLY_OK\nplain")
   let eK = b_ed(pK)
   let sK = b_snk(pK)
@@ -417,13 +417,14 @@ fn main() {
   let k1pre = check_true("K1 the run created the +output pane", has(dK, "+output"))
   keys(eK, " wj")
   let _k1 = wait_dump(sK, "header \"NORMAL +output", 3000)
-  let k1 = check_true("K1 focus moved into the read-only pane",
+  let k1 = check_true("K1 focus moved into the +output pane",
     has(sdump(sK), "header \"NORMAL +output"))
   let kbefore = quiesce(sK, 250)
   keys(eK, ".")
   let kafter = quiesce(sK, 250)
-  let k2 = check_true("K2 . is refused in +output", has(sdump(sK), "+output 是只读暂存窗"))
-  let k3 = check_int("K2 the refusal paints one frame", kafter - kbefore, 1)
+  let k2 = check_true("K2 . no longer refuses and leaves the pane alone (BReplace output never records a dot action)",
+    and(not(has(sdump(sK), "+output 是只读暂存窗")), has(sdump(sK), "READONLY_OK")))
+  let k3 = check_int("K2 the (empty) dot repeat paints exactly one frame", kafter - kbefore, 1)
   keys(eK, "N")
   let _k2 = quiesce(sK, 250)
   let k4 = check_true("K3 N is still live in +output (search-mode message, not a refusal)",

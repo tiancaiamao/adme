@@ -190,12 +190,9 @@ fn main() {
   let _w1 = recv_after(400)
 
   // G1: the setup left the file buffer byte-identical
-  // One-time quirk: the `@` exit (XAppend) leaves the selection ACTIVE, and
-  // the focus never left this window, so the file window still carries it —
-  // the FIRST `V` only toggles it off. Clear it once here; later `@`/`|` clear
-  // their own selection in the settled Doc, so single `V` works everywhere else.
-  keys(edm, "V")
-  let _v0 = recv_after(300)
+  // (2026-11-24: the @ collapse leaves NO stale selection, so the old "the
+  // first V only toggles it off" workaround is gone — a single V now OPENS a
+  // selection, and the plain `x` below edits at the bare cursor.)
   let g1 = check_str("G1 the failing-@ setup left the FILE buffer byte-identical",
     whole(p_buf(pm)), FIXM)
   // an unsaved edit: `x` deletes the char at the file cursor (line 2, col 0)
@@ -210,16 +207,13 @@ fn main() {
     has(dm, "nonexistent") || has(dm, "not found"))
 
   // ---- @ phase: three appends from the FILE window, focus never moves ----
-  // `V` is a pure toggle and the `@` exit (XAppend) leaves the selection
-  // ACTIVE — only the `|` exit clears it (SelNone, editor.ta x_exit). So every
-  // @ after the first is "V (clear) kV (fresh range) @". (Before M1.5 U2 B the
-  // first chunk stole the focus into `+output`; now the phase's own comment is
-  // finally the literal truth — no toggle inside it.)
+  // 2026-11-24: every @ clears its own selection on dispatch, so each run is
+  // a plain "kV (fresh range) @" — no toggle workarounds anymore.
   keys(edm, "kV@")
   let _w3 = recv_after(900)
-  keys(edm, "VkV@")
+  keys(edm, "kV@")
   let _w4 = recv_after(900)
-  keys(edm, "VkV@")
+  keys(edm, "kV@")
   let _w5 = recv_after(900)
   let g3 = check_str("G3 three `V@` later the FILE buffer is still `echo hi\\neta\\n`",
     whole(p_buf(pm)), "echo hi\neta\n")
@@ -238,7 +232,9 @@ fn main() {
   // strict focus-steal branch — +output CREATED mid-run, replace still pinned
   // — is exercised by the pipe suite's R6/R9/R15b; since U2 B CREATION does not
   // steal the focus either, so this phase keeps the toggle rhythm unchanged.)
-  keys(edm, "VkV|sh -c 'echo boom >&2; tr a-z A-Z'\r")
+  // 2026-11-24: after the third @ the selection is already collapsed and the
+  // cursor sits on line 1, so a single V (fresh range) is enough before the |.
+  keys(edm, "V|sh -c 'echo boom >&2; tr a-z A-Z'\r")
   let _w8 = wait_whole(p_buf(pm), "ECHO HI\neta\n", 8000)
   let g6 = check_str("G6 `|` with stderr+stdout: the replace lands in the file buffer, the stderr in `+output`",
     whole(p_buf(pm)), "ECHO HI\neta\n")

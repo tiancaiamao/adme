@@ -451,13 +451,15 @@ fn main() {
     wait_log(p_fx(p8), "", 500), "")
   let e7b = check_bool("E7 ... and shows the same notice", has(d8, "at: no selection"))
 
-  // ---- E8: the second `@` is QUEUED behind the first child ----
+    // ---- E8: the second `@` is QUEUED behind the first child ----
+  // (the first @ collapses the selection per the 2026-11-24 ruling, so the
+  // queued @ re-selects with its own V before queueing)
   let p9 = mkfx(24, 80, FIXE)
   let _q9 = quiesce(p_snk(p9), 2000)
   keys(p_ed(p9), "V@")
   let e8a = check_str("E8 the first `@` sends its request",
     wait_log(p_fx(p9), "<A|8|echo hi\n>", 3000), "<A|8|echo hi\n>")
-  keys(p_ed(p9), "@")
+  keys(p_ed(p9), "V@")
   let _w9 = recv_after(300)
   let e8b = check_str("E8 a second `@` while that child runs sends NOTHING yet (queued, not concurrent)",
     fxlog(p_fx(p9)), "<A|8|echo hi\n>")
@@ -491,7 +493,7 @@ fn main() {
   let e11 = check_str("E11 a pending leader absorbs `@` (no request, buffer untouched)",
     str.concat(whole(p_buf(pc)), str.concat("|", fxlog(p_fx(pc)))), str.concat(FIXE, "|"))
 
-  // ---- E12: `@` itself draws no frame and creates no window ----
+  // ---- E12: `@` draws ONE frame of its own: the selection collapse (发车即收起) ----
   let pd = mkfx(24, 80, FIXE)
   let snk_d = p_snk(pd)
   let _qd = quiesce(snk_d, 2000)
@@ -500,9 +502,10 @@ fn main() {
   let n_before = scount(snk_d)
   let d_before = sdump(snk_d)
   keys(p_ed(pd), "@")
-  let e12a = check_str("E12 `@` on a good range draws NO frame of its own (the child's chunk does)",
-    str.from_int(wait_frames(snk_d, n_before + 1, 300)), str.from_int(n_before))
-  let e12b = check_str("E12 ... so the frame is byte-identical to the one before it", sdump(snk_d), d_before)
+  let e12a = check_str("E12 `@` on a good range draws exactly ONE frame of its own: the selection collapse",
+    str.from_int(wait_frames(snk_d, n_before + 1, 300)), str.from_int(n_before + 1))
+  let e12b = check_bool("E12 ... the collapse is visible: the frame differs from the pre-@ frame",
+    not(str.eq(sdump(snk_d), d_before)))
   let e12c = check_bool("E12 ... and `+output` does not exist yet (lazy: the first chunk creates it)",
     lacks(sdump(snk_d), "+output"))
 

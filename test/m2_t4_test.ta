@@ -10,7 +10,7 @@
 //      body + undo untouched
 //   B  `<` = stdout INSERTED at the range's start, range text KEPT:
 //      insert point/dot/dirty/ONE undo transaction, empty command, no
-//      selection, +output read-only refusal, and the CRLF unification
+//      selection, +output editable (2026-11-24), and the CRLF unification
 //      (child writes \r\n -> buffer is \n-only, cf flips, :w writes \r\n)
 //   C  `>` = stdout DISCARDED: body untouched, +output stays stderr's
 //      (lazy window never opens on stdout alone), stderr still lands,
@@ -409,16 +409,17 @@ fn main() {
   let ok18 = check_bool("B9 zero-width (dot) range says <: no selection (v or V first)", has(dB9, "<: no selection (v or V first)"))
   let ok19 = check_int("B10 ... no transaction, no spawn side effect", txn_count(p_buf(p1)), txn10)
 
-  // read-only: `<` mutates, so in +output it is refused like d/a/i/s
+  // +output is editable: `<` runs in +output and inserts at the range start
   send(p_ed(p1), editor.EdOutput("o1\no2\n"))
   quiesce(p_snk(p1), 250)
   keys(p_ed(p1), " wj")
   quiesce(p_snk(p1), 250)
   cmd(p1, "1,2<echo nope")
   let dB11 = sdump(p_snk(p1))
-  let ok20 = check_bool("B11 `<` in +output is refused with the read-only wording", has(dB11, "+output 是只读暂存窗"))
+  let ok20 = check_str("B11 `<` in +output runs like in a file window: no read-only row, stdout landed",
+    str.concat(b01(lacks(dB11, "只读")), b01(has(dB11, "nope"))), "11")
   let ok21 = check_str("B12 ... the file buffer untouched", whole(p_buf(p1)), t0)
-  let ok22 = check_int("B13 ... no transaction", txn_count(p_buf(p1)), txn10)
+  let ok22 = check_int("B13 ... no transaction in the FILE buffer", txn_count(p_buf(p1)), txn10)
 
   // CRLF unification: the child writes \r\n, the buffer gets \n only,
   // cf flips once, and :w writes \r\n back to disk (one unification point).

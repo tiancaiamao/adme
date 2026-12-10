@@ -709,8 +709,8 @@ fn main() {
   let qG5 = quiesce(p_snk(pf), 250)
 
   // =====================================================================
-  // H. T2-FIX1 §F2：`+output` 是只读窗 —— `:` 的 d/a/i 必须和 `x` 键一样被拒
-  // （文案沿用 ro_refuse 那一句）。p 只追加 output、! 不碰缓冲 ⇒ 继续可用。
+  // H. T2-FIX1 §F2（2026-11-24 已拆）：+output 可编辑 —— `:` 的 d/a/i 与
+  // 文件窗同一条路径。p 只追加 output、! 不碰缓冲 ⇒ 继续可用。
   // =====================================================================
   let ph2 = mk(T, "/tmp/m2t2-m.txt")
   let qH0 = quiesce(p_snk(ph2), 250)
@@ -722,25 +722,24 @@ fn main() {
 
   cmd(ph2, "1d")
   let dH0 = sdump(p_snk(ph2))
-  let ok102 = check_bool("H1 :1d in +output is refused with the key path's wording",
-    has(dH0, "+output 是只读暂存窗"))
-  let ok103 = check_bool("H2 ... the pane's first line 'o1' is still there (nothing was deleted)",
-    has(dH0, "o1"))
+  let ok102 = check_bool("H1 :1d in +output deletes line 1 (no read-only refusal)",
+    and(lacks(dH0, "只读"), lacks(dH0, "o1")))
+  let ok103 = check_bool("H2 ... line 2 'o2' is still there", has(dH0, "o2"))
   let ok104 = check_str("H3 ... the FILE window's text is untouched", whole(p_buf(ph2)), T)
-  let ok105 = check_int("H4 ... and no undo entry was created", txn_count(p_buf(ph2)), txnH0)
+  let ok105 = check_int("H4 ... and the FILE buffer has no undo entry", txn_count(p_buf(ph2)), txnH0)
   cmd(ph2, "1a INJ")
   let dH1 = sdump(p_snk(ph2))
-  let ok106 = check_bool("H5 :1a is refused as well", has(dH1, "+output 是只读暂存窗"))
-  let ok107 = check_bool("H6 ... 'INJ' never entered the pane", lacks(dH1, "INJ"))
+  let ok106 = check_bool("H5 :1a is applied as well (no refusal)", lacks(dH1, "只读"))
+  let ok107 = check_bool("H6 ... 'INJ' entered the pane", has(dH1, "INJ"))
   cmd(ph2, "1i TOP")
   let dH2 = sdump(p_snk(ph2))
-  let ok108 = check_str("H7 :1i is refused too, and 'TOP' never entered the pane",
-    str.concat(b01(has(dH2, "+output 是只读暂存窗")), b01(has(dH2, "TOP"))), "10")
+  let ok108 = check_str("H7 :1i is applied too, and 'TOP' entered the pane",
+    str.concat(b01(has(dH2, "只读")), b01(has(dH2, "TOP"))), "01")
   cmd(ph2, "1p")
-  let dH3 = wait_dump(p_snk(ph2), "p: 3 bytes", 2000)
+    let dH3 = wait_dump(p_snk(ph2), "p: 4 bytes", 2000)
   let ok109 = check_bool("H8 POSITIVE CONTROL: :1p still works in +output (p only appends output)",
-    has(dH3, "p: 3 bytes"))
-  let ok110 = check_bool("H9 ... and it was NOT refused (p is not a text mutation: no read-only row)",
+    has(dH3, "p: 4 bytes"))
+  let ok110 = check_bool("H9 ... and it is not a text mutation (no read-only row)",
     lacks(dH3, "只读"))
 
   // =====================================================================
@@ -900,7 +899,7 @@ fn main() {
     ok52 + ok53 + ok54 + ok55 + ok56 + ok57 + ok58 + ok59 + ok60 + ok61 +
     ok62 + ok63 + ok64 + ok65 + ok66 + ok67 +
     ok68 + ok69 + ok70 + ok71 + ok72 + ok73 + ok74 + ok75 + ok76 + ok77 + ok78 + ok79 + ok80 + ok81 + ok82 +
-    // T2-FIX1：F（余文拒绝）12 + G（余文保真）7 + H（只读窗）9 + I（a 的自成一行）6
+    // T2-FIX1：F（余文拒绝）12 + G（余文保真）7 + H（+output 可编辑）9 + I（a 的自成一行）6
     ok83 + ok84 + ok85 + ok86 + ok87 + ok88 + ok89 + ok90 + ok91 + ok92 + ok93 + ok94 +
     ok95 + ok96 + ok97 + ok98 + ok99 + ok100 + ok101 +
     ok102 + ok103 + ok104 + ok105 + ok106 + ok107 + ok108 + ok109 + ok110 +

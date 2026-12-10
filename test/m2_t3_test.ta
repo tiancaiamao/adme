@@ -9,7 +9,7 @@
 //      `s/$/;/` 行尾一次；g 只放大非零宽（aaaa+aa→XX 不重叠）；CRLF 行不动 \r
 //   C  错误面 — 全部零副作用：No search pattern / Bad flag / Bad replacement /
 //      Bad regex / Pattern not found；体里可以有空格（s 的定界符是 '/'）
-//   D  +output 只读窗 — `:1s` 被拒（沿用 ro_refuse 文案），pane 与文件原样
+//   D  +output 可编辑（2026-11-24 已拆）— `:1s` 照常执行，pane 变化、文件原样
 //   E  T2 旧账 — `:9d` Address out of range；`:` 行上的 Tab 是字节不是分隔符；
 //      1MB 文本 `:1,$d` 及时且正确
 //
@@ -368,7 +368,7 @@ fn main() {
   let ok38 = check_bool("C16 `\\/` is NOT a pattern escape: the `/` closes the pattern => Bad flag", has(sdump(p_snk(pf)), "Bad flag"))
 
   // =====================================================================
-  // D. +output 只读窗：`:1s` 必须和 d/a/i 一样被拒（ro_refuse 同一句文案）
+  // D. +output 可编辑（2026-11-24）：`:1s` 与 d/a/i 一样走正常路径
   // =====================================================================
   let pg = mk(T, "/tmp/m2t3-g.txt")
   let qG0 = quiesce(p_snk(pg), 250)
@@ -378,12 +378,13 @@ fn main() {
   let qG2 = quiesce(p_snk(pg), 250)
   let txnG0 = txn_count(p_buf(pg))
 
-  cmd(pg, "1s/a/X")
+  cmd(pg, "1s/o1/X")
   let dG0 = sdump(p_snk(pg))
-  let ok39 = check_bool("D1 :1s in +output is refused with the read-only wording", has(dG0, "+output 是只读暂存窗"))
-  let ok40 = check_bool("D2 ... the pane's first line `o1` is still there", has(dG0, "o1"))
+  let ok39 = check_bool("D1 :1s in +output applies (no read-only refusal)", lacks(dG0, "只读"))
+  let ok40 = check_str("D2 ... o1 became X",
+    str.concat(b01(has(dG0, "X")), b01(has(dG0, "o1"))), "10")
   let ok41 = check_str("D3 ... the FILE window's text is untouched", whole(p_buf(pg)), T)
-  let ok42 = check_int("D4 ... and no undo entry was created", txn_count(p_buf(pg)), txnG0)
+  let ok42 = check_int("D4 ... and the FILE buffer has no undo entry", txn_count(p_buf(pg)), txnG0)
 
   // =====================================================================
   // E. T2 旧账（随 T3 一并钉住）

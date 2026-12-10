@@ -283,11 +283,16 @@ fn main() {
   let ix = fs_read(ed, a0, "/index", 20, 11)
   let ow = index_wid(resp_read(out_of(ix), 20))
 
-  // ---- E4 (first, while no watcher exists): builtin fallback -------------
+    // ---- E4 (first, while no watcher exists): builtin fallback -------------
   keys(ed, "V@")
   let e4a_push = recv_after(120)
-  keys(ed, "V|tr a-z A-Z\r")
-  let e4b_push = recv_after(120)
+    keys(ed, "VV|tr a-z A-Z\r")
+    let e4b_push = recv_after(120)
+  // 2026-11-24: the builtin @ collapses its selection, so the first V OPENS a
+  // selection and a plain "V|" would really spawn a replace child — which would
+  // still be running at E1 and queue the @ there. Baseline behaviour is "the V
+  // toggles the stale selection off => pipe: no selection, no child": keep that
+  // by opening and immediately closing (V V).
   let z2 = quiesce(snk, 200)
   let c4 = check_int("E4 no listener => @ sends no event", match e4a_push { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
   let c5 = check_int("E4 no listener => | sends no event", match e4b_push { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)

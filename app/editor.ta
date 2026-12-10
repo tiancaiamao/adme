@@ -47,11 +47,13 @@
 //      is untouched, so a run started from a file window cannot close that
 //      file's open INSERT transaction (apply_focus would have). Getting to the
 //      output is the user's `SPC w j` / `SPC w w`.
-//   C. `+output` is READ-ONLY: `i a o c x d p |` and the INSERT keys that
-//      would write bytes are refused with a message row (ro_refuse), zero
-//      buffer change. `u` / `ctrl+r` stay allowed — they walk the per-run
-//      segments U1's settle_outs builds, which is how a run's output is
-//      reviewed (report §C has the argument).
+//   C. `+output` is EDITABLE (2026-11-24 user ruling, supersedes the 11-05/
+//      11-18 read-only rulings): i/a/o/c/x/d/p/`.` and INSERT typing go through
+//      the SAME generic paths as a file window (BInsert/BDelete into the
+//      +output buffer actor, undo via settle_outs' segments). The account
+//      boundary does NOT move: +output is still derived content — it never
+//      enters any_file_dirty (exit is never blocked by it) and `:w` without a
+//      path is still refused (`:w <path>` export is the only save path).
 
 //
 // REGISTER (R3, §5.1): `reg` holds the last delete for `p` — RegNone = none,
@@ -587,7 +589,7 @@ fn handle_ex_ev(st, ev) {
 // both leave the caret just after the inserted text (so later chunks of the
 // same paste append at the right place); the mode is untouched. CMDLINE
 // appends to the same buffer a KeyCh would fill. An empty payload is a
-// no-op; a +output window refuses the edit like any other text mutation.
+// no-op.
 fn paste_ev(st, txt) {
   if str.length(txt) == 0 {
     st
@@ -597,12 +599,8 @@ fn paste_ev(st, txt) {
         if str.eq(m, "cmd") {
           Ed(Cmd(m, str.concat(ci, txt), pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
-          if isout_of(st) == 1 {
-            ro_refuse(st)
-          } else {
-            send(bufs, buffer.BInsert(d, txt))
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, txt), d + str.length(txt), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          }
+          send(bufs, buffer.BInsert(d, txt))
+          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, txt), d + str.length(txt), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
       }
     }
@@ -1057,14 +1055,11 @@ fn dispatch_norm(st, ev, n) {
     // changed: the list stays closed. INSERT/cmdline do not come through here
     // (they have their own handlers), so there `space` stays an ordinary
     // character (spec §2.1(4)).
-            // M1.5 U2 C: with the focus on `+output` a TEXT-MUTATING key is refused
-    // before `normal_ch` ever sees it (the leader, motions, `u`/`ctrl+r`, `@`,
-    // `:`/`/` stay live — looking at the output is what the window is for).
-    input.KeyCh(ch) ->
+      input.KeyCh(ch) ->
       if str.eq(ch, " ") {
         leader_begin(st)
       } else {
-        if isout_of(st) == 1 && ro_char(ch) == 1 { ro_refuse(st) } else { normal_ch(st, ch, n) }
+        normal_ch(st, ch, n)
       }
     // M1-T2: Esc leaves a SELECTION (§4.7.3 "v/Esc 退出"). With no selection it
     // is the old absorbed Esc (st unchanged => no frame), so no pre-T2 frame
@@ -1894,29 +1889,9 @@ fn open_line(st, above) {
 // ---- INSERT mode (chars / Enter / Backspace / Esc / Tab) -------------------
 
 fn insert_ev(st, ev) {
-  // M1.5 U2 C: `+output` is READ-ONLY. Every key that would put bytes into the
-  // buffer is refused here, once, in FRONT of the insert paths — no BInsert, no
-  // mirror change, no dirty bit, no undo op (the same shape as the `:w` refusal
-  // at isout_of: a message row, nothing else). Esc / `^C` still leave INSERT:
-  // leaving a mode is not an edit. INSERT is normally unreachable in that
-  // window (`i`/`a`/`o`/`c` refuse first), so this is the belt for a focus that
-  // arrives some other way.
-  if isout_of(st) == 1 && ins_mutates(ev) == 1 {
-    ro_refuse(st)
-  } else {
-    insert_apply(st, ev)
-  }
-}
-
-// 1 iff this INSERT-mode event would insert bytes into the buffer: a printable
-// char, Enter ("\n"), Backspace (a delete) or Tab ("\t"). Esc / `^C` are mode
-// changes and are NOT mutations.
-fn ins_mutates(ev) {
-  match ev {
-    input.KeyCh(_) -> 1
-    input.Key(nm) -> if str.eq(nm, "esc") { 0 } else { 1 }
-    _ -> 0
-  }
+  // M1.5 U2 C 的只读门已拆（2026-11-24 用户裁决：+output 可编辑）——
+  // INSERT 直接走通用路径，undo/dirty 由 buffer actor 与既有的 dy 账目管。
+  insert_apply(st, ev)
 }
 
 // M1.5 U2 A: leave INSERT. ONE function for both exits — Esc and `^C` — so the
@@ -2186,9 +2161,8 @@ fn do_addr_cmd(st, a, verb) {
 //      零副作用（不走 BUndoSettle、不发 BufMsg、**一个进程都不起**）。`:1,$! sort`
 //      以前会把 buffer 的文本当脚本执行（敲 A 跑 B），现在报错停在原地。
 //      纯空白不算余文（`:2d␣␣` 与基线一致）；a/i 的余文是 payload，一个字节不碰。
-//   2. T2-FIX1 §F2：`+output` 是只读窗（M1.5 U2 的不变量对 `:` 也得成立）。
-//      d / a / i / s 走 ro_refuse（文案一个字不新造）；p 只追加 output、! 不碰缓冲，
-//      两个继续可用（U2 的「u 可以走段栈」同理）。
+//   2. T2-FIX1 §F2（2026-11-24 已拆）：+output 可编辑，d / a / i / s 不再有
+//      只读拦截，与文件窗同一条路径；p 只追加 output、! 不碰缓冲，照旧。
 fn addr_verb(st, verb, lo, hi, e) {
   // s 的体以它自己的定界符 '/' 开始，空白是体里的**普通字节** —— 不能走
   // disp_split 的「第一个空白 = 分隔符」切口（那是 d/a/i payload 的口径）：
@@ -2219,22 +2193,20 @@ fn addr_verb(st, verb, lo, hi, e) {
 }
 
 fn addr_verb_go(st, w, txt, lo, hi, e) {
-  if and(or(addr.mut_verb(w) == 1, str.eq(w, "<")), isout_of(st) == 1) {
-    ro_refuse(st)
-  } else {
+  // 2026-11-24 用户裁决：+output 可编辑 —— d/a/i/s/`<` 在 +output 上照常执行
+  // （旧只读门已拆）；`p` 只追加 output、`!`/`>`/`|` 不碰缓冲，本就不受影响。
     if str.eq(w, "d") { addr_del(st, lo, hi) } else {
-      if str.eq(w, "a") { addr_ins(st, lo, hi, txt, 1) } else {
-        if str.eq(w, "i") { addr_ins(st, lo, hi, txt, 0) } else {
-          if str.eq(w, "s") { addr_subst(st, txt, lo, hi, e) } else {
-            if str.eq(w, "p") { addr_print(st, lo, hi) } else {
-              if str.eq(w, "!") { addr_exec(st, lo, hi) } else {
-                // T4: the three command-carrying sigils. txt is disp_split's
-                // first-blank cut (verbatim, no trim -- ruling 1); `<` mutates the
-                // text so it went through the read-only gate above, `>`/`:|` never touch it.
-                if str.eq(w, "<") { addr_lt(st, txt, lo, hi) } else {
-                  if str.eq(w, ">") { addr_gt(st, txt, lo, hi) } else {
-                    if str.eq(w, "|") { addr_argv(st, txt, lo, hi) } else { ed_msg(st, str.concat("Not supported yet: ", w)) }
-                  }
+    if str.eq(w, "a") { addr_ins(st, lo, hi, txt, 1) } else {
+      if str.eq(w, "i") { addr_ins(st, lo, hi, txt, 0) } else {
+        if str.eq(w, "s") { addr_subst(st, txt, lo, hi, e) } else {
+          if str.eq(w, "p") { addr_print(st, lo, hi) } else {
+            if str.eq(w, "!") { addr_exec(st, lo, hi) } else {
+              // T4: the three command-carrying sigils. txt is disp_split's
+              // first-blank cut (verbatim, no trim -- ruling 1); `<` mutates
+              // the text (allowed on +output since 2026-11-24), `>`/`:|` never touch it.
+              if str.eq(w, "<") { addr_lt(st, txt, lo, hi) } else {
+                if str.eq(w, ">") { addr_gt(st, txt, lo, hi) } else {
+                  if str.eq(w, "|") { addr_argv(st, txt, lo, hi) } else { ed_msg(st, str.concat("Not supported yet: ", w)) }
                 }
               }
             }
@@ -2427,8 +2399,8 @@ fn addr_exec(st, lo, hi) {
 // ">: no selection ..." — FIX3/N3: per-sigil prefix; the `|` KEY keeps
 // "pipe: ...", which M1's assertions pin)
 // -- no spawn, no undo, no dirty bit. `|` is exempt: zero width = zero
-// arguments, the command still runs. `<` mutates the text, so it went through
-// the read-only gate in addr_verb_go (same ro_refuse as d/a/i/s); `>`/`|`
+// arguments, the command still runs. `<` mutates the text and is allowed on
+// +output since 2026-11-24 (read-only gate removed); `>`/`|`
 // never touch the body.
 
 fn addr_lt(st, cmd, lo, hi) {
@@ -3643,73 +3615,19 @@ fn park_add(st, cw) {
 // not a path (spec §2.5(7), design §4.7.1 — `{dir}/+output` per directory; M1
 // opens one): appending never sets the dirty flag (§2.5(6), derived content) and
 // `:w` on it is refused before anything touches the disk (§2.5(4)).
-// ---- M1.5 U2 C: `+output` is READ-ONLY ------------------------------------
+// ---- M1.5 U2 C: `+output` 可编辑（2026-11-24 用户裁决，推翻 11-05/11-18 只读裁定）----
 //
-// Every key that would CHANGE TEXT while the focus is `+output` is refused
-// here instead of being applied: no BufMsg, no mirror update, no dirty bit, no
-// undo op — the message row and nothing else (the `:w`-refusal shape, §2.5(4)).
-// The point is not tidiness: a `+output` window that accepts bytes collects
-// edits that no save path can ever write (`any_file_dirty` ignores it), so
-// "editable but never saved" is a silent data loss — the one class of bug this
-// project refuses to keep around.
+// 旧的只读门（ro_msg/ro_refuse/ro_char，NORMAL/INSERT/paste/:动词四道拦截）已整体
+// 拆除：i/a/o/c/d/x/p/`.`/I/A/O 与 INSERT 打字在 +output 上照常走通用路径 ——
+// BInsert/BDelete 进 +output 自己的 buffer actor，undo 沿用 settle_outs 的分段账，
+// `u`/`ctrl+r` 照旧可用。
 //
-// FRAMES: the first refusal draws ONE frame (the message row must become
-// visible — a refusal nobody can see is the same silent loss in another
-// costume). Repeating it while the same message is already on the row draws
-// NOTHING (cg unchanged), which is the "清单外零帧" discipline: an action that
-// changes nothing visible does not repaint. `:w`'s refusal behaves the same way.
+// 账目边界不变（这是裁决的一部分，不是遗漏）：
+//   * +output 仍是派生内容：`any_file_dirty`/`is_dirty_file` 只数 io==0 的窗口，
+//     编辑 +output 永不阻塞退出；下一次 `@`/`|` 的追加也不会毁掉已有编辑（只尾追）。
+//   * `:w`（无路径）仍拒绝（"+output is not a file"），`:w <path>` 导出仍是唯一的
+//     落盘路径（refuse_write / export_write 原样保留）。
 //
-// `u` / `ctrl+r` stay ALLOWED (user ruling, report §C): they do not touch text
-// as an edit — they walk the `+output` segment stack U1 built (one segment per
-// `@`/`|` run, settle_outs), which is the only way to review what a run wrote.
-fn ro_msg() { "+output 是只读暂存窗" }
-
-fn ro_refuse(st) {
-  match st {
-    Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      if str.eq(ms, ro_msg()) && mr == 1 {
-        Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
-      } else {
-        Ed(cmd_st, doc_st, wins_st, Msg(ro_msg(), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-      }
-    }
-  }
-}
-
-// 1 iff the NORMAL-mode key `ch` is a TEXT MUTATION (§5.1 ids: d/x/i/a/p/o/|/c).
-// Everything else — motions, selection, `u`/`ctrl+r`, `@`, `:`, `/`, the leader
-// — stays live in the read-only window (moving around and looking at the output
-// is exactly what the window is for).
-fn ro_char(ch) {
-  let id = key_id(ch)
-  if id == 10 { 1 } else {
-    if id == 11 { 1 } else {
-      if id == 12 { 1 } else {
-        if id == 18 { 1 } else {
-          if id == 19 { 1 } else {
-            if id == 20 { 1 } else {
-              if id == 26 { 1 } else {
-                if id == 27 { 1 } else {
-                  // B1: I/A/O are text mutations too — same refusal as i/a/o.
-                  if id == 28 { 1 } else {
-                    if id == 29 { 1 } else {
-                      if id == 30 { 1 } else {
-                        // B5: `.` is a text mutation (same refusal as x/p/o).
-                        // `N` stays a motion and is deliberately absent.
-                        if id == 49 { 1 } else { 0 }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
 fn output_ev(st, txt) {
   if str.eq(txt, "") {
     st
@@ -6806,9 +6724,11 @@ fn innermost(a, b) {
 // second `@` while a child is running is queued there (one request
 // outstanding), which is why `@` returns immediately: it only posts a message.
 //
-// On success `@` draws NO frame of its own: the frames the user sees are the
-// ones the child's output triggers (the `+output` window appears with the first
-// non-empty chunk, T1a's lazy path) plus `exec: exit N` from x_exit.
+// On success `@` draws NO frame of its own beyond the one the selection
+// collapse needs: the frames the user sees are the selection's inverse video
+// going away (发车即收起，见 do_at) plus the ones the child's output triggers
+// (the `+output` window appears with the first non-empty chunk, T1a's lazy
+// path) plus `exec: exit N` from x_exit.
 // ---- M3-T4: event watch mirror + external execute ----------------------
 //
 // The fs bridge tells us which windows have a suspended /event Tread. We keep
@@ -6882,15 +6802,25 @@ fn do_at(st) {
       let dt = dot_of(d, sl)
       let lo = sel_lo(b, dt)
       let hi = sel_hi(b, dt)
-      if lo < 0 || hi <= lo {
+            if lo < 0 || hi <= lo {
                 Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("at: no selection (v or V first)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-      } else {
+            } else {
         let st0 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
         let data = str.substr(b, lo, hi - lo)
         let ow = out_wid(st0)
-        //有人听就不兜底：结果归客户端，编辑器不改 buffer、不画自己的帧。
+        // 有人听就不兜底：结果归客户端，编辑器不改 buffer、不画自己的帧，
+        // 选区也保留 —— 客户端要按 A6 写回来替换这一段（E8 的契约）。
         if ow >= 0 && event_push(st0, "scratch", ow, data) == 1 { st0 }
-        else { x_request(st0, data) }
+        else {
+          // 选区只为 @ 服务（用户裁决 2026-11-24）：发车即收起 —— dot 回到裸光标
+          // （停在移动端），反白不残留（与 `|` 落地时清选区的口径一致）。反白消失
+          // 是可见变化，所以这里画一帧 —— `@` 自己不画帧的规矩只约束"无可见变化"。
+          let st1 = match st0 {
+            Ed(cmd0, Doc(b0, d0, t0, pa0, cf0, dy0, wio0, bufs0, _, _, ae0), w0, ms0, Io(sn0, ist0, ep0, fl0, _, q0, xp0, xq0, ws0)) ->
+              Ed(cmd0, Doc(b0, d0, t0, pa0, cf0, dy0, wio0, bufs0, -1, win.SelNone, ae0), w0, ms0, Io(sn0, ist0, ep0, fl0, 1, q0, xp0, xq0, ws0))
+          }
+          x_request(st1, data)
+        }
       }
     }
   }

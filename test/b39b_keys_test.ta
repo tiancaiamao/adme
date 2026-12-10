@@ -333,11 +333,14 @@ fn menu_case() {
   let _s10 = settle(snk)
   let f22 = ck("M22 SPC b 3 displays +output without moving focus",
     str.eq(info_nm(focus_info(ed)), "+output") && fwid(ed) == id2)
-  let body_before = info_dot(focus_info(ed))
+    let body_before = info_dot(focus_info(ed))
   keys(ed, "i")
   let _s11 = quiesce(snk, 500)
-  let f23 = ck_has("M23 +output refuses INSERT", msg(snk), "只读")
-  let f24 = ck_int("M24 refusal left the output dot alone", info_dot(focus_info(ed)), body_before)
+  let f23 = ck_has("M23 +output accepts INSERT (editable since 2026-11-24)", sdump(snk), "INSERT +output")
+  let f24 = ck_int("M24 entering INSERT left the output dot alone", info_dot(focus_info(ed)), body_before)
+  keys(ed, "\x1b")
+  let _s12 = wait_esc()
+  let _s13 = settle(snk)
   let f25 = ck_int("M25 no window was created by the menu", list.length(infos(snap(ed))), 3)
 
   fails + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f13b + f14 + f15 + f16 + f16b + f17 + f18 + f19 + f20 + f21 + f21b + f22 + f23 + f24 + f25
