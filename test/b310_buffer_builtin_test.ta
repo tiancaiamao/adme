@@ -366,7 +366,7 @@ fn ctl_case() {
   let _q6 = quiesce(snk, 500)
   let f10b = ck("F10b ctl focus on +output by wid is acked", resp_write(a4, 6, str.length(str.concat("focus ", str.from_int(out_wid)))))
   let f11 = ck_int("F10c ctl focus reached +output", fwid(ed), out_wid)
-  let f11b = ck_int("F11 +output stayed read-only / non-dirty", iio(find_info(infos(ed), out_wid)), 1)
+    let f11b = ck_int("F11 +output is a non-dirty surface (io=1 never counts as dirty)", iio(find_info(infos(ed), out_wid)), 1)
 
   // Invalid ids: 9p errors, focus / index / layout untouched.
   let bad_before = fwid(ed)

@@ -28,10 +28,9 @@
 //      the separator (1+1); 3 rows still lays out without a panic; and the two
 //      windows do not disturb each other's viewport (scroll in A, leave, come
 //      back, A's top is still what it was).
-//   D. key scope (§2.4) and `+output` read-only (M1.5 U2 C): with the focus on
-//      the output window a text-mutating key is REFUSED — same text, the reason
-//      on the message row, ONE frame the first time and none while the row
-//      already says it — and with the focus on a file window the same key acts
+//   D. key scope (§2.4) and `+output` editable (M1.5 U2 C, 2026-11-24): with
+//      the focus on the output window a text-mutating key APPLIES to the pane —
+//      INSERT opens, x deletes — and with the focus on a file window the same key acts
 //      on THAT buffer and leaves the output alone. `u`/`ctrl+r` stay allowed.
 //   E. `+output` (§2.5): name "+output", lazy (before the first append the frame
 //      is the plain single-window frame), append (also while the output is NOT
@@ -622,55 +621,51 @@ fn main() {
   let t51 = check_str("B17 with two windows both markers coexist",
     hdr(sB), "NORMAL +output [2/2] [SPC]")
 
-  // ========== C. M1.5 U2 C: `+output` is READ-ONLY ==========
-  // The focus is on `+output` here. Every text-mutating key of §5.1 is refused:
-  // the text does not change, the reason lands on the message row, and the frame
-  // accounting is "one frame for the message, nothing while the row already says
-  // it". `u`/`ctrl+r` are NOT refusals — they walk the per-run segments U1's
-  // settle_outs builds, which is the only way to review what a run wrote.
+    // ========== C. M1.5 U2 C: `+output` is EDITABLE (2026-11-24 ruling) ==========
+  // The focus is on `+output` here. The old read-only refusals are gone: every
+  // text-mutating key goes through the generic paths (BInsert/BDelete into the
+  // +output buffer actor). `u`/`ctrl+r` still walk the per-run segments U1's
+  // settle_outs builds — and now also undo the user's own edits.
   keys(eB, "\x1b")
   let zU0 = quiesce(sB, 300)
+  keys(eB, "gg")
+  let zU0g = quiesce(sB, 300)
   keys(eB, "x")
   let zU1 = quiesce(sB, 300)
-  let t51a = check_str("C1 `x` in +output is refused: the pane's text is byte-identical",
+  let t51a = check_str("C1 `x` in +output deletes a char: the first line loses its head",
+    vbar(sB, 14, 16), "1|o2|o3")
+  let t51b = check_int("C1 ... drawn by exactly ONE frame", zU1 - zU0g, 1)
+  keys(eB, "u")
+  let zU1b = quiesce(sB, 600)
+  let t51b2 = check_int("C1b `u` undoes the user edit (o1 is back)",
+    has(sdump(sB), "row \"o1\""), 1)
+  keys(eB, "\x12")
+  let zU1c = quiesce(sB, 600)
+  let t51b3 = check_str("C1c `ctrl+r` redoes it (the pane shows the edited text again)",
+    vbar(sB, 14, 16), "1|o2|o3")
+  keys(eB, "u")
+  let zU1d = quiesce(sB, 600)
+  let t51b4 = check_str("C1d back to the appended output for the rest of the block",
     vbar(sB, 14, 16), "o1|o2|o3")
-  let t51b = check_str("C1 ... and the message row says why", msgtext(sB), "+output 是只读暂存窗")
-  let t51c = check_int("C1 ... drawn by exactly ONE frame", zU1 - zU0, 1)
-  keys(eB, "x")
-  let zU2 = quiesce(sB, 300)
-  let t51d = check_int("C2 the SAME refusal again draws ZERO frames (the row already says it)",
-    zU2 - zU1, 0)
-  keys(eB, "d")
-  let zU3 = quiesce(sB, 300)
-  keys(eB, "p")
-  let zU4 = quiesce(sB, 300)
-  keys(eB, "o")
-  let zU5 = quiesce(sB, 300)
-  keys(eB, "c")
-  let zU6 = quiesce(sB, 300)
-  let t51e = check_str("C3 `d` `p` `o` `c` are all refused, and each costs ZERO frames",
-    str.concat(vbar(sB, 14, 16), str.concat("|", str.from_int(zU6 - zU2))), "o1|o2|o3|0")
   keys(eB, "i")
   let zU7 = quiesce(sB, 300)
+  let t51e = check_str("C2 `i` OPENS INSERT in +output now (no refusal)",
+    hdr(sB), "INSERT +output [2/2]")
   keys(eB, "Q")
   let zU8 = quiesce(sB, 300)
   keys(eB, "\x1b")
   wait_esc()
   let zU9 = quiesce(sB, 400)
-  let t51f = check_str("C4 `i` is refused: INSERT never opens, so the `Q` was never typed into the output",
-    str.concat(vbar(sB, 14, 16), str.concat("|", hdr(sB))), "o1|o2|o3|NORMAL +output [2/2]")
-  keys(eB, "|")
-  let zU10 = quiesce(sB, 300)
-  let t51g = check_int("C5 `|` is refused too: nothing to draw, no pipe prompt opened",
-    zU10 - zU9, 0)
+  let t51f = check_str("C3 ... and the typed byte landed in the pane",
+    vbar(sB, 14, 16), "Qo1|o2|o3")
   keys(eB, "u")
   let zU11 = quiesce(sB, 600)
-  let t51h = check_int("C6 `u` is NOT refused: it undoes the last append (o1 leaves the pane)",
-    has(sdump(sB), "row \"o1\""), 0)
+  let t51h = check_int("C4 `u` undoes the typed byte (Qo1 -> o1)",
+    has(sdump(sB), "row \"Qo1\""), 0)
   keys(eB, "\x12")
   let zU12 = quiesce(sB, 600)
-  let t51i = check_str("C7 `ctrl+r` is not refused either: the append comes back",
-    vbar(sB, 14, 16), "o1|o2|o3")
+  let t51i = check_str("C5 `ctrl+r` is not refused either: the typed byte comes back",
+    vbar(sB, 14, 16), "Qo1|o2|o3")
 
 
   // ================= C. geometry (§2.3(4)/(5)) =================
@@ -755,18 +750,20 @@ fn main() {
         vrow(sD, 0), "f13")
   let t75 = check_str("C24 ... the pane is still f13..f25", vrange(sD, 0, 12), fwin(13, 25))
 
-  // ================= D. key scope (§2.4) + read-only (U2 C) =================
+  // ================= D. key scope (§2.4) + editable +output (U2 C) =========
 
   keys(eD, " wj")
   let zD6 = quiesce(sD, 250)
+  keys(eD, "gg")
+  let _zD6b = quiesce(sD, 250)
   keys(eD, "iZZ")
   let zD7 = quiesce(sD, 250)
   keys(eD, "\x1b")
   wait_esc()
   let zD8 = quiesce(sD, 250)
-  let t76 = check_str("D1 INSERT into the OUTPUT window is refused (read-only): its text is untouched",
-    vrow(sD, 14), "o1")
-  let t76b = check_str("D1 ... and the header still says NORMAL (INSERT never opened)",
+  let t76 = check_str("D1 INSERT into the OUTPUT window works now: the typed bytes landed",
+    vrow(sD, 14), "ZZo1")
+  let t76b = check_str("D1 ... and the header is back to NORMAL (esc closed INSERT)",
     hdr(sD), "NORMAL +output [2/2]")
   let t77 = check_str("D2 ... and the FILE buffer is untouched", whole(bD), fx(30))
 
@@ -779,18 +776,18 @@ fn main() {
   let zD11 = quiesce(sD, 250)
   let t78 = check_str("D3 ... while the focus is on the file window they act on the FILE buffer",
     whole(bD), str.concat(fx(13), str.concat("\n", str.concat("YY", fwin(13, 29)))))
-  let t79 = check_str("D4 ... and the OUTPUT buffer is untouched", vrow(sD, 14), "o1")
+  let t79 = check_str("D4 ... and the OUTPUT buffer is untouched by the FILE edit", vrow(sD, 14), "ZZo1")
 
   keys(eD, " wj")
   let zD12 = quiesce(sD, 250)
   keys(eD, "0x")
   let zD13 = quiesce(sD, 250)
-  let t80 = check_str("D5 `0x` in the output window is refused too: still `o1`",
-    vrow(sD, 14), "o1")
+  let t80 = check_str("D5 `0x` in the output window deletes the first char now",
+    vrow(sD, 14), "Zo1")
   let t81 = check_str("D6 ... and the file buffer is still what it was",
     whole(bD), str.concat(fx(13), str.concat("\n", str.concat("YY", fwin(13, 29)))))
   let t82 = check_str("D7 both windows are drawn from their own content",
-    str.concat(vrow(sD, 0), str.concat("|", vrow(sD, 14))), "YYf13|o1")
+    str.concat(vrow(sD, 0), str.concat("|", vrow(sD, 14))), "YYf13|Zo1")
   // ================= E. `+output` (§2.5) =================
 
   let pE = mk(30, 24, 80)
@@ -967,7 +964,7 @@ fn main() {
     t23 + t24 + t25 + t26 + t27 + t28 + t29 + t30 + t31 + t32 + t33 + t34 +
     t35 + t35b + t36 + t37 + t37b + t38 + t39 + t40 + t41 + t42 + t43 + t44 +
     t45 + t46 + t47 + t48 + t49 + t50 + t51 +
-    t51a + t51b + t51c + t51d + t51e + t51f + t51g + t51h + t51i +
+        t51a + t51b + t51b2 + t51b3 + t51b4 + t51e + t51f + t51h + t51i +
     t52 + t53 + t54 + t55 + t56 + t57 + t58 + t59 + t60 + t61 + t62 + t63 +
     t64 + t65 + t66 + t67 + t68 + t69 + t70 + t71 + t72 + t73 + t74 + t75 +
     t76 + t76b + t77 + t78 + t79 + t80 + t81 + t82 +
