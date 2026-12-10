@@ -81,7 +81,8 @@ run_tty() {
         --send '@' --wait '+output' --sleep 0.2 \
         --send ' wj' --sleep 0.4 \
         --send ' wk' --sleep 0.6 \
-        --wait 'exec: exit 0' --sleep 0.4 \
+                --wait 'exec: exit 0' --sleep 0.4 \
+        --send 'V' --sleep 0.4 \
         --send '|tr a-z A-Z' --sleep 0.4 \
         --send '\r' --wait 'exec: exit 0' --sleep 0.4 \
         --send ' ww' --sleep 0.4 \
@@ -243,11 +244,12 @@ if run_tty; then
             bad "no 'exec: exit 0' frame: the child's exit never surfaced"
         fi
 
-        # --- step 8-9: the pipe runs in the FILE window (the mid-run
-        # 'SPC w k' left the focus there). NOTE: @ leaves the selection
-        # alive on purpose (acme: the dot stays for re-runs), so the pipe
-        # uses THAT selection — a fresh V here would TOGGLE it off.
-                r=$(first_frame_with 'SLEEP 1; ECHO HI; SLEEP 1; ECHO OK')
+                # --- step 8-9: the pipe runs in the FILE window (the mid-run
+        # 'SPC w k' left the focus there). The 2026-11-24 ruling: @'s
+        # builtin path COLLAPSES the selection when it dispatches, so the
+        # pipe needs a fresh V — a V here now OPENS a selection (there is
+        # nothing left to toggle off).
+        r=$(first_frame_with 'SLEEP 1; ECHO HI; SLEEP 1; ECHO OK')
         if [ -n "$r" ]; then
             ok "e2e-14 '|tr a-z A-Z' replaced the line IN PLACE (f$r)"
         else

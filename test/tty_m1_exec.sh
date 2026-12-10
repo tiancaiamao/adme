@@ -32,10 +32,13 @@
 #   f1  first draw     header "NORMAL <path>", NO dot SGR, no "+output" anywhere,
 #                      "a" once and "b" once (both only in the file line)
 #   f2  'V'            line 1 inside one dot run — the selection is visible
-#                      '@' then draws no frame of its own; the child's first
-#                      chunk creates "+output" BELOW but does NOT take the focus
-#                      (M1.5 U2 B): the header stays "<path> [1/2]", and THAT
-#                      frame already has "a" twice, "b" still once
+#                      '@' now draws exactly one frame of its own (the 2026-11-24
+#                      ruling: the builtin path collapses the selection), so V and
+#                      @ are sent as TWO batches — one write = one editor batch —
+#                      otherwise no frame would ever catch the selection; the
+#                      child's first chunk creates "+output" BELOW but does NOT
+#                      take the focus (M1.5 U2 B): the header stays "<path> [1/2]",
+#                      and THAT frame already has "a" twice, "b" still once
 #   fk  'SPC w j' (t≈1s) typed while the child sleeps: focus moves INTO the
 #                      output window ("[2/2]"), still no 2nd "b"
 #   fk2 'j'     (t≈1.3s) the caret moved down a row IN THE OUTPUT PANE — two
@@ -102,7 +105,8 @@ run_tty() {
     drive_rc=0
     M1_FILE="$d/e.txt" M1_INJ="" M1_EXEC="" \
     pty_drive --log "$d/t.log" --rows "$ROWS" --cols "$COLS" \
-        --send 'V@' --wait '+output' \
+        --send 'V' --sleep 0.3 \
+        --send '@' --wait '+output' \
         --send ' wj' --sleep 0.3 \
         --send 'j' --sleep 2.5 \
         --send ':q\r' \
@@ -245,7 +249,7 @@ if run_tty; then
 
         # fm: the first frame that shows the child's FIRST chunk (a second 'a')
         if m=$(first_frame_with "+output"); then
-            ok "f$m the child's first chunk created +output (no frame of @'s own came first)"
+            ok "f$m the child's first chunk created +output (f$m-1 = @'s collapse frame)"
             frame_has "$m" "NORMAL $d/e.txt [1/2]" "fm ... below the file window, and the FILE keeps the focus (U2 B)"
             check_count "$m" 'a' 2 "fm the MID frame has 'a' twice (file line + output row)"
             check_count "$m" 'b' 1 "fm ... and 'b' only once: the 2nd chunk has NOT arrived (STREAMED)"
