@@ -121,8 +121,11 @@ grep -aFq "export ADME_CLI_CMD='$cli';" "$log" \
   && ok 'popup program embeds CLI path (tmux server env stripped)' \
   || bad 'popup program embeds CLI path (tmux server env stripped)'
 grep -aFq 'POPUP-OPENED-9P' "$d/pty2c.log" \
-  && ok 'stripped-env popup still writes /ctl open over 9p' \
-  || bad 'stripped-env popup still writes /ctl open over 9p'
+  && ok 'stripped-env popup still writes /ctl over 9p' \
+  || bad 'stripped-env popup still writes /ctl over 9p'
+grep -aFq 'open-here' "$log" \
+  && ok 'SPC f f popup writes the in-place open-here verb' \
+  || bad 'SPC f f popup writes the in-place open-here verb'
 for r in rc2 rc2b rc2c; do
   rcz=$(cat "$d/$r" 2>/dev/null || echo MISSING)
   [ "$rcz" = "ADME-RC=0" ] && ok "$r: editor survives built-in tmux call" || bad "$r: editor survives built-in tmux call: $rcz"

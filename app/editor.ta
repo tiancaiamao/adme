@@ -3209,7 +3209,7 @@ fn open_base_dir(st) {
 }
 
 // SPC f f: tmux popup, bash reads a path with completion, and the ONLY
-// writeback is 9p ctl `open` through the same CLI the editor inherited.
+// writeback is 9p ctl `open-here` through the same CLI the editor inherited.
 fn builtin_open_file(st) {
   if str.eq(env_s("TMUX"), "") || str.eq(cli_of(st), "") || str.eq(np_of(st), "") {
     ed_msg(st, "SPC f f: needs tmux / run via scripts/adme with -9p")
@@ -3222,11 +3222,10 @@ fn builtin_open_file(st) {
     // "/x/./" as its path, the next SPC f f popup uses it as `-d`/PWD, and
     // "../a.txt" grows into "/x/./../a.txt". `cd + pwd -L` folds both
     // TEXTUALLY (bash validates the folded path; symlinks keep their
-    // spelling, so find_path_win's window de-dup still matches buffers
-    // opened by their logical name). A not-yet-existing file keeps its raw
-    // path (its parent may not exist yet); `~*` is left to the editor's
-    // expand_home, as before.
-    let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; case \"$p\" in ~*) ;; *) case \"$p\" in /*) ;; *) p=\"$PWD/$p\";; esac; if [ -d \"$p\" ]; then p=$(cd -- \"$p\" && pwd -L) || exit 0; else d=$(cd -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -L) && p=\"$d/$(basename -- \"$p\")\"; fi;; esac; printf \"open %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
+    // spelling, so the new buffer's path stays stable). A not-yet-existing file
+    // keeps its raw path (its parent may not exist yet); `~*` is left to the
+    // editor's expand_home, as before.
+    let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; case \"$p\" in ~*) ;; *) case \"$p\" in /*) ;; *) p=\"$PWD/$p\";; esac; if [ -d \"$p\" ]; then p=$(cd -- \"$p\" && pwd -L) || exit 0; else d=$(cd -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -L) && p=\"$d/$(basename -- \"$p\")\"; fi;; esac; printf \"open-here %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
     let inner = str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), body)
     let cwd = open_base_dir(st)
     let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
@@ -4906,6 +4905,7 @@ fn fs_ctl(st, cmd) {
   else if str.eq(c, "display") || starts_with(c, "display ") { fs_display(st, after_first_word(c)) }
   else if str.eq(c, "echo") || starts_with(c, "echo ") { FsDone(ed_msg(st, after_first_word(c)), ok_reply()) }
   else if str.eq(c, "open") || starts_with(c, "open ") { fs_open(st, after_first_word(c)) }
+  else if str.eq(c, "open-here") || starts_with(c, "open-here ") { fs_open_here(st, after_first_word(c)) }
   else {
     match str.split(c, "=") {
       cons("addr", cons(expr, _)) -> fs_addr_set(st, focus_of(st), expr)
@@ -5019,6 +5019,28 @@ fn fs_open(st, raw) {
           if str.length(e) > 0 { FsDone(st, err_reply(e)) }
           else { fs_open_window(st, path, fileio.fd_text(fd), fileio.fd_crlf(fd)) }
         }
+    }
+  }
+}
+
+// `open-here <path>` is SPC f f's in-place window open: load the file or
+// directory into a NEW buffer actor displayed in the FOCUSED window. The
+// currently displayed buffer is written back to the registry, so its edits
+// stay alive and reachable (SPC b / ctl display). No split, no new wid, no
+// focus move — unlike ctl `open`, which keeps its "focus an existing window
+// or create a new one below" contract for other clients and plumb. A failed
+// open changes nothing.
+fn fs_open_here(st, raw) {
+  let path = caller_path(expand_home(raw))
+  if str.length(path) == 0 {
+    FsDone(st, err_reply("9p: open-here: missing path"))
+  } else {
+    let fd = fileio.open_file(path)
+    let e = fileio.fd_err(fd)
+    if str.length(e) > 0 {
+      FsDone(st, err_reply(e))
+    } else {
+      fs_open_new(st, path, fileio.fd_text(fd), fileio.fd_crlf(fd))
     }
   }
 }
