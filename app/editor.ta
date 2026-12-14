@@ -3195,8 +3195,6 @@ fn caller_path(p) {
 // path falls back to the caller's directory. To keep the `/ctl open`
 // ADME_CWD-relative contract untouched for every other client, the popup bash
 // itself turns non-absolute input into "$PWD/$p" before writing /ctl.
-// `open-here` loads that path into the FOCUSED buffer, without a window split
-// or a second buffer actor (unlike the general-purpose `open`).
 fn open_base_dir(st) {
   match st {
     Ed(_, Doc(_, _, _, pa, _, _, _, _, _, _, _), _, _, _) -> {
@@ -3224,7 +3222,7 @@ fn builtin_open_file(st) {
     // "/x/./" as its path, the next SPC f f popup uses it as `-d`/PWD, and
     // "../a.txt" grows into "/x/./../a.txt". `cd + pwd -L` folds both
     // TEXTUALLY (bash validates the folded path; symlinks keep their
-    // spelling, so the buffer's path stays stable). A not-yet-existing file
+    // spelling, so the new buffer's path stays stable). A not-yet-existing file
     // keeps its raw path (its parent may not exist yet); `~*` is left to the
     // editor's expand_home, as before.
     let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; case \"$p\" in ~*) ;; *) case \"$p\" in /*) ;; *) p=\"$PWD/$p\";; esac; if [ -d \"$p\" ]; then p=$(cd -- \"$p\" && pwd -L) || exit 0; else d=$(cd -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -L) && p=\"$d/$(basename -- \"$p\")\"; fi;; esac; printf \"open-here %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
@@ -5025,57 +5023,25 @@ fn fs_open(st, raw) {
   }
 }
 
-// `open-here <path>` is SPC f f's in-place open: it loads the file or
-// directory into the FOCUSED buffer actor and rewrites that buffer's path.
-// No split, no new wid, no new buffer, no focus move — unlike ctl `open`,
-// which keeps its "focus an existing window or create a new one" contract
-// for other 9p clients and plumb. A failed open changes nothing.
+// `open-here <path>` is SPC f f's in-place window open: load the file or
+// directory into a NEW buffer actor displayed in the FOCUSED window. The
+// currently displayed buffer is written back to the registry, so its edits
+// stay alive and reachable (SPC b / ctl display). No split, no new wid, no
+// focus move — unlike ctl `open`, which keeps its "focus an existing window
+// or create a new one below" contract for other clients and plumb. A failed
+// open changes nothing.
 fn fs_open_here(st, raw) {
   let path = caller_path(expand_home(raw))
   if str.length(path) == 0 {
     FsDone(st, err_reply("9p: open-here: missing path"))
   } else {
-    match st {
-      Ed(cm, Doc(_, _, _, _, _, _, wio, bufs, _, _, _), Wins(tr, fw, rw, cc, pk, nx, br, mt0), ms,
-         Io(sn, ist, ep, fl, _cg, q, xp, xq, ws)) ->
-        if wio == 1 {
-          FsDone(st, err_reply("9p: open-here refused on +output"))
-        } else {
-          let fd = fileio.open_file(path)
-          let e = fileio.fd_err(fd)
-          if str.length(e) > 0 {
-            FsDone(st, err_reply(e))
-          } else {
-            let txt = fileio.fd_text(fd)
-            let cf = fileio.fd_crlf(fd)
-            let ls = str.split(txt, "\n")
-            let _l = send(bufs, buffer.BLoad(txt))
-            let tr2 = open_here_tree(tr, bufs, ls, path, cf)
-            let br2 = win.buf_put_view(br, bufs, path, 0, 0, ls, 0, 0, 0, win.SelNone, "1,$", cf)
-            let st2 = Ed(cm, Doc(txt, 0, 0, path, cf, 0, 0, bufs, -1, win.SelNone, "1,$"),
-              Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), ms,
-              Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-            FsDone(wins_mt_set(st2, path), ok_reply())
-          }
-        }
-      _ -> FsDone(st, err_reply("9p: open-here: bad editor state"))
+    let fd = fileio.open_file(path)
+    let e = fileio.fd_err(fd)
+    if str.length(e) > 0 {
+      FsDone(st, err_reply(e))
+    } else {
+      fs_open_new(st, path, fileio.fd_text(fd), fileio.fd_crlf(fd))
     }
-  }
-}
-
-// Refresh EVERY view of the reloaded buffer, not just the focus leaf: a twin
-// window would otherwise keep the old bytes/path after an in-place open.
-fn open_here_tree(t, bu, ls, path, cf) {
-  match t {
-    win.LLeaf(w) -> match w {
-      win.Win(id, bu2, _, _, _, _, io, _, _, _, _, _, _, _) ->
-        if bu2 == bu {
-          win.LLeaf(win.win_new(id, bu2, out_mirror(ls, io), 0, 0, 0,
-            io, path, 0, cf, win.SelNone, "1,$"))
-        } else { win.LLeaf(w) }
-    }
-    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb,
-      open_here_tree(a, bu, ls, path, cf), open_here_tree(b, bu, ls, path, cf))
   }
 }
 

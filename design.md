@@ -1755,7 +1755,7 @@ golden/replay 帧逐字节不变（同 §4.7.11/§4.7.13 的 `md` 闸）。
 白名单传给 popup 命令，这两个自定义变量到不了 popup 的 bash；所以 `SPC f f` 把同样的 `export` 前缀
 （与 `env_prefix` 同一套单引号转义）**嵌进 `bash -c` 的程序文本**里，整个程序文本再作为一个单引号
 转义的 argv 项交给 tmux。裸 tinyactor 启动时两个 env 都可能缺，run 机制照常，只是依赖它们的两个内建按
-下面规则降级。回写只有 9p ctl `open-here` 一条通道。`open-here` 与该 popup 绑定：把输入路径（已由 popup 折叠为绝对）加载进**当前聚焦窗口当前显示的那个 buffer**，更新其路径/CRLF/mtime 并清 dirty；窗口树、wid、焦点、buffer registry（bid 与条目数）完全不变。通用 `open <path>` 仍是另一条独立 ctl 动词，语义不变：路径已在窗则聚焦，否则新建窗口+新 buffer，供外部 9p 客户端与 plumber 使用。
+下面规则降级。回写只有 9p ctl `open-here` 一条通道。`open-here` 与该 popup 绑定：把输入路径（已由 popup 折叠为绝对）加载进**一个新 buffer actor**，并在**当前聚焦窗口**显示它；旧 buffer（含未保存修改）写入 buffer registry，可经 `SPC b` / `ctl display` 找回。无分屏、wid 与焦点不变（与 `buf-create` 同一条路径）；通用 `open <path>` 仍是另一条独立 ctl 动词，语义不变：路径已在窗则聚焦，否则新建窗口+新 buffer，供外部 9p 客户端与 plumber 使用。
 
 **内建 `SPC f f`（找文件）**：条件 = `$TMUX` 非空、`ADME_CLI_CMD` 非空且 9p 已开。popup 的
 **基准目录跟随焦点 buffer**：文件 buffer ⇒ 该文件所在目录（裸 `deps.ta` 就在它旁边补全和命中）；
@@ -1770,7 +1770,7 @@ program: export ADME_9P_PATH='…'; export ADME_CLI_CMD='…'; p=; read -e -p "o
 `<program>` 是一个 POSIX 单引号转义后的 argv 项（外层再转义一次，路径含空格/`'` 也安全）。
 `<基准目录>` 在 editor 的 `sh -c` 里展开成上表规则的绝对路径；popup bash **在写 ctl 前自己把
 非绝对、非 `~` 的输入转成 `$PWD/$p`，并用 `cd + pwd -L` 把 `.`/`..` 文本折叠掉**（bash 会
-校验折叠结果；symlink 拼写不变，`find_path_win` 的窗口去重不受影响；父目录尚不存在的新
+校验折叠结果；symlink 拼写不变，新 buffer 的路径稳定；父目录尚不存在的新
 文件保留原样）。折叠是**必须**的：目录视图会原样存下 ctl 收到的路径，下一次 popup 的
 `-d`/`$PWD` 继承它，不折叠则 `/x/./../x` 形态逐跳累积。`/ctl open` 对其他 9p 客户端保持
 「相对 = 调用方 `ADME_CWD`」的契约不变（`fs_open`/`caller_path` 未动）。**不再**有「popup
@@ -1908,7 +1908,7 @@ B3-2 键位表均未改。
     **`@`** 执行 dot（**M1 新增**，语义见下与 §4.7.1）；**`|`** dot 喂 stdin + stdout 替换 dot（**M1 新增**，§4.7.2）；
         **`v`**（charwise 选择）/ **`V`**（linewise 选择，即**选行**）/ **`*`**（ExpandDot）（**M1 新增**，§4.7.3）；
   **`K`**（plumb 光标下的词 / 非空选区；**B3-3 新增**，§4.7.16）；
-  **`SPC f f`**（tmux popup 找文件，经 9p ctl `open-here` **就地加载**：复用聚焦窗口与其 buffer actor，不开新窗、不建新 buffer；**B3-2 新增**，§4.7.15）、
+  **`SPC f f`**（tmux popup 找文件，经 9p ctl `open-here` **在当前窗口显示新 buffer**：不开新窗、wid 不变、旧 buffer 保留；**B3-2 新增**，§4.7.15）、
   **`SPC o t`**（选区文本进 `tmux new-window` 执行；**B3-2 新增**，§4.7.15）；
     上面三键都是**默认键**：`[keys.normal]` 的 `{ builtin = "plumb" | "open-file" | "sel-to-term" }`
   （**B3-5 新增**，§4.7.15）可把各自的内建动作重绑到任意键序——默认键保持不变，用户绑定

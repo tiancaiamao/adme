@@ -203,14 +203,13 @@ fn open_here_case() {
   let f2 = ck_str("H2 the focused buffer now holds the new file", body(ed), "replacement\nbeta")
   let f3 = ck_int("H3 no window was created", list.length(infos(ed)), 1)
   let f4 = ck_int("H4 the wid never changed", fwid(ed), w0)
-  let f5 = ck("H5 the same buffer actor was reused", ipid(find_info(infos(ed), w0)) == pid0)
-  let f6 = ck_str("H6 /buffers keeps exactly one row", buffers(ed),
-    str.concat("1 ", str.concat(PN, " 0 1\n")))
-  let f7 = ck("H7 the bid never changed", br_bid(nth(bregs(ed), 0)) == 1)
+  let f5 = ck("H5 a new buffer actor displays the file", ipid(find_info(infos(ed), w0)) != pid0)
+  let f6 = ck_str("H6 /buffers keeps the old buffer and adds the new one", buffers(ed),
+    str.concat("1 ", str.concat(PF, str.concat(" 0 0\n2 ", str.concat(PN, " 0 1\n")))))
+  let f7 = ck("H7 the old bid is unchanged", br_bid(nth(bregs(ed), 0)) == 1)
   let f8 = ck_str("H8 /index names the new path in the same window", index(ed),
     str.concat(str.from_int(w0), str.concat(" ", str.concat(PN, " 0 1\n"))))
-  let f9 = ck_str("H9 /buffers names the same row with the new path", buffers(ed),
-    str.concat("1 ", str.concat(PN, " 0 1\n")))
+  let f9 = ck("H9 the new buffer's bid is 2", br_bid(nth(bregs(ed), 1)) == 2)
   let r2 = ctl(ed, "open-here /tmp/adme-b312-missing.txt\n")
   let _q2 = quiesce(snk, 500)
   let f10 = ck("H10 a missing path is an Rerror", str.eq(r2, fs9p.err_bytes(6, "cannot open /tmp/adme-b312-missing.txt")))
