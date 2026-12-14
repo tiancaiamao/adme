@@ -278,21 +278,46 @@ tavm 永远同版本；本仓 C 模块声明（lib/{text,term,unixsock,ts,outq}.
 # 1. 改 tinyactor.deps 里 tinyactor 行的 sha（必须 40 位全 sha；短 sha 会被当
 #    分支名 —— 上游 issue #592）
 # 2. 装新安装根 + 重建
-~/project/tinyactor/scripts/install.sh <新 sha>   # 或 make toolchain（离线，吃 vendor/）
+sha=$(awk -F'\t' '$1=="tinyactor" {print $4; exit}' tinyactor.lock)
+~/project/tinyactor/scripts/install.sh "$sha"   # 或 make toolchain（吃 vendor/）
 make vendor && make && make test_m1
 ```
 
 ### 新机器/新 clone 怎么起步
 
+adme 只认 lock 钉住的那版工具链（`ta-gate` fail-closed），默认安装根 =
+`$HOME/tools/ta-<lock sha7>`。bootstrap 只需要**任意一版** tinyactor CLI 来跑
+`tinyactor vendor`（按 deps/lock 取源码）；`make toolchain` 随后从这份源码现建
+lock 那版并装进默认根。所以机器上装的是 HEAD（比如 ta-19d8609）也能起步，
+不会因此拿 HEAD 编 adme。
+
 ```sh
-# 1. 装一个 tinyactor（唯一的 bootstrap 依赖：跑 vendor 需要一个 CLI）
+# 1. 装一个 tinyactor CLI（任意版本；机器上已经有就能跳过）
 git clone https://github.com/tiancaiamao/tinyactor.git ~/project/tinyactor
 cd ~/project/tinyactor && scripts/install.sh   # 默认 HEAD；装到 ~/tools/ta-<sha7>
 
-# 2. adme：vendor（写 lock）→ 门禁 → 构建 → 验收
-cd ~/project/adme && make toolchain   # 或直接用 step 1 装好的根（sha 一致即 PASS）
+# 2. adme：bootstrap CLI 生成 vendor/ → 建并装 lock 那版 → 门禁/构建/验收
+cd ~/project/adme && make toolchain
 make && make test_m1
 ```
+
+`make toolchain` 自动找可用 CLI（只认能跑 `--version` 的），优先级：
+`TA_BOOTSTRAP` > lock 根 > 传入的 `TINYACTOR` > `~/project/tinyactor/tinyactor`
+> `PATH` > `~/tools/ta-*/tinyactor`。CLI 在别处就显式传：
+
+```sh
+make toolchain TA_BOOTSTRAP=/home/genius/tools/ta-19d8609/tinyactor
+```
+
+装好之后这台机器就自足了：`make` / `scripts/adme` / `make test` 都走 lock 根，
+不再依赖 bootstrap CLI。若想跳过 bootstrap、直接用上游装好的 lock 版：
+
+```sh
+sha=$(awk -F'\t' '$1=="tinyactor" {print $4; exit}' tinyactor.lock)
+~/project/tinyactor/scripts/install.sh "$sha"   # 装到 ~/tools/ta-<sha7>
+cd ~/project/adme && make && make test_m1       # 不必跑 make toolchain
+```
+
 
 历史版本（9f9e101 旧工具链 + pin 记录）见 git 历史：本节旧文与 `toolchain.pin`
 样例都在迁移提交之前的 `README.md` 里。
