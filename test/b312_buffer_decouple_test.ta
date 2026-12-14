@@ -188,6 +188,39 @@ fn ck_str(name, got, want) {
   }
 }
 
+fn open_here_case() {
+  let p = mk(PF, keyscfg.from_text(CFG))
+  let ed = ped(p)
+  let snk = psnk(p)
+  let _q = quiesce(snk, 500)
+  let w0 = fwid(ed)
+  let pid0 = ipid(find_info(infos(ed), w0))
+  let _w = file.write(PN, "replacement\nbeta")
+
+  let r1 = ctl(ed, str.concat("open-here ", str.concat(PN, "\n")))
+  let _q1 = quiesce(snk, 500)
+  let f1 = ck("H1 ctl open-here is acked", resp_write(r1, 6, str.length(str.concat("open-here ", PN))))
+  let f2 = ck_str("H2 the focused buffer now holds the new file", body(ed), "replacement\nbeta")
+  let f3 = ck_int("H3 no window was created", list.length(infos(ed)), 1)
+  let f4 = ck_int("H4 the wid never changed", fwid(ed), w0)
+  let f5 = ck("H5 the same buffer actor was reused", ipid(find_info(infos(ed), w0)) == pid0)
+  let f6 = ck_str("H6 /buffers keeps exactly one row", buffers(ed),
+    str.concat("1 ", str.concat(PN, " 0 1\n")))
+  let f7 = ck("H7 the bid never changed", br_bid(nth(bregs(ed), 0)) == 1)
+  let f8 = ck_str("H8 /index names the new path in the same window", index(ed),
+    str.concat(str.from_int(w0), str.concat(" ", str.concat(PN, " 0 1\n"))))
+  let f9 = ck_str("H9 /buffers names the same row with the new path", buffers(ed),
+    str.concat("1 ", str.concat(PN, " 0 1\n")))
+  let r2 = ctl(ed, "open-here /tmp/adme-b312-missing.txt\n")
+  let _q2 = quiesce(snk, 500)
+  let f10 = ck("H10 a missing path is an Rerror", str.eq(r2, fs9p.err_bytes(6, "cannot open /tmp/adme-b312-missing.txt")))
+  let f11 = ck_str("H11 a failed open-here left the body alone", body(ed), "replacement\nbeta")
+  let f12 = ck_str("H12 a failed open-here left /index alone", index(ed),
+    str.concat(str.from_int(w0), str.concat(" ", str.concat(PN, " 0 1\n"))))
+  let _r = file.remove(PN)
+  f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12
+}
+
 // Ruling 1/2/3: create/select/next/prev all display a buffer in the focused
 // window; the registry is creation-ordered and outlives every window switch.
 fn decouple_case() {
@@ -478,7 +511,7 @@ fn delete_last_case() {
 fn main() {
   let _a = file.remove(PF)
   let _b = file.remove(PN)
-  let fails = decouple_case() + close_case() + output_case() + twin_case() + gate_case() +
+  let fails = open_here_case() + decouple_case() + close_case() + output_case() + twin_case() + gate_case() +
     delete_case() + delete_twin_case() + delete_last_case()
   let _c = file.remove(PF)
   let _d = file.remove(PN)

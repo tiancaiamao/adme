@@ -183,12 +183,20 @@ pty_drive --log "$d/s5.log" --rows 24 --cols 80 \
   --wait 'ADME_9P_PATH=' \
   --send ' ff' --wait 'B36TMUX-HIT display-popup' --wait 'B36-POPUP-OPENED' \
   --send ':q!\r' > "$d/drive5.log" 2>&1
+# The wait marker alone does not prove WHERE the file landed; the real pty
+# frame must show the new path in the SAME single window (no [2/2] separator).
+if grep -aFq "NORMAL $d/work/popup-opened.txt" "$d/s5.log" \
+   && ! grep -aFq '[2/2]' "$d/s5.log"; then
+  ok 'SPC f f loaded the file in the current window (no split)'
+else
+  bad 'SPC f f loaded the file in the current window (no split)'
+fi
 check $? 'pty session 5: SPC f f popup over the default-on socket'
 grep -q '^ARG=\[display-popup\]$' "$plog" && ok 'SPC f f calls display-popup' || bad 'SPC f f calls display-popup'
 grep -q '^ARG=\[-d\]$' "$plog" && ok 'SPC f f passes -d to display-popup' || bad 'SPC f f passes -d to display-popup'
 grep -q "^ARG=\[$d/work\]$" "$plog" && ok 'popup -d is the focused buffer directory' || bad 'popup -d is the focused buffer directory'
 grep -q 'open file>' "$plog" && ok 'popup program reads a path with read -e' || bad 'popup program reads a path with read -e'
-grep -aq 'B36-POPUP-OPENED' "$d/s5.log" && ok 'popup resolved its RELATIVE input against the buffer dir and opened the window' || bad 'popup resolved its RELATIVE input against the buffer dir and opened the window'
+grep -aq 'B36-POPUP-OPENED' "$d/s5.log" && ok 'popup resolved its RELATIVE input against the buffer dir' || bad 'popup resolved its RELATIVE input against the buffer dir'
 rc=$(rc_of "$d/rc5")
 [ "$rc" = "ADME-RC=0" ] && ok 'session 5 exits cleanly' || bad "session 5 exit: $rc"
 
@@ -227,8 +235,13 @@ pty_drive --log "$d/s6.log" --rows 24 --cols 80 \
   --send ':q!\r' > "$d/drive6.log" 2>&1
 check $? 'pty session 5b: two SPC f f hops through the opened directory view'
 grep -aq 'seq40.txt' "$d/s6.log" \
-  && ok 'the popup `../work` input opened the directory listing' \
-  || bad 'the popup `../work` input never opened the directory listing'
+  && ok 'the popup `../work` input loaded the directory listing' \
+  || bad 'the popup `../work` input never loaded the directory listing'
+if grep -aFq '[2/2]' "$d/s6.log"; then
+  bad 'two SPC f f hops never split a window'
+else
+  ok 'two SPC f f hops never split a window'
+fi
 if ! grep -q '^ARG=\[' "$popuplog2"; then
   bad 'the fake tmux never logged any ARG (shim broken?)'
 elif grep -Eq 'ARG=\[[^]]*(/\.(]|/|$)|/\.\.(]|/|$))' "$popuplog2"; then
