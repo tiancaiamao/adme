@@ -45,7 +45,9 @@ UNAME_S := $(shell uname -s)
 # 动作：
 #   make ta-status  一行状态：安装根版本 vs lock sha（报告为主，不拦）
 #   make ta-gate    构建/测试入口的门禁（make、make test* 的 prerequisite）
-#   make toolchain  从 vendored 树建工具链并装入默认安装根（首次 bootstrap 用）
+#   make toolchain  从 vendored 树建工具链并装入默认安装根；bootstrap 只需
+#                   **任意一版**已装的 tinyactor CLI（只用来生成 vendor/），
+#                   版本可以不是 lock 那版
 #   升级工具链 = 改 tinyactor.deps 的 sha → make vendor → install.sh 装新根 → make
 #
 # 编译宿主（driver）同时持有整个程序的多种 lisp 表示：驻留 ≈ 5 KiB × 闭包源码行数；
@@ -73,21 +75,60 @@ TA_LOCK_SHA := $(shell awk -F'\t' '$$1 == "tinyactor" {print $$4; exit}' tinyact
 #   规范形态 = 工具链**树根**（<root>/tavm、<root>/tinyactor、<root>/lib/…）；
 #   兼容形态 = CLI 可执行文件路径 <root>/tinyactor（test/run_all.sh、
 #              test/term_restore.sh 的既有约定，不能作废）。
-#   消解二义只有一条规则：<TINYACTOR>/tavm 存在 ⇒ 它就是树根；否则取
-#   dirname 当树根。两种形态都可用。
+#   消解二义：<TINYACTOR>/tavm 存在 ⇒ 树根；<TINYACTOR> 本身是文件 ⇒ 取
+#   dirname 当树根；否则（安装根还没建）就当树根。两种形态都可用。旧规则
+#   「tavm 不存在一律 dirname」会把**还没建的 lock 默认根**误判成 CLI 路径
+#   （ta-f8b56a4 → $HOME/tools），make / make toolchain 因此都找错地方。
 TINYACTOR ?= $(HOME)/tools/ta-$(word 1,$(shell echo $(TA_LOCK_SHA) | cut -c1-7))
 ifeq ($(wildcard $(TINYACTOR)/tavm),)
+ifeq ($(shell test -f '$(TINYACTOR)' && echo yes),yes)
 TA_ROOT := $(patsubst %/,%,$(dir $(TINYACTOR)))
 else
 TA_ROOT := $(TINYACTOR)
 endif
+else
+TA_ROOT := $(TINYACTOR)
+endif
+
+# bootstrap CLI：`toolchain` 跑 `tinyactor vendor` 需要一个 CLI，但它**不必是
+# lock 那版**——只用来把 deps 变成 vendor/；adme 的编译/运行仍由装好的 lock 版
+# 负责。旧写法只认 $(TA_ROOT)/tinyactor，于是「装了 HEAD 的 CLI，lock 在另一个
+# sha7 根」时 make 与 make toolchain 互相堵死（实测：ta-19d8609 vs ta-f8b56a4）。
+# 按优先级自动发现：TA_BOOTSTRAP 显式 > lock 根 > TINYACTOR 兼容形态(CLI 路径)>
+# ~/project/tinyactor/tinyactor（上游 checkout）> PATH > ~/tools/ta-*/tinyactor。
+# TA_BOOTSTRAP 可传树根或 CLI 路径；自动发现找不到时用它显式指。
+TA_BOOTSTRAP ?=
+ifneq ($(strip $(TA_BOOTSTRAP)),)
+ifeq ($(wildcard $(TA_BOOTSTRAP)/tinyactor),)
+TA_BOOTSTRAP_REQ := $(TA_BOOTSTRAP)
+else
+TA_BOOTSTRAP_REQ := $(TA_BOOTSTRAP)/tinyactor
+endif
+else
+TA_BOOTSTRAP_REQ :=
+endif
+TA_BOOTSTRAP_CLI := $(shell \
+	for c in '$(TA_BOOTSTRAP_REQ)' '$(TA_ROOT)/tinyactor' '$(TINYACTOR)' \
+		 '$(HOME)/project/tinyactor/tinyactor' \
+		 '$(shell command -v tinyactor 2>/dev/null)' \
+		 $(foreach d,$(sort $(wildcard $(HOME)/tools/ta-*/tinyactor)),'$(d)'); do \
+		if [ -n "$$c" ] && [ -x "$$c" ] && \
+		   "$$c" --version 2>/dev/null | grep -q '^tavm '; then \
+			printf '%s\n' "$$c"; break; \
+		fi; \
+	done)
+
 
 ifeq ($(wildcard $(TA_ROOT)/tavm),)
 # 例外：lock/vendor 相关目标与 clean/help **必须**在「安装根还没建」时也能跑，
 # 否则首次 clone 时连 bootstrap 都被这条 $(error) 挡在门外。
 TA_NO_TREE_OK := $(filter vendor toolchain ta-status ta-gate clean help help_check,$(MAKECMDGOALS))
 ifeq ($(strip $(TA_NO_TREE_OK)),)
-$(error TINYACTOR='$(TINYACTOR)' 不成工具链树根也不是 <root>/tinyactor: '$(TINYACTOR)/tavm' 与 '$(TA_ROOT)/tavm' 都不存在。首次建：`make toolchain`（从 vendored 树现建并装入默认安装根），或上游 `tinyactor/scripts/install.sh $(TA_LOCK_SHA)`；临时换工具链: make TINYACTOR=<树根|root/tinyactor>)
+ifeq ($(strip $(TA_BOOTSTRAP_CLI)),)
+$(error TINYACTOR='$(TINYACTOR)' 既不是含 tavm 的工具链树根，也不是可用的 <root>/tinyactor CLI（解析出的树根 '$(TA_ROOT)' 里没有 tavm）。本机也没找到任何可用的 tinyactor CLI —— 先 `git clone https://github.com/tiancaiamao/tinyactor.git ~/project/tinyactor && ~/project/tinyactor/scripts/install.sh $(TA_LOCK_SHA)`；若 CLI 在别处: make toolchain TA_BOOTSTRAP=<CLI|树根>；临时换工具链: make TINYACTOR=<树根|root/tinyactor>)
+else
+$(error TINYACTOR='$(TINYACTOR)' 既不是含 tavm 的工具链树根，也不是可用的 <root>/tinyactor CLI（解析出的树根 '$(TA_ROOT)' 里没有 tavm）。发现可用 bootstrap CLI '$(TA_BOOTSTRAP_CLI)' —— 直接 `make toolchain` 即可（它只拿这版生成 vendor/ 再把 lock $(TA_LOCK_SHA) 装进 $(TA_ROOT)）；临时换工具链: make TINYACTOR=<树根|root/tinyactor>)
+endif
 endif
 endif
 
@@ -397,18 +438,24 @@ ta-gate:
 	fi; \
 	exit 1
 
-# 首次 bootstrap：从 vendored 树（lock 锁定的源码）现建工具链并装入默认安装根。
+# 首次 bootstrap：从 vendored 树（lock 锁定的源码）现建工具链并装入工具链树根。
 # 与上游 install.sh 等价（install.sh 走 git 浅取任选 ref，本目标吃现成的 vendor/，
-# 锁定 sha、离线可跑）。唯一的外部依赖：跑 vendor 本身需要一个已装的 tinyactor
-# CLI —— 全新机器先用上游 install.sh 装任意一版，此后这台机器永远自足。
+# 锁定 sha）。唯一的外部依赖：一个能跑 `tinyactor vendor` 的 CLI —— **任意版本
+# 都行**（vendor 只按 deps/lock 取源码；装什么版本由后面的 make -C + install
+# 决定），也**不必**在 lock 根里；自动发现见上面 TA_BOOTSTRAP_CLI。装上之后
+# 这台机器就自足了。PREFIX 用树根而非 TINYACTOR：后者可能是 <root>/tinyactor
+# 的 CLI 路径兼容形态，直接当安装目录会撞文件。
 toolchain:
-	@test -x '$(TA_ROOT)/tinyactor' || { \
-		echo "toolchain: 需要一个已安装的 tinyactor CLI 来跑 vendor（缺: $(TA_ROOT)/tinyactor）—— 先用上游 tinyactor/scripts/install.sh <ref> 装任意一版，这是唯一的 bootstrap 依赖" >&2; exit 1; }; \
-	$(TA_ROOT)/tinyactor vendor && \
-	make -C vendor/tinyactor && \
-	mkdir -p '$(TINYACTOR)' && \
-	make -C vendor/tinyactor install PREFIX='$(TINYACTOR)' && \
-	echo "toolchain: 装好 $(TINYACTOR)" && \
-	$(TINYACTOR)/tinyactor --version
+	@cli='$(TA_BOOTSTRAP_CLI)'; \
+	if [ -z "$$cli" ]; then \
+		echo "toolchain: 找不到可用的 tinyactor CLI —— 先用上游 scripts/install.sh $(TA_LOCK_SHA) 装一版，或 make toolchain TA_BOOTSTRAP=<CLI|树根>" >&2; exit 1; \
+	fi; \
+			echo "toolchain: bootstrap CLI = $${cli}（只用来生成 vendor/；版本可与 lock 不同）"; \
+	"$$cli" vendor && \
+	$(MAKE) -C vendor/tinyactor && \
+	mkdir -p '$(TA_ROOT)' && \
+	$(MAKE) -C vendor/tinyactor install PREFIX='$(TA_ROOT)' && \
+	echo "toolchain: 装好 $(TA_ROOT)" && \
+	'$(TA_ROOT)/tinyactor' --version
 
 .PHONY: ta-status ta-gate toolchain
