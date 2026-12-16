@@ -105,7 +105,6 @@ pub fn context_window(top, vis_n, total) {
 
 pub fn win_start(w) { match w { Window(s, _, _) -> s } }
 pub fn win_count(w) { match w { Window(_, c, _) -> c } }
-pub fn win_clipped(w) { match w { Window(_, _, c) -> c } }
 
 pub fn off() { Cfg(0, "", "", nil, nil) }
 

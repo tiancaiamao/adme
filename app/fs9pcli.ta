@@ -9,7 +9,6 @@ import "adme:app/fs9p"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/net"
-import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 
 const MSIZE = 8192

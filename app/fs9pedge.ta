@@ -82,9 +82,7 @@ fn win_dirty(w) { wr_dirty(w) }
 fn win_bufs(w) { wr_bufs(w) }
 fn win_ae(w) { wr_ae(w) }
 fn win_dot(w) { wr_dot(w) }
-fn win_lines(w) { wr_lines(w) }
 fn win_isout(w) { wr_isout(w) }
-fn win_cf(w) { wr_cf(w) }
 
 fn info_of(snap, wid) { find_info(snap_wins(snap), wid) }
 

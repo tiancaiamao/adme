@@ -544,10 +544,3 @@ pub fn as_bool(v) {
     _ -> option.None
   }
 }
-
-pub fn as_table(v) {
-  match v {
-    VTable(fs) -> option.Some(fs)
-    _ -> option.None
-  }
-}

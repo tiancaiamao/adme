@@ -53,10 +53,6 @@ pub fn open_cmd(c) {
   match c { PConfig(_, _, _, cmd) -> cmd }
 }
 
-fn rule_name(r) {
-  match r { Rule(n, _, _) -> n }
-}
-
 fn rule_pattern(r) {
   match r { Rule(_, p, _) -> p }
 }

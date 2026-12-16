@@ -3770,7 +3770,6 @@ const OUT_MAX_LINES = 20000
 const OUT_MAX_BYTES = 2097152
 const OUT_LO_LINES = 15000
 const OUT_LO_BYTES = 1572864
-const OUT_BACKLOG_K = 8
 
 // Result of one append: retained lines (marker included), dropped head lines,
 // dropped head bytes, and the NEW incremental (lines, joined-bytes) stats.
@@ -3829,10 +3828,6 @@ fn out_trim_prefix(ls2) {
   let m = out_marker()
   if null?(cdr(ls2)) { m } else { str.concat(m, "\n") }
 }
-
-// Only a real trim needs the lines of the focused byte snapshot; the normal
-// append path never splits or joins the retained tail.
-fn out_lines_of(b) { if str.eq(b, "") { nil } else { str.split(b, "\n") } }
 
 // Markers and dropped heads shift the surviving tail down in byte/line space.
 fn out_shift_dot(d, db, marker_len, new_len) {
@@ -4626,19 +4621,6 @@ type AddrReply {
 
 pub fn ok_reply() { cons("ok", nil) }
 pub fn err_reply(m) { cons("err", cons(m, nil)) }
-pub fn msg_kind(m) {
-  match m {
-    EdSnapshot(_) -> "snap"
-    EdBody(_, _) -> "body"
-    EdAddrGet(_) -> "addrget"
-    EdAddrSet(_, _, _) -> "addrset"
-    EdDataSet(_, _, _) -> "dataset"
-    EdTagSet(_, _, _) -> "tagset"
-    EdCtl(_, _) -> "ctl"
-    EdXData(_, _) -> "xdata"
-    _ -> "other"
-  }
-}
 
 fn cg_of(st) {
   match st {

@@ -268,11 +268,6 @@ fn flat(t, acc) {
   }
 }
 
-// number of windows in the tree
-pub fn nwin(t) {
-  list.length(flatten(t))
-}
-
 // 0-based DFS index of `wid` (= the position the frame shows as "k" of
 // "[k/n]"); 0 when the wid is not in the tree (the caller never asks for one
 // that isn't).

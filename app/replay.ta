@@ -567,8 +567,6 @@ type OpenLat { OpenLat(bytes: Int, ms: Int) }
 fn ol_bytes(r) { match r { OpenLat(n, _) -> n } }
 fn ol_ms(r) { match r { OpenLat(_, m) -> m } }
 
-fn bs_off() { Bs(false, -1, 0, nil, nil, nil, false, 0) }
-
 // ---- entry point ----------------------------------------------------------
 
 // run: execute the fixture; returns the process exit code (0 = every
