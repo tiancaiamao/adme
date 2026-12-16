@@ -162,15 +162,15 @@ type DelRes {
 // ---- little-endian primitives -------------------------------------------
 
 fn u16(v) {
-  str.concat(str.chr(v % 256), str.chr((v / 256) % 256))
+  str.chr(v % 256) <> str.chr((v / 256) % 256)
 }
 
 fn u32(v) {
-  str.concat(u16(v % 65536), u16(v / 65536))
+  u16(v % 65536) <> u16(v / 65536)
 }
 
 fn u64(v) {
-  str.concat(u32(v % 4294967296), u32(v / 4294967296))
+  u32(v % 4294967296) <> u32(v / 4294967296)
 }
 
 fn u16_at(s, i) {
@@ -186,23 +186,23 @@ fn u64_at(s, i) {
 }
 
 fn pstring(v) {
-  str.concat(u16(str.length(v)), v)
+  u16(str.length(v)) <> v
 }
 
 fn frame(kind, tag, payload) {
-  str.concat(str.concat(str.concat(u32(7 + str.length(payload)), str.chr(kind)), u16(tag)), payload)
+  u32(7 + str.length(payload)) <> str.chr(kind) <> u16(tag) <> payload
 }
 
 fn qid_bytes(q) {
   match q {
-    Qid(kind, path) -> str.concat(str.concat(str.chr(kind), u32(0)), u64(path))
+    Qid(kind, path) -> str.chr(kind) <> u32(0) <> u64(path)
   }
 }
 
 fn qids_bytes(qs, acc) {
   match qs {
     nil -> acc
-    cons(q, t) -> qids_bytes(t, str.concat(acc, qid_bytes(q)))
+    cons(q, t) -> qids_bytes(t, acc <> qid_bytes(q))
   }
 }
 
@@ -379,18 +379,18 @@ fn req_type(req) {
 fn names_payload(names) {
   match names {
     nil -> ""
-    cons(h, t) -> str.concat(pstring(h), names_payload(t))
+    cons(h, t) -> pstring(h) <> names_payload(t)
   }
 }
 
 fn req_payload(req) {
   match req {
-    QVersion(m, v) -> str.concat(u32(m), pstring(v))
-    QAttach(f, u, a) -> str.concat(str.concat(str.concat(u32(f), u32(NOFID)), pstring(u)), pstring(a))
-    QWalk(f, nf, ns) -> str.concat(str.concat(str.concat(u32(f), u32(nf)), u16(list_len(ns, 0))), names_payload(ns))
-    QOpen(f, m) -> str.concat(u32(f), str.chr(m))
-    QRead(f, o, c) -> str.concat(str.concat(u32(f), u64(o)), u32(c))
-    QWrite(f, o, d) -> str.concat(str.concat(str.concat(u32(f), u64(o)), u32(str.length(d))), d)
+    QVersion(m, v) -> u32(m) <> pstring(v)
+    QAttach(f, u, a) -> u32(f) <> u32(NOFID) <> pstring(u) <> pstring(a)
+    QWalk(f, nf, ns) -> u32(f) <> u32(nf) <> u16(list_len(ns, 0)) <> names_payload(ns)
+    QOpen(f, m) -> u32(f) <> str.chr(m)
+    QRead(f, o, c) -> u32(f) <> u64(o) <> u32(c)
+    QWrite(f, o, d) -> u32(f) <> u64(o) <> u32(str.length(d)) <> d
     QClunk(f) -> u32(f)
     QStat(f) -> u32(f)
     QFlush(old) -> u16(old)
@@ -437,23 +437,22 @@ pub fn read_bytes(tag, data) { encode(PRead(tag, data)) }
 // ---- response encoder ---------------------------------------------------
 
 fn stat_bytes(name, kind, qpath, length) {
-  let body = str.concat(
-    str.concat(str.concat(u16(0), u32(0)), str.concat(qid_bytes(Qid(kind, qpath)), u32(if kind == QTDIR { 365 } else { 292 }))),
-    str.concat(str.concat(str.concat(u32(0), u32(0)), u64(length)),
-      str.concat(str.concat(pstring(name), pstring("")), str.concat(pstring(""), pstring("")))))
-  str.concat(u16(str.length(body)), body)
+    let body = u16(0) <> u32(0) <> qid_bytes(Qid(kind, qpath))
+    <> u32(if kind == QTDIR { 365 } else { 292 }) <> u32(0) <> u32(0) <> u64(length)
+    <> pstring(name) <> pstring("") <> pstring("") <> pstring("")
+  u16(str.length(body)) <> body
 }
 
 pub fn encode(resp) {
   match resp {
-    PVersion(tag, m, v) -> frame(RVERSION, tag, str.concat(u32(m), pstring(v)))
+    PVersion(tag, m, v) -> frame(RVERSION, tag, u32(m) <> pstring(v))
     PAttach(tag, q) -> frame(RATTACH, tag, qid_bytes(q))
-    PWalk(tag, qs) -> frame(RWALK, tag, str.concat(u16(list_len(qs, 0)), qids_bytes(qs, "")))
-    POpen(tag, q, unit) -> frame(ROPEN, tag, str.concat(qid_bytes(q), u32(unit)))
-    PRead(tag, data) -> frame(RREAD, tag, str.concat(u32(str.length(data)), data))
+    PWalk(tag, qs) -> frame(RWALK, tag, u16(list_len(qs, 0)) <> qids_bytes(qs, ""))
+    POpen(tag, q, unit) -> frame(ROPEN, tag, qid_bytes(q) <> u32(unit))
+    PRead(tag, data) -> frame(RREAD, tag, u32(str.length(data)) <> data)
     PWrite(tag, n) -> frame(RWRITE, tag, u32(n))
     PClunk(tag) -> frame(RCLUNK, tag, "")
-        PStat(tag, stat) -> frame(RSTAT, tag, str.concat(u16(str.length(stat)), stat))
+        PStat(tag, stat) -> frame(RSTAT, tag, u16(str.length(stat)) <> stat)
     PFlush(tag) -> frame(RFLUSH, tag, "")
     PErr(tag, msg) -> frame(RERROR, tag, pstring(msg))
   }
@@ -549,9 +548,9 @@ fn node_kind(node) {
 fn node_path(node) {
   match node {
     NRoot -> "/"
-    NSys(n, _) -> str.concat("/", n)
-    NWinDir(w, _) -> str.concat("/", w)
-    NWinFile(w, n, _) -> str.concat(str.concat("/", w), str.concat("/", n))
+    NSys(n, _) -> "/" <> n
+    NWinDir(w, _) -> "/" <> w
+    NWinFile(w, n, _) -> "/" <> w <> "/" <> n
   }
 }
 
@@ -622,11 +621,11 @@ fn trim_log(log, need) {
 pub fn log_append(st, line) {
   match st {
     FsState(m, fids, log, pend) -> {
-      let nl = if str.length(line) == 0 || ends_nl(line) { line } else { str.concat(line, "\n") }
+      let nl = if str.length(line) == 0 || ends_nl(line) { line } else { line <> "\n" }
       if str.length(nl) > LOGCAP { FsState(m, fids, log, pend) } else {
         let need = str.length(log) + str.length(nl) - LOGCAP
         let kept = if need > 0 { trim_log(log, need) } else { log }
-        FsState(m, fids, str.concat(kept, nl), pend)
+        FsState(m, fids, kept <> nl, pend)
       }
     }
   }
@@ -694,7 +693,7 @@ fn t2_ctl() {
 fn t2_index(wins, focus, acc) {
   match wins {
     nil -> acc
-    cons(w, t) -> t2_index(t, focus, str.concat(acc, str.concat(w, str.concat(" - 0 ", str.concat(focus, "\n")))))
+    cons(w, t) -> t2_index(t, focus, acc <> w <> " - 0 " <> focus <> "\n")
   }
 }
 
@@ -705,7 +704,7 @@ fn t2_read(path, off, n) {
   // T2 "unavailable" error now that QRead asks the Provider instead of
   // hardcoding it. Production paths never use this stub Provider.
   else if str.eq(path, "/log") { FReadOk("") }
-  else { FReadErr(str.concat("9p: unavailable: ", last_seg(path))) }
+  else { FReadErr("9p: unavailable: " <> last_seg(path)) }
 }
 
 fn t2_stat(path) {
@@ -728,7 +727,7 @@ fn t2_write(path, off, data) {
   if str.eq(path, "/ctl") { FWriteErr("9p: readonly: ctl") }
   else if str.eq(path, "/log") { FWriteErr("9p: readonly: log") }
   else if str.eq(path, "/index") { FWriteErr("9p: readonly: index") }
-  else { FWriteErr(str.concat("9p: unavailable: ", last_seg(path))) }
+  else { FWriteErr("9p: unavailable: " <> last_seg(path)) }
 }
 
 // TEST-ONLY: kept because the T2 wire goldens pin these exact bytes.
@@ -869,7 +868,7 @@ fn delivered_line(wid, payload) {
   let hdr = nth(str.split(payload, "\n"), 0)
   let kind = nth(str.split(hdr, " "), 1)
   let len = nth(str.split(hdr, " "), 4)
-  str.concat("9p: event delivered ", str.concat(wid, str.concat(" ", str.concat(kind, str.concat(" ", len)))))
+  "9p: event delivered " <> wid <> " " <> kind <> " " <> len
 }
 
 pub fn push_event(st, wid, payload) {
@@ -937,12 +936,12 @@ fn handle(tag, req, st, prov) {
             node -> match node {
               NSys(name, _) -> {
                 let ctl_ok = if str.eq(name, "ctl") { ctl_write_ok } else { 0 }
-                if write_bits(mode) && ctl_ok == 0 { err(st, tag, str.concat("9p: readonly: ", sys_name(node))) }
+                if write_bits(mode) && ctl_ok == 0 { err(st, tag, "9p: readonly: " <> sys_name(node)) }
                 else { out(st, POpen(tag, node_qid(node), msize - 11)) }
               }
               NWinFile(_, name, _) ->
                 if write_bits(mode) && (str.eq(name, "body") || str.eq(name, "event")) {
-                  err(st, tag, str.concat("9p: readonly: ", name))
+                  err(st, tag, "9p: readonly: " <> name)
                 } else { out(st, POpen(tag, node_qid(node), msize - 11)) }
               _ -> out(st, POpen(tag, node_qid(node), msize - 11))
             }
