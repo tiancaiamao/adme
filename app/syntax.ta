@@ -57,9 +57,8 @@ const CTX_LINES = 512
 const CTX_BYTES = 32768
 const FRAME_BUDGET_MS = 16
 
-// start/count are the absolute file lines handed to the parser; clipped=1
-// means context was cut above the visible rows (see the header comment).
-pub type Window { Window(start: Int, count: Int, clipped: Int) }
+// start/count are the absolute file lines handed to the parser.
+pub type Window { Window(start: Int, count: Int) }
 
 // The visible slice inside the parsed context window: exact rows to colour,
 // plus the byte offset/length of their joined text for the overlap query.
@@ -100,11 +99,11 @@ pub fn context_window(top, vis_n, total) {
   let start = if top > ctx { top - ctx } else { 0 }
   let end = if start + cap > total { total } else { start + cap }
   let count = if end > start { end - start } else { 0 }
-  Window(start, count, if start > 0 { 1 } else { 0 })
+  Window(start, count)
 }
 
-pub fn win_start(w) { match w { Window(s, _, _) -> s } }
-pub fn win_count(w) { match w { Window(_, c, _) -> c } }
+pub fn win_start(w) { match w { Window(s, _) -> s } }
+pub fn win_count(w) { match w { Window(_, c) -> c } }
 
 pub fn off() { Cfg(0, "", "", nil, nil) }
 
