@@ -167,11 +167,15 @@ IMAGE := app/main.tabc
 # “少了一个文件”—— `rm app/buffer.ta` 后所有 `-newer` 都不命中，launcher 就
 # 会静默跑旧镜像。这份清单把“集合”变成可核对产物：生成入口与启动核对
 # （scripts/adme 的 image_srcs）是**同一个函数**，所以不会两头漂移。
+# 注：`image_srcs` = repo_srcs + toolchain_srcs（同一函数内两个 find）；清单仍是
+# 两者相加。launcher 的**判定**只看清单（不再要求新增入清单），见 design §4.6 HOT-3。
 MANIFEST := .build/main.tabc.src
 SRCS_DUMP := TINYACTOR='$(TA_ROOT)' ./scripts/adme --print-image-srcs
 
 # 镜像输入 1/2：本仓 TA 源 —— **仓库树内任意目录**的 *.ta（递归）**+ 目录条目**。
-# 与 scripts/adme 的 image_srcs() **同集合**（同一 find；新增/删除/改名/新目录都进清单）。
+# 与 scripts/adme 的 repo_srcs() **同集合**（同一 find；新增/删除/改名/新目录都进清单）。
+# 注：这是 make 的 prerequisite（比 launcher 判定更保守 —— 新增也会让 `make` 重建），
+# 判定权威在 scripts/adme（design §4.6 HOT-3）。
 # G1：编译器真正的输入是从 identity 根出发的 import 图，落点可在仓根任意目录，
 # 只扫 app/ + lib/ 会漏判（`tools/probe.ta` 静默跑旧镜像）；目录条目进集合 ⇒
 # 新增目录本身也触发。排除 .git/ .pge/（`-path` 是**根相对**路径，只剪根这两处；理由见

@@ -488,16 +488,38 @@ argv 与退出码原样透传（`--record` / `--replay` / `:q` 的 rc 都等于�
 同一 A/B 对照版 median **14.8–15.0 ms** ⇒ 集合清单净花 **+3.5 ms**，与 R2-FIX 同量级（改动见「覆盖范围」）。
 
 **过期判定**：判定权在 launcher（`scripts/adme` 的 `stale_targets()`），真过期才
-`make -B TINYACTOR=<规范化树根> <目标>` 强制重建。判定分**两类**，缺一类就会静默跑旧产物：
+`make -B TINYACTOR=<规范化树根> <目标>` 强制重建。判定分**三类**，缺一类就会静默跑旧产物：
 
-- **(a) 内容变新**：一律 POSIX `find -newer`（本机亚秒精度）。不能交给 `make`：GNU make 3.81 的 mtime
-  只到**秒**，同一秒内的编辑被判 `up to date`（已实测）；所以重建一律带 `-B`。
-- **(b) 集合增/删/改名**：`-newer` 看不见「少了一个文件」——`rm app/buffer.ta` 后没有任何 mtime 变新，
-  旧镜像就照跑（R2 原样的 BLOCKER-1）。故镜像多比一次**源码集合清单**：`make` 构建期用
-  `scripts/adme --print-image-srcs`（= 启动核对用的**同一个** `image_srcs()`）把当前集合原子落成
-  `.build/main.tabc.src`（每行一个路径），启动时用同一函数重算并逐行比对，不同即过期。
+- **(a) 清单内文件内容变新**：一律 POSIX `find -newer`（本机亚秒精度），扫到的新文件用
+  `grep -Fxf .build/main.tabc.src` 过滤（只认上次构建读过的输入）。不能交给 `make`：GNU make 3.81 的
+  mtime 只到**秒**，同一秒内的编辑被判 `up to date`（已实测）；所以重建一律带 `-B`。
+- **(b) 清单条目消失（删/改名）**：`-newer` 看不见「少了一个文件」——`rm app/buffer.ta` 后没有任何
+  mtime 变新，旧镜像就照跑（R2 原样的 BLOCKER-1）。故镜像带一份**源码集合清单**：`make` 构建期用
+  `scripts/adme --print-image-srcs` 把当时的集合原子落成 `.build/main.tabc.src`（每行一个路径），
+  启动时**逐条核对条目仍然存在**（`xargs ls -d`），缺一条即过期。
   库的输入集合由 `MODS` 显式固定，故取「输入文件必须在」+ `src/`、`$TINYACTOR/` 两个**目录**的 mtime
   （目录项增/删/改名都会推高它），与 Makefile 的 prerequisite 逐项一致。
+- **(c) 工具链换树/换种子**：`toolchain_srcs()` 与清单里的**绝对路径行**（`^/`）要求**集合相等**。
+  换 `TINYACTOR` 树时新树路径不会「变新」（mtime 可能更旧）而旧路径还在，只有集合比对抓得住（R8）。
+
+**”新增 .ta 不当过期“（HOT-3）—— 对 R2-FIX 「集合增/删/改名」的契约收紧。**
+import 只有一种形态 `import "<树名>:<树内路径>"`（tinyactor `docs/ta-language-spec.md` §9.1）：一条 import
+指向**一个具体文件**，没有 glob、没有「import 整个目录」。所以**新增一个 `.ta` 永远不会改变镜像**
+—— 它要成为输入，必须有某个**已在图内**的文件新增指向它的 import，而那必然改动那个文件 ⇒ 命中 (a)。
+旧规则把「新增」也当过期的唯一效果：别人（agent / 测试 / 临时探针）在仓库里建一个没人 import 的 `.ta`，
+下一次启动就白等一次全量重建（实测 **21–22 s**）；更糟的是**按键触发的 9p 控制面调用**（`SPC f f`）
+也会撞上这一次（见下「控制面快速路径」）。
+**代价（已接受）**：（删除）仍照旧过期（(b)），因为不知道它是否在图内——宁可多重一次，也不留 BLOCKER-1
+那种静默；新增空目录同理不再触发（目录不进 (a)，只做过存在的集合成员）。
+回归证据：`test/launcher_stale_test.sh`（沙箱假 make/tavm，零真编译）。
+
+**控制面快速路径（HOT-3）**：`adme -9p write /ctl` / `-9p read <path>` 是 **9p 控制面**调用（内建
+`SPC f f`、`SPC b b`、`SPC y`、`~/.adme/contrib/*`、agent/测试脚本全走它，路径来自 `ADME_CLI_CMD` =
+本脚本）。它要的是**能跑的**镜像，不是**最新**镜像（读者是一个已在跑的编辑器实例，重启才用新镜像），
+所以 launcher 在**判定之前**就分派：带 `-9p`/`--9p`/`-9p=` 旗标且第一个位置参数是 `read`/`write`
+⇒ 直接 `exec tavm`，**跳过 `stale_targets()` 与 `make`**（镜像缺失时给可读错误 + rc=1）。
+意义：源码变新不再被一个**按键**翻译成全量重建；重建只发生在**真启动**（`adme [file]`、`--replay` 等）。
+
 
 **覆盖范围（R2-FIX2 / R2-FIX3 / G1）——镜像的「声明输入范围」，以及范围外的已知静默路径。**
 编译器的真正输入是**从 identity 根出发的 import 图**；identity 自指链接
@@ -505,9 +527,9 @@ argv 与退出码原样透传（`--record` / `--replay` / `:q` 的 rc 都等于�
 所以集合取**整个仓库树**（不再只是 `app/` + `lib/`；R2-FIX2 关的正是 G1 那条）。
 
 **在范围内 ⇒ 绝不静默跑旧镜像**：仓内**以普通文件 / 普通目录可达**的全部 `*.ta`——任意层级目录
-（`app/` `lib/` `test/` `tools/` `vendor/`，乃至构建产物目录 `.build/` 本身），**新增 / 删除 / 改名 /
-内容变新**任一命中即重建；**新增（空）目录本身**也进集合 ⇒ 触发重建。范围由一份 `find .` 定义，
-**逐字同源**出现在 `Makefile` 的 `TA_SRCS` 与 `scripts/adme` 的 `image_srcs()`（改一边必须同步另一边）：
+（`app/` `lib/` `test/` `tools/` `vendor/`，乃至构建产物目录 `.build/` 本身）——**删除 / 改名 / 内容变新**
+任一命中即重建（**新增**不算，见上「HOT-3」）。范围由一份 `find .` 定义，
+**逐字同源**出现在 `Makefile` 的 `TA_SRCS` 与 `scripts/adme` 的 `repo_srcs()`（改一边必须同步另一边）：
 
 ```
 find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \) -print
@@ -527,9 +549,9 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
 > **不参与任何 mtime 判定**（见下「目录条目也是集合成员」）；实测连续 8 次稳态启动 0 次重建、产物 mtime 恒定。
 > 旧排除清单里的 `.build/` 已删除 ⇒ 终检 X3「放进 `.build/` 的可导入源改了不重建」这条静默路径**已闭合**。
 
-- **目录条目也是集合成员**：**新增目录本身**（哪怕里面还没有 `.ta`）也进清单 ⇒ 触发一次重建。
-  目录只走**集合**、不进 `-newer`：产物 `mv` 会推高它所在目录的 mtime，拿目录 mtime 判过期会与产物
-  自触发（死循环）；集合比对是幂等的。
+- **目录条目也是集合成员**：目录（含**新增目录本身**）进清单 ⇒ 进得了「条目消失」核对（删了一个目录
+  要重建），但不进 `-newer`：产物 `mv` 会推高它所在目录的 mtime，拿目录 mtime 判过期会与产物
+  自触发（死循环）。取消「新增即过期」后，新建空目录不再触发重建（无害：目录不是编译输入）。
 - **只排除两处，各有理由**（保守方向 = 宁可多重建，不可漏判）：
   - `.git/` —— VCS 对象库，**常态不存**可导入的 `.ta`（`git ls-files` / `find` 都不产出 `.ta`；若放进可导入源则与 `.pge/` 同样静默，见范围外表 ③）；
   - `.pge/` —— agent 过程产物（评审/进度/日志），无 `.ta`、不在模块命名空间（其下可导入源见范围外表 ③）。
@@ -547,7 +569,8 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   DWARF 调试包体，**绝不可能是 `.ta`**；本 checkout `lib/` 下有 29 个，不剪则同一 find 从 ~1.0 ms 涨到 ~4.6 ms
   （一次，×2 find 就吃掉预算）。
 - **`test/` 保留、不排除**：将来某个 app 模块可以 `import "…:test/x"`（identity 形态下 `test/` 与 `app/` 同级、
-  都在命名空间内），排除它等于留一个静默漏判口子。代价：`touch test/…` 会触发一次**保守**重建（实测接受）。
+  都在命名空间内），排除它等于留一个静默漏判口子。代价：`touch test/…` 会触发一次**保守**重建（实测接受）；
+  **新增** `test/*.ta`（探针/临时测试）不再触发（HOT-3）—— 实测现场就是别人在 `test/` 里反复增删探针。
 - **成本（同机同负载，R2-FIX → R2-FIX2 的 A/B，每次 find 取 200 次均值）**：本仓 find `app lib`(0.90 ms) →
   `仓库树 .ta+目录`(1.13 ms)，工具链 find 顶层(0.95 ms) → 递归剪枝(1.00 ms)：每次启动多花 **≈0.3 ms**；
   端到端稳态 median **18.4–18.5 ms**（≤25 ms 门槛，n=15×2 轮，min 18.1 / max 19.9；同机同负载口径，
@@ -571,13 +594,13 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   「匹配到的隐式规则的 prerequisite 不存在」会给 **rc=0** 的 `Nothing to be done for 'lib/term.dylib'`
   （实测：`rm src/term.c; make lib/term.dylib`）—— 这种措辞不能当失败用，所以 launcher 在调 make
   **之前**先查库输入是否齐全，缺了就直接 `adme: build input missing: src/term.c — cannot rebuild lib/term.dylib`，rc=1。
-- **绝不静默跑旧镜像（限定「覆盖范围内」的输入；范围外见上表）**：内容变新（`find -newer`）或集合增/删/改名（清单比对）任一命中
+- **绝不静默跑旧镜像（限定「覆盖范围内」的输入；范围外见上表）**：内容变新（`find -newer`，只认清单内）或清单条目消失（逐条核对）或工具链集合变（换树）任一命中
   ⇒ 重建**成功**才 `exec`；重建**失败** ⇒ 旧产物原地不动 + 可读错误 + 非零 rc；重建后再复查一次，
   仍过期则报错退出（不启动）。回归证据：`rm app/buffer.ta`（无更晚输入）与 `rm app/buffer.ta; touch app/main.ta`
   两条都走到 `module not found: …:app/buffer` → `make: bytecode image build failed; app/main.tabc left untouched`
   → `adme: rebuild failed (…)`，两条 rc=1、镜像 sha 不变；`mv app/buffer.ta app/buffer.ta.x`（改名）、
   `rm lib/text.ta`（删库声明真源）同路。**G1（R2-FIX2）**：仓根**任意**目录的 `.ta` 也不例外 ——
-  `tools/probe.ta` 内容变新、增/删/改名、以及**新建目录本身**，都被判过期并重建（证据见「覆盖范围」）。
+  `tools/probe.ta` 内容变新、删/改名都被判过期并重建（证据见「覆盖范围」）；**新增**不再触发（HOT-3）。
 - **原子写**：三个产物都先写 `*.tmp.<pid>.<ext>` 再 `mv -f`；**清单在镜像 mv 之后**才落盘——顺序刻意：
   中途死掉/被 kill 只会让下次启动多重建一次（安全方向），不会出现「清单新、镜像旧」。中断/并发不会留下半写产物。
 - **`src/*.c` 变新不重编镜像**（已实测）：镜像里只有字节码，C 调用是运行期按名字 `dlopen lib/<mod>.<ext>`
