@@ -68,7 +68,8 @@ mods="text term unixsock ts"
 #      输入是从 identity 根出发的 import 图，落点是**仓根任意** .ta（identity
 #      自指链接 vendor/github.com/tiancaiamao/adme -> ../..）—— 只扫 app/ + lib/
 #      会漏掉仓内其它目录（如 tools/probe.ta）而**静默跑旧镜像**。目录条目也进
-#      集合 ⇒ 新增目录本身也触发（保守：宁可多余重建，不可漏判）。
+#      集合 ⇒ 清单里已存在的目录一旦消失/改名即判过期（HOT-3 后「新增」不再
+#      触发，见 stale_targets 的 (b) 段）。
 #      排除两处（见 design §4.6「覆盖范围」；`-path` 是**根相对**路径，只剪根的这两处）：
 #        .git/   —— VCS 对象库（不存可导入的 .ta 源）；.pge/ —— agent 过程产物
 #        （无 .ta，不在模块命名空间）。嵌套的 sub/.git、sub/.pge 照扫（多扫=保守安全）。
@@ -79,14 +80,27 @@ mods="text term unixsock ts"
 #   3) 发行版 stdlib 声明：$tree/lib **递归** *.ta，剪掉 *.dSYM 调试包体
 #      （工具链自测产出的 DWARF bundle，绝不可能是 .ta；剪掉后递归开销回到顶层量级）
 # 只列路径、不读内容、不 hash —— 代价见 design §4.6（2 次 find + 1 次读清单）。
-image_srcs() {
+repo_srcs() {
         find . \( -path ./.git -o -path ./.pge -o -path ./.build/tinyactor-view \) -prune -o \
         \( -name '*.ta' -o -type d \) -print 2>/dev/null
+}
+
+toolchain_srcs() {
     find "$tree/lib" \( -name '*.dSYM' -o -name .git \) -prune -o \
         -name '*.ta' -print 2>/dev/null
     for f in "$tavm" "$tinyactor" "$tree/lib/bootstrap.tabc"; do
         if [ -e "$f" ]; then printf '%s\n' "$f"; fi
     done
+}
+
+# 拆成两个函数是因为**两半的过期判定规则不同**（见 stale_targets）：
+# repo_srcs=仓内（只有「删/改名」和「清单内文件变新」算过期），
+# toolchain_srcs=工具链（换树/换种子 = 集合不相等 ⇒ 过期，R8）。
+# image_srcs = 两者相加 = 清单产物的**唯一**形态（Makefile 构建期用它落
+# `.build/main.tabc.src`，`--print-image-srcs` 也打印它）——顺序不能改。
+image_srcs() {
+    repo_srcs
+    toolchain_srcs
 }
 
 # --print-image-srcs = 清单生成入口（只给 Makefile 构建期用，不在启动路径上；
@@ -116,39 +130,54 @@ if [ ! -x "$tavm" ]; then
 fi
 
 # stale_targets — 打印需要重建的产物（每行一个；空 = 全部最新）。
-# 依赖集合 = 任务 R2 §3 的四类 + R2-FIX 的「集合增/删/改名」+ R2-FIX2 的
+# 依赖集合 = 任务 R2 §3 的四类 + R2-FIX 的「集合」+ R2-FIX2 的
 # 「覆盖仓根任意目录（G1）」：
 #   1) **仓库树内任意目录**的 *.ta（递归）+ 目录条目          → 镜像
 #   2) 工具链 tavm / CLI / 种子 bootstrap.tabc、              → 镜像
 #      发行版 stdlib 声明（$tree/lib 递归 *.ta，剪 .dSYM）
 #   3) src/<mod>.c、vendor/tinyactor/{ta.h,ta_inline.h}       → lib/<mod>.<ext>
-# 判定分两类，缺一类就会静默跑旧产物：
-#   (a) **内容变新**：一律 `find -newer`。实测 bash 3.2 的 `test -nt` 只到秒
-#       （同秒内的改动判 false），find -newer 是亚秒精度 —— 秒级粒度正是
-#       「静默跑旧镜像」的事故模式。GNU make 3.81 的 mtime 同样只到秒，所以
-#       重建一律 `make -B`（判定权威在这里，make 只负责执行重建）。
-#   (b) **集合增/删/改名**：mtime 看不见「少了一个文件」（BLOCKER-1 的反例：
-#       `rm app/buffer.ta` 后所有 -newer 都不命中 ⇒ 旧镜像照跑）。所以镜像再
-#       比一次「源码集合清单」：make 构建期用**同一个** image_srcs 落
-#       `$srcs_file`，启动时重算同一集合逐行比对，不同即过期。
-#       库的输入集合由 MODS 显式固定，故取「输入文件必须在」+ `src/` 与
-#       `vendor/tinyactor/`（C 头文件所在，见 Makefile TA_HDRS）两个**目录本身**
-#       的 mtime（目录项增/删/改名都会推高它；用 `-path` 精确匹配这两个起点，
-#       不含它们的子目录 —— 与 Makefile 的 prerequisite
-#       `src/%.c $(TA_HDRS) src` 逐项一致）。缺输入 ⇒ 判过期，重建由 make 响亮报错，
-#       不会静默跑旧库；缺输入时另有一条前置 fail-fast（见下）。
+# 判定三分，缺一类就会静默跑旧产物：
+#   (a) **清单内文件内容变新**：一律 `find -newer`。实测 bash 3.2 的 `test -nt`
+#       只到秒（同秒内的改动判 false），find -newer 是亚秒精度 —— 秒级粒度正是
+#       「静默跑旧镜像」的事故模式（GNU make 3.81 的 mtime 同样只到秒，所以
+#       重建一律 `make -B`；判定权威在这里，make 只负责执行重建）。
+#   (b) **清单条目消失**（删/改名）：mtime 看不见「少了一个文件」（BLOCKER-1 的
+#       反例：`rm app/buffer.ta` 后所有 -newer 都不命中 ⇒ 旧镜像照跑）。所以
+#       make 构建期用 image_srcs 把当时的集合原子落成 `$srcs_file`，启动时
+#       **逐条核对清单条目仍然存在**，缺一条即过期（重建由 make 响亮报错，不静默
+#       降级）。工具链那半还额外要求**集合相等**（换树 = 整批路径替换，见 (c)）。
+#   (c) **工具链换树**：toolchain_srcs() 与清单里的绝对路径行（`^/`）**集合相等**——
+#       换 TINYACTOR 树/换种子时新树路径不会「变新」（可能 mtime 更旧）而旧路径
+#       还在，只有集合比对能抓到（design.md R8）。
+#
+# **不再把「新增」当过期**（HOT-3；这是本文件唯一一处契约变更，原因写清）：
+#   编译器的输入是**从 identity 根出发的 import 图**，而 import 只有一种形态
+#   `import "<树名>:<树内路径>"` —— 一条 import 指向**一个具体文件**，没有 glob、
+#   没有「import 整个目录」（tinyactor docs/ta-language-spec.md §9.1）。所以
+#   **新增一个 .ta 永远不会改变镜像**：它要成为输入，必须有某个**已在图内**的
+#   文件新增了指向它的 import，而那必然改动那个文件 ⇒ 命中 (a)。
+#   反过来说，把「新增」当过期的唯一效果是：别人（agent、测试、临时探针）在仓库
+#   里建/删一个从没人 import 的 `.ta`，就让你下一次启动白等一次全量重建
+#   （实测 22s，`make -B`）。design.md §4.6 记了这次契约变更与代价。
+#   仍保守的一面：**删除**照旧过期（(b)），因为不知道它是否在图内 —— 宁可多重
+#   建一次，也不留 BLOCKER-1 那种静默。
+#   库的输入集合由 MODS 显式固定，故取「输入文件必须在」+ `src/` 与
+#   `vendor/tinyactor/`（C 头文件所在，见 Makefile TA_HDRS）两个**目录本身**
+#   的 mtime（目录项增/删/改名都会推高它；用 `-path` 精确匹配这两个起点，
+#   不含它们的子目录 —— 与 Makefile 的 prerequisite
+#   `src/%.c $(TA_HDRS) src` 逐项一致）。缺输入 ⇒ 判过期，重建由 make 响亮报错，
+#   不会静默跑旧库；缺输入时另有一条前置 fail-fast（见下）。
 # find 的 stderr 丢掉：不存在的路径不刷屏。注意这**不是**「缺失有兜底路径」的
-# 全部：缺 dylib 有 L1 预检、缺镜像/清单有 ! -s 与清单比对、缺输入文件有上面的
-# 过期判定 —— 三条都有明确出口，没有静默降级。
+# 全部：缺 dylib 有 L1 预检、缺镜像/清单有 ! -s、缺清单条目有 (b) 的核对、
+# 缺输入文件有上面的过期判定 —— 每条都有明确出口，没有静默降级。
 stale_targets() {
-    # (b1) 集合：`image_srcs()` 与清单逐行比对 —— 覆盖仓内**任意**目录 .ta 的
-    #      增/删/改名 + 目录条目增/删（新增目录本身也命中）。目录只用**集合**
-    #      追踪、不进下面的 `-newer`：产物 mv 会推高它所在目录的 mtime，拿目录
-    #      mtime 判过期会与产物自触发（G1 修复时刻意避开）。
-    # (a)  内容变新：`find -newer`（亚秒精度）扫仓内全部 .ta + 工具链 .ta/种子。
+    # (c) 工具链集合相等；(b) 清单条目仍在；(a) 只扫**清单里**的仓内 .ta
+    #     （`grep -Fxf` 拿清单当模式表；不在清单里的新文件不参与判定）。
     if [ ! -s "$image" ] \
-    || [ "$(image_srcs)" != "$(cat "$srcs_file" 2>/dev/null)" ] \
-        || [ -n "$(find . \( -path ./.git -o -path ./.pge -o -path ./.build/tinyactor-view \) -prune -o -name '*.ta' -newer "$image" -print -quit 2>/dev/null)" ] \
+    || [ ! -s "$srcs_file" ] \
+    || [ "$(toolchain_srcs)" != "$(grep '^/' "$srcs_file" 2>/dev/null)" ] \
+    || ! tr '\n' '\0' < "$srcs_file" | xargs -0 ls -d >/dev/null 2>&1 \
+    || [ -n "$(find . \( -path ./.git -o -path ./.pge -o -path ./.build/tinyactor-view \) -prune -o -name '*.ta' -newer "$image" -print 2>/dev/null | grep -Fxf "$srcs_file")" ] \
     || [ -n "$(find "$tree/lib" \( -name '*.dSYM' -o -name .git \) -prune -o -name '*.ta' -newer "$image" -print -quit 2>/dev/null)" ] \
     || [ -n "$(find "$tavm" "$tinyactor" "$tree/lib/bootstrap.tabc" -newer "$image" -print -quit 2>/dev/null)" ]; then
         printf '%s\n' "$image"
@@ -167,6 +196,33 @@ stale_targets() {
     done
 }
 
+
+# ---- 控制面快速路径（9p 客户端）：**永不编译** ----------------------------
+# `adme -9p write /ctl` / `adme -9p read /index` 是 9p **控制面**调用：内建
+# SPC f f、SPC b b、~/.adme/contrib/*、agent/测试脚本都走它（路径来自身份
+# ADME_CLI_CMD = 本脚本）。它要一份**能跑的**镜像，不是**最新**镜像 —— 读者是
+# 一个已经在跑的编辑器实例，重启它才会用上新镜像。
+# 所以这里跳过 stale 判定与重建，直接 exec：否则「源码变了」会被一个**按键触发
+# 的 9p 写**翻译成一次 22s 的全量 `make -B`（HOT-3 的现场就是它）。
+# 形态与 app/main.ta 的 client 判定同源：有 -9p 旗标 **且** 第一个位置参数是
+# read/write（`adme -9p foo.ta` 仍然是正常启动 ⇒ 走慢路径，照常判过期）。
+n9p=0
+verb=
+for a in "$@"; do
+    case "$a" in
+        --) break ;;                 # 与 app/main.ta 的 has_9p_token 同口径：`--` 之后是位置参数
+        -9p|--9p|-9p=*|--9p=*) n9p=1 ;;
+        -*) ;;
+        *) if [ -z "$verb" ]; then verb=$a; fi ;;
+    esac
+done
+if [ "$n9p" = 1 ] && { [ "$verb" = read ] || [ "$verb" = write ]; }; then
+    if [ ! -s "$image" ]; then
+        echo "adme: $image missing — run 'make' in $here (the 9p client runs inside the image)" >&2
+        exit 1
+    fi
+    exec "$tavm" -q "$image" "$@"
+fi
 
 targets=
 for t in $(stale_targets); do

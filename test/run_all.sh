@@ -313,8 +313,9 @@ fi
 # ---- contrib: user-side scripts with fake CLI / ai / pbcopy shims ---------
 if selected contrib; then
     echo "== group contrib: contrib scripts with fake CLI/ai/pbcopy shims"
-    case_sh test/contrib_b3_8.sh "contrib:test/contrib_b3_8.sh"
+        case_sh test/contrib_b3_8.sh "contrib:test/contrib_b3_8.sh"
     case_sh test/toolchain_bootstrap_test.sh "contrib:test/toolchain_bootstrap_test.sh"
+    case_sh test/launcher_stale_test.sh "contrib:test/launcher_stale_test.sh"
 fi
 
 # ---- replay: record/replay fixtures in plain mode ------------------------
