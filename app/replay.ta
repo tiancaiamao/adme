@@ -149,23 +149,23 @@ fn rec_loop(path, lines, prev) {
   receive {
     RIn(s, t0) -> {
       let head = if prev < 0 {
-        str.concat("{\"in\":", str.concat(jstr(s), "}"))
+        "{\"in\":" <> jstr(s) <> "}"
       } else {
-        str.concat("{\"in\":", str.concat(jstr(s), str.concat(", \"dt\":", str.concat(str.from_int(t0 - prev), "}"))))
+        "{\"in\":" <> jstr(s) <> ", \"dt\":" <> str.from_int(t0 - prev) <> "}"
       }
       rec_loop(path, cons(head, lines), t0)
     }
     vterm.VFrame(s, t1) -> {
-            let l = str.concat("{\"frame\":", str.concat(jstr(s), str.concat(", \"t1\":", str.concat(str.from_int(t1), "}"))))
+            let l = "{\"frame\":" <> jstr(s) <> ", \"t1\":" <> str.from_int(t1) <> "}"
       rec_loop(path, cons(l, lines), prev)
     }
     RDone -> {
       let txt = str.join(list.reverse(lines), "\n")
-      let rc = file.write(path, str.concat(txt, "\n"))
+      let rc = file.write(path, txt <> "\n")
       if rc == 1 {
-        print(str.concat("record: wrote ", str.concat(path, str.concat(" (", str.concat(str.from_int(list.length(lines)), " lines)")))))
+        print("record: wrote " <> path <> " (" <> str.from_int(list.length(lines)) <> " lines)")
       } else {
-        print(str.concat("record: FAILED to write ", path))
+        print("record: FAILED to write " <> path)
       }
     }
     _other -> rec_loop(path, lines, prev)
@@ -286,12 +286,12 @@ fn utf8(cp) {
     str.chr(cp)
   } else {
     if cp < 2048 {
-      str.concat(str.chr(192 + cp / 64), str.chr(128 + cp % 64))
+      str.chr(192 + cp / 64) <> str.chr(128 + cp % 64)
     } else {
       if cp < 65536 {
-        str.concat(str.chr(224 + cp / 4096), str.concat(str.chr(128 + cp / 64 % 64), str.chr(128 + cp % 64)))
+        str.chr(224 + cp / 4096) <> str.chr(128 + cp / 64 % 64) <> str.chr(128 + cp % 64)
       } else {
-        str.concat(str.chr(240 + cp / 262144), str.concat(str.chr(128 + cp / 4096 % 64), str.concat(str.chr(128 + cp / 64 % 64), str.chr(128 + cp % 64))))
+        str.chr(240 + cp / 262144) <> str.chr(128 + cp / 4096 % 64) <> str.chr(128 + cp / 64 % 64) <> str.chr(128 + cp % 64)
       }
     }
   }
@@ -447,7 +447,7 @@ fn p_lit_at(s, i, lit, k) {
 // could confuse a JSON consumer is escaped; other bytes (incl. UTF-8
 // multibyte content) pass through raw — valid JSON, readable fixtures.
 fn jstr(s) {
-  str.concat("\"", str.concat(str.join(esc_scan(s, 0, nil), ""), "\""))
+  "\"" <> str.join(esc_scan(s, 0, nil), "") <> "\""
 }
 
 fn esc_scan(s, i, acc) {
@@ -494,7 +494,7 @@ fn esc_scan(s, i, acc) {
 const HEXD = "0123456789abcdef"
 
 fn uesc(b) {
-  str.concat("\\u00", str.concat(str.substr(HEXD, b / 16, 1), str.substr(HEXD, b % 16, 1)))
+  "\\u00" <> str.substr(HEXD, b / 16, 1) <> str.substr(HEXD, b % 16, 1)
 }
 
 // ---- object access --------------------------------------------------------
@@ -581,10 +581,10 @@ type Load {
 pub fn run(fixture, bench) -> Int {
   let txt = file.read(fixture)
   if null?(txt) {
-    err(str.concat("cannot read fixture ", fixture))
+    err("cannot read fixture " <> fixture)
   } else {
     match load_lines(str.split(txt, "\n"), 1) {
-      LoadErr(ln) -> err(str.concat("fixture line ", str.concat(str.from_int(ln), ": parse error")))
+      LoadErr(ln) -> err("fixture line " <> str.from_int(ln) <> ": parse error")
       LoadOk(nil) -> err("empty fixture")
       LoadOk(dirs) -> {
         // T5b-fix2 F2: frame-closure is opt-in per fixture (presence of a
@@ -683,7 +683,7 @@ fn loop(dirs, se, bs) {
                               if has(o, "exit") {
                                 d_exit(o, se, bs)
                               } else {
-                                err(str.concat("unknown directive: ", str.join(list.map(fn(kv) { car(kv) }, o), " ")))
+                                err("unknown directive: " <> str.join(list.map(fn(kv) { car(kv) }, o), " "))
                               }
                             }
                           }
@@ -711,7 +711,7 @@ fn d_create(o, rest, se, bs) {
       if file.write(p, c) == 1 {
         loop(rest, se, bs)
       } else {
-        err(str.concat("create: cannot write ", p))
+        err("create: cannot write " <> p)
       }
     }
   }
@@ -724,12 +724,12 @@ fn d_file(o, rest, se, bs) {
       let want = case_eq(o)
       let got = file.read(p)
       if null?(got) {
-        err(str.concat("file: cannot read ", p))
+        err("file: cannot read " <> p)
       } else {
         if str.eq(got, want) {
           loop(rest, se, bs)
         } else {
-          err(str.concat("file: content mismatch ", str.concat(p, str.concat(" (want ", str.concat(str.from_int(str.length(want)), str.concat(" bytes, got ", str.concat(str.from_int(str.length(got)), " bytes)")))))))
+          err("file: content mismatch " <> p <> " (want " <> str.from_int(str.length(want)) <> " bytes, got " <> str.from_int(str.length(got)) <> " bytes)")
         }
       }
     }
@@ -768,9 +768,9 @@ fn rep(s, n) {
       s
     } else {
       let h = rep(s, n / 2)
-      let d = str.concat(h, h)
+      let d = h <> h
       if n % 2 == 1 {
-        str.concat(d, s)
+        d <> s
       } else {
         d
       }
@@ -877,7 +877,7 @@ fn d_frames(o, rest, se, bs) {
       if nf == want {
         loop(rest, se, bs)
       } else {
-        err(str.concat("frames: want ", str.concat(str.from_int(want), str.concat(", got ", str.from_int(nf)))))
+        err("frames: want " <> str.from_int(want) <> ", got " <> str.from_int(nf))
       }
     }
   }
@@ -968,7 +968,7 @@ fn d_exit(o, se, bs) {
           if rc != 0 {
             rc
           } else {
-            if code == 0 { 0 } else { err(str.concat("fixture exit code ", str.from_int(code))) }
+            if code == 0 { 0 } else { err("fixture exit code " <> str.from_int(code)) }
           }
         }
         QErr(m) -> err(m)
@@ -1015,7 +1015,7 @@ fn wait_frame(se, bs) {
         down.Down(d, _, reason) -> {
           let _c = timer.cancel(id)
           if d == eref || d == sref {
-            WErr(str.concat("session actor died waiting for frame (reason ", str.concat(rsym(reason), ")")))
+            WErr("session actor died waiting for frame (reason " <> rsym(reason) <> ")")
           } else {
             wait_frame(se, bs)
           }
@@ -1077,7 +1077,7 @@ fn open_sess(path, bs) {
       let fd = fileio.open_file(path)
       let e = fileio.fd_err(fd)
       if !(str.eq(e, "")) {
-        OpenErr(str.concat("adme: ", e))
+        OpenErr("adme: " <> e)
       } else {
         let buf = buffer.start()
         let txt = fileio.fd_text(fd)
@@ -1123,12 +1123,12 @@ fn qdown(n, why) {
     QOk
   } else {
     match recv_after(10000) {
-      nil -> QErr(str.concat("session did not exit after ", why))
+      nil -> QErr("session did not exit after " <> why)
       down.Down(_, _, reason) -> {
         if reason_clean(reason) {
           qdown(n - 1, why)
         } else {
-          QErr(str.concat("session actor died with reason ", str.concat(rsym(reason), str.concat(" during ", why))))
+          QErr("session actor died with reason " <> rsym(reason) <> " during " <> why)
         }
       }
       _ -> qdown(n, why)
@@ -1190,7 +1190,7 @@ fn fc_check(se, bs) {
             if nf == fexp {
               QOk
             } else {
-              QErr(str.concat("frame_closed: the session drew ", str.concat(str.from_int(nf), str.concat(" frames but the fixture expects ", str.concat(str.from_int(fexp), " — the replay is INCONSISTENT (missing or surplus frames)")))))
+              QErr("frame_closed: the session drew " <> str.from_int(nf) <> " frames but the fixture expects " <> str.from_int(fexp) <> " — the replay is INCONSISTENT (missing or surplus frames)")
             }
           }
         }
@@ -1241,7 +1241,7 @@ fn report(bs) -> Int {
             option.Some(x) -> x
             option.None -> 0
           }
-          let _k = print(str.concat("bench: key latency over ", str.concat(str.from_int(n), str.concat(" keys: mean ", str.concat(str.from_int(mean), str.concat("ms min ", str.concat(str.from_int(lo), str.concat("ms max ", str.concat(str.from_int(hi), str.concat("ms (limit 16ms) ", if hi > 16 { "OVER" } else { "OK" }))))))))))
+          let _k = print("bench: key latency over " <> str.from_int(n) <> " keys: mean " <> str.from_int(mean) <> "ms min " <> str.from_int(lo) <> "ms max " <> str.from_int(hi) <> "ms (limit 16ms) " <> (if hi > 16 { "OVER" } else { "OK" }))
           0
         }
       }
@@ -1250,15 +1250,15 @@ fn report(bs) -> Int {
 }
 
 fn print_bench_open(bytes, ms) {
-  print(str.concat("bench: open ", str.concat(str.from_int(bytes), str.concat(" bytes in ", str.concat(str.from_int(ms), str.concat("ms (limit 200ms) ", if ms > 200 { "OVER" } else { "OK" }))))))
+  print("bench: open " <> str.from_int(bytes) <> " bytes in " <> str.from_int(ms) <> "ms (limit 200ms) " <> (if ms > 200 { "OVER" } else { "OK" }))
 }
 
 fn frame_err(kind, want, got) {
-  let _w = file.write("/dev/stderr", str.concat(kind, str.concat(" mismatch\n--- want ---\n", str.concat(want, str.concat("--- got ---\n", str.concat(got, "--- end ---\n"))))))
+  let _w = file.write("/dev/stderr", kind <> " mismatch\n--- want ---\n" <> want <> "--- got ---\n" <> got <> "--- end ---\n")
   1
 }
 
 fn err(msg) {
-  let _w = file.write("/dev/stderr", str.concat("replay: ", str.concat(msg, "\n")))
+  let _w = file.write("/dev/stderr", "replay: " <> msg <> "\n")
   1
 }

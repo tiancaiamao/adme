@@ -171,7 +171,7 @@ fn tail(a, rest0) {
       if hang_word(w) == 1 {
         AAddrCmd(a, w)
       } else {
-        if str.eq(h, "") { ABadLine(str.concat("Unknown command: ", w)) } else { AAddrCmd(a, h) }
+        if str.eq(h, "") { ABadLine("Unknown command: " <> w) } else { AAddrCmd(a, h) }
       }
     }
   }
@@ -186,7 +186,7 @@ pub fn parse(s) {
       if i == str.length(t) {
         AParsed(a)
       } else {
-        ABadAddr(str.concat("trailing text: ", str.substr(t, i, str.length(t) - i)))
+        ABadAddr("trailing text: " <> str.substr(t, i, str.length(t) - i))
       }
     }
   }
@@ -707,7 +707,7 @@ fn mark_cand(i) {
 fn mark_byte(k, mul, add, n) {
   let d = (k * mul + add) % 255 + 1
   let b = str.pad_start("", 1, d)
-  if n <= 1 { b } else { str.concat(b, mark_byte(k, mul * 7 + 11, add + 29, n - 1)) }
+  if n <= 1 { b } else { b <> mark_byte(k, mul * 7 + 11, add + 29, n - 1) }
 }
 
 // search_back: `-/re/` = base 头之前**最后一次**匹配（不回卷）。
@@ -889,9 +889,9 @@ fn unesc_at(s, i, acc) {
     acc
   } else {
     if str.char_at(s, i) == 92 {
-      unesc_at(s, i + 2, str.concat(acc, "/"))
+      unesc_at(s, i + 2, acc <> "/")
     } else {
-      unesc_at(s, i + 1, str.concat(acc, str.substr(s, i, 1)))
+      unesc_at(s, i + 1, acc <> str.substr(s, i, 1))
     }
   }
 }
@@ -937,7 +937,7 @@ pub fn subst(t, lo, hi, pat, repl, g, ln) {
                 LDone(out, k, flo) -> if k == 0 {
                   SNone
                 } else {
-                  let t2 = str.concat(str.substr(t, 0, lo), str.concat(out, str.substr(t, lo, str.length(t) - lo)))
+                  let t2 = str.substr(t, 0, lo) <> out <> str.substr(t, lo, str.length(t) - lo)
                   SDone(t2, out, k, lo + flo)
                 }
               }
@@ -955,11 +955,11 @@ pub fn subst(t, lo, hi, pat, repl, g, ln) {
 fn subst_lines(t, lo, hi, pat, repl, g, i, i1, pos, acc, cnt, first) {
   let n = str.length(t)
   if or(i > i1, pos >= hi) {
-    let reg = if pos < hi { str.concat(acc, str.substr(t, pos, hi - pos)) } else { acc }
+    let reg = if pos < hi { acc <> str.substr(t, pos, hi - pos) } else { acc }
     if cnt == 0 {
       SNone
     } else {
-      let t2 = str.concat(str.substr(t, 0, lo), str.concat(reg, str.substr(t, hi, n - hi)))
+      let t2 = str.substr(t, 0, lo) <> reg <> str.substr(t, hi, n - hi)
       SDone(t2, reg, cnt, first)
     }
   } else {
@@ -971,7 +971,7 @@ fn subst_lines(t, lo, hi, pat, repl, g, i, i1, pos, acc, cnt, first) {
     let gap = if a > pos { str.substr(t, pos, a - pos) } else { "" }
     match line_subs(str.substr(t, a, b - a), pat, repl, g, 0, "", 0, 0 - 1, 0) {
       LFail(f) -> SFail(f)
-      LDone(out, k, flo) -> subst_lines(t, lo, hi, pat, repl, g, i + 1, i1, b, str.concat(str.concat(acc, gap), out), cnt + k, if and(first < 0, flo >= 0) { a + flo } else { first })
+      LDone(out, k, flo) -> subst_lines(t, lo, hi, pat, repl, g, i + 1, i1, b, acc <> gap <> out, cnt + k, if and(first < 0, flo >= 0) { a + flo } else { first })
     }
   }
 }
@@ -991,24 +991,24 @@ fn line_subs(slice, pat, repl, g, pos, acc, k, flo, zw) {
   } else {
         match find_from(slice, pat, pos) {
       // 这一行没有匹配 = 正常（别的行可能有）：行文本原样交回去（含 [pos,n) 尾巴）
-      AFailed(ANoMatch) -> LDone(str.concat(acc, str.substr(slice, pos, n - pos)), k, flo)
+      AFailed(ANoMatch) -> LDone(acc <> str.substr(slice, pos, n - pos), k, flo)
       AFailed(f) -> LFail(f)
       AAt(mlo, mhi, _e) -> {
         if and(mhi == mlo, zw == 1) {
           // 这一行的零宽名额用掉了：跳过、推进 1 字节（必终止）；跳过的那个
           // 字节要随身携带（零宽匹配不消耗字节）
-          line_subs(slice, pat, repl, g, mlo + 1, str.concat(acc, str.substr(slice, pos, mlo + 1 - pos)), k, flo, 1)
+          line_subs(slice, pat, repl, g, mlo + 1, acc <> str.substr(slice, pos, mlo + 1 - pos), k, flo, 1)
         } else {
-          let acc2 = str.concat(str.concat(acc, str.substr(slice, pos, mlo - pos)), repl)
+          let acc2 = acc <> str.substr(slice, pos, mlo - pos) <> repl
           let k2 = k + 1
           let flo2 = if flo < 0 { mlo } else { flo }
                     if g == 0 {
             // 缺省 = 每行第一个匹配：换完即停（匹配之后的行尾尾巴要带上）
-            LDone(str.concat(acc2, str.substr(slice, mhi, n - mhi)), k2, flo2)
+            LDone(acc2 <> str.substr(slice, mhi, n - mhi), k2, flo2)
           } else {
             if mhi == mlo {
               // 换了一个零宽匹配：这一行的名额用掉，下一个字节原样携带
-              line_subs(slice, pat, repl, g, mlo + 1, str.concat(acc2, str.substr(slice, mlo, 1)), k2, flo2, 1)
+              line_subs(slice, pat, repl, g, mlo + 1, acc2 <> str.substr(slice, mlo, 1), k2, flo2, 1)
             } else {
               line_subs(slice, pat, repl, g, mhi, acc2, k2, flo2, zw)
             }
@@ -1025,8 +1025,8 @@ pub fn fail_msg(f) {
   match f {
     ANoMatch -> "Pattern not found"
     ARangeOut -> "Address out of range"
-    ABadRe(why) -> str.concat("Bad regex: ", why)
-    AUnsupFail(what) -> str.concat("Not supported yet: ", what)
+    ABadRe(why) -> "Bad regex: " <> why
+    AUnsupFail(what) -> "Not supported yet: " <> what
   }
 }
 
