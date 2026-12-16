@@ -269,8 +269,6 @@ fn find_field(fs, name) {
   }
 }
 
-fn present(x) { if null?(x) { false } else { true } }
-
 // split_tokens: ASCII space separated; empty segments from repeated spaces
 // are dropped so `"<space>  f f"` still reads as three tokens.
 fn split_tokens(s) {
