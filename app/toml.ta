@@ -4,6 +4,7 @@
 
 import "tinyactor:lib/str"
 import "tinyactor:lib/option"
+import "tinyactor:lib/list"
 
 pub type Val {
   VStr(String)
@@ -37,7 +38,7 @@ pub fn parse(text) {
   let lines = str.split(str.replace(text, "\r\n", "\n"), "\n")
   let r = walk(lines, 1, nil, nil, nil)
   match r {
-    C2Res(es, errs) -> TomlDoc(rev_entries(es), rev_strs(errs))
+    C2Res(es, errs) -> TomlDoc(list.reverse(es), list.reverse(errs))
   }
 }
 
@@ -348,7 +349,7 @@ fn parse_inline(s, start) {
 fn inline_fields(s, i0, acc) {
   let i = skip_ws(s, i0)
   if i < str.length(s) && str.char_at(s, i) == 125 {
-    C2Ok(VTable(rev_fields(acc)), i + 1)
+    C2Ok(VTable(list.reverse(acc)), i + 1)
   } else {
     inline_fields_next(s, i, acc)
   }
@@ -374,7 +375,7 @@ fn inline_fields_next(s, i, acc) {
                 C2Err("unterminated inline table", j)
               } else {
                 let c = str.char_at(s, j)
-                if c == 125 { C2Ok(VTable(rev_fields(fs)), j + 1) }
+                if c == 125 { C2Ok(VTable(list.reverse(fs)), j + 1) }
                 else if c == 44 { inline_fields(s, skip_ws(s, j + 1), fs) }
                 else { C2Err("expected ',' or '}' in inline table", j) }
               }
@@ -425,7 +426,7 @@ fn parse_array(s, start) {
 fn array_items(s, i0, acc) {
   let i = skip_ws(s, i0)
   if i < str.length(s) && str.char_at(s, i) == 93 {
-    C2Ok(VArray(rev_vals(acc)), i + 1)
+    C2Ok(VArray(list.reverse(acc)), i + 1)
   } else {
     array_items_next(s, i, acc)
   }
@@ -441,7 +442,7 @@ fn array_items_next(s, i, acc) {
         C2Err("unterminated array", j)
       } else {
         let c = str.char_at(s, j)
-        if c == 93 { C2Ok(VArray(rev_vals(cons(v, acc))), j + 1) }
+        if c == 93 { C2Ok(VArray(list.reverse(cons(v, acc))), j + 1) }
         else if c == 44 { array_items(s, skip_ws(s, j + 1), cons(v, acc)) }
         else { C2Err("expected ',' or ']' in array", j) }
       }
@@ -449,36 +450,6 @@ fn array_items_next(s, i, acc) {
   }
 }
 
-// The typechecker instantiates library list functions per symbol, so the
-// four element types here get their own tiny reverse helpers.
-fn rev_entries(xs) { rev_entries_into(xs, nil) }
-fn rev_entries_into(xs, acc) {
-  match xs {
-    nil -> acc
-    cons(x, rest) -> rev_entries_into(rest, cons(x, acc))
-  }
-}
-fn rev_strs(xs) { rev_strs_into(xs, nil) }
-fn rev_strs_into(xs, acc) {
-  match xs {
-    nil -> acc
-    cons(x, rest) -> rev_strs_into(rest, cons(x, acc))
-  }
-}
-fn rev_fields(xs) { rev_fields_into(xs, nil) }
-fn rev_fields_into(xs, acc) {
-  match xs {
-    nil -> acc
-    cons(x, rest) -> rev_fields_into(rest, cons(x, acc))
-  }
-}
-fn rev_vals(xs) { rev_vals_into(xs, nil) }
-fn rev_vals_into(xs, acc) {
-  match xs {
-    nil -> acc
-    cons(x, rest) -> rev_vals_into(rest, cons(x, acc))
-  }
-}
 fn path_cat(a, b) {
   match a {
     nil -> b
