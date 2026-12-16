@@ -2895,7 +2895,8 @@ fn leader_handlers() {
                               cons(LHandler("buf_next", fn(st) { buf_step(st, 1) }),
                                 cons(LHandler("buf_prev", fn(st) { buf_step(st, -1) }),
                                   cons(LHandler("buf_delete", fn(st) { buf_delete(st) }),
-                                    buf_handlers(1))))))))))))))))))))
+                                    cons(LHandler("buf_reload", fn(st) { buf_reload(st) }),
+                                    buf_handlers(1)))))))))))))))))))))
 }
 
 fn buf_handlers(i) {
@@ -2972,6 +2973,41 @@ fn buf_delete(st) {
           }
         }
       }
+  }
+}
+
+// B3-14: a BINDABLE verb only (no default leader row, no `:` command). It
+// reloads the buffer shown in the FOCUSED window from disk through the SAME
+// fs_get path (`fileio.open_file` + BLoad + mtime baseline): edits made in the
+// editor are discarded, the undo log and the save point are dropped, dirty
+// goes back to 0. A directory view reloads the listing (`open_file` lists the
+// dir), so "I mangled the directory listing, reload it" works too. A `+output`
+// window or a nameless buffer is refused with a status line and no state
+// change; a read failure reports the error and also changes nothing.
+fn buf_reload(st) {
+  match st {
+    Ed(_, Doc(_, _, _, pa, _, _, wio, _, _, _, _), _, _, _) ->
+      if wio == 1 { ed_msg(st, "reload: not a file buffer") }
+      else if str.length(pa) == 0 { ed_msg(st, "reload: buffer has no path") }
+      else {
+        match fs_get(st) {
+          FsDone(st2, rep) -> match rep {
+            cons("ok", _) -> ed_say(buf_clean_reg(st2), str.concat("reloaded ", pa))
+            cons("err", cons(m, _)) -> ed_msg(st, m)
+            _ -> st
+          }
+        }
+      }
+  }
+}
+
+// The registry keeps its own dirty mirror for /buffers (fs_buf_row), and a
+// reload is a load, not an edit — clear it exactly where saved_ev does.
+fn buf_clean_reg(st) {
+  match st {
+    Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bu, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), msg, io) ->
+      Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bu, an, sl, ae),
+        Wins(tr, fw, rw, cc, pk, nx, win.buf_set_dirty(br, bu, 0), mt0), msg, io)
   }
 }
 
