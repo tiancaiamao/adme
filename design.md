@@ -1330,6 +1330,16 @@ adme-ai-bind 依赖），B3-11 四项修复不回退；§5.1 默认键位表仍�
 上的下一个存活 buffer（末尾环绕到第一个），若它是最后一个 buffer 则新建空 scratch（bid 永不
 重用），因此窗口树、wid 与焦点始终不变。`~/.adme/config.toml` 把它绑到 `SPC b d`；§5.1
 默认键位表仍不加行。
+**B3-14 增补（2026-12-01，重载 buffer）**：内核再暴露一个可绑定动词 `buf-reload`（kebab
+`buf-reload` 归一化为 `buf_reload`，与 `buf-create` 同登白名单与 handler 表；**零默认键、
+零新增 `:` 命令**）。它把**聚焦窗口**当前显示的 buffer 从盘上重读：走的是既有 M1 读盘路
+（`fileio.open_file` + `BLoad` + `wins_mt_set` 刷新 mtime 基线，与 9p `/ctl get` 同一条，
+不新造读盘路），因此编辑器内的改动被丢弃、undo 栈与保存点清零、Doc 与 registry 的 dirty 都
+回到 0，而 buffer 的 bid / actor 不变（不新建 buffer、不新建窗口、焦点与布局不变）。
+`fileio.open_file` 对目录走 `fs.list_dir` 分支，所以**目录视图的重载就是重新列目录**
+（"改坏了目录列表 / 目录里多了文件" 都能靠它刷新）。`+output` 窗口、无路径的 scratch、
+读盘失败（如文件已被删除）都在消息行报错且**状态零变化**。`~/.adme/config.toml` 把它绑到
+`SPC b r`；§5.1 默认键位表仍不加行。
 **`open` 绝不走 `:` 命令解析器**（design §计划 1 裁定：`:` 只装 sam 文本命令语言）。
 其余（`spawn` / `nomark` / `clearmark` / `menu` / `dump`…）
 一律 `Rerror "9p: unsupported: <cmd>"` —— **`spawn` 永不实现**：进程只由 exec actor 起（§4.7.2）。
