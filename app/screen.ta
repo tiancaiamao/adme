@@ -204,7 +204,7 @@ pub fn geo(rows, cols, t) {
 // gutter's 1-based display column is `x(a) + a + 1`.
 pub fn dump_layout(rows, cols, t, tops) {
   let r = dl(t, 1, 0, body_h(rows), cols, 0, 0, tops)
-  let head = str.concat(str.concat("layout ", str.from_int(rows)), str.concat(" ", str.from_int(cols)))
+  let head = "layout " <> str.from_int(rows) <> " " <> str.from_int(cols)
   match r { DumpLayout(_, _, _, ls) -> str.join(list.append(cons(head, nil), ls), "\n") }
 }
 
@@ -220,13 +220,10 @@ fn dl(t, y, x, h, w, si, li, tops) {
       let rest = cdr(tp)
       match wr {
         win.Win(id, _, _, _, _, _, _, _, _, _, _, ae, _, _) -> {
-          let s1 = str.concat("leaf ", str.from_int(li))
-          let s2 = str.concat(s1, str.concat(" wid=", str.from_int(id)))
-          let s3 = str.concat(s2, str.concat(" y=", str.from_int(y)))
-          let s4 = str.concat(s3, str.concat(" x=", str.from_int(x)))
-          let s5 = str.concat(s4, str.concat(" h=", str.from_int(h)))
-          let s6 = str.concat(s5, str.concat(" w=", str.from_int(w)))
-          let line = str.concat(s6, str.concat(" top=", str.from_int(top)))
+          let line = "leaf " <> str.from_int(li) <> " wid=" <> str.from_int(id)
+            <> " y=" <> str.from_int(y) <> " x=" <> str.from_int(x)
+            <> " h=" <> str.from_int(h) <> " w=" <> str.from_int(w)
+            <> " top=" <> str.from_int(top)
           DumpLayout(si, li + 1, rest, cons(line, nil))
         }
       }
@@ -241,15 +238,12 @@ fn dl(t, y, x, h, w, si, li, tops) {
       let aa = na * wa
       let bb = nb * wb
       let out = if win.split_out(t) == 1 { " mode=out" } else { "" }
-      let s1 = str.concat("split ", str.from_int(si))
-      let s2 = str.concat(s1, str.concat(" dir=", str.from_int(d)))
-      let s3 = str.concat(s2, str.concat(" wt=", str.concat(str.from_int(wa), str.concat(":", str.from_int(wb)))))
-      let s4 = str.concat(s3, str.concat(" cnt=", str.concat(str.from_int(na), str.concat(":", str.from_int(nb)))))
-      let s5 = str.concat(s4, str.concat(" A=", str.from_int(aa)))
-      let s6 = str.concat(s5, str.concat(" B=", str.from_int(bb)))
-      let s7 = str.concat(s6, str.concat(" avail=", str.from_int(avail)))
-      let s8 = str.concat(s7, str.concat(" a=", str.from_int(sa)))
-      let line = str.concat(s8, str.concat(" b=", str.concat(str.from_int(sb), out)))
+      let line = "split " <> str.from_int(si) <> " dir=" <> str.from_int(d)
+        <> " wt=" <> str.from_int(wa) <> ":" <> str.from_int(wb)
+        <> " cnt=" <> str.from_int(na) <> ":" <> str.from_int(nb)
+        <> " A=" <> str.from_int(aa) <> " B=" <> str.from_int(bb)
+        <> " avail=" <> str.from_int(avail) <> " a=" <> str.from_int(sa)
+        <> " b=" <> str.from_int(sb) <> out
       match dl(a, y, x, if d == 0 { sa } else { h }, if d == 0 { w } else { sa }, si + 1, li, tops) {
         DumpLayout(ra_si, ra_li, ra_tops, ra_lines) ->
           match dl(b, if d == 0 { y + sa + sep } else { y }, if d == 0 { x } else { x + sa + 1 },
@@ -714,7 +708,7 @@ fn build1(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_e
   let bh = body_h(rows)
   let pt = top_of(pane_idx(panes, 0))
   let plines = pane_lines(pane_idx(panes, 0))
-  let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
+  let hdr = Row(truncate(mode_label(mode) <> " " <> header, cols), nil)
   let cmd = truncate(cmdline, cols)
   let mtxt = truncate(message, cols)
   let mw = view.width(mtxt)
@@ -749,7 +743,7 @@ fn num_prefix(abs, gw) {
   if gw <= 0 { "" } else {
     let num = str.from_int(abs)
     let pad = (gw - 1) - str.length(num)
-    str.concat(view.spaces(pad), str.concat(num, " "))
+    view.spaces(pad) <> num <> " "
   }
 }
 
@@ -799,7 +793,7 @@ fn make_body_g(bl, abs, cols, gw, lf, hits, sel, syn) {
     cons(h, t) -> {
       let w = cols - gw
       let rs = clip_runs(shift_runs(runs_of_syn(hits, sel, syn, abs, h, w + lf), gw - lf), gw, gw + w)
-      cons(Row(str.concat(num_prefix(abs + 1, gw), slice_cols(h, lf, w)), rs),
+      cons(Row(num_prefix(abs + 1, gw) <> slice_cols(h, lf, w), rs),
         make_body_g(t, abs + 1, cols, gw, lf, hits, sel, syn))
     }
   }
@@ -843,7 +837,7 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
   let p0 = pane_idx(panes, 0)
   let plines = pane_lines(p0)
   let gw = gutter_width(pane_ntot(p0), cols)
-  let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
+  let hdr = Row(truncate(mode_label(mode) <> " " <> header, cols), nil)
   let cmd = truncate(cmdline, cols)
   let mtxt = truncate(message, cols)
   let mw = view.width(mtxt)
@@ -873,7 +867,7 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   let body = rows2(1, bh, rects, vis0, srws, scls, fi, hits, sel, nil)
   let dbody = rows2_g(1, bh, rects, vis, srws, scls, fi, hits, sel, syn, nil)
   let fp = pane_idx(panes, fi)
-  let hdr = Row(truncate(str.concat(str.concat(mode_label(mode), " "), header), cols), nil)
+  let hdr = Row(truncate(mode_label(mode) <> " " <> header, cols), nil)
   let cmd = truncate(cmdline, cols)
   let mtxt = truncate(message, cols)
   let mw = view.width(mtxt)
@@ -1034,7 +1028,7 @@ fn leaf_cells_g(y, rects, vis, fi, hits, sel, syn, acc) {
                 }
                 let sruns = if gw > 0 { cons(StyleRun(rx, gw, "signcol"), nil) } else { nil }
                 leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn,
-                  cons(Cell(rx, rw2, str.concat(num_prefix(tp + oy + 1, gw), slice_cols(ln, lf, tw)), list.append(sruns, runs)), acc))
+                  cons(Cell(rx, rw2, num_prefix(tp + oy + 1, gw) <> slice_cols(ln, lf, tw), list.append(sruns, runs)), acc))
               }
             }
           } else {
@@ -1140,7 +1134,7 @@ fn compose_row(cells, xcur, txt, runs) {
         Cell(cx, cw, ctext0, cruns) -> {
       let ctext = truncate(ctext0, cw)
       let pad = sp_n(cx - xcur)
-            let txt2 = str.concat(txt, str.concat(pad, ctext))
+            let txt2 = txt <> pad <> ctext
       let runs2 = list.append(runs, cruns)
       // xcur is a DISPLAY column: str.length is BYTES on this toolchain, so
       // advancing by it would steal a multibyte cell's trailing padding from
@@ -1156,7 +1150,7 @@ fn sp_n(k) {
   if k <= 0 {
     ""
   } else {
-    str.concat(" ", sp_n(k - 1))
+    " " <> sp_n(k - 1)
   }
 }
 
@@ -1236,18 +1230,15 @@ fn pane_dirty(p) {
 // matches what the renderer draws.
 fn sep_tag(p, k, n) {
   let dm = if pane_dirty(p) == 1 { " *" } else { "" }
-  str.concat("--- [win ",
-    str.concat(str.from_int(k),
-      str.concat("/", str.concat(str.from_int(n),
-        str.concat("] ", str.concat(pane_name(p), dm))))))
+  "--- [win " <> str.from_int(k) <> "/" <> str.from_int(n) <> "] " <> pane_name(p) <> dm
 }
 
 fn sep_pad(txt, w, cols) {
-  if w >= cols { txt } else { str.concat(txt, dashes(cols - w)) }
+  if w >= cols { txt } else { txt <> dashes(cols - w) }
 }
 
 fn dashes(k) {
-  if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) }
+  if k <= 0 { "" } else { "-" <> dashes(k - 1) }
 }
 
 // ---- golden serialization ----
@@ -1265,11 +1256,10 @@ fn dump_runs(rs) {
     cons(h, t) ->
       match h {
         StyleRun(c, l, tag) -> {
-          let one = str.concat(str.from_int(c),
-            str.concat(":", str.concat(str.from_int(l), str.concat(":", tag))))
+          let one = str.from_int(c) <> ":" <> str.from_int(l) <> ":" <> tag
           match t {
             nil -> one
-            _ -> str.concat(one, str.concat(",", dump_runs(t)))
+            _ -> one <> "," <> dump_runs(t)
           }
         }
       }
@@ -1279,7 +1269,7 @@ fn dump_runs(rs) {
 fn dump_row(name, r) {
   match r {
     Row(t, runs) ->
-      str.concat(name, str.concat(" \"", str.concat(t, str.concat("\" ", dump_runs(runs)))))
+      name <> " \"" <> t <> "\" " <> dump_runs(runs)
   }
 }
 
@@ -1293,21 +1283,20 @@ fn dump_body(bl) {
 fn dump_cursor(cur) {
   match cur {
     Cursor(r, c) ->
-      str.concat("cursor ", str.concat(str.from_int(r), str.concat(" ", str.from_int(c))))
+      "cursor " <> str.from_int(r) <> " " <> str.from_int(c)
   }
 }
 
 pub fn dump(s) {
   match s {
     Screen(rows, cols, body, cmd, cur, hdr, msg, _, _) -> {
-      let head = str.concat("screen ",
-        str.concat(str.from_int(rows), str.concat(" ", str.from_int(cols))))
-      let bl = str.concat("body ", str.from_int(list.length(body)))
-      let cd = str.concat("cmdline \"", str.concat(cmd, "\""))
+      let head = "screen " <> str.from_int(rows) <> " " <> str.from_int(cols)
+      let bl = "body " <> str.from_int(list.length(body))
+      let cd = "cmdline \"" <> cmd <> "\""
       let lines = cons(head, cons(dump_row("header", hdr),
         cons(bl, list.append(dump_body(body),
           cons(cd, cons(dump_cursor(cur), cons(dump_row("message", msg), nil)))))))
-      str.concat(str.join(lines, "\n"), "\n")
+      str.join(lines, "\n") <> "\n"
     }
   }
 }
@@ -1325,14 +1314,13 @@ pub fn dump_disp(s) {
     Screen(rows, cols, body, cmd, _cur, hdr, msg, _, _) -> {
       let drs = disp_rows(s)
       let dcur = disp_cursor(s)
-      let head = str.concat("screen ",
-        str.concat(str.from_int(rows), str.concat(" ", str.from_int(cols))))
-      let bl = str.concat("body ", str.from_int(list.length(body)))
-      let cd = str.concat("cmdline \"", str.concat(cmd, "\""))
+      let head = "screen " <> str.from_int(rows) <> " " <> str.from_int(cols)
+      let bl = "body " <> str.from_int(list.length(body))
+      let cd = "cmdline \"" <> cmd <> "\""
       let lines = cons(head, cons(dump_row("header", hdr),
         cons(bl, list.append(dump_body(drs),
           cons(cd, cons(dump_cursor(dcur), cons(dump_row("message", msg), nil)))))))
-      str.concat(str.join(lines, "\n"), "\n")
+      str.join(lines, "\n") <> "\n"
     }
   }
 }
