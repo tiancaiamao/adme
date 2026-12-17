@@ -289,7 +289,7 @@ fn start_feeder(w, s) {
 // random source err_path uses (two VMs must not pick the same name).
 fn new_flag_path() {
   match random.rand_int(1000000000) {
-    result.Ok(n) -> str.concat("/tmp/adme-kill-", str.concat(str.from_int(n), ".flag"))
+    result.Ok(n) -> "/tmp/adme-kill-" <> str.from_int(n) <> ".flag"
     result.Err(_) -> "/tmp/adme-kill-anon.flag"
   }
 }
@@ -324,18 +324,17 @@ fn spawn_wrap(fp, inner, ticks) {
     // Linux /bin/sh is dash: an async subshell replaces stdin with /dev/null
   // and ignores `<&0` (macOS bash 3.2 accepts it). Save stdin on fd 3 and
   // restore it explicitly in the child; `3<&-` frees fd 3 for user commands.
-  str.concat("exec 3<&0; ( exec 0<&3 3<&-; ", str.concat(inner,
-    str.concat(" ) & c=$!; exec 3<&-; ", str.concat(tree_kill(watchdog_trigger(fp, ticks)),
-      " >/dev/null & w=$!; wait $c; r=$?; kill $w 2>/dev/null; exit $r"))))
+  "exec 3<&0; ( exec 0<&3 3<&-; " <> inner
+    <> " ) & c=$!; exec 3<&-; "
+    <> tree_kill(watchdog_trigger(fp, ticks))
+    <> " >/dev/null & w=$!; wait $c; r=$?; kill $w 2>/dev/null; exit $r"
 }
 
 // watchdog_trigger: what the killer waits for before it collects the tree.
 // EITHER the deadline (`ticks` × 100ms) OR the editor's kill flag, whichever
 // comes first — one loop, so the two triggers cannot drift apart.
 fn watchdog_trigger(fp, ticks) {
-  str.concat("i=0; while [ $i -lt ", str.concat(str.from_int(ticks),
-    str.concat(" ] && [ ! -f ", str.concat(fp,
-      " ]; do sleep 0.1; i=$((i+1)); done"))))
+  "i=0; while [ $i -lt " <> str.from_int(ticks) <> " ] && [ ! -f " <> fp <> " ]; do sleep 0.1; i=$((i+1)); done"
 }
 
 // tree_kill: the ONE TERM-the-descendant-tree snippet (§4.7.1). `trigger` says
@@ -346,8 +345,8 @@ fn watchdog_trigger(fp, ticks) {
 // order would re-parent its children to init and hide them). Collected on macOS
 // /bin/sh (bash 3.2 sh-mode) and /bin/dash.
 fn tree_kill(trigger) {
-  str.concat("( ", str.concat(trigger,
-    "; pids=\"\"; f=\"$c\"; while [ -n \"$f\" ]; do n=\"\"; for p in $f; do ks=$(pgrep -P \"$p\" 2>/dev/null); for k in $ks; do case \" $pids \" in *\" $k \"*) ;; *) pids=\"$pids $k\"; n=\"$n $k\";; esac; done; done; f=\"$n\"; done; if [ -n \"$pids\" ]; then kill -TERM $pids 2>/dev/null; fi; kill -TERM $c 2>/dev/null )"))
+  "( " <> trigger
+  <> "; pids=\"\"; f=\"$c\"; while [ -n \"$f\" ]; do n=\"\"; for p in $f; do ks=$(pgrep -P \"$p\" 2>/dev/null); for k in $ks; do case \" $pids \" in *\" $k \"*) ;; *) pids=\"$pids $k\"; n=\"$n $k\";; esac; done; done; f=\"$n\"; done; if [ -n \"$pids\" ]; then kill -TERM $pids 2>/dev/null; fi; kill -TERM $c 2>/dev/null )"
 }
 
 // The launcher keeps the VM in the repo root (tavm dlopens lib/<mod>.<ext>
@@ -358,17 +357,17 @@ fn tree_kill(trigger) {
 // acme semantics) — nonempty `wd` wins, "" keeps this env default.
 // Direct `tinyactor run` has no ADME_CWD ⇒ the old cwd semantics stay intact.
 fn sh_quote(s) {
-  str.concat("'", str.concat(str.replace(s, "'", "'\\''"), "'"))
+  "'" <> str.replace(s, "'", "'\\''") <> "'"
 }
 
 fn cwd_prefix(wd) {
   if str.eq(wd, "") {
     match os.getenv("ADME_CWD") {
-      option.Some(cwd) -> if str.eq(cwd, "") { "" } else { str.concat("cd ", str.concat(sh_quote(cwd), "; ")) }
+      option.Some(cwd) -> if str.eq(cwd, "") { "" } else { "cd " <> sh_quote(cwd) <> "; " }
       option.None -> ""
     }
   } else {
-    str.concat("cd ", str.concat(sh_quote(wd), "; "))
+    "cd " <> sh_quote(wd) <> "; "
   }
 }
 
@@ -394,9 +393,9 @@ fn spawn_sh(fp, script, wd, who, rl) {
   // a zero-arg stdin reader (`:|wc`, `:|cat`) would otherwise steal the user's
   // keystrokes and hang until :q!. `<`/`>` don't need this (spawn_pipe owns
   // their stdin). `exec </dev/null` runs before the child script: EOF at once.
-  let script2 = str.concat(cwd_prefix(wd), str.concat("exec </dev/null; exec 2>/dev/null; ", spawn_wrap(fp, str.concat("exec 2>&1; ", script), ticks_none())))
+  let script2 = cwd_prefix(wd) <> "exec </dev/null; exec 2>/dev/null; " <> spawn_wrap(fp, "exec 2>&1; " <> script, ticks_none())
   match process.run("/bin/sh", ["-c", script2]) {
-    result.Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
+    result.Err(e) -> send(who, ExecErr("exec: " <> e))
     result.Ok(p) -> {
       let fd = process.stdout_r(p)
       let _n = drain(fd, who, rl, 0)
@@ -484,16 +483,16 @@ fn spawn_pipe(fp, cmd, input, wd, who, rl) {
   // the stdout pipe open - it would delay 'eof to the VM), and the kills'
   // own "no such process" goes to /dev/null. The command keeps its private
   // `exec 2>err` inside the inner subshell.
-  let inner = str.concat("exec 2>", str.concat(errp, str.concat("; ", cmd)))
+  let inner = "exec 2>" <> errp <> "; " <> cmd
   let _rm = file.remove(fp)
-  let script = str.concat(cwd_prefix(wd), str.concat("exec 2>/dev/null; ", spawn_wrap(fp, inner, ticks_timeout())))
+  let script = cwd_prefix(wd) <> "exec 2>/dev/null; " <> spawn_wrap(fp, inner, ticks_timeout())
   // NOTE ON BRANCH TYPES: send() returns its message, and the two arms here
   // must unify (run_req_in dispatches `match dest` over spawn_pipe and send
   // side by side), so both arms END with a bare send — the same shape as
   // spawn_sh. Inner if/match branch values stay Int (bare `0`s) because those
   // unify only among themselves, as plain statements.
   match process.run("/bin/sh", ["-c", script]) {
-    result.Err(e) -> send(who, ExecErr(str.concat("exec: ", e)))
+    result.Err(e) -> send(who, ExecErr("exec: " <> e))
     result.Ok(p) -> {
       let w = process.stdin_w(p)
       let fd = process.stdout_r(p)
@@ -554,7 +553,7 @@ fn feed_stdin(fd, s, off) {
 // the same name); the file exists only inside spawn_pipe and is removed there.
 fn err_path() {
   match random.rand_int(1000000000) {
-    result.Ok(n) -> str.concat("/tmp/adme-err-", str.concat(str.from_int(n), ".err"))
+    result.Ok(n) -> "/tmp/adme-err-" <> str.from_int(n) <> ".err"
     result.Err(_) -> "/tmp/adme-err-anon.err"
   }
 }

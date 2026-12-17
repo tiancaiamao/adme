@@ -43,7 +43,7 @@ pub fn first_error(l) {
 pub fn load() {
   match os.getenv("HOME") {
     option.None -> Loaded(color.default_scheme(), nil)
-    option.Some(home) -> load_from(str.concat(home, "/.adme/config.toml"), home)
+    option.Some(home) -> load_from(home <> "/.adme/config.toml", home)
   }
 }
 
@@ -69,7 +69,7 @@ pub fn load_from(config_path, home) {
           toml.VStr(p) -> {
             let full = resolve_path(p, home, config_dir(config_path))
             if file.exists(full) != 1 {
-              Loaded(color.default_scheme(), err_add(perrs, str.concat("cannot read colorscheme '", str.concat(full, "'"))))
+              Loaded(color.default_scheme(), err_add(perrs, "cannot read colorscheme '" <> full <> "'"))
             } else {
               let sub = toml.parse(file.read(full))
               match scheme_of(sub, nil) {
@@ -112,7 +112,7 @@ pub fn config_scheme_from_text(text, home, base) {
         toml.VStr(p) -> {
           let full = resolve_path(p, home, base)
           if file.exists(full) != 1 {
-            Loaded(color.default_scheme(), err_add(perrs, str.concat("cannot read colorscheme '", str.concat(full, "'"))))
+            Loaded(color.default_scheme(), err_add(perrs, "cannot read colorscheme '" <> full <> "'"))
           } else {
             let sub = toml.parse(file.read(full))
             match scheme_of(sub, nil) {
@@ -174,11 +174,11 @@ pub fn scheme_of(doc, prefix) {
 
 fn color_field(name, fields, pal, fallback, errs) {
   match find_field(fields, name) {
-    option.None -> C2CR(fallback, err_add(errs, str.concat(name, ": missing color")))
+    option.None -> C2CR(fallback, err_add(errs, name <> ": missing color"))
     option.Some(v) -> {
       match v {
         toml.VStr(s) -> resolve_color(name, s, pal, fallback, errs)
-        _ -> C2CR(fallback, err_add(errs, str.concat(name, ": expected a color string")))
+        _ -> C2CR(fallback, err_add(errs, name <> ": expected a color string"))
       }
     }
   }
@@ -192,16 +192,16 @@ fn resolve_color(name, s, pal, fallback, errs) {
         toml.VStr(raw) -> {
           match color.from_hex(raw) {
             option.Some(c) -> C2CR(c, errs)
-            option.None -> C2CR(fallback, err_add(errs, str.concat(name, str.concat(": invalid palette color '", str.concat(raw, "'")))))
+            option.None -> C2CR(fallback, err_add(errs, name <> ": invalid palette color '" <> raw <> "'"))
           }
         }
-        _ -> C2CR(fallback, err_add(errs, str.concat(name, str.concat(": invalid palette entry '", str.concat(s, "'")))))
+        _ -> C2CR(fallback, err_add(errs, name <> ": invalid palette entry '" <> s <> "'"))
       }
     }
     option.None -> {
       match color.from_hex(s) {
         option.Some(c) -> C2CR(c, errs)
-        option.None -> C2CR(fallback, err_add(errs, str.concat(name, str.concat(": invalid color '", str.concat(s, "'")))))
+        option.None -> C2CR(fallback, err_add(errs, name <> ": invalid color '" <> s <> "'"))
       }
     }
   }
@@ -247,7 +247,7 @@ fn build_one_syntax(f, pal, global_fg, global_bg, errs) {
             }
           }
         }
-        _ -> C2SR(nil, err_add(errs, str.concat("syntax.", str.concat(tag, ": expected an inline table"))))
+        _ -> C2SR(nil, err_add(errs, "syntax." <> tag <> ": expected an inline table"))
       }
     }
   }
@@ -260,8 +260,8 @@ fn syntax_color(key, fs, pal, fallback, errs) {
     option.None -> C2CR(fallback, errs)
     option.Some(v) -> {
       match v {
-        toml.VStr(s) -> resolve_color(str.concat("syntax.", key), s, pal, fallback, errs)
-        _ -> C2CR(fallback, err_add(errs, str.concat(key, ": expected a color string")))
+        toml.VStr(s) -> resolve_color("syntax." <> key, s, pal, fallback, errs)
+        _ -> C2CR(fallback, err_add(errs, key <> ": expected a color string"))
       }
     }
   }
@@ -272,7 +272,7 @@ fn bool_field(key, fs, errs) {
     option.None -> C2BR(0, errs)
     option.Some(v) -> {
       match toml.as_bool(v) {
-        option.None -> C2BR(0, err_add(errs, str.concat(key, ": expected a boolean")))
+        option.None -> C2BR(0, err_add(errs, key <> ": expected a boolean"))
         option.Some(b) -> C2BR(b, errs)
       }
     }
@@ -373,12 +373,12 @@ fn path_cat(a, b) {
 
 pub fn resolve_path(p, home, base) {
   if str.eq(str.substr(p, 0, 2), "~/") {
-    str.concat(home, str.substr(p, 1, str.length(p) - 1))
+    home <> str.substr(p, 1, str.length(p) - 1)
   } else {
     if str.length(p) > 0 && str.char_at(p, 0) == 47 {
       p
     } else {
-      str.concat(base, str.concat("/", p))
+      base <> "/" <> p
     }
   }
 }

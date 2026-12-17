@@ -60,12 +60,12 @@ fn hexd(b) {
 
 pub fn to_hex(c) {
   match c {
-    Color(r, g, b) -> str.concat("#", str.concat(hex2(r), str.concat(hex2(g), hex2(b))))
+    Color(r, g, b) -> "#" <> hex2(r) <> hex2(g) <> hex2(b)
   }
 }
 
 fn hex2(n) {
-  str.concat(str.substr("0123456789ABCDEF", n / 16, 1), str.substr("0123456789ABCDEF", n % 16, 1))
+  str.substr("0123456789ABCDEF", n / 16, 1) <> str.substr("0123456789ABCDEF", n % 16, 1)
 }
 
 // ad 的 Styles::as_ansi 顺序：fg → bg → bold → italic → underline。
@@ -73,10 +73,8 @@ fn hex2(n) {
 pub fn as_ansi(st) {
   match st {
     Styles(fg, bg, bold, italic, underline) ->
-      str.concat(chan("38", fg),
-        str.concat(chan("48", bg),
-          str.concat(attr("\x1b[1m", bold),
-            str.concat(attr("\x1b[3m", italic), attr("\x1b[4m", underline)))))
+      chan("38", fg) <> chan("48", bg) <> attr("\x1b[1m", bold)
+        <> attr("\x1b[3m", italic) <> attr("\x1b[4m", underline)
   }
 }
 
@@ -84,9 +82,8 @@ fn chan(code, o) {
   match o {
     option.None -> ""
     option.Some(c) -> match c {
-      Color(r, g, b) -> str.concat("\x1b[", str.concat(code,
-        str.concat(";2;", str.concat(str.from_int(r), str.concat(";",
-          str.concat(str.from_int(g), str.concat(";", str.concat(str.from_int(b), "m"))))))))
+      Color(r, g, b) -> "\x1b[" <> code <> ";2;" <> str.from_int(r) <> ";" <> str.from_int(g)
+        <> ";" <> str.from_int(b) <> "m"
     }
   }
 }
