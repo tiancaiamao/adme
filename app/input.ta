@@ -149,7 +149,8 @@ fn step(state, b) {
 // Between keys. Control bytes: tab/enter/esc/backspace first (they sit
 // inside the ranges below), then C-a..C-z / C-4..C-7, then printable ASCII,
 // then UTF-8 lead bytes. NUL, lone continuation bytes and 0xF8..0xFF are
-// dropped.
+// dropped. ESC (27) has its own arm above and NUL is below 1, so the control
+// range is ONE `between(b, 1, 31)` — no second door for 28..31.
 // NOTE: nested ifs in bootstrap style, NOT `match ... c when lo && hi` —
 // repeated pattern variable names across guard arms miscompile (only the
 // first `c when` arm binds), and `&&` requires bool operands while all
@@ -170,26 +171,22 @@ fn ground_step(b) {
           if b == 127 {
             Step(Ground, Key("bspace"))
           } else {
-            if between(b, 1, 26) {
+            if between(b, 1, 31) {
               Step(Ground, Ctrl(b))
             } else {
-              if between(b, 28, 31) {
-                Step(Ground, Ctrl(b))
+              if between(b, 32, 126) {
+                Step(Ground, KeyCh(str.chr(b)))
               } else {
-                if between(b, 32, 126) {
-                  Step(Ground, KeyCh(str.chr(b)))
+                if between(b, 194, 223) {
+                  Step(Utf8(1, str.chr(b)), nil)
                 } else {
-                  if between(b, 194, 223) {
-                    Step(Utf8(1, str.chr(b)), nil)
+                  if between(b, 224, 239) {
+                    Step(Utf8(2, str.chr(b)), nil)
                   } else {
-                    if between(b, 224, 239) {
-                      Step(Utf8(2, str.chr(b)), nil)
+                    if between(b, 240, 247) {
+                      Step(Utf8(3, str.chr(b)), nil)
                     } else {
-                      if between(b, 240, 247) {
-                        Step(Utf8(3, str.chr(b)), nil)
-                      } else {
-                        Step(Ground, nil)
-                      }
+                      Step(Ground, nil)
                     }
                   }
                 }

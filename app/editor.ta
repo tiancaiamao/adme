@@ -4059,6 +4059,16 @@ fn x_send(st, job) {
   }
 }
 
+// xq_head: `job` becomes the queue head, `rest` the queue behind it — the one
+// thing a streamed XReplace/XInsert chunk changes (x_out grows the head's
+// acc). The other eight Io fields and the whole Ed ride along.
+fn xq_head(st, job, rest) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, _, ws)) ->
+      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(job, rest), ws))
+  }
+}
+
 // The exec cwd follows the FOCUSED buffer (acme semantics): a file buffer's
 // commands run in that file's directory, a directory view's in the listed
 // directory, a pathless buffer sends "" so exec falls back to the caller's
@@ -4103,12 +4113,13 @@ fn x_out(st, txt) {
   // merely parked in the pending queue. No-op unless main enabled flow control.
   let _ack = outq.ack()
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+    // only the exec queue is read here — nothing else in the editor moves.
+    Ed(_, _, _, _, Io(_, _, _, _, _, _, _, xq, _)) -> {
       match xq {
-        cons(XJob(s, inp, exec.XReplace, lo, hi, acc, _bu, _wd, kl), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XReplace, lo, hi, acc <> txt, _bu, _wd, kl), rest), ws))
-        cons(XJob(s, inp, exec.XInsert, lo, hi, acc, _bu, _wd, kl), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XInsert, lo, hi, acc <> txt, _bu, _wd, kl), rest), ws))
+        cons(XJob(s, inp, exec.XReplace, lo, hi, acc, bu, wd, kl), rest) ->
+          xq_head(st, XJob(s, inp, exec.XReplace, lo, hi, acc <> txt, bu, wd, kl), rest)
+        cons(XJob(s, inp, exec.XInsert, lo, hi, acc, bu, wd, kl), rest) ->
+          xq_head(st, XJob(s, inp, exec.XInsert, lo, hi, acc <> txt, bu, wd, kl), rest)
         cons(XJob(_, _, exec.XDiscard, _, _, _, _, _, _), _) -> st
         _ -> output_ev(st, dev_acc(txt))
       }
@@ -6509,7 +6520,7 @@ fn event_push(st, kind, destwin, data) {
 
 fn do_at(st) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match sel_extent(b, dot_of(d, sl)) {
         nil -> ed_msg(st, "at: no selection (v or V first)")
         cons(lo, cons(hi, _)) -> {
@@ -6522,10 +6533,7 @@ fn do_at(st) {
             // 选区只为 @ 服务（用户裁决 2026-11-24）：发车即收起 —— dot 回到裸光标
             // （停在移动端），反白不残留（与 `|` 落地时清选区的口径一致）。反白消失
             // 是可见变化，所以这里画一帧 —— `@` 自己不画帧的规矩只约束"无可见变化"。
-            let st1 = match st {
-              Ed(cmd0, Doc(b0, d0, t0, pa0, cf0, dy0, wio0, bufs0, _, _, ae0), w0, ms0, Io(sn0, ist0, ep0, fl0, _, q0, xp0, xq0, ws0)) ->
-                Ed(cmd0, Doc(b0, d0, t0, pa0, cf0, dy0, wio0, bufs0, -1, win.SelNone, ae0), w0, ms0, Io(sn0, ist0, ep0, fl0, 1, q0, xp0, xq0, ws0))
-            }
+            let st1 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             x_request(st1, data)
           }
         }
