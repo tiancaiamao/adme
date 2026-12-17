@@ -84,19 +84,22 @@ pub fn config_scheme_from_text(text, home, base) {
             Loaded(color.default_scheme(), err_add(perrs, "cannot read colorscheme '" <> full <> "'"))
           } else {
             let sub = toml.parse(file.read(full))
-            match scheme_of(sub, nil) {
-              Loaded(sc, errs) -> Loaded(sc, list.append(perrs, list.append(toml.doc_errors(sub), errs)))
-            }
+            scheme_loaded(sub, nil, list.append(perrs, toml.doc_errors(sub)))
           }
         }
-        toml.VTable(_) -> {
-          match scheme_of(doc, cons("colorscheme", nil)) {
-            Loaded(sc, errs) -> Loaded(sc, list.append(perrs, errs))
-          }
-        }
+        toml.VTable(_) -> scheme_loaded(doc, cons("colorscheme", nil), perrs)
         _ -> Loaded(color.default_scheme(), err_add(perrs, "colorscheme must be a table or a path"))
       }
     }
+  }
+}
+
+// scheme_loaded: the scheme of `doc` at `prefix` with the scheme's own errors
+// appended to `prior`. Both colorscheme sources (an inline table and a
+// pointed-at file) end here, so the fold has exactly one spelling.
+fn scheme_loaded(doc, prefix, prior) {
+  match scheme_of(doc, prefix) {
+    Loaded(sc, errs) -> Loaded(sc, list.append(prior, errs))
   }
 }
 

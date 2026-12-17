@@ -862,17 +862,15 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   let hdr = hdr_row(header, mode, cols)
   let cmd = truncate(cmdline, cols)
   let mrow = msg_row(message, msg_err, cols)
-    let fv = nth_vis(vis, fi)
-    let gcur0 = place_cursor_g(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
-    nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
-    top_of(fp), cur_line, cur_byte, cmd, pane_lines(fp), vis_gw(fv), vis_lft(fv))
-    let lcur0 = place_cursor(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
-    nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
-    top_of(fp), cur_line, cur_byte, cmd, pane_lines(fp))
-    // Rows are now indexed by screen row, so the rect-row caret needs no
-    // compaction: place_cursor_g/place_cursor already answer screen rows.
-    let gcur = gcur0
-    let lcur = lcur0
+  let fv = nth_vis(vis, fi)
+  // the focus rectangle's 4 sides (win.Geo order is y, x, h, w)
+  let fy = nth_rect(rects, fi, 0)
+  let fx = nth_rect(rects, fi, 1)
+  let fh = nth_rect(rects, fi, 2)
+  let fwid = nth_rect(rects, fi, 3)
+  // Rows are already screen rows, so the rect-row caret needs no compaction.
+  let gcur = place_cursor_g(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, pane_lines(fp), vis_gw(fv), vis_lft(fv))
+  let lcur = place_cursor(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, pane_lines(fp))
 
   Screen(rows, cols, body, cmd, lcur, hdr, mrow, mode, Disp(dbody, gcur))
 }
@@ -891,10 +889,10 @@ fn vis_strip_all(vs) {
 }
 
 fn vis_gw(v) {
-  match v { Vis(gw, _, _, _) -> gw; _ -> 0 }
+  match v { Vis(gw, _, _, _) -> gw }
 }
 fn vis_lft(v) {
-  match v { Vis(_, _, lf, _) -> lf; _ -> 0 }
+  match v { Vis(_, _, lf, _) -> lf }
 }
 
 // each leaf's visible slice paired with its viewport top (the top rides along

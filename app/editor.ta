@@ -391,7 +391,9 @@ fn ed_dot(st, dd) {
   }
 }
 
-// chg = 1: the window is dirty, the next settle paints it.
+// chg = 1: the window is dirty, the next settle paints it. Also the defined
+// no-op for "nothing to repeat / no bracket here / already at the first or
+// last paragraph": a pure repaint, no BufMsg, no undo transaction.
 fn ed_chg(st) {
   match st {
     Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins, msg, Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
@@ -809,7 +811,7 @@ fn view_ok(syn, st, lines, ep2) {
         }
         let pw = screen.leaf_w(rw, cc, tr, fw)
         let gw = screen.gutter_width(nl2, pw)
-                                                // C3b: parse the visible rows plus bounded context from above, so a
+        // C3b: parse the visible rows plus bounded context from above, so a
         // block comment / string opened off-screen keeps its structure. A cut
         // above the visible rows still keeps highlighting on deep files.
         let w = syntax.context_window(t2, h, nl2)
@@ -843,9 +845,9 @@ fn view_ok(syn, st, lines, ep2) {
         let scr = screen.build_panes_sel_syn(rw, cc, header_of(st), panes_of(st_lf, lines, t2, nl2),
           tr2, fw, l2, cb2, cmdline, ms2, mr, nil, m, spans, syn_runs)
         send(sn, scr)
-        let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(body2, dot2, t2, pa, cf, dy, wio, bufs, -1, sl, ae), Wins(tr2, fw, rw, cc, pk, nx, br, mt0), Msg(persist_msg, mr, rg), Io(sn, ist, ep, 0, cg, nil, xp, xq, ws))
+        // st_lf IS the settled state (identical record, built once above).
         let ordered = list.reverse(q)
-        settle(feed(st2, ordered))
+        settle(feed(st_lf, ordered))
       } else {
         st
       }
@@ -1943,7 +1945,7 @@ fn insert_apply(st, ev) {
           send(bufs, buffer.BInsert(d, ch))
           ed_body(st, ins_at(b, d, ch), d + str.length(ch))
         }
-                input.Key(nm) -> {
+        input.Key(nm) -> {
           if str.eq(nm, "esc") {
             // insert-exit settle (T4): close the open insert txn — the same
             // single exit `^C` uses (insert_exit)
@@ -1962,7 +1964,7 @@ fn insert_apply(st, ev) {
                 let cb = car(cdr(lb))
                 if cb == 0 {
                   if l == 0 {
-                    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                    ed_chg(st)
                   } else {
                     // join with the previous line: delete the "\n" that
                     // ends line l-1 (the byte at d-1, length 1). Mirror,
@@ -2765,11 +2767,11 @@ fn do_kill(st) {
   match st {
     Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if null?(xp) {
-        Ed(cmd_st, doc_st, wins_st, Msg("exec: no exec actor linked", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, "exec: no exec actor linked")
       } else {
         match xq {
           nil ->
-            Ed(cmd_st, doc_st, wins_st, Msg("exec: nothing running", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_msg(st, "exec: nothing running")
           cons(XJob(s, inp, dst, lo, hi, acc, bu, wd, _kl), rest) -> {
             let _f = exec.kill_now(exec.link_flag(xp))
             Ed(cmd_st, doc_st, wins_st, Msg("exec: killed", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, cons(XJob(s, inp, dst, lo, hi, acc, bu, wd, 1), rest), ws))
@@ -4148,7 +4150,7 @@ fn x_send(st, job) {
   match st {
     Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if null?(xp) {
-        Ed(cmd_st, doc_st, wins_st, Msg("exec: no exec actor linked", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, "exec: no exec actor linked")
       } else {
         if null?(xq) {
           x_emit(xp, job)
@@ -4241,11 +4243,14 @@ fn exec_exit_msg(code, kl) {
   }
 }
 
-// head_kl: the killed bit of the job that just exited (0 with no job).
-fn head_kl(xq) {
-  match xq {
-    nil -> 0
-    cons(XJob(_, _, _, _, _, _, _, _, kl), _) -> kl
+// x_noout: a finished job that WROTE NO TEXT (`>`/XDiscard), or a stray exit
+// with no job at all: buffer, dot and selection stay untouched, the status
+// line reports the exit code, the queue head is dropped (the caller's x_go
+// puts the rest back).
+fn x_noout(st, code, kl) {
+  match st {
+    Ed(cmd_st, doc_st, wins_st, Msg(_, _, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(cmd_st, doc_st, wins_st, Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg), Io(sn, ist, ep, fl, 1, q, xp, nil, ws))
   }
 }
 
@@ -4340,25 +4345,13 @@ fn x_exit(st, code) {
                 }
               }
             }
-            option.None -> {
-              // a job that writes no text (`>`/XDiscard): only the exit code
-              // reaches the status line; the queue still advances.
-              let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0),
-                Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
-                Io(sn, ist, ep, fl, 1, q, xp, nil, ws))
-              x_go(st2, rest)
-            }
+            // a job that writes no text (`>`/XDiscard): only the exit code
+            // reaches the status line; the queue still advances.
+            option.None -> x_go(x_noout(st, code, kl), rest)
           }
         }
-        _ -> {
-          let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0),
-            Msg(exec_exit_msg(code, head_kl(xq)), if code == 0 { 0 } else { 1 }, rg),
-            Io(sn, ist, ep, fl, 1, q, xp, nil, ws))
-          match xq {
-            nil -> st2
-            cons(_done, rest) -> x_go(st2, rest)
-          }
-        }
+        // no job in flight: an exit with nothing queued, kl = 0.
+        _ -> x_noout(st, code, 0)
       }
     }
   }
@@ -5700,31 +5693,29 @@ fn yank_visual(st) {
 // motion; the supported set mirrors the existing normal motions.
 fn y_next(st, ev) {
   match ev {
-    input.Key(nm) -> if str.eq(nm, "esc") { y_cancel(st) } else { y_cancel(st) }
+    input.Key(_) -> y_cancel(st)
     input.KeyCh(ch) -> {
       match st {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
-          if str.eq(ch, "0") && str.length(ci) > 0 {
+          // `0` counts only once the count has begun (is_count_digit covers
+          // 1-9), otherwise it is the line motion.
+          if is_count_digit(ch) || (str.eq(ch, "0") && str.length(ci) > 0) {
             Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
           } else {
-            if is_count_digit(ch) {
-              Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+            if str.eq(ch, "y") {
+              // yy: yank this whole line; 2yy: this line and the next.
+              let lb = lb_of(b, d)
+              let l = car(lb)
+              let dest = mi(l + count_value(ci) - 1, nlines(b) - 1)
+              yank_dots(st, d, abs_of(b, dest, 0), 1)
             } else {
-              if str.eq(ch, "y") {
-                // yy: yank this whole line; 2yy: this line and the next.
-                let lb = lb_of(b, d)
-                let l = car(lb)
-                let dest = mi(l + count_value(ci) - 1, nlines(b) - 1)
-                yank_dots(st, d, abs_of(b, dest, 0), 1)
+              if is_find_key(ch) {
+                Ed(Cmd(m, ci, "y" <> ch <> y_rec(pd), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
               } else {
-                if is_find_key(ch) {
-                  Ed(Cmd(m, ci, "y" <> ch <> y_rec(pd), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+                if str.eq(ch, "g") {
+                  Ed(Cmd(m, ci, "yg" <> y_rec(pd), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
                 } else {
-                  if str.eq(ch, "g") {
-                    Ed(Cmd(m, ci, "yg" <> y_rec(pd), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
-                  } else {
-                    y_motion(st, ch, ci)
-                  }
+                  y_motion(st, ch, ci)
                 }
               }
             }
@@ -5880,15 +5871,6 @@ fn y_g_next(st, ev) {
   }
 }
 
-// A pure repaint: the defined no-op for "nothing to repeat / no bracket here /
-// already at the first or last paragraph". No BufMsg, no undo transaction.
-fn paint(st) {
-  match st {
-    Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(cmd_st, doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-  }
-}
-
 fn find_begin(st, ch) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
@@ -5970,7 +5952,7 @@ fn find_repeat(st, ch, k) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, io_st) -> {
       let rec = find_rec(pd)
-      if str.length(rec) == 0 { paint(st) } else {
+      if str.length(rec) == 0 { ed_chg(st) } else {
         let kind0 = rec_kind(rec)
         let kind = if str.eq(ch, ";") { kind0 } else { reverse_kind(kind0) }
         find_jump(st, kind, rec_target(rec), k, rec, 0)
@@ -6038,9 +6020,9 @@ fn do_percent(st, k) {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let lb = lb_of(b, d)
       let nd = percent_n(b, car(lb), car(cdr(lb)), k)
-      if nd < 0 { paint(st) } else {
+      if nd < 0 { ed_chg(st) } else {
         send(bufs, buffer.BUndoSettle)
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_chg(ed_dot(st, nd))
       }
     }
   }
@@ -6115,9 +6097,9 @@ fn do_para(st, forward, k) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let nd = para_n(b, d, forward, k)
-      if nd < 0 { paint(st) } else {
+      if nd < 0 { ed_chg(st) } else {
         send(bufs, buffer.BUndoSettle)
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_chg(ed_dot(st, nd))
       }
     }
   }
