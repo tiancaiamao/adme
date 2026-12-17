@@ -46,45 +46,13 @@ pub fn load() {
   }
 }
 
-// load_from: read config_path, then either use [colorscheme] inline or follow
-// colorscheme = "<path>" (ad's PathOrStruct). All problems are collected.
+// load_from: read config_path, then hand the text to config_scheme_from_text
+// (the ONE place that decides inline [colorscheme] vs colorscheme = "<path>").
 pub fn load_from(config_path, home) {
   if file.exists(config_path) != 1 {
     Loaded(color.default_scheme(), nil)
   } else {
-    let doc = toml.parse(file.read(config_path))
-    let perrs = toml.doc_errors(doc)
-    let es = toml.entries(doc)
-    match find_value(es, cons("colorscheme", nil)) {
-      option.None -> {
-        if has_prefix(es, cons("colorscheme", nil)) {
-          scheme_of(doc, cons("colorscheme", nil))
-        } else {
-          Loaded(color.default_scheme(), perrs)
-        }
-      }
-      option.Some(v) -> {
-        match v {
-          toml.VStr(p) -> {
-            let full = resolve_path(p, home, config_dir(config_path))
-            if file.exists(full) != 1 {
-              Loaded(color.default_scheme(), err_add(perrs, "cannot read colorscheme '" <> full <> "'"))
-            } else {
-              let sub = toml.parse(file.read(full))
-              match scheme_of(sub, nil) {
-                Loaded(sc, errs) -> Loaded(sc, list.append(perrs, list.append(toml.doc_errors(sub), errs)))
-              }
-            }
-          }
-          toml.VTable(_) -> {
-            match scheme_of(doc, cons("colorscheme", nil)) {
-              Loaded(sc, errs) -> Loaded(sc, list.append(perrs, errs))
-            }
-          }
-          _ -> Loaded(color.default_scheme(), err_add(perrs, "colorscheme must be a table or a path"))
-        }
-      }
-    }
+    config_scheme_from_text(file.read(config_path), home, config_dir(config_path))
   }
 }
 
@@ -92,8 +60,10 @@ pub fn load_from(config_path, home) {
 // feed ad's whole colorscheme files here without any filesystem dependency.
 pub fn scheme_from_text(text) { scheme_of(toml.parse(text), nil) }
 
-// config_scheme_from_text: pure part of the config path except for a string
-// colorscheme, which needs a file read (hence the explicit base directory).
+// config_scheme_from_text: read config_path, then either use [colorscheme]
+// inline or follow colorscheme = "<path>" (ad's PathOrStruct). All problems
+// are collected. Pure except for a string colorscheme, which needs a file
+// read (hence the explicit base directory).
 pub fn config_scheme_from_text(text, home, base) {
   let doc = toml.parse(text)
   let perrs = toml.doc_errors(doc)

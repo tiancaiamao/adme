@@ -102,18 +102,18 @@ fn main() {
   let kc = keyscfg.from_text("[keys.normal]\n\"N\" = { run = \"echo hi\" }\n[plumber.rule.user]\npattern = \"^hi\"\naction = \"exec echo %s\"\n")
   let fails = fails + ck_int("key bindings still parse", len(keyscfg.bindings(kc)), 1)
   let fails = fails + ck_int("no error from the good plumber rule", len(keyscfg.errors(kc)), 0)
-      let fails = fails + ck_act("keyscfg carries the plumber table",
-        plumber.choose(keyscfg.plumb_config(kc), "hi there", "", ""), "exec:echo 'hi there'")
+  let fails = fails + ck_act("keyscfg carries the plumber table",
+    plumber.choose(keyscfg.plumb_config(kc), "hi there", "", ""), "exec:echo 'hi there'")
 
-  // The editor consumes actions through these accessors: imported ADT
-  // constructors cannot be pattern-matched across the module boundary.
+  // The editor dispatches on the Action itself: imported ADT constructors
+  // pattern-match across the module boundary, so no accessors exist.
   let line_act = plumber.choose(def, "target.txt:12", "/no/such/cwd", buf)
   let exec_act = plumber.choose(def, "https://x/y", "", "")
-  let fails = fails + ck_str("action kind: open-line", plumber.action_kind(line_act), "open-line")
-  let fails = fails + ck_str("action path: open-line", plumber.action_path(line_act), target)
-  let fails = fails + ck_str("action line: open-line", plumber.action_line(line_act), "12")
-  let fails = fails + ck_str("action kind: exec", plumber.action_kind(exec_act), "exec")
-  let fails = fails + ck_str("action script: exec", plumber.action_script(exec_act), "open 'https://x/y'")
+  let fails = fails + ck_str("action path: open-line", match line_act { plumber.ActOpenLine(p, _) -> p; _ -> "" }, target)
+  let fails = fails + ck_str("action line: open-line", match line_act { plumber.ActOpenLine(_, l) -> l; _ -> "" }, "12")
+  let fails = fails + ck_int("action kind: open-line", match line_act { plumber.ActOpenLine(_, _) -> 1; _ -> 0 }, 1)
+  let fails = fails + ck_int("action kind: exec", match exec_act { plumber.ActExec(_) -> 1; _ -> 0 }, 1)
+  let fails = fails + ck_str("action script: exec", match exec_act { plumber.ActExec(s) -> s; _ -> "" }, "open 'https://x/y'")
 
   let _r0 = file.remove(target)
   let _r1 = file.remove(dup_buf)

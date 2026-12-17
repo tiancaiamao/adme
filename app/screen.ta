@@ -704,17 +704,11 @@ fn build1(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_e
   let bh = body_h(rows)
   let pt = top_of(pane_idx(panes, 0))
   let plines = pane_lines(pane_idx(panes, 0))
-  let hdr = Row(truncate(mode_label(mode) <> " " <> header, cols), nil)
+  let hdr = hdr_row(header, mode, cols)
   let cmd = truncate(cmdline, cols)
-  let mtxt = truncate(message, cols)
-  let mw = view.width(mtxt)
-  let mruns = if msg_err == 1 && mw > 0 {
-    cons(StyleRun(0, mw, "error"), nil)
-  } else {
-    nil
-  }
+  let mrow = msg_row(message, msg_err, cols)
   let cur = place_cursor(rows, cols, 0, cols, bh, 1, pt, cur_line, cur_byte, cmd, plines)
-  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, cur, hdr, Row(mtxt, mruns), mode, Disp(nil, cur))
+  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, cur, hdr, mrow, mode, Disp(nil, cur))
 }
 
 // ---- M3.5 line-number gutter + horizontal viewport (editor render path) ----
@@ -823,23 +817,30 @@ fn place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline,
   }
 }
 
+// the top row (`<mode label> <header>` truncated to the width) and the status
+// row (the message truncated, styled as an error across its width) — the two
+// rows every frame shape (1 pane, N panes, single-window replay) shares.
+fn hdr_row(header, mode, cols) {
+  Row(truncate(mode_label(mode) <> " " <> header, cols), nil)
+}
+
+fn msg_row(message, msg_err, cols) {
+  let mtxt = truncate(message, cols)
+  let mw = view.width(mtxt)
+  Row(mtxt, if msg_err == 1 && mw > 0 { cons(StyleRun(0, mw, "error"), nil) } else { nil })
+}
+
 fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   let bh = body_h(rows)
   let p0 = pane_idx(panes, 0)
   let plines = pane_lines(p0)
   let gw = gutter_width(p0.ntot, cols)
-  let hdr = Row(truncate(mode_label(mode) <> " " <> header, cols), nil)
+  let hdr = hdr_row(header, mode, cols)
   let cmd = truncate(cmdline, cols)
-  let mtxt = truncate(message, cols)
-  let mw = view.width(mtxt)
-  let mruns = if msg_err == 1 && mw > 0 {
-    cons(StyleRun(0, mw, "error"), nil)
-  } else {
-    nil
-  }
+  let mrow = msg_row(message, msg_err, cols)
   let gcur = place_cursor_g(rows, cols, 0, cols, bh, 1, top_of(p0), cur_line, cur_byte, cmd, plines, gw, lft_of_pane(p0))
   let lcur = place_cursor(rows, cols, 0, cols, bh, 1, top_of(p0), cur_line, cur_byte, cmd, plines)
-  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, lcur, hdr, Row(mtxt, mruns), mode,
+  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, lcur, hdr, mrow, mode,
     Disp(pane_rows_g(panes, bh, cols, hits, sel, syn, nil), gcur))
 }
 
@@ -858,15 +859,9 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   let body = rows2(1, bh, rects, vis0, srws, scls, fi, hits, sel, nil)
   let dbody = rows2_g(1, bh, rects, vis, srws, scls, fi, hits, sel, syn, nil)
   let fp = pane_idx(panes, fi)
-  let hdr = Row(truncate(mode_label(mode) <> " " <> header, cols), nil)
+  let hdr = hdr_row(header, mode, cols)
   let cmd = truncate(cmdline, cols)
-  let mtxt = truncate(message, cols)
-  let mw = view.width(mtxt)
-  let mruns = if msg_err == 1 && mw > 0 {
-    cons(StyleRun(0, mw, "error"), nil)
-  } else {
-    nil
-  }
+  let mrow = msg_row(message, msg_err, cols)
     let fv = nth_vis(vis, fi)
     let gcur0 = place_cursor_g(rows, cols, nth_rect(rects, fi, 1), nth_rect(rects, fi, 3),
     nth_rect(rects, fi, 2), nth_rect(rects, fi, 0),
@@ -879,7 +874,7 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
     let gcur = gcur0
     let lcur = lcur0
 
-  Screen(rows, cols, body, cmd, lcur, hdr, Row(mtxt, mruns), mode, Disp(dbody, gcur))
+  Screen(rows, cols, body, cmd, lcur, hdr, mrow, mode, Disp(dbody, gcur))
 }
 
 // the focus leaf's visible slice (lines only — the top rides along in the

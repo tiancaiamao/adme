@@ -399,6 +399,16 @@ fn ed_chg(st) {
   }
 }
 
+// The doc's text became b2 with the dot at dd: dirty = 1, no selection, and
+// the chg = 1 every in-place buffer edit carries. This is the only shape a
+// buffer mutation has — an edit site says what changed, not the other 4 facts.
+fn ed_body(st, b2, dd) {
+  match st {
+    Ed(cm, Doc(_, _, t, pa, cf, _, wio, bufs, an, _, ae), wins, msg, Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
+      Ed(cm, Doc(b2, dd, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins, msg, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
 // Adopt the current on-disk mtime after a 9p get/open/put: those paths write
 // the file directly, so their baseline must be just as fresh as after `:w`.
 fn wins_mt_set(st, path) {
@@ -617,7 +627,7 @@ fn paste_ev(st, txt) {
           Ed(Cmd(m, ci <> txt, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
           send(bufs, buffer.BInsert(d, txt))
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, txt), d + str.length(txt), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_body(st, ins_at(b, d, txt), d + str.length(txt))
         }
       }
     }
@@ -1506,7 +1516,7 @@ fn dot_ack(st, pos, ops) {
       if null?(ops) {
         ed_chg(ed_dot(st, pos))
       } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(dot_mirror(b, ops), pos, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_body(st, dot_mirror(b, ops), pos)
       }
     }
   }
@@ -1931,7 +1941,7 @@ fn insert_apply(st, ev) {
         input.Ctrl(code) -> if code == 3 { insert_exit(st) } else { st }
         input.KeyCh(ch) -> {
           send(bufs, buffer.BInsert(d, ch))
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, ch), d + str.length(ch), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_body(st, ins_at(b, d, ch), d + str.length(ch))
         }
                 input.Key(nm) -> {
           if str.eq(nm, "esc") {
@@ -1944,7 +1954,7 @@ fn insert_apply(st, ev) {
               let b2 = ins_at(b, d, "\n")
               let lb = lb_of(b, d)
               let l = car(lb)
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, abs_of(b2, l + 1, 0), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_body(st, b2, abs_of(b2, l + 1, 0))
             } else {
               if str.eq(nm, "bspace") {
                 let lb = lb_of(b, d)
@@ -1961,13 +1971,13 @@ fn insert_apply(st, ev) {
                     // and writes a removed=-1 undo op (fix round 2, P1).
                     send(bufs, buffer.BDelete(d - 1, 1))
                     let b2 = del_at(b, d - 1, 1)
-                    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, d - 1, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                    ed_body(st, b2, d - 1)
                   }
                 } else {
                   let nb = back_char(line_at(b, l), cb)
                   let n = cb - nb
                   send(bufs, buffer.BDelete(d - n, n))
-                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(del_at(b, d - n, n), d - n, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  ed_body(st, del_at(b, d - n, n), d - n)
                 }
               } else {
                 if str.eq(nm, "tab") {
@@ -1978,7 +1988,7 @@ fn insert_apply(st, ev) {
                   // expands it at the tab stops (§4.4/B2) and `:w` writes the
                   // raw byte back (§4.8).
                   send(bufs, buffer.BInsert(d, "\t"))
-                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, "\t"), d + 1, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  ed_body(st, ins_at(b, d, "\t"), d + 1)
                 } else {
                   st
                 }
@@ -2289,7 +2299,7 @@ fn addr_del(st, lo, hi) {
         send(bufs, buffer.BUndoSettle)
         send(bufs, buffer.BDelete(lo, hi - lo))
         let b2 = del_at(b, lo, hi - lo)
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(lo, str.length(b2)), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(nbytes("d", hi - lo), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_say(ed_body(st, b2, mi(lo, str.length(b2))), nbytes("d", hi - lo))
       }
     }
   }
@@ -2317,7 +2327,7 @@ fn addr_subst(st, txt, lo, hi, e) {
               send(bufs, buffer.BUndoSettle)
               send(bufs, buffer.BReplace(lo, hi - lo, reg))
               let b2 = ins_at(del_at(b, lo, hi - lo), lo, reg)
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(first, str.length(b2)), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ssubs(cnt), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_say(ed_body(st, b2, mi(first, str.length(b2))), ssubs(cnt))
             }
           }
         }
@@ -2348,7 +2358,7 @@ fn addr_ins(st, lo, hi, txt, after) {
       send(bufs, buffer.BReplace(at, 0, ins))
       let b2 = ins_at(b, at, ins)
       let w = if after == 1 { "a" } else { "i" }
-      Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b2, mi(at + pre, str.length(b2)), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(nbytes(w, str.length(ins)), 0, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_say(ed_body(st, b2, mi(at + pre, str.length(b2))), nbytes(w, str.length(ins)))
     }
   }
 }
@@ -2522,7 +2532,10 @@ fn argv_join(cmd, sel) {
 }
 
 // CRLF unification at the acc outlet (T4): a child that writes \r\n must not
-// inject stray CR into a \n buffer. Both `<` and `|` (and `|`'s old replace
+// inject stray CR into a \n buffer. FIX2: only the CONTENT is normalized — a
+// child's output never changes the file's line-ending convention (the doc's
+// `cf` is fixed at read time); the known side effect is that feeding CRLF
+// content into a new or empty buffer (cf=0) and saving writes LF. Both `<` and `|` (and `|`'s old replace
 // path) normalize CRLF -> LF exactly ONCE, at commit time -- never per chunk,
 // because a \r\n can straddle two ExecOut chunks. Pure-LF output passes
 // through byte-for-byte (dev_acc is the identity there).
@@ -2578,15 +2591,6 @@ fn cr_run_end(s, i, n) {
   } else {
     n
   }
-}
-
-// FIX2 ruling: a child's output must NOT change the file's line-ending
-// convention (the doc's `cf` is fixed at read time). Only the CONTENT is
-// normalized (dev_acc); known side effect: feeding CRLF content into a new or
-// empty buffer (cf=0) and saving writes LF — that is normalization, accepted.
-// The acc argument is kept for signature stability at the three call sites.
-fn dev_cf(acc, cf) {
-  cf
 }
 
 fn exec_cmd_m0(st, line) {
@@ -4263,133 +4267,87 @@ fn x_exit(st, code) {
   settle_outs(st)
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+      // `<` (XInsert) leaves the dot at the START of what was inserted, `|`
+      // (XReplace) after it — that offset is the ONLY difference between the
+      // two commits. A `>` job (XDiscard) writes no text at all.
       match xq {
-        cons(XJob(_, _, exec.XInsert, lo, hi, acc, bu, _wd, kl), rest) -> {
-          // `<`'s exit: same one-BReplace commit shape as `|` — stdout INSERTED at
-          // the pinned range's start (range text kept); dot = the start of the
-          // inserted text.
-          // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
-          // command ourselves — the collected stdout is a truncated fragment
-          // of unknown completeness, so it must NOT be written into the
-          // buffer (an irreversible replace). Buffer, dot and selection stay
-          // untouched; only the status line reports `exec: timeout` (and
-          // `+output` keeps whatever stderr arrived mid-run). Any other exit
-          // code keeps the normal replace semantics below.
-          //
-          // The replacement goes to the buffer the selection lived in (pinned
-          // at request time), NOT to the currently focused buffer. FIX4/N9
-          // (mechanism corrected): `|`'s stderr is read only AFTER wait
-          // (ExecErrMsg), so THIS child cannot create + focus `+output`
-          // mid-run — the focus moves because the USER switches windows while
-          // the child runs (e.g. `SPC w w` onto a `+output` left by an earlier
-          // command), and apply_focus rebinds the Doc's bufs to the focus.
-          if code == 143 {
-            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
-              Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(exec_exit_msg(code, kl), 1, rg),
-              Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
-            match rest {
-              nil -> st2
-              cons(_, rest2) -> x_go(st2, rest2)
-            }
-          } else {
+        cons(XJob(_, _, kind, lo, hi, acc, bu, _wd, kl), rest) -> {
           let nacc = dev_acc(acc)
-          let ncf = dev_cf(acc, cf)
-          send(bu, buffer.BUndoSettle)
-          if bu == bufs {
-            // still focused: Doc.b IS that buffer's mirror — replace in place;
-            // any OTHER tree record showing this buffer (a twin view, §4.7.8)
-            // gets the same mirror/dot/dirty silently (sync_twin_tree — its
-            // leaf is a snapshot, but the next apply_focus must not load a
-            // stale twin).
-            let blo = clampi(lo, 0, str.length(b))
-            let bhi = clampi(hi, blo, str.length(b))
-            send(bu, buffer.BReplace(blo, bhi - blo, nacc))
-            let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
-            let ls2 = str.split(b2, "\n")
-            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b2, blo, t, pa, ncf, 1, wio, bufs, an, win.SelNone, ae), Wins(sync_twin_tree(tr, bufs, ls2, blo, 1, cf, list.length(ls2)), fw, rw, cc, pk, nx, br, mt0),
-              Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
-              Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
-            x_go(st2, rest)
-          } else {
-            // focus moved while the child ran: every tree record showing the
-            // replaced buffer gets the new mirror/dot/dirty/selection and the
-            // buffer actor receives the real BReplace EXACTLY ONCE (the first
-            // matching leaf in DFS order — §4.7.8) — the same split the
-            // non-focused `+output` appends use (output_here / out_push_tree).
-            let r = win_ins_tree(tr, bu, lo, hi, nacc, 0)
-            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
-              Wins(r.tree, fw, rw, cc, pk, nx, br, mt0),
-              Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
-              Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
-            x_go(st2, rest)
+          let off = match kind {
+            exec.XInsert -> option.Some(0)
+            exec.XReplace -> option.Some(str.length(nacc))
+            _ -> option.None
           }
-          }
-        }
-        cons(XJob(_, _, exec.XReplace, lo, hi, acc, bu, _wd, kl), rest) -> {
-          // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
-          // command ourselves — the collected stdout is a truncated fragment
-          // of unknown completeness, so it must NOT be written into the
-          // buffer (an irreversible replace). Buffer, dot and selection stay
-          // untouched; only the status line reports `exec: timeout` (and
-          // `+output` keeps whatever stderr arrived mid-run). Any other exit
-          // code keeps the normal replace semantics below.
-          //
-          // The replacement goes to the buffer the selection lived in (pinned
-          // at request time), NOT to the currently focused buffer. FIX4/N9
-          // (mechanism corrected): `|`'s stderr is read only AFTER wait
-          // (ExecErrMsg), so THIS child cannot create + focus `+output`
-          // mid-run — the focus moves because the USER switches windows while
-          // the child runs (e.g. `SPC w w` onto a `+output` left by an earlier
-          // command), and apply_focus rebinds the Doc's bufs to the focus.
-          if code == 143 {
-            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
-              Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(exec_exit_msg(code, kl), 1, rg),
-              Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
-            match rest {
-              nil -> st2
-              cons(_, rest2) -> x_go(st2, rest2)
+          match off {
+            option.Some(adv) -> {
+              // M1-T5a-FIX1 semantics: 143 = the spawn_pipe watchdog killed the
+              // command ourselves — the collected stdout is a truncated fragment
+              // of unknown completeness, so it must NOT be written into the
+              // buffer (an irreversible replace). Buffer, dot and selection stay
+              // untouched; only the status line reports `exec: timeout` (and
+              // `+output` keeps whatever stderr arrived mid-run). Any other exit
+              // code keeps the normal replace semantics below.
+              //
+              // The replacement goes to the buffer the selection lived in (pinned
+              // at request time), NOT to the currently focused buffer. FIX4/N9
+              // (mechanism corrected): the child's stderr is read only AFTER wait
+              // (ExecErrMsg), so this child cannot create + focus `+output`
+              // mid-run — the focus moves because the USER switches windows while
+              // the child runs (e.g. `SPC w w` onto a `+output` left by an earlier
+              // command), and apply_focus rebinds the Doc's bufs to the focus.
+              if code == 143 {
+                let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
+                  Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(exec_exit_msg(code, kl), 1, rg),
+                  Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
+                x_go(st2, rest)
+              } else {
+                // FIX3 + FIX4/N8: the CRLF normalization happens ONCE at the
+                // outlet, BEFORE the branch — both arms (still-focused /
+                // focus-moved) share the same nacc, so the on-disk bytes do not
+                // depend on whether the focus moved while the child ran.
+                // repl_walk does not re-normalize.
+                send(bu, buffer.BUndoSettle)
+                if bu == bufs {
+                  // still focused: Doc.b IS that buffer's mirror — replace in
+                  // place; any OTHER tree record showing this buffer (a twin
+                  // view, §4.7.8) gets the same mirror/dot/dirty silently
+                  // (sync_twin_tree — its leaf is a snapshot, but the next
+                  // apply_focus must not load a stale twin).
+                  let blo = clampi(lo, 0, str.length(b))
+                  let bhi = clampi(hi, blo, str.length(b))
+                  send(bu, buffer.BReplace(blo, bhi - blo, nacc))
+                  let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
+                  let ls2 = str.split(b2, "\n")
+                  let dot2 = blo + adv
+                  let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
+                    Doc(b2, dot2, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), Wins(sync_twin_tree(tr, bufs, ls2, dot2, 1, cf, list.length(ls2)), fw, rw, cc, pk, nx, br, mt0),
+                    Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
+                    Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
+                  x_go(st2, rest)
+                } else {
+                  // focus moved while the child ran: every tree record showing
+                  // the replaced buffer gets the new mirror/dot/dirty/selection
+                  // and the buffer actor receives the real BReplace EXACTLY ONCE
+                  // (the first matching leaf in DFS order — §4.7.8) — the same
+                  // split the non-focused `+output` appends use (out_push_tree).
+                  let r = repl_walk(tr, bu, lo, hi, nacc, 0, adv)
+                  let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
+                    Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
+                    Wins(r.tree, fw, rw, cc, pk, nx, br, mt0),
+                    Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
+                    Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
+                  x_go(st2, rest)
+                }
+              }
             }
-          } else {
-          // FIX3 + FIX4/N8: the CRLF normalization happens ONCE at the
-          // outlet, BEFORE the branch — both arms (still-focused /
-          // focus-moved) share the same nacc, so the on-disk bytes do not
-          // depend on whether the focus moved while the child ran (the
-          // XInsert arm above is the same shape). repl_walk does not
-          // re-normalize (the T4 second net is gone with the per-window send;
-          // dev_acc is converged/idempotent per FIX4, dev_cf is FIX2's
-          // pass-through).
-          let nacc = dev_acc(acc)
-          send(bu, buffer.BUndoSettle)
-          if bu == bufs {
-            // still focused: Doc.b IS that buffer's mirror — replace in place;
-            // any OTHER tree record showing this buffer (a twin view, §4.7.8)
-            // gets the same mirror/dot/dirty silently (sync_twin_tree).
-            let blo = clampi(lo, 0, str.length(b))
-            let bhi = clampi(hi, blo, str.length(b))
-            send(bu, buffer.BReplace(blo, bhi - blo, nacc))
-            let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
-            let ls2 = str.split(b2, "\n")
-            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b2, blo + str.length(nacc), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), Wins(sync_twin_tree(tr, bufs, ls2, blo + str.length(nacc), 1, cf, list.length(ls2)), fw, rw, cc, pk, nx, br, mt0),
-              Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
-              Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
-            x_go(st2, rest)
-          } else {
-            // focus moved while the child ran: every tree record showing the
-            // replaced buffer gets the new mirror/dot/dirty/selection and the
-            // buffer actor receives the real BReplace EXACTLY ONCE (the first
-            // matching leaf in DFS order — §4.7.8) — the same split the
-            // non-focused `+output` appends use (output_here / out_push_tree).
-            let r = win_repl_tree(tr, bu, lo, hi, nacc, 0)
-            let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
-              Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
-              Wins(r.tree, fw, rw, cc, pk, nx, br, mt0),
-              Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
-              Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
-            x_go(st2, rest)
-          }
+            option.None -> {
+              // a job that writes no text (`>`/XDiscard): only the exit code
+              // reaches the status line; the queue still advances.
+              let st2 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0),
+                Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
+                Io(sn, ist, ep, fl, 1, q, xp, nil, ws))
+              x_go(st2, rest)
+            }
           }
         }
         _ -> {
@@ -4466,27 +4424,18 @@ fn clampi(n, lo, hi) {
   }
 }
 
-// win_repl / win_ins (M2-T5, §4.7.8): stdout replaced [lo, hi) of the buffer
-// `bu` while `bu` is NOT the focus' buffer — patch EVERY tree record showing
-// `bu` (two views of one buffer are normal now) and send the buffer actor the
-// real BReplace EXACTLY ONCE (the first matching leaf in DFS order; the T4
-// "exactly one window matches bu" assumption is void). The focused Doc — the
-// other buffer's mirror — is not touched.
-//   win_repl_tree: dot at the end of the inserted text (`|`)
-//   win_ins_tree:  dot at the START of the inserted text (`<`, zero-width
-//                  insertion feel, like a/i)
-// Each answers ReplWalk(tree2, sent) — sent = 1 once the BReplace has gone out.
+// repl_walk (M2-T5, §4.7.8): stdout replaced [lo, hi) of the buffer `bu`
+// while `bu` is NOT the focus' buffer — patch EVERY tree record showing `bu`
+// (two views of one buffer are normal now) and send the buffer actor the real
+// BReplace EXACTLY ONCE (the first matching leaf in DFS order; the T4 "exactly
+// one window matches bu" assumption is void). The focused Doc — the other
+// buffer's mirror — is not touched. `adv` = how far past the START of the
+// inserted text the dot lands: 0 for `<` (zero-width insertion feel, like
+// a/i), str.length(nacc) for `|`.
+// Answers ReplWalk(tree2, sent) — sent = 1 once the BReplace has gone out.
 type ReplWalk { ReplWalk(tree: win.LTree, sent: Int) }
 
-fn win_repl_tree(t, bu, lo, hi, nacc, sent) -> ReplWalk {
-  repl_walk(t, bu, lo, hi, nacc, sent, 0)
-}
-fn win_ins_tree(t, bu, lo, hi, acc, sent) -> ReplWalk {
-  repl_walk(t, bu, lo, hi, acc, sent, 1)
-}
-
-// dot_at_end: 0 = `|` (dot after the insertion), 1 = `<` (dot at its start)
-fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) -> ReplWalk {
+fn repl_walk(t, bu, lo, hi, nacc, sent, adv) -> ReplWalk {
   match t {
     win.LLeaf(w) ->
       match w {
@@ -4501,15 +4450,15 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) -> ReplWalk {
               nil
             }
             let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
-            let d2 = if dot_at_start == 1 { blo } else { blo + str.length(nacc) }
+            let d2 = blo + adv
             ReplWalk(win.LLeaf(win.win_new(id, bu2, out_mirror(str.split(b2, "\n"), io2), d2, t2, lf2, io2, nm2, 1, cf2, win.SelNone, ae)), 1)
           } else {
             ReplWalk(t, sent)
           }
       }
     win.LSplit(d, wa, wb, a, b) -> {
-      let r1 = repl_walk(a, bu, lo, hi, nacc, sent, dot_at_start)
-      let r2 = repl_walk(b, bu, lo, hi, nacc, r1.sent, dot_at_start)
+      let r1 = repl_walk(a, bu, lo, hi, nacc, sent, adv)
+      let r2 = repl_walk(b, bu, lo, hi, nacc, r1.sent, adv)
       ReplWalk(win.LSplit(d, wa, wb, r1.tree, r2.tree), r2.sent)
     }
   }

@@ -331,40 +331,6 @@ pub fn action_str(a) {
   }
 }
 
-// Imported ADT constructors cannot be pattern-matched across a module
-// boundary, so the editor reads an Action through these four accessors.
-pub fn action_kind(a) {
-  match a {
-    ActOpen(_) -> "open"
-    ActOpenLine(_, _) -> "open-line"
-    ActExec(_) -> "exec"
-    NoRule -> "none"
-  }
-}
-
-pub fn action_path(a) {
-  match a {
-    ActOpen(p) -> p
-    ActOpenLine(p, _) -> p
-    _ -> ""
-  }
-}
-
-pub fn action_line(a) {
-  match a {
-    ActOpenLine(_, l) -> l
-    _ -> ""
-  }
-}
-
-pub fn action_script(a) {
-  match a {
-    ActExec(s) -> s
-    _ -> ""
-  }
-}
-
-
 pub fn starts_with(s, prefix) {
   if str.length(s) < str.length(prefix) { false }
   else { str.eq(str.substr(s, 0, str.length(prefix)), prefix) }
