@@ -32,6 +32,7 @@
 
 import "tinyactor:lib/mpc"
 import "tinyactor-pkgs:regexp/regexp"
+import "tinyactor:lib/list"
 
 // ---- 文法结果 ----
 
@@ -239,64 +240,32 @@ fn rtrim_at(s, n) {
 // addr_start: 这个字节能让地址文法起头吗？(sam: . $ / n + - ,)
 fn addr_start(s) {
   let c = str.char_at(s, 0)
-  if c == 46 { 1 } else {
-    if c == 36 { 1 } else {
-      if c == 47 { 1 } else {
-        if c == 43 { 1 } else {
-          if c == 45 { 1 } else {
-            if c == 44 { 1 } else { if is_digit_ch(c) { 1 } else { 0 } }
-          }
-        }
-      }
-    }
-  }
+  if list.member(c, ['.', '$', '/', '+', '-', ',']) { 1 } else { if is_digit_ch(c) { 1 } else { 0 } }
 }
 
 // hang_word: 句法上认识的单字母动词 / 词头。T2 接上了 d a i p !，T3 接上 s
 // （见各自口径），剩下的 x g v 仍是挂账（T4）。
 // `!` 没有参数（命令文本来自地址 range），所以它也只占一个字母。
 fn hang_word(w) {
-  if str.eq(w, "a") { 1 } else {
-    if str.eq(w, "i") { 1 } else {
-      if str.eq(w, "d") { 1 } else {
-        if str.eq(w, "p") { 1 } else {
-          if str.eq(w, "!") { 1 } else {
-            if str.eq(w, "s") { 1 } else {
-              if str.eq(w, "x") { 1 } else {
-                if str.eq(w, "g") { 1 } else { if str.eq(w, "v") { 1 } else { 0 } }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+  if list.member(w, ["a", "i", "d", "p", "!", "s", "x", "g", "v"]) { 1 } else { 0 }
 }
 
 // t2_verb: T2 已经实现的动词 —— 允许裸写（地址默认 dot）。s 的余文是它自己
 // 的文法（`s/pat/repl/[g]`），在 line/tail 里单独整段上送；x g v 不在这里。
 fn t2_verb(w) {
-  if str.eq(w, "a") { 1 } else {
-    if str.eq(w, "i") { 1 } else {
-      if str.eq(w, "d") { 1 } else {
-        if str.eq(w, "p") { 1 } else { if str.eq(w, "!") { 1 } else { 0 } }
-      }
-    }
-  }
+  if list.member(w, ["a", "i", "d", "p", "!"]) { 1 } else { 0 }
 }
 
 // payload_verb: 动词后面还带命令行余文的那些（`2a hello`：插入文本就是
 // "hello"）。只有 a / i —— d / p / ! 不吃参数。
 pub fn payload_verb(w) {
-  if str.eq(w, "a") { 1 } else { if str.eq(w, "i") { 1 } else { 0 } }
+  if list.member(w, ["a", "i"]) { 1 } else { 0 }
 }
 
 // noarg_verb: **不吃参数**的 T2 动词 d / p / !。任何一个字节的余文都算用户
 // 多打了字 ⇒ 分派层报 `trailing text: …`、零副作用（FIX1-F3）。
 pub fn noarg_verb(w) {
-  if str.eq(w, "d") { 1 } else {
-    if str.eq(w, "p") { 1 } else { if str.eq(w, "!") { 1 } else { 0 } }
-  }
+  if list.member(w, ["d", "p", "!"]) { 1 } else { 0 }
 }
 
 fn first_word(s) {

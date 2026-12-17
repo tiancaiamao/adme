@@ -36,16 +36,12 @@ pub fn run(path, verb, target, argdata) {
             Reply(_, _, _, _) -> io(f, 2, verb, payload(argdata))
           }
         } {
-          Reply(c, t, "err", msg) -> {
-            let fid = if null?(names) { 1 } else { 2 }
-            let _cl = rpc(c, 7, fs9p.clunk_req(fid))
-            let _x = net.close(c)
+          Reply(c, _, "err", msg) -> {
+            shut(c, names)
             err_line(msg)
           }
-          Reply(c, t, kind, txt) -> {
-            let fid = if null?(names) { 1 } else { 2 }
-            let _cl = rpc(c, 7, fs9p.clunk_req(fid))
-            let _x = net.close(c)
+          Reply(c, _, kind, txt) -> {
+            shut(c, names)
             if str.eq(kind, "text") {
               let _w = file.write("/dev/stdout", txt)
               0
@@ -55,6 +51,14 @@ pub fn run(path, verb, target, argdata) {
       }
     }
   }
+}
+
+// shut: end a finished call — clunk the fid this run used (1 = root, 2 = after
+// the walk) and drop the connection. Both reply arms end the same way.
+fn shut(c, names) {
+  let fid = if null?(names) { 1 } else { 2 }
+  let _cl = rpc(c, 7, fs9p.clunk_req(fid))
+  net.close(c)
 }
 
 fn payload(argdata) {

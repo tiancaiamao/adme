@@ -131,7 +131,7 @@ fn main() {
       } else {
         let np = caller_path(np_path(p, want9p))
         check_np_combo(p, np)
-        let e1 = selfcheck()
+        selfcheck()
         let path = if null?(pos) { "" } else { caller_path(car(pos)) }
         // pos is nil when no positional was given, and the current tavm makes
         // cdr(nil) a hard error (upstream #236 strictness) — guard it so a bare
