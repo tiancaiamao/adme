@@ -450,7 +450,7 @@ fn array_items_next(s, i, acc) {
   }
 }
 
-fn path_cat(a, b) {
+pub fn path_cat(a, b) {
   match a {
     nil -> b
     cons(x, rest) -> cons(x, path_cat(rest, b))

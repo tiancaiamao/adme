@@ -137,8 +137,8 @@ pub fn config_scheme_from_text(text, home, base) {
 pub fn scheme_of(doc, prefix) {
   let es = toml.entries(doc)
   let direct = collect_fields(es, prefix)
-  let pal = collect_fields(es, path_cat(prefix, cons("palette", nil)))
-  let syn = collect_fields(es, path_cat(prefix, cons("syntax", nil)))
+  let pal = collect_fields(es, toml.path_cat(prefix, cons("palette", nil)))
+  let syn = collect_fields(es, toml.path_cat(prefix, cons("syntax", nil)))
   let d = color.default_scheme()
   match d {
     color.ColorScheme(dbg, dfg, dbar, dsign, dmini, dsyn) -> {
@@ -359,13 +359,6 @@ fn path_eq(a, b) {
         cons(y, yr) -> if str.eq(x, y) { path_eq(xr, yr) } else { false }
       }
     }
-  }
-}
-
-fn path_cat(a, b) {
-  match a {
-    nil -> b
-    cons(x, rest) -> cons(x, path_cat(rest, b))
   }
 }
 

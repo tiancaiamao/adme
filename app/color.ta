@@ -42,7 +42,7 @@ fn parse3(h, i, acc) {
   }
 }
 
-fn hexd(b) {
+pub fn hexd(b) {
   if b >= 48 && b <= 57 {
     b - 48
   } else {

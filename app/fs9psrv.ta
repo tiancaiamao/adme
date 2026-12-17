@@ -88,15 +88,8 @@ fn publish(cs, text) {
   }
 }
 
-fn str_in(xs, s) {
-  match xs {
-    nil -> 0
-    cons(h, t) -> if str.eq(h, s) { 1 } else { str_in(t, s) }
-  }
-}
-
 fn wids_add(xs, w) {
-  if str_in(xs, w) == 1 { xs } else { cons(w, xs) }
+  if fs9p.str_in(xs, w) == 1 { xs } else { cons(w, xs) }
 }
 
 fn wids_of_cs(cs, acc) {

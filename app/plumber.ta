@@ -366,7 +366,7 @@ pub fn action_script(a) {
 }
 
 
-fn starts_with(s, prefix) {
+pub fn starts_with(s, prefix) {
   if str.length(s) < str.length(prefix) { false }
   else { str.eq(str.substr(s, 0, str.length(prefix)), prefix) }
 }

@@ -4919,11 +4919,11 @@ fn fs_ctl(st, cmd) {
   else if str.eq(c, "put") { fs_put(st) }
   else if str.eq(c, "del") { FsDone(win_close(st), ok_reply()) }
     else if str.eq(c, "new") { fs_open_new(st, "", "", 0) }
-  else if str.eq(c, "focus") || starts_with(c, "focus ") { fs_focus(st, after_first_word(c)) }
-  else if str.eq(c, "display") || starts_with(c, "display ") { fs_display(st, after_first_word(c)) }
-  else if str.eq(c, "echo") || starts_with(c, "echo ") { FsDone(ed_msg(st, after_first_word(c)), ok_reply()) }
-  else if str.eq(c, "open") || starts_with(c, "open ") { fs_open(st, after_first_word(c)) }
-  else if str.eq(c, "open-here") || starts_with(c, "open-here ") { fs_open_here(st, after_first_word(c)) }
+  else if str.eq(c, "focus") || plumber.starts_with(c, "focus ") { fs_focus(st, after_first_word(c)) }
+  else if str.eq(c, "display") || plumber.starts_with(c, "display ") { fs_display(st, after_first_word(c)) }
+  else if str.eq(c, "echo") || plumber.starts_with(c, "echo ") { FsDone(ed_msg(st, after_first_word(c)), ok_reply()) }
+  else if str.eq(c, "open") || plumber.starts_with(c, "open ") { fs_open(st, after_first_word(c)) }
+  else if str.eq(c, "open-here") || plumber.starts_with(c, "open-here ") { fs_open_here(st, after_first_word(c)) }
   else {
     match str.split(c, "=") {
       cons("addr", cons(expr, _)) -> fs_addr_set(st, focus_of(st), expr)
@@ -4968,11 +4968,6 @@ fn dec_wid_at(s, i) {
     let c = str.char_at(s, i)
     if c >= 48 && c <= 57 { dec_wid_at(s, i + 1) } else { false }
   }
-}
-
-fn starts_with(s, prefix) {
-  if str.length(s) < str.length(prefix) { false }
-  else { str.eq(str.substr(s, 0, str.length(prefix)), prefix) }
 }
 
 fn after_first_word(s) {

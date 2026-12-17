@@ -806,7 +806,7 @@ pub fn pend_count(st, wid) {
   }
 }
 
-fn str_in(xs, s) {
+pub fn str_in(xs, s) {
   match xs {
     nil -> 0
     cons(h, t) -> if str.eq(h, s) { 1 } else { str_in(t, s) }
