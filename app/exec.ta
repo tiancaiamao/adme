@@ -183,7 +183,7 @@ pub fn as_link(x) {
 // `find /tmp ... -delete` does not descend into the start point and silently
 // deletes nothing (measured — the pre-FIX1 sweeper never fired on macOS).
 pub fn start() {
-  let fp = new_flag_path()
+  let fp = tmp_path("kill", "flag")
   Link(spawn(fn {
     match process.run("/bin/sh", ["-c", "find -H /tmp -maxdepth 1 \\( -name 'adme-err-*.err' -o -name 'adme-kill-*.flag' \\) -mmin +60 -delete 2>/dev/null; exit 0"]) {
       result.Err(_) -> 0
@@ -284,12 +284,16 @@ fn start_feeder(w, s) {
 // 100ms of latency, and it needs `sleep 0.1`, which is why the poller ticks a
 // counter instead of using `sleep 10` alone.
 
-// new_flag_path: this VM's kill-flag name, drawn once per VM with the same
-// random source err_path uses (two VMs must not pick the same name).
-fn new_flag_path() {
+// tmp_path: one unique /tmp name per VM file. The kill flag is
+// ("kill", "flag") and the replace child's stderr ("err", "err") — the name
+// is drawn once per VM / per request with the same random source (two VMs
+// must not pick the same name), and the file exists only until the sweeper
+// or spawn_pipe removes it. The 'adme-err-*.err' / 'adme-kill-*.flag' globs
+// in start() and the sweeper spell these shapes out.
+fn tmp_path(kind, ext) {
   match random.rand_int(1000000000) {
-    result.Ok(n) -> "/tmp/adme-kill-" <> str.from_int(n) <> ".flag"
-    result.Err(_) -> "/tmp/adme-kill-anon.flag"
+    result.Ok(n) -> "/tmp/adme-" <> kind <> "-" <> str.from_int(n) <> "." <> ext
+    result.Err(_) -> "/tmp/adme-" <> kind <> "-anon." <> ext
   }
 }
 
@@ -454,7 +458,7 @@ fn drain(fd, who, rl, acc) {
 // The same drain->wait order as spawn_sh (spike §2.6/Q6): wait only after
 // stdout reached 'eof, or output is lost and the code is poisoned.
 fn spawn_pipe(fp, cmd, input, wd, who, rl) {
-  let errp = err_path()
+  let errp = tmp_path("err", "err")
   // The command runs under an internal POSIX-sh watchdog: `( cmd ) &` with a
   // sibling subshell that SIGTERMs it after 10s (see the bounded-wedge
   // note at the top). The fixed deadline covers BOTH wedge shapes — feed-side
@@ -527,16 +531,6 @@ fn spawn_pipe(fp, cmd, input, wd, who, rl) {
       }
       send(who, ExecExit(code))
     }
-  }
-}
-
-// err_path: the replace child's private stderr file. The name is drawn once
-// per request (random seeds lazily from time ^ pid, so two VMs cannot pick
-// the same name); the file exists only inside spawn_pipe and is removed there.
-fn err_path() {
-  match random.rand_int(1000000000) {
-    result.Ok(n) -> "/tmp/adme-err-" <> str.from_int(n) <> ".err"
-    result.Err(_) -> "/tmp/adme-err-anon.err"
   }
 }
 

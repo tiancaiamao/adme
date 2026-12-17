@@ -775,13 +775,6 @@ fn no_reply(st) {
   NoReply(st)
 }
 
-fn pend_len(xs, n) {
-  match xs {
-    nil -> n
-    cons(_, t) -> pend_len(t, n + 1)
-  }
-}
-
 fn pend_drop_tag(xs, oldtag) {
   match xs {
     nil -> nil
@@ -858,7 +851,7 @@ fn pend_take_wid(xs, wid) {
 fn read_event(st, tag, fid, wid) {
   match st {
     FsState(m, f, l, pend) ->
-      if pend_len(pend, 0) >= MAXPEND { err(st, tag, "9p: busy") }
+      if list_len(pend, 0) >= MAXPEND { err(st, tag, "9p: busy") }
       else { NoReply(FsState(m, f, l, cons(Pend(tag, fid, wid), pend))) }
   }
 }
