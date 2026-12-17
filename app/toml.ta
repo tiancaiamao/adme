@@ -33,7 +33,7 @@ type C2US {
 
 // parse: normalize CRLF, walk lines, keep a table-header prefix. Each entry
 // carries its full dotted path; inline tables stay as VTable values.
-pub fn parse(text) {
+pub fn parse(text) -> TomlDoc {
   let lines = str.split(str.replace(text, "\r\n", "\n"), "\n")
   let r = walk(lines, 1, nil, nil, nil)
   match r {
@@ -459,18 +459,6 @@ pub fn path_cat(a, b) {
 }
 
 // ---- readers (used by theme.ta / tests; no editor types here) ------------
-
-pub fn doc_errors(doc) {
-  match doc {
-    TomlDoc(_, errs) -> errs
-  }
-}
-
-pub fn entries(doc) {
-  match doc {
-    TomlDoc(es, _) -> es
-  }
-}
 
 pub fn entry_path(e) {
   match e {

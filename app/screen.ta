@@ -662,7 +662,7 @@ pub fn build(rows, cols, header, lines, top, cur_line, cur_byte, cmdline, messag
 // editor.any_file_dirty). Lines/top come from the window (design §4.2 BView
 // snapshot); `wname` is the file path or the non-file buffer name (`+output`).
 pub type Pane {
-  Pane(lines, top: Int, wname: String, dirty: Int, lft: Int, ntot: Int)
+  Pane(lines: List(String), top: Int, wname: String, dirty: Int, lft: Int, ntot: Int)
 }
 
 // build_panes_sel(rows, cols, header, panes, t, fw, cur_line, cur_byte,
@@ -700,10 +700,11 @@ pub fn build_panes_sel_syn(rows, cols, header, panes, t, fw, cur_line, cur_byte,
 
 // the single-window path: THE pre-M1 code, unchanged (one pane, no separator,
 // body rows appended from row 1). The golden set pins this byte for byte.
-fn build1(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel) {
+fn build1(rows, cols, header, panes : List(Pane), cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel) {
   let bh = body_h(rows)
-  let pt = top_of(pane_idx(panes, 0))
-  let plines = pane_lines(pane_idx(panes, 0))
+  let p0 = pane_idx(panes, 0)
+  let pt = top_of(p0)
+  let plines = p0.lines
   let hdr = hdr_row(header, mode, cols)
   let cmd = truncate(cmdline, cols)
   let mrow = msg_row(message, msg_err, cols)
@@ -788,7 +789,7 @@ fn pane_rows_g(panes : List(Pane), bh, cols, hits, sel, syn, acc) {
   match panes {
     nil -> acc
     cons(p, t) -> {
-      let ls = pane_lines(p)
+      let ls = p.lines
       let gw = gutter_width(p.ntot, cols)
       let lf = lft_of_pane(p)
       list.append(acc, make_body_g(view.visible(ls, top_of(p), bh), top_of(p), cols, gw, lf, hits, sel, syn))
@@ -830,10 +831,10 @@ fn msg_row(message, msg_err, cols) {
   Row(mtxt, if msg_err == 1 && mw > 0 { cons(StyleRun(0, mw, "error"), nil) } else { nil })
 }
 
-fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
+fn build1g(rows, cols, header, panes : List(Pane), cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   let bh = body_h(rows)
   let p0 = pane_idx(panes, 0)
-  let plines = pane_lines(p0)
+  let plines = p0.lines
   let gw = gutter_width(p0.ntot, cols)
   let hdr = hdr_row(header, mode, cols)
   let cmd = truncate(cmdline, cols)
@@ -847,7 +848,7 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
 // the 2D path (design §4.7.8): solve, collect separator cells, compose one
 // Row per screen row from the cells covering it, park the caret inside the
 // focus rectangle.
-fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
+fn build2(rows, cols, header, panes : List(Pane), t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   let rects = geo(rows, cols, t)
   let sp = seps(rows, cols, t, fw, panes)
   let srws = sp.rows
@@ -869,8 +870,8 @@ fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message
   let fh = nth_rect(rects, fi, 2)
   let fwid = nth_rect(rects, fi, 3)
   // Rows are already screen rows, so the rect-row caret needs no compaction.
-  let gcur = place_cursor_g(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, pane_lines(fp), vis_gw(fv), vis_lft(fv))
-  let lcur = place_cursor(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, pane_lines(fp))
+  let gcur = place_cursor_g(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, fp.lines, vis_gw(fv), vis_lft(fv))
+  let lcur = place_cursor(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, fp.lines)
 
   Screen(rows, cols, body, cmd, lcur, hdr, mrow, mode, Disp(dbody, gcur))
 }
@@ -904,7 +905,7 @@ fn vis_all(panes : List(Pane), rects) {
       match rects {
         cons(win.Geo(_, _, hh, rw2), rt) ->
           cons(Vis(gutter_width(p.ntot, rw2), top_of(p), lft_of_pane(p),
-                view.visible(pane_lines(p), top_of(p), hh)), vis_all(t, rt))
+                view.visible(p.lines, top_of(p), hh)), vis_all(t, rt))
         nil -> nil
       }
   }
@@ -1157,14 +1158,14 @@ fn pane_rows(panes, bh, sep, cols, fi, hits, sel, acc) {
       let ph = if fi == 0 { hits } else { nil }
       let ps = if fi == 0 { sel } else { nil }
       let tp = top_of(p)
-      list.append(acc, make_body(view.visible(pane_lines(p), tp, bh), tp, cols, ph, ps))
+      list.append(acc, make_body(view.visible(p.lines, tp, bh), tp, cols, ph, ps))
     }
   }
 }
 
 
 // the i-th pane of the list (0-based; out of range -> the empty pane)
-fn pane_idx(panes, i) {
+fn pane_idx(panes : List(Pane), i) -> Pane {
   match panes {
     nil -> Pane(nil, 0, "", 0, 0, 0)
     cons(h, t) -> if i <= 0 { h } else { pane_idx(t, i - 1) }
@@ -1178,25 +1179,12 @@ fn top_of(p : Pane) {
   if tp < 0 { 0 } else { tp }
 }
 
-fn pane_lines(p) {
-  match p {
-    Pane(ls, _, _, _, _, _) -> ls
-  }
-}
-
-
-fn pane_dirty(p) {
-  match p {
-    Pane(_, _, _, dy, _, _) -> dy
-  }
-}
-
 // "--- [win k/n] name *" — the separator tag; the caller pads it to the
 // separator's own width and draws it inverse when that window is the focus.
 // Widths are display columns (truncate already resolved tabs) so the run
 // matches what the renderer draws.
 fn sep_tag(p : Pane, k, n) {
-  let dm = if pane_dirty(p) == 1 { " *" } else { "" }
+  let dm = if p.dirty == 1 { " *" } else { "" }
   "--- [win " <> str.from_int(k) <> "/" <> str.from_int(n) <> "] " <> p.wname <> dm
 }
 

@@ -133,7 +133,8 @@ pub fn load() {
 // from_text(): pure config parse. Same-name [filetypes.*] replaces the builtin
 // rule; a new section adds a rule. No config text still means all 7 builtins.
 pub fn from_text(text, home, base) {
-  let es = toml.entries(toml.parse(text))
+          let doc = toml.parse(text)
+  let es = doc.entries
   let p = str_val(es, cons("tree_sitter", cons("parser_dir", nil)), "~/.adme/tree-sitter/parsers")
   let q = str_val(es, cons("tree_sitter", cons("syntax_query_dir", nil)), "~/.adme/tree-sitter/queries")
   let ovs = file_maps(es)

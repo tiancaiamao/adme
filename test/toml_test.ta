@@ -58,7 +58,7 @@ fn main() {
   }
 }
 
-fn nerr(d) { count(toml.doc_errors(d)) }
+fn nerr(d : toml.TomlDoc) { count(d.errors) }
 fn count(xs) {
   match xs {
     nil -> 0
@@ -71,17 +71,11 @@ fn path(o) {
     option.Some(e) -> option.Some(toml.entry_path(e))
   }
 }
-fn find_entry(d, target) { find_entry_in(toml.entries(d), target) }
+fn find_entry(d : toml.TomlDoc, target) { find_entry_in(d.entries, target) }
 fn find_entry_in(es, target) {
   match es {
     nil -> option.None
     cons(e, rest) -> if str.eq(path_of(toml.entry_path(e)), target) { option.Some(e) } else { find_entry_in(rest, target) }
-  }
-}
-fn path_str(o) {
-  match o {
-    option.None -> "<missing>"
-    option.Some(p) -> path_of(p)
   }
 }
 fn path_of(p) {
@@ -103,8 +97,8 @@ fn segs(p) {
     cons(_, rest) -> 1 + segs(rest)
   }
 }
-fn find(d, target) {
-  find_in(toml.entries(d), target)
+fn find(d : toml.TomlDoc, target) {
+  find_in(d.entries, target)
 }
 fn find_in(es, target) {
   match es {

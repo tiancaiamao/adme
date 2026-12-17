@@ -28,7 +28,7 @@
 //
 // NAMING NOTE: the toplevel function is `boot`, not `run` — stdlib imports are
 // flattened (lib/term.ta -> process.run), and a local `run` would be unified
-// with process.run's signature. app/main.ta dodges this with run_virt/run_term.
+// with process.run's signature. app/main.ta dodges this with run_collect/run_term.
 import "adme:app/buffer"
 import "adme:app/color"
 import "adme:app/editor"

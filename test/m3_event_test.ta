@@ -80,13 +80,6 @@ fn quiesce(snk, idle) {
   if c2 == c1 { c2 } else { quiesce(snk, idle) }
 }
 
-fn no_event() {
-  match recv_after(150) {
-    editor.EdEventPush(_, _) -> 0
-    _ -> 1
-  }
-}
-
 // Fake exec actor: record ONLY ExecReqIn arrivals. A listener-owned |/<
 // must send none, so a delta of 0 catches the "silently fell back" mutant.
 fn fxexec(n) {
@@ -235,7 +228,6 @@ fn ev_data(p) { str.substr(p, str.length(ev_header(p)) + 1, str.to_int(ev_field(
 fn ev_kind(p) { ev_field(p, 1) }
 fn ev_len(p) { ev_field(p, 4) }
 fn ev_wid(p) { ev_field(p, 2) }
-fn ev_dst(p) { ev_field(p, 3) }
 
 fn pushed(m) {
   match m {

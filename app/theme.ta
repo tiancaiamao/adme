@@ -66,8 +66,8 @@ pub fn scheme_from_text(text) { scheme_of(toml.parse(text), nil) }
 // read (hence the explicit base directory).
 pub fn config_scheme_from_text(text, home, base) {
   let doc = toml.parse(text)
-  let perrs = toml.doc_errors(doc)
-  let es = toml.entries(doc)
+  let perrs = doc.errors
+  let es = doc.entries
   match find_value(es, cons("colorscheme", nil)) {
     option.None -> {
       if has_prefix(es, cons("colorscheme", nil)) {
@@ -84,7 +84,7 @@ pub fn config_scheme_from_text(text, home, base) {
             Loaded(color.default_scheme(), err_add(perrs, "cannot read colorscheme '" <> full <> "'"))
           } else {
             let sub = toml.parse(file.read(full))
-            scheme_loaded(sub, nil, list.append(perrs, toml.doc_errors(sub)))
+            scheme_loaded(sub, nil, list.append(perrs, sub.errors))
           }
         }
         toml.VTable(_) -> scheme_loaded(doc, cons("colorscheme", nil), perrs)
@@ -97,7 +97,7 @@ pub fn config_scheme_from_text(text, home, base) {
 // scheme_loaded: the scheme of `doc` at `prefix` with the scheme's own errors
 // appended to `prior`. Both colorscheme sources (an inline table and a
 // pointed-at file) end here, so the fold has exactly one spelling.
-fn scheme_loaded(doc, prefix, prior) {
+fn scheme_loaded(doc : toml.TomlDoc, prefix, prior) {
   match scheme_of(doc, prefix) {
     Loaded(sc, errs) -> Loaded(sc, list.append(prior, errs))
   }
@@ -106,8 +106,8 @@ fn scheme_loaded(doc, prefix, prior) {
 // scheme_of: `prefix` is nil for a standalone ad colorscheme file and
 // ["colorscheme"] for the inline form. Everything else in the document is
 // simply never queried (so [editor]/[keys]/[filetypes] are silent).
-pub fn scheme_of(doc, prefix) {
-  let es = toml.entries(doc)
+pub fn scheme_of(doc : toml.TomlDoc, prefix) {
+  let es = doc.entries
   let direct = collect_fields(es, prefix)
   let pal = collect_fields(es, toml.path_cat(prefix, cons("palette", nil)))
   let syn = collect_fields(es, toml.path_cat(prefix, cons("syntax", nil)))
@@ -251,7 +251,7 @@ fn bool_field(key, fs, errs) {
   }
 }
 
-fn bool_eq(b) { if b == 1 { true } else { false } }
+fn bool_eq(b) { b == 1 }
 
 // ---- flat-entry helpers --------------------------------------------------
 

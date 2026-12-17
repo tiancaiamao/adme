@@ -953,19 +953,11 @@ fn d_exit(o, se, bs) {
   }
 }
 
-// se_last / se_nf: frame accessors (TA has no field projection —
-// destructure only).
+// se_last: frame accessor (TA has no field projection — destructure only).
 fn se_last(se) {
   match se {
     Se(_, _, _, _, _, last, _) -> last
     NoSess -> ""
-  }
-}
-
-fn se_nf(se) {
-  match se {
-    Se(_, _, _, _, nf, _, _) -> nf
-    NoSess -> 0
   }
 }
 
