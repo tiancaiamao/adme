@@ -349,22 +349,16 @@ fn group_scan(bs, prefix) {
   }
 }
 
+// longer_prefix: `tail` continues `prefix` with at least one token left over.
+// A plain token-list prefix test counts the equal case as a prefix, so "strictly
+// longer" is the walk itself: the prefix running out first is the answer, and a
+// tail that runs out first (or matches to the end) is not.
 fn longer_prefix(tail, prefix) {
-  if tokens_eq(tail, prefix) {
-    false
-  } else {
-    starts_with(tail, prefix)
-  }
-}
-
-fn starts_with(xs, ys) {
-  match ys {
-    nil -> true
-    cons(y, rest) -> {
-      match xs {
-        nil -> false
-        cons(x, xrest) -> if str.eq(x, y) { starts_with(xrest, rest) } else { false }
-      }
+  match prefix {
+    nil -> if null?(tail) { false } else { true }
+    cons(y, rest) -> match tail {
+      nil -> false
+      cons(x, xrest) -> if str.eq(x, y) { longer_prefix(xrest, rest) } else { false }
     }
   }
 }

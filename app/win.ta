@@ -305,17 +305,11 @@ pub fn get(t, wid) {
 }
 
 // replace the record for `wid` (the give-back half of a focus switch, and the
-// broadcast patches); a wid that is not in the tree answers the tree unchanged.
+// broadcast patches); a wid that is not in the tree answers a tree of the same
+// shape. map_leaves' walk, not a second recursion: "the leaf whose wid this is"
+// is the whole rule.
 pub fn put(t, wid, w) {
-  match t {
-    LLeaf(old) -> if wid_of(old) == wid { LLeaf(w) } else { t }
-    LSplit(d, wa, wb, a, b) ->
-      if has_wid(a, wid) {
-        LSplit(d, wa, wb, put(a, wid, w), b)
-      } else {
-        LSplit(d, wa, wb, a, put(b, wid, w))
-      }
-  }
+  map_leaves(fn(leaf) { if wid_of(leaf) == wid { w } else { leaf } }, t)
 }
 
 pub fn has_wid(t, wid) {

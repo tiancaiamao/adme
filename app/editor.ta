@@ -391,6 +391,16 @@ fn ed_dot(st, dd) {
   }
 }
 
+// The selection is Doc.sel and nothing else: the three M1-T2 entries (v/V,
+// Esc, `*`) write the range with the same cg = 1 frame every cursor key draws
+// — and when the dot moves too it moves through ed_dot, not a second literal.
+fn ed_sel(st, sl2) {
+  match st {
+    Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, _, ae), wins, msg, Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
+      Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl2, ae), wins, msg, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
 // chg = 1: the window is dirty, the next settle paints it. Also the defined
 // no-op for "nothing to repeat / no bracket here / already at the first or
 // last paragraph": a pure repaint, no BufMsg, no undo transaction.
@@ -416,6 +426,16 @@ fn ed_body(st, b2, dd) {
   match st {
     Ed(cm, Doc(_, _, t, pa, cf, _, wio, bufs, an, _, ae), wins, msg, Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
       Ed(cm, Doc(b2, dd, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins, msg, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
+// BUndo/BRedo are async: the request drops the anchor (the pending dot a
+// reload carries) and leaves cg = 0 — the BUndoned/BRedoned ack brings the new
+// body and paints the one frame. The `send` is the caller's line.
+fn ed_undo_req(st) {
+  match st {
+    Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, _, sl, ae), wins, msg, Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
+      Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl, ae), wins, msg, Io(sn, ist, ep, fl, 0, q, xp, xq, ws))
   }
 }
 
@@ -1155,7 +1175,7 @@ fn normal_ch(st, ch, n) {
         13 -> {
           // u: undo — close nothing, ask the buffer, render when it acks
           send(bufs, buffer.BUndo(self()))
-          request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 0, q, xp, xq, ws)))
+          request(ed_undo_req(st))
         }
         // n: next match in the DIRECTION of the last search (B3-9b).
         14 -> do_next_match(st, pat_back(p), k)
@@ -1514,9 +1534,9 @@ fn normal_ctrl(st, code, n) {
 // "Already at newest change" on the message row, same style as `u`.
 fn do_redo(st) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+    Ed(_, Doc(_, _, _, _, _, _, _, bufs, _, _, _), _, _, _) -> {
       send(bufs, buffer.BRedo(self()))
-      request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 0, q, xp, xq, ws)))
+      request(ed_undo_req(st))
     }
   }
 }
@@ -2304,10 +2324,10 @@ fn need_nl(b, at) {
 // 字节数口径不特判。
 fn addr_print(st, lo, hi) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+    Ed(_, Doc(b, _, _, _, _, _, _, _, _, _, _), _, _, _) -> {
       let raw = str.substr(b, lo, hi - lo)
       let txt = if ends_nl(raw) == 1 { raw } else { raw <> "\n" }
-      ed_say(output_ev(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), txt), nbytes("p", str.length(txt)))
+      ed_say(output_ev(st, txt), nbytes("p", str.length(txt)))
     }
   }
 }
@@ -2601,18 +2621,14 @@ fn do_save(st, c, iswq) {
 // point and its name (+output stays +output). A failure only touches the
 // message row — save_file itself removes its temp file on every error path.
 fn export_write(st, pth, b, cf) {
-  match st {
-    Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-            let e = fileio.save_file(pth, b, cf)
-      if str.eq(e, "") {
-        // An export to the CURRENT path really changed that file on disk from
-        // the editor's own hand: refresh its baseline, or the next plain `:w`
-        // would mistake our own write for an external edit (tty_m2_t4).
-        wins_mt_set(Ed(cmd_st, doc_st, wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), pth)
-      } else {
-        ed_msg(st, e)
-      }
-    }
+  let e = fileio.save_file(pth, b, cf)
+  if str.eq(e, "") {
+    // An export to the CURRENT path really changed that file on disk from
+    // the editor's own hand: refresh its baseline, or the next plain `:w`
+    // would mistake our own write for an external edit (tty_m2_t4).
+    wins_mt_set(ed_chg(st), pth)
+  } else {
+    ed_msg(st, e)
   }
 }
 
@@ -6177,12 +6193,12 @@ fn ma(a, c) { if a > c { a } else { c } }
 // which is where vim leaves the cursor too).
 fn sel_start(st, line) {
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+    Ed(_, Doc(_, d, _, _, _, _, _, _, _, sl, _), _, _, _) -> {
       let sl2 = match sl {
         win.SelNone -> if line == 1 { win.SelLine(d) } else { win.SelChar(d) }
         _ -> win.SelNone
       }
-      Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl2, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_sel(st, sl2)
     }
   }
 }
@@ -6192,10 +6208,10 @@ fn sel_start(st, line) {
 // pre-T2 frame count stands).
 fn sel_esc(st) {
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+    Ed(_, Doc(_, _, _, _, _, _, _, _, _, sl, _), _, _, _) ->
       match sl {
         win.SelNone -> st
-        _ -> Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        _ -> ed_sel(st, win.SelNone)
       }
   }
 }
@@ -6205,15 +6221,13 @@ fn sel_esc(st) {
 // the dot does not move either (a defined no-op that still draws one frame).
 fn sel_expand(st) {
   match st {
-    Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+    Ed(_, Doc(b, d, _, pa, _, _, _, _, _, sl, _), _, _, _) -> {
       match sl {
         win.SelNone -> match expand_sel(b, d, fileio.is_dir(pa)) {
-          Exp(a, d2) ->
-            Ed(cmd_st, Doc(b, d2, t, pa, cf, dy, wio, bufs, an, win.SelChar(a), ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          ExpNone ->
-            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          Exp(a, d2) -> ed_sel(ed_dot(st, d2), win.SelChar(a))
+          ExpNone -> ed_chg(st)
         }
-        _ -> Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        _ -> ed_chg(st)
       }
     }
   }
