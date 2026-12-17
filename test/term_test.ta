@@ -53,9 +53,9 @@ fn cap_out(r) { match r { Capture(_, o) -> o } }
 fn check_int(label, got, want) {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -63,15 +63,15 @@ fn check_int(label, got, want) {
 fn check_bool(label, b) {
   let pass = if b { 1 } else { 0 }
   if pass == 1 {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   pass
 }
 
 fn skipn(label, n) {
-  print(str.concat("SKIP - ", label))
+  print("SKIP - " <> label)
   n
 }
 
@@ -84,8 +84,8 @@ fn contains(s, sub) {
 fn read_all(fd, acc) {
   match net.read(fd, 4096) {
     'eof -> acc
-    -1 -> str.concat(acc, "<READ_ERR>")
-    d -> if null?(d) { acc } else { read_all(fd, str.concat(acc, d)) }
+    -1 -> acc <> "<READ_ERR>"
+    d -> if null?(d) { acc } else { read_all(fd, acc <> d) }
   }
 }
 
@@ -171,16 +171,16 @@ fn toolchain_cli() {
   let root = if str.eq(t, "") {
     let sha7 = lock_sha7()
     if str.eq(sha7, "") {
-      str.concat(unwrap_home(os.getenv("HOME")), "/tools/ta-UNKNOWN")
+      unwrap_home(os.getenv("HOME")) <> "/tools/ta-UNKNOWN"
     } else {
-      str.concat(unwrap_home(os.getenv("HOME")), str.concat("/tools/ta-", sha7))
+      unwrap_home(os.getenv("HOME")) <> "/tools/ta-" <> sha7
     }
   } else {
     t
   }
   let n = str.length(root)
   let k = str.index_of(root, "/tinyactor")
-  if n >= 10 && k == n - 10 { root } else { str.concat(root, "/tinyactor") }
+  if n >= 10 && k == n - 10 { root } else { root <> "/tinyactor" }
 }
 
 // tinyactor.lock 里 tinyactor 行的解析 sha 前 7 位；读不到返回 ""（调用方给
@@ -253,7 +253,7 @@ fn probe_checks() {
   } else if executable(tiny) == 0 {
     // 工具链不可用 = 前置条件缺失 ⇒ SKIP（带原因 + 计数），不崩也不许算红。
     // 反过来：CLI 在、但 probe 行为不对时下面照常 FAIL —— 跳过不是通过的替代品。
-    skipn(str.concat("toolchain CLI missing/not executable: ", str.concat(tiny, " (TINYACTOR 未设且 tinyactor.lock 不可解析；先 make toolchain) — probe child not spawned — 11 checks skipped")), 11)
+    skipn("toolchain CLI missing/not executable: " <> tiny <> " (TINYACTOR 未设且 tinyactor.lock 不可解析；先 make toolchain) — probe child not spawned — 11 checks skipped", 11)
   } else {
     let run = process.run(tiny, ["run", "test/term_test.ta", "probe"])
     match run {
@@ -338,7 +338,7 @@ fn parent() {
     let g1 = stty_g()
     check_bool("stty state changed while raw", if str.eq(g1, g0) || str.eq(g1, "") { false } else { true })
   } else {
-    skipn(str.concat(tty_reason, " — raw-mode stty diff skipped"), 1)
+    skipn(tty_reason <> " — raw-mode stty diff skipped", 1)
   }
 
   // ---- SIGWINCH → self-pipe → VM poller wake (design D3 核实) ----
@@ -378,7 +378,7 @@ fn parent() {
   let ok12 = if has_tty == 1 {
     check_bool("stty state restored after leave", str.eq(stty_g(), g0))
   } else {
-    skipn(str.concat(tty_reason, " — stty restore comparison skipped"), 1)
+    skipn(tty_reason <> " — stty restore comparison skipped", 1)
   }
 
   // ---- stamps: monotonic always; elapsed needs time.sleep ----
@@ -401,7 +401,7 @@ fn parent() {
   if total == 29 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(29 - total), " of 29 checks failed")))
+    print("FAIL - " <> str.from_int(29 - total) <> " of 29 checks failed")
     os.exit(1)
   }
 }

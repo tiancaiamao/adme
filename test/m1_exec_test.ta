@@ -137,7 +137,7 @@ fn sexit(snk) {
 fn fx(log, pend, wd, from) {
   receive {
     exec.ExecReq(script, w, dest, who) ->
-      fx(str.concat(log, req_rec(dest, script)), 1, w, who)
+      fx(log <> req_rec(dest, script), 1, w, who)
     FCmdLog(ask) -> {
       send(ask, log)
       fx(log, pend, wd, from)
@@ -156,8 +156,8 @@ fn fx(log, pend, wd, from) {
 }
 
 fn req_rec(dest, script) {
-  str.concat("<", str.concat(dmark(dest), str.concat("|", str.concat(
-    str.from_int(str.length(script)), str.concat("|", str.concat(script, ">"))))))
+  "<" <> dmark(dest) <> "|" 
+    <> str.from_int(str.length(script)) <> "|" <> script <> ">"
 }
 
 fn dmark(dest) {
@@ -260,10 +260,10 @@ fn wait_exit(snk, ms) {
 fn check_str(label, got, want) {
   let ok = str.eq(got, want)
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(got, str.concat(", want ", want))))))
+    print("FAIL - " <> label <> ": got "
+      <> got <> ", want " <> want)
   }
   if ok { 1 } else { 0 }
 }
@@ -271,19 +271,19 @@ fn check_str(label, got, want) {
 fn check_int(label, got, want) {
   let ok = got == want
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if ok { 1 } else { 0 }
 }
 
 fn check_bool(label, ok) {
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if ok { 1 } else { 0 }
 }
@@ -474,8 +474,8 @@ fn main() {
   keys(p_ed(pa), "i@")
   let _wa = recv_after(300)
   let e9 = check_str("E9 INSERT: `@` is an ordinary character (inserted, no request)",
-    str.concat(whole(p_buf(pa)), str.concat("|", fxlog(p_fx(pa)))),
-    str.concat("@", str.concat(FIXE, "|")))
+    whole(p_buf(pa)) <> "|" <> fxlog(p_fx(pa)),
+    "@" <> FIXE <> "|")
 
   let pb = mkfx(24, 80, FIXE)
   let _qb = quiesce(p_snk(pb), 2000)
@@ -483,7 +483,7 @@ fn main() {
   let db = wait_dump(p_snk(pb), ":@", 2000)
   let e10a = check_bool("E10 cmdline: `@` is an ordinary character in the minibuffer", has(db, ":@"))
   let e10b = check_str("E10 ... the buffer is untouched and nothing was requested",
-    str.concat(whole(p_buf(pb)), str.concat("|", fxlog(p_fx(pb)))), str.concat(FIXE, "|"))
+    whole(p_buf(pb)) <> "|" <> fxlog(p_fx(pb)), FIXE <> "|")
   keys(p_ed(pb), "\x1b")
 
   let pc = mkfx(24, 80, FIXE)
@@ -491,7 +491,7 @@ fn main() {
   keys(p_ed(pc), " @")
   let _wc = recv_after(300)
   let e11 = check_str("E11 a pending leader absorbs `@` (no request, buffer untouched)",
-    str.concat(whole(p_buf(pc)), str.concat("|", fxlog(p_fx(pc)))), str.concat(FIXE, "|"))
+    whole(p_buf(pc)) <> "|" <> fxlog(p_fx(pc)), FIXE <> "|")
 
   // ---- E12: `@` draws ONE frame of its own: the selection collapse (发车即收起) ----
   let pd = mkfx(24, 80, FIXE)
@@ -564,7 +564,7 @@ fn main() {
   keys(edg, "iZ\x1b")
   let _wg2 = recv_after(300)
   let e16b = check_str("E16 ... and the editor keeps working after the refusal (`iZ` inserts)",
-    whole(p_buf(pg)), str.concat("Z", FIXE))
+    whole(p_buf(pg)), "Z" <> FIXE)
 
   keys(ede, "\x1b")
   let _q1 = recv_after(200)
@@ -664,8 +664,8 @@ fn main() {
   if total == NCHECKS {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
-      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    print("FAIL: " <> str.from_int(total) <> "/"
+      <> str.from_int(NCHECKS) <> " checks passed")
         os.exit(1)
   }
 }

@@ -65,7 +65,7 @@ fn fx() {
 }
 
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)) } else { print(str.concat("FAIL ", name)) }
+  if ok { print("ok - " <> name) } else { print("FAIL " <> name) }
   if ok { 1 } else { 0 }
 }
 
@@ -93,23 +93,23 @@ fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
 
 
 fn pad3(i) {
-  if i < 10 { str.concat("00", str.from_int(i)) } else {
-    if i < 100 { str.concat("0", str.from_int(i)) } else { str.from_int(i) }
+  if i < 10 { "00" <> str.from_int(i) } else {
+    if i < 100 { "0" <> str.from_int(i) } else { str.from_int(i) }
   }
 }
-fn oline(i) { str.concat("O", pad3(i)) }
+fn oline(i) { "O" <> pad3(i) }
 // trailing "\n" on every line, so split(body, "\n") has one trailing empty line
 fn orange(a, b) {
   if a > b { "" } else {
-    let head = str.concat(oline(a), "\n")
-    if a == b { head } else { str.concat(head, orange(a + 1, b)) }
+    let head = oline(a) <> "\n"
+    if a == b { head } else { head <> orange(a + 1, b) }
   }
 }
 fn nlines(txt) { list.length(str.split(txt, "\n")) }
 
 fn lines(s) { str.split(s, "\n") }
 fn leaf_line(wid, ls) {
-  let key = str.concat("wid=", str.concat(str.from_int(wid), " "))
+  let key = "wid=" <> str.from_int(wid) <> " "
   match ls {
     nil -> ""
     cons(h, t) -> if str.index_of(h, key) >= 0 { h } else { leaf_line(wid, t) }
@@ -173,7 +173,7 @@ fn main() {
   let _k2 = send(ed, editor.Bytes("j"))          // any frame request; does not touch output
   let _r2 = waits(snk, "O043", 5000)
   let t2 = out_top(ed)
-  let want2 = nlines(str.concat(c1, c2)) - h
+  let want2 = nlines(c1 <> c2) - h
   let n = n + ck("tail-visible append follows by exactly ntot-h", t2 == want2)
   let n = n + ck("followed append shows the new last line", str.index_of(disp(snk), "O043") >= 0)
   let n = n + ck("followed append scrolled past the old first line", str.index_of(disp(snk), "O001") < 0)
@@ -216,14 +216,14 @@ fn main() {
   let _r4 = waits(snk, "O093", 5000)
   let t6 = out_top(ed)
   let d6 = out_dot(ed)
-  let want6 = nlines(str.concat(str.concat(c1, c2), str.concat(c3, c4))) - h
+  let want6 = nlines(c1 <> c2 <> c3 <> c4) - h
   let n = n + ck("G still scrolls output to the tail", t5 > 0)
   let n = n + ck("focused append follows by exactly ntot-h", t6 == want6)
   let n = n + ck("focused append shows its last line", str.index_of(disp(snk), "O093") >= 0)
   let n = n + ck("focused append does not move dot", d6 == d5)
 
     if n == 17 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(n), str.concat("/17", ""))))
+    print("FAIL: " <> str.from_int(n) <> "/17" <> "")
     os.exit(1)
   }
 }

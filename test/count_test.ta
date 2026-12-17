@@ -174,19 +174,19 @@ fn labnum(row) { str.to_int(str.substr(row, 1, 2)) }
 
 // ---- checks ----
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
 }
 fn ck_int(name, got, want) {
   let ok = got == want
-  if ok { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  if ok { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
     1
   }
 }
 fn ck_str(name, got, want) {
   let ok = str.eq(got, want)
-  if ok { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+  if ok { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want)
     1
   }
 }
@@ -450,11 +450,11 @@ fn main() {
   let fails = fails + ck_int("3d is one undo transaction", txns(b14), t14 + 1)
 
   // ============ counted viewport scroll (one frame per counted key) ========
-    let p15 = mkpair(str.concat(str.concat(str.concat(
-                   "S00\nS01\nS02\nS03\nS04\nS05\nS06\nS07\nS08\nS09\n",
-                   "S10\nS11\nS12\nS13\nS14\nS15\nS16\nS17\nS18\nS19\n"),
-                   "S20\nS21\nS22\nS23\nS24\nS25\nS26\nS27\nS28\nS29\n"),
-                   "S30\nS31\nS32\nS33\nS34\nS35\nS36\nS37\nS38\nS39\n"), 10)
+    let p15 = mkpair(
+                   "S00\nS01\nS02\nS03\nS04\nS05\nS06\nS07\nS08\nS09\n"
+                   <> "S10\nS11\nS12\nS13\nS14\nS15\nS16\nS17\nS18\nS19\n"
+                   <> "S20\nS21\nS22\nS23\nS24\nS25\nS26\nS27\nS28\nS29\n"
+                   <> "S30\nS31\nS32\nS33\nS34\nS35\nS36\nS37\nS38\nS39\n", 10)
   let e15 = p_ed(p15)
   let s15 = p_snk(p15)
   let _d15 = settle(s15)
@@ -482,7 +482,7 @@ fn main() {
                          has(d15d, "cmdline \"\""))
 
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }

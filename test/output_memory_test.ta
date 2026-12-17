@@ -34,7 +34,7 @@ fn waits(snk, needle, ms) {
   }
 }
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)) } else { print(str.concat("FAIL ", name)) }
+  if ok { print("ok - " <> name) } else { print("FAIL " <> name) }
   if ok { 1 } else { 0 }
 }
 
@@ -113,14 +113,14 @@ fn pad5(i) {
     }
   }
 }
-fn oline(i) { str.concat("O", str.concat(pad5(i), str.from_int(i))) }
+fn oline(i) { "O" <> pad5(i) <> str.from_int(i) }
 fn gen_rev(i, n, acc) {
   if i > n { list.reverse(acc) } else { gen_rev(i + 1, n, cons(oline(i), acc)) }
 }
 fn gen_text(n) { str.join(gen_rev(1, n, nil), "\n") }
 
-fn dbl(s, n) { if n <= 0 { s } else { dbl(str.concat(s, s), n - 1) } }
-fn big_text() { dbl(str.concat(dbl("x", 10), "\n"), 11) }
+fn dbl(s, n) { if n <= 0 { s } else { dbl(s <> s, n - 1) } }
+fn big_text() { dbl(dbl("x", 10) <> "\n", 11) }
 
 fn main() {
   let b = buffer.start()
@@ -181,7 +181,7 @@ fn main() {
   let n = n + ck("undo after :oclear cannot resurrect the marker", count_mark(after_u) == 0)
 
   // ---- threshold 2: bytes (2 MiB), reached with only 2048 lines -----------
-    let _o4 = send(ed, editor.EdOutput(str.concat(big_text(), "ZZTAIL\n")))
+    let _o4 = send(ed, editor.EdOutput(big_text() <> "ZZTAIL\n"))
   let _r4 = waits(snk, "ZZTAIL", 5000)
   let bu3 = out_buf(ed)
   let biglen = body_len(ed)
@@ -194,7 +194,7 @@ fn main() {
   if n == 22 {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(n), "/22")))
+    print("FAIL: " <> str.from_int(n) <> "/22")
     os.exit(1)
   }
 }

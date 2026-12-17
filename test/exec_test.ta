@@ -54,10 +54,10 @@ const BIGBYTES = 204000
 fn check_int(label, got, want) {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -65,9 +65,9 @@ fn check_int(label, got, want) {
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+    print("FAIL - " <> label <> " (strings differ)")
     print("---- got ----")
     print(got)
     print("---- want ----")
@@ -78,9 +78,9 @@ fn check_str(label, got, want) {
 
 fn check_bool(label, pass) {
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if pass { 1 } else { 0 }
 }
@@ -91,9 +91,9 @@ fn check_bool(label, pass) {
 // must be named as one, never silently skipped).
 fn note_str(r) {
   match r {
-    exec.ExecOut(t) -> str.concat("out:", t)
-    exec.ExecExit(c) -> str.concat("exit:", str.from_int(c))
-    exec.ExecErr(w) -> str.concat("err:", w)
+    exec.ExecOut(t) -> "out:" <> t
+    exec.ExecExit(c) -> "exit:" <> str.from_int(c)
+    exec.ExecErr(w) -> "err:" <> w
     _ -> "<timeout>"
   }
 }
@@ -118,10 +118,10 @@ fn slurp(ex, script, dest) {
 
 fn gather(acc) {
   match recv_after(15000) {
-    exec.ExecOut(t) -> gather(str.concat(acc, t))
+    exec.ExecOut(t) -> gather(acc <> t)
     exec.ExecExit(c) -> Slurp(acc, c)
     exec.ExecErr(w) -> Slurp(w, -2)
-    _ -> Slurp(str.concat(acc, "<timeout>"), -3)
+    _ -> Slurp(acc <> "<timeout>", -3)
   }
 }
 
@@ -213,9 +213,9 @@ fn main() {
   let t16 = check_str("E7 the first request's chunk is out first", a1, "out:QA")
   let t17 = check_bool("E7 ... with nothing else ready 600ms later (the queued request has not run)",
     null?(qmid))
-  let t18 = check_str("E7 ... its tail, then its code", str.concat(a2, str.concat("/", a3)), "out:QB/exit:0")
+  let t18 = check_str("E7 ... its tail, then its code", a2 <> "/" <> a3, "out:QB/exit:0")
   let t19 = check_str("E7 then the QUEUED request runs, and only then: QC, exit 0",
-    str.concat(a4, str.concat("/", a5)), "out:QC/exit:0")
+    a4 <> "/" <> a5, "out:QC/exit:0")
 
   // ---- E8: a big output arrives complete (acceptance 4) ----
   let g = slurp(ex, "awk 'BEGIN{for(i=0;i<4000;i++)print \"0123456789012345678901234567890123456789ABCDEFGHIJ\"}'", exec.XAppend)
@@ -224,7 +224,7 @@ fn main() {
   let t20 = check_int("E8 ... all 4000 lines", n_lines(gt), BIGLINES)
   let t21 = check_str("E8 ... and the LAST line is the expected one (the tail is not truncated)",
     str.substr(gt, str.length(gt) - (str.length(PAT) + 1), str.length(PAT) + 1),
-    str.concat(PAT, "\n"))
+    PAT <> "\n")
   let t22 = check_int("E8 ... exit code 0 (drain-then-wait, not wait-then-drain)", slurp_code(g), 0)
 
   // ---- E9: no state survives a request ----
@@ -241,6 +241,6 @@ fn main() {
   if total == 25 {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/25 checks passed")))
+    print("FAIL: " <> str.from_int(total) <> "/25 checks passed")
     os.exit(1)
   }}

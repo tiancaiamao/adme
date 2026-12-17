@@ -118,7 +118,7 @@ fn wait_esc() { recv_after(250) }
 // cannot accidentally start a second child and no output window is created.
 fn fx(log, from) {
   receive {
-    exec.ExecReq(script, _, dest, who) -> fx(str.concat(log, script), who)
+    exec.ExecReq(script, _, dest, who) -> fx(log <> script, who)
     PCLog(ask) -> { send(ask, log) fx(log, from) }
     _ -> fx(log, from)
   }
@@ -157,22 +157,22 @@ fn has_at(txt, sub, i) {
 }
 fn check_int(label : String, got : Int, want : Int) -> Int {
   let ok = got == want
-  if ok { print(str.concat("ok - ", label)) } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  if ok { print("ok - " <> label) } else {
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if ok { 1 } else { 0 }
 }
 fn check_str(label : String, got : String, want : String) -> Int {
   let ok = str.eq(got, want)
-  if ok { print(str.concat("ok - ", label)) } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(got, str.concat(" | want ", want))))))
+  if ok { print("ok - " <> label) } else {
+    print("FAIL - " <> label <> ": got "
+      <> got <> " | want " <> want)
   }
   if ok { 1 } else { 0 }
 }
 fn check_true(label : String, ok : Bool) -> Int {
-  if ok { print(str.concat("ok - ", label)) } else { print(str.concat("FAIL - ", label)) }
+  if ok { print("ok - " <> label) } else { print("FAIL - " <> label) }
   if ok { 1 } else { 0 }
 }
 
@@ -455,8 +455,8 @@ fn main() {
   if total == NCHECKS {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
-      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    print("FAIL: " <> str.from_int(total) <> "/"
+      <> str.from_int(NCHECKS) <> " checks passed")
     os.exit(1)
   }
 }

@@ -142,7 +142,7 @@ fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 fn at(ed, snk, s) {
   keys(ed, "\x1b")
   let _e = recv_after(250)
-  keys(ed, str.concat("gg", s))
+  keys(ed, "gg" <> s)
   let _t = recv_after(350)
   sdump(snk)
 }
@@ -156,19 +156,19 @@ fn fresh_frame(s) {
 fn check_str(label, got, want) {
   let ok = str.eq(got, want)
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '",
-      str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+    print("FAIL - " <> label <> ": got '"
+      <> got <> "', want '" <> want <> "'")
   }
   if ok { 1 } else { 0 }
 }
 
 fn check_bool(label, ok) {
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if ok { 1 } else { 0 }
 }
@@ -289,8 +289,8 @@ fn main() {
   if total == NCHECKS {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(NCHECKS - total),
-      str.concat(" of ", str.concat(str.from_int(NCHECKS), " checks failed")))))
+    print("FAIL - " <> str.from_int(NCHECKS - total)
+      <> " of " <> str.from_int(NCHECKS) <> " checks failed")
     os.exit(1)
   }
 }

@@ -21,9 +21,9 @@ import "tinyactor:lib/os"
 fn check_int(label, got, want) {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -31,9 +31,9 @@ fn check_int(label, got, want) {
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+    print("FAIL - " <> label <> " (strings differ)")
   }
   if pass { 1 } else { 0 }
 }
@@ -64,7 +64,7 @@ fn check_all_positions(h, s, i, total) {
     let want = ref_line_of(s, i)
     let ok = if got == want { 1 } else { 0 }
     if ok == 0 {
-      print(str.concat("FAIL - allpos ", str.concat(str.from_int(i), str.concat(": got ", str.concat(str.from_int(got), str.concat(" want ", str.from_int(want)))))))
+      print("FAIL - allpos " <> str.from_int(i) <> ": got " <> str.from_int(got) <> " want " <> str.from_int(want))
     }
     check_all_positions(h, s, i + 1, total + ok)
   }
@@ -89,10 +89,10 @@ fn check_random_positions(h, s, r, i, total) {
     let pstart = text.pos_of_line(h, got)
     let ok2 = if got >= 0 && pstart <= pos { 1 } else { 0 }
     if ok1 == 0 {
-      print(str.concat("FAIL - random ", str.concat(str.from_int(pos), str.concat(": line_of got ", str.concat(str.from_int(got), str.concat(" want ", str.from_int(want)))))))
+      print("FAIL - random " <> str.from_int(pos) <> ": line_of got " <> str.from_int(got) <> " want " <> str.from_int(want))
     }
     if ok2 == 0 {
-      print(str.concat("FAIL - random ", str.concat(str.from_int(pos), str.concat(": pos_of_line(line_of) = ", str.from_int(pstart)))))
+      print("FAIL - random " <> str.from_int(pos) <> ": pos_of_line(line_of) = " <> str.from_int(pstart))
     }
     check_random_positions(h, s, r2, i + 1, total + ok1 + ok2)
   }
@@ -107,7 +107,7 @@ fn check_line_roundtrip(h, n, total) {
     let got = text.line_of(h, p)
     let ok = if got == n { 1 } else { 0 }
     if ok == 0 {
-      print(str.concat("FAIL - roundtrip line ", str.concat(str.from_int(n), str.concat(": line_of(pos_of_line) = ", str.from_int(got)))))
+      print("FAIL - roundtrip line " <> str.from_int(n) <> ": line_of(pos_of_line) = " <> str.from_int(got))
     }
     check_line_roundtrip(h, n + 1, total + ok)
   }
@@ -117,7 +117,7 @@ fn build_big(s, i, acc) {
   if i >= 50 {
     acc
   } else {
-    build_big(s, i + 1, str.concat(acc, s))
+    build_big(s, i + 1, acc <> s)
   }
 }
 
@@ -157,7 +157,7 @@ fn main() {
 
   // ---- UTF-8 byte fidelity on a second handle (handle isolation) ----
   let h2 = text.new()
-  let src = str.concat(str.concat("a", "\xe4\xb8\xad"), "b") // a + 中(3 bytes) + b
+  let src = "a" <> "\xe4\xb8\xad" <> "b" // a + 中(3 bytes) + b
   // NOTE: lowercase \xNN hex escapes only — the bootstrap.tabc shipped with
   // this tinyactor checkout does not decode UPPERCASE hex letters (verified:
   // "\xE4" stays 4 literal chars). See .pge/progress.md.
@@ -188,14 +188,14 @@ fn main() {
   let ok41 = check_int("line_of negative", text.line_of(h3, -1), -1)
 
   // ---- trailing newline adds an empty last line ----
-  let corpus1 = str.concat(corpus0, "\n")
+  let corpus1 = corpus0 <> "\n"
   let ok42 = check_int("insert trailing nl", text.insert(h3, 13, "\n"), 14)
   let ok43 = check_int("line_of(length) after trailing nl", text.line_of(h3, 14), 3)
   let ok44 = check_int("pos_of_line(3) == length", text.pos_of_line(h3, 3), 14)
   let ok45 = check_int("pos_of_line(4) past end", text.pos_of_line(h3, 4), -1)
 
   // ---- edit invalidates the lazy line index ----
-  let corpus2 = str.concat("X\n", corpus1)
+  let corpus2 = "X\n" <> corpus1
   let ok46 = check_int("insert head X-nl", text.insert(h3, 0, "X\n"), 16)
   let ok47 = check_int("line_of after head insert", text.line_of(h3, 2), 1)
   let ok48 = check_int("pos_of_line shifted", text.pos_of_line(h3, 1), 2)
@@ -254,7 +254,7 @@ fn main() {
   if total == 76 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(76 - total), " of 76 checks failed")))
+    print("FAIL - " <> str.from_int(76 - total) <> " of 76 checks failed")
     os.exit(1)
   }
 }

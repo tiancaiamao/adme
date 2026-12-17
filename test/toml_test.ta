@@ -8,17 +8,17 @@ import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
 }
 fn ck_str(name, got, want) {
-  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+  if str.eq(got, want) { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want)
     1
   }
 }
 fn ck_int(name, got, want) {
-  if got == want { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(" | want ", str.from_int(want)))))))
+  if got == want { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> " | want " <> str.from_int(want))
     1
   }
 }
@@ -53,7 +53,7 @@ fn main() {
   let fails = fails + ck_int("empty file: 0 errors", nerr(toml.parse(file.read("test/fixtures/theme/empty.toml"))), 0)
 
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }
@@ -88,7 +88,7 @@ fn path_of(p) {
   match p {
     nil -> ""
     cons(x, nil) -> x
-    cons(x, rest) -> str.concat(x, str.concat(".", path_of(rest)))
+    cons(x, rest) -> x <> "." <> path_of(rest)
   }
 }
 fn seg_count(o) {
@@ -130,6 +130,6 @@ fn val_of(v) {
 fn table_of(fs) {
   match fs {
     nil -> "table:empty"
-    cons(f, _) -> str.concat("table:", str.concat(toml.field_key(f), str.concat("=", val_of(toml.field_val(f)))))
+    cons(f, _) -> "table:" <> toml.field_key(f) <> "=" <> val_of(toml.field_val(f))
   }
 }

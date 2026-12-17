@@ -92,9 +92,9 @@ fn cell(txt, before, after, row, col) {
   if car(got) == row && car(cdr(got)) == col {
     1
   } else {
-    print(str.concat(str.concat("FAIL - ", after), str.concat(" in ", txt)))
-    print(str.concat(str.concat(str.from_int(car(got)), str.concat(",", str.from_int(car(cdr(got))))),
-      str.concat(str.concat(" want ", str.from_int(row)), str.concat(",", str.from_int(col)))))
+    print("FAIL - " <> after <> " in " <> txt)
+    print(str.from_int(car(got)) <> "," <> str.from_int(car(cdr(got)))
+      <> " want " <> str.from_int(row) <> "," <> str.from_int(col))
     0
   }
 }
@@ -117,7 +117,7 @@ fn main() {
 
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10
   if total == NCHECKS { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/", str.from_int(NCHECKS)))))
+    print("FAIL: " <> str.from_int(total) <> "/" <> str.from_int(NCHECKS))
     os.exit(1)
   }
 }

@@ -22,13 +22,13 @@ const PREDQ  = "test/fixtures/ts/pred_query.scm"
 const SAMPLE = "test/fixtures/ts/sample.json"
 
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", name)); 1
+  if ok { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name); 1
   }
 }
 fn ck_str(name, got, want) {
-  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want)))))); 1
+  if str.eq(got, want) { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want); 1
   }
 }
 fn field(s, n) { list.nth(str.split(s, "|"), n) }
@@ -68,7 +68,7 @@ fn main() {
 
   // ---- syntax error is a flag, not a failure ----
   let mal = ts.captures(h, "{ \"a\": }", 0, 8)
-  let fails = fails + ck_str("has_error is exposed as a flag", str.concat(field(mal, 0), str.concat("|", field(mal, 1))), "ok|1")
+  let fails = fails + ck_str("has_error is exposed as a flag", field(mal, 0) <> "|" <> field(mal, 1), "ok|1")
   let fails = fails + ck("captures are still returned on syntax error", cap_count(mal) > 0)
 
   // ---- reuse has no side effects ----
@@ -105,7 +105,7 @@ fn main() {
   let fails = fails + real_asset_checks(home)
 
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }
@@ -116,8 +116,8 @@ fn real_asset_checks(home) {
     print("skip - HOME unset; fixture-only run (no HOME writes)")
     0
   } else {
-    let rso = str.concat(home, "/.adme/tree-sitter/parsers/tinyactor.so")
-    let rq = str.concat(home, "/.adme/tree-sitter/queries/tinyactor/highlights.scm")
+    let rso = home <> "/.adme/tree-sitter/parsers/tinyactor.so"
+    let rq = home <> "/.adme/tree-sitter/queries/tinyactor/highlights.scm"
     if file.exists(rso) != 1 || file.exists(rq) != 1 {
       print("skip - ~/.adme tinyactor assets absent; fixture-only run (no HOME writes)")
       0

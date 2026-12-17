@@ -99,7 +99,7 @@ fn p_snk(p) { car(cdr(cdr(p))) }
 fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn paste(ed, text) {
-  keys(ed, str.concat("\x1b[200~", str.concat(text, "\x1b[201~")))
+  keys(ed, "\x1b[200~" <> text <> "\x1b[201~")
 }
 
 fn contains(txt, sub) { contains_at(txt, sub, 0) }
@@ -116,26 +116,26 @@ fn contains_at(txt, sub, i) {
 
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
-  if pass { print(str.concat("ok - ", label)) } else {
-        print(str.concat("FAIL - ", str.concat(label, str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]")))))))
+  if pass { print("ok - " <> label) } else {
+        print("FAIL - " <> label <> ": got [" <> got <> "] want [" <> want <> "]")
   }
   if pass { 1 } else { 0 }
 }
 
 fn check_true(label, pass) {
-  if pass { print(str.concat("ok - ", label)) } else { print(str.concat("FAIL - ", label)) }
+  if pass { print("ok - " <> label) } else { print("FAIL - " <> label) }
   if pass { 1 } else { 0 }
 }
 
 // byte-doubling instead of a deep recursion: 10240 bytes for the bulk path.
 fn grow(n, s) {
-  if n == 0 { s } else { grow(n - 1, str.concat(s, s)) }
+  if n == 0 { s } else { grow(n - 1, s <> s) }
 }
 
 fn main() {
   let payload = "i:\n\t\x1bZ中文"
   let base = "AB\n"
-  let want = str.concat(payload, base)
+  let want = payload <> base
 
   // ---- 1. INSERT: verbatim payload, mode and landing cursor -------------
   let p1 = mkpair(base)
@@ -183,8 +183,8 @@ fn main() {
   let e4 = p_ed(p4)
   let s4 = p_snk(p4)
   let q8 = quiesce(s4, 120)
-  keys(e4, str.concat("\x1b[200~", str.substr(big, 0, 5120)))
-  keys(e4, str.concat(str.substr(big, 5120, 5120), "\x1b[20"))
+  keys(e4, "\x1b[200~" <> str.substr(big, 0, 5120))
+  keys(e4, str.substr(big, 5120, 5120) <> "\x1b[20")
   keys(e4, "1~")
   let q9 = quiesce(s4, 300)
   let n10 = check_str("4: chunked 10240-byte bulk paste is byte-exact", whole(p_buf(p4)), big)

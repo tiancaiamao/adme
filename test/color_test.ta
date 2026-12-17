@@ -8,12 +8,12 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
 }
 fn ck_str(name, got, want) {
   let ok = str.eq(got, want)
-  if ok { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+  if ok { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want)
     1
   }
 }
@@ -29,8 +29,8 @@ fn hx(o) {
 }
 fn parts(st) {
   match st {
-        color.Styles(fg, bg, bold, italic, underline) -> str.concat(hx(fg), str.concat("/", str.concat(hx(bg),
-      str.concat("/", str.concat(bit(bold), str.concat("/", str.concat(bit(italic), str.concat("/", bit(underline)))))))))
+        color.Styles(fg, bg, bold, italic, underline) -> hx(fg) <> "/" <> hx(bg)
+      <> "/" <> bit(bold) <> "/" <> bit(italic) <> "/" <> bit(underline)
   }
 }
 fn bit(b) { if b { "1" } else { "0" } }
@@ -100,15 +100,15 @@ fn main() {
     option.None -> color.Styles(option.None, option.None, false, false, false)
   }
   let fails = fails + ck_str("as_ansi default fg/bg order",
-    color.as_ansi(def), str.concat(str.concat(ESC, "[38;2;230;210;158m"), str.concat(ESC, "[48;2;27;23;32m")))
+    color.as_ansi(def), ESC <> "[38;2;230;210;158m" <> ESC <> "[48;2;27;23;32m")
   let fails = fails + ck_str("as_ansi dot bg",
-    color.as_ansi(dot), str.concat(str.concat(ESC, "[38;2;230;210;158m"), str.concat(ESC, "[48;2;51;102;119m")))
+    color.as_ansi(dot), ESC <> "[38;2;230;210;158m" <> ESC <> "[48;2;51;102;119m")
   let fails = fails + ck_str("as_ansi bold", color.as_ansi(style("#FF9E3B", "#000000", true, false, false)),
-    str.concat(str.concat(str.concat(ESC, "[38;2;255;158;59m"), str.concat(ESC, "[48;2;0;0;0m")), str.concat(ESC, "[1m")))
-  let fails = fails + ck_str("as_ansi italic", color.as_ansi(color.Styles(option.None, option.None, false, true, false)), str.concat(ESC, "[3m"))
-  let fails = fails + ck_str("as_ansi underline", color.as_ansi(color.Styles(option.None, option.None, false, false, true)), str.concat(ESC, "[4m"))
+    ESC <> "[38;2;255;158;59m" <> ESC <> "[48;2;0;0;0m" <> ESC <> "[1m")
+  let fails = fails + ck_str("as_ansi italic", color.as_ansi(color.Styles(option.None, option.None, false, true, false)), ESC <> "[3m")
+  let fails = fails + ck_str("as_ansi underline", color.as_ansi(color.Styles(option.None, option.None, false, false, true)), ESC <> "[4m")
   let fails = fails + ck_str("as_ansi attribute order", color.as_ansi(color.Styles(option.None, option.None, true, true, true)),
-    str.concat(str.concat(str.concat(ESC, "[1m"), str.concat(ESC, "[3m")), str.concat(ESC, "[4m")))
+    ESC <> "[1m" <> ESC <> "[3m" <> ESC <> "[4m")
   let fails = fails + ck_str("empty Styles emits nothing", color.as_ansi(color.Styles(option.None, option.None, false, false, false)), "")
 
   // derived tags read the top-level scheme fields, not new config keys
@@ -117,7 +117,7 @@ fn main() {
   let fails = fails + ck_str("bar from fg/bar_bg", parts(color.styles_for(d, "bar")), "#E6D29E/#4E415C/0/0/0")
 
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }

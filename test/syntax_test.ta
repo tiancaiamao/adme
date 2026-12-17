@@ -14,35 +14,35 @@ import "tinyactor:lib/time"
 
 
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
 }
 fn ck_str(name, got, want) {
   if str.eq(got, want) {
-    print(str.concat("ok - ", name)); 0
+    print("ok - " <> name); 0
   } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want)))))); 1
+    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want); 1
   }
 }
 fn ck_int(name, got, want) {
-  if got == want { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(" | want ", str.from_int(want))))))); 1
+  if got == want { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> " | want " <> str.from_int(want)); 1
   }
 }
 
 fn ck_nonempty(name, rs) {
   let n = list.length(rs)
   if n > 0 {
-    print(str.concat("ok - ", name)); 0
+    print("ok - " <> name); 0
   } else {
-    print(str.concat("FAIL - ", str.concat(name, ": no runs"))); 1
+    print("FAIL - " <> name <> ": no runs"); 1
   }
 }
 
 fn on_cfg() {
   match os.getenv("PWD") {
-    option.Some(pwd) -> syntax.from_text(str.concat("[tree_sitter]\nparser_dir = \"",
-      str.concat(pwd, str.concat("/test/fixtures/ts\"\nsyntax_query_dir = \"",
-        str.concat(pwd, "/test/fixtures/ts\"\n")))), pwd, pwd),
+    option.Some(pwd) -> syntax.from_text("[tree_sitter]\nparser_dir = \""
+      <> pwd <> "/test/fixtures/ts\"\nsyntax_query_dir = \""
+        <> pwd <> "/test/fixtures/ts\"\n", pwd, pwd),
     option.None -> syntax.off()
   }
 }
@@ -50,8 +50,8 @@ fn on_cfg() {
 fn fixture_ts() {
   match os.getenv("PWD") {
     option.Some(pwd) -> list.nth(str.split(ts.open(
-      str.concat(pwd, "/test/fixtures/ts/json.so"), "json",
-      str.concat(pwd, "/test/fixtures/ts/json/highlights.scm")), "|"), 1),
+      pwd <> "/test/fixtures/ts/json.so", "json",
+      pwd <> "/test/fixtures/ts/json/highlights.scm"), "|"), 1),
     option.None -> ""
   }
 }
@@ -59,16 +59,16 @@ fn fixture_ts() {
 fn deep_ctx() { deep_ctx_n(0) }
 fn deep_ctx_n(i) {
   if i >= 512 { nil } else {
-    cons(str.concat("  \"k", str.concat(str.from_int(i), str.concat("\": ",
-      str.concat(str.from_int(42 + (i % 50)), ",")))), deep_ctx_n(i + 1))
+    cons("  \"k" <> str.from_int(i) <> "\": "
+      <> str.from_int(42 + (i % 50)) <> ",", deep_ctx_n(i + 1))
   }
 }
 
 fn run_str(r) {
   match r {
-    syntax.SynRun(ln, col, len, tag) -> str.concat(str.from_int(ln), str.concat(":",
-      str.concat(str.from_int(col), str.concat(":", str.concat(str.from_int(len),
-      str.concat(":", tag))))))
+    syntax.SynRun(ln, col, len, tag) -> str.from_int(ln) <> ":"
+      <> str.from_int(col) <> ":" <> str.from_int(len)
+      <> ":" <> tag
   }
 }
 fn fmt(rs) { fmt_acc(rs, "") }
@@ -77,7 +77,7 @@ fn fmt_acc(rs, acc) {
     nil -> acc
     cons(h, t) -> {
       let s = run_str(h)
-      let a2 = if str.eq(acc, "") { s } else { str.concat(acc, str.concat("|", s)) }
+      let a2 = if str.eq(acc, "") { s } else { acc <> "|" <> s }
       fmt_acc(t, a2)
     }
   }
@@ -99,7 +99,7 @@ fn visible_len_at(ls, acc, n) {
 
 fn fmt_win(w) {
   match w {
-    syntax.Window(s, n) -> str.concat(str.from_int(s), str.concat(":", str.from_int(n)))
+    syntax.Window(s, n) -> str.from_int(s) <> ":" <> str.from_int(n)
   }
 }
 
@@ -112,8 +112,8 @@ fn ck_frame_at(top, fails) {
   let fr = syntax.frame(on_cfg(), "/tmp/deep.json", "{\n", deep_ctx(), w, top, 5628, 80, 21)
   let ms = time.now_ms() - t0
   let rs = syntax.runs_of_frame(fr)
-  let f1 = ck_nonempty(str.concat("large frame has runs at top=", str.from_int(top)), rs)
-  let f2 = ck_int(str.concat("large frame under 8ms at top=", str.from_int(top)),
+  let f1 = ck_nonempty("large frame has runs at top=" <> str.from_int(top), rs)
+  let f2 = ck_int("large frame under 8ms at top=" <> str.from_int(top),
     if ms < 8 { 1 } else { 0 }, 1)
   fails + f1 + f2
 }

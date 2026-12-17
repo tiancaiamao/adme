@@ -163,21 +163,21 @@ fn whole(pid) {
 
 // ---- 9p frame helpers (fs9pedge.step is the real /ctl write gate) ---------
 fn u32(n) {
-  str.concat(str.chr(n % 256), str.concat(str.chr((n / 256) % 256),
-    str.concat(str.chr((n / 65536) % 256), str.chr((n / 16777216) % 256))))
+  str.chr(n % 256) <> str.chr((n / 256) % 256)
+    <> str.chr((n / 65536) % 256) <> str.chr((n / 16777216) % 256)
 }
-fn u16(n) { str.concat(str.chr(n % 256), str.chr((n / 256) % 256)) }
+fn u16(n) { str.chr(n % 256) <> str.chr((n / 256) % 256) }
 fn u32_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216 }
 fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
 fn resp_type(out) { str.char_at(out, 4) }
 fn resp_err_msg(out) { str.substr(out, 9, u16_at(out, 7)) }
 fn resp_read(out, tag) {
-  if resp_type(out) != 117 { str.concat("<ERR:", resp_err_msg(out)) } else {
+  if resp_type(out) != 117 { "<ERR:" <> resp_err_msg(out) } else {
     str.substr(out, 11, u32_at(out, 7))
   }
 }
 fn resp_write(out, tag, n) {
-    str.eq(out, str.concat(u32(11), str.concat(str.chr(119), str.concat(u16(tag), u32(n)))))
+    str.eq(out, u32(11) <> str.chr(119) <> u16(tag) <> u32(n))
 }
 fn path_names(p) { names_acc(p, 1, nil) }
 fn names_acc(p, i, acc) {
@@ -218,24 +218,24 @@ fn buffers(ed) { resp_read(fs_read(ed, "/buffers"), 5) }
 
 // ---- checks --------------------------------------------------------------
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 }
-  else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 }
+  else { print("FAIL - " <> name); 1 }
 }
 fn ck_int(name, got, want) {
-  if got == want { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat(str.concat("FAIL - ", name), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
+  if got == want { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
     1
   }
 }
 fn ck_str(name, got, want) {
-  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat(str.concat("FAIL - ", name), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
+  if str.eq(got, want) { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got [" <> got <> "] want [" <> want <> "]")
     1
   }
 }
 fn ck_has(name, txt, sub) {
-  if has(txt, sub) { print(str.concat("ok - ", name)); 0 }
-  else { print(str.concat(str.concat("FAIL - ", name), str.concat(": missing ", sub))); 1 }
+  if has(txt, sub) { print("ok - " <> name); 0 }
+  else { print("FAIL - " <> name <> ": missing " <> sub); 1 }
 }
 
 // 1. The three user bindings go through whitelist + named handler; no kernel
@@ -260,7 +260,7 @@ fn binding_case() {
   let f05 = ck_str("B5 the new scratch body is empty", body(ed), "")
   let f06 = ck_int("B6 the new scratch is not dirty", idy(row1), 0)
   let f06b = ck_str("B6b both buffers are listed in creation order", buffers(ed),
-    str.concat("1 ", str.concat(PF, " 0 0\n2  0 1\n")))
+    "1 " <> PF <> " 0 0\n2  0 1\n")
 
   // Creation-order ring INSIDE the one window: scratch(2) -> file(1) ->
   // scratch(2). The old buffer stays alive in the registry, not in a new leaf.
@@ -288,7 +288,7 @@ fn binding_case() {
   let f15 = ck_int("B15 @ drew no new buffer", list.length(infos(ed)), 1)
   let f16 = ck_str("B16 the file was not edited", whole(pbuf(p)), TEXT)
   let f17 = ck_str("B17 the registry still holds both buffers", buffers(ed),
-    str.concat("1 ", str.concat(PF, " 0 1\n2  0 0\n")))
+    "1 " <> PF <> " 0 1\n2  0 0\n")
 
   f01 + f02 + f03 + f04 + f05 + f06 + f06b + f07 + f07b + f08 + f09 + f11 + f11b + f12 + f13 + f14 + f15 + f16 + f17
 }
@@ -328,23 +328,23 @@ fn ctl_case() {
   let file_wid = fwid(ed)
   let i0 = index(ed)
   let f1 = ck_str("F1 /index keeps <wid> <path> <dirty> <focus>", i0,
-    str.concat(str.from_int(file_wid), str.concat(" ", str.concat(PS, " 0 1\n"))))
+    str.from_int(file_wid) <> " " <> PS <> " 0 1\n")
 
   keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
   let i1 = index(ed)
   let f2 = ck_str("F2 a scratch row has an empty path column in the same window", i1,
-    str.concat(str.from_int(file_wid), "  0 1\n"))
+    str.from_int(file_wid) <> "  0 1\n")
   let bufs1 = buffers(ed)
   let f2b = ck_str("F2b /buffers keeps the scratch even though no window was added", bufs1,
-    str.concat("1 ", str.concat(PS, " 0 0\n2  0 1\n")))
+    "1 " <> PS <> " 0 0\n2  0 1\n")
 
   let a1 = ctl_write(ed, "display 1\n")
   let _q2 = quiesce(snk, 500)
   let f3 = ck("F3 ctl display on a named buffer is acked", resp_write(a1, 6, str.length("display 1")))
   let f4 = ck_str("F4 display restored the background file in the same window", body(ed), TEXT)
   let f4b = ck_str("F4b /buffers now shows bid 1", buffers(ed),
-    str.concat("1 ", str.concat(PS, " 0 1\n2  0 0\n")))
+    "1 " <> PS <> " 0 1\n2  0 0\n")
   let a2 = ctl_write(ed, "display 2\n")
   let _q3 = quiesce(snk, 500)
   let f5 = ck("F5 ctl display on the ANONYMOUS scratch is acked", resp_write(a2, 6, str.length("display 2")))
@@ -362,9 +362,9 @@ fn ctl_case() {
   let _q5 = quiesce(snk, 500)
   let f9 = ck("F9 ctl display reaches +output by bid", resp_write(a3, 6, str.length("display 3")))
   let f10 = ck_str("F10 display restored the output bytes", body(ed), "out\n")
-  let a4 = ctl_write(ed, str.concat("focus ", str.concat(str.from_int(out_wid), "\n")))
+  let a4 = ctl_write(ed, "focus " <> str.from_int(out_wid) <> "\n")
   let _q6 = quiesce(snk, 500)
-  let f10b = ck("F10b ctl focus on +output by wid is acked", resp_write(a4, 6, str.length(str.concat("focus ", str.from_int(out_wid)))))
+  let f10b = ck("F10b ctl focus on +output by wid is acked", resp_write(a4, 6, str.length("focus " <> str.from_int(out_wid))))
   let f11 = ck_int("F10c ctl focus reached +output", fwid(ed), out_wid)
     let f11b = ck_int("F11 +output is a non-dirty surface (io=1 never counts as dirty)", iio(find_info(infos(ed), out_wid)), 1)
 
@@ -408,7 +408,7 @@ fn main() {
   let _e = file.remove(PN)
   let _g = file.remove(PS)
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }

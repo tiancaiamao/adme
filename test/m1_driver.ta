@@ -109,7 +109,7 @@ fn open_go(path, rows, cols, inj, xsc) {
       send(buf, buffer.BLoad(txt))
       go(buf, path, fileio.fd_crlf(fd), rows, cols, inj, xsc)
     } else {
-      fail(str.concat("m1_driver: ", e), 1)
+      fail("m1_driver: " <> e, 1)
     }
   }
 }
@@ -237,7 +237,7 @@ fn down_wait(n) {
 }
 
 fn fail(msg, code) {
-  let _w = file.write("/dev/stderr", str.concat(msg, "\n"))
+  let _w = file.write("/dev/stderr", msg <> "\n")
   let _l = term.leave()
   os.exit(code)
 }

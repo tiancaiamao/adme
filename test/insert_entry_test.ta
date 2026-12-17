@@ -171,19 +171,19 @@ fn has_at(txt, sub, i) {
 
 // ---- checks: 0 on pass, 1 on failure ----
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
 }
 fn ck_int(name, got, want) {
   let ok = got == want
-  if ok { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  if ok { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
     1
   }
 }
 fn ck_str(name, got, want) {
   let ok = str.eq(got, want)
-  if ok { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+  if ok { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want)
     1
   }
 }
@@ -444,7 +444,7 @@ fn main() {
   let fails = fails + ck_str("regression: single u undoes o + typed bytes", whole(b17), "aaa\nbbb\n")
 
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }

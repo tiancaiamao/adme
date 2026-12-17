@@ -66,7 +66,7 @@ fn fx() {
   }
 }
 fn ck(name, ok) {
-  if ok { 1 } else { print(str.concat("FAIL ", name)) 0 }
+  if ok { 1 } else { print("FAIL " <> name) 0 }
 }
 fn main() {
   let b = buffer.start()
@@ -85,7 +85,7 @@ fn main() {
 
   let out = "/tmp/m35b-b3-export.txt"
   let _rm = file.remove(out)
-  let _w = send(ed, editor.Bytes(str.concat(":w ", str.concat(out, "\r"))))
+  let _w = send(ed, editor.Bytes(":w " <> out <> "\r"))
   let _t1 = recv_after(500)
   let d1 = text(snk)
   let disk = file.read(out)
@@ -95,7 +95,7 @@ fn main() {
 
   let bad = "/nonexistent-m35b-dir/x.txt"
   let _rm2 = file.remove(bad)
-  let _w2 = send(ed, editor.Bytes(str.concat(":w ", str.concat(bad, "\r"))))
+  let _w2 = send(ed, editor.Bytes(":w " <> bad <> "\r"))
   let _t2 = recv_after(500)
   let d2 = text(snk)
   let ok4 = ck("failed export reports error", str.index_of(d2, "cannot write ") >= 0 || str.index_of(d2, "cannot rename ") >= 0)
@@ -116,7 +116,7 @@ fn main() {
   let _t3 = recv_after(300)
   let d3 = text(snk2)
   let ok7 = ck("file buffer is dirty before export", str.index_of(d3, "NORMAL /tmp/m35b-b3-src.txt *") >= 0)
-  let _w3 = send(ed2, editor.Bytes(str.concat(":w ", str.concat(copy, "\r"))))
+  let _w3 = send(ed2, editor.Bytes(":w " <> copy <> "\r"))
   let _t4 = recv_after(500)
   let d4 = text(snk2)
   let ok8 = ck("export writes the ordinary buffer's bytes", str.eq(file.read(copy), "bc\n"))
@@ -125,7 +125,7 @@ fn main() {
 
   let total = ok0 + ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9
   if total == 10 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/10", ""))))
+    print("FAIL: " <> str.from_int(total) <> "/10" <> "")
     os.exit(1)
   }
 }

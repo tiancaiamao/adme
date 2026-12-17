@@ -159,19 +159,19 @@ fn wait_frames(snk, want, ms) {
 fn check_str(label, got, want) {
   let ok = str.eq(got, want)
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(got, str.concat(", want ", want))))))
+    print("FAIL - " <> label <> ": got "
+      <> got <> ", want " <> want)
   }
   if ok { 1 } else { 0 }
 }
 
 fn check_bool(label, ok) {
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if ok { 1 } else { 0 }
 }
@@ -344,8 +344,8 @@ fn main() {
   if total == NCHECKS {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
-      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    print("FAIL: " <> str.from_int(total) <> "/"
+      <> str.from_int(NCHECKS) <> " checks passed")
     os.exit(1)
   }
 }

@@ -10,17 +10,17 @@ import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
 }
 fn ck_str(name, got, want) {
-  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+  if str.eq(got, want) { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want)
     1
   }
 }
 fn ck_int(name, got, want) {
-  if got == want { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(" | want ", str.from_int(want)))))))
+  if got == want { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> " | want " <> str.from_int(want))
     1
   }
 }
@@ -120,7 +120,7 @@ fn main() {
   let fails = fails + ck("legal file truncated at 1,2,4,8,16,32 bytes: no crash", trunc_ok(dark_text, 1, 64))
 
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }
@@ -150,7 +150,7 @@ fn trunc_ok(txt, i, step) {
     true
   } else {
     let a = theme.scheme_from_text(str.substr(txt, 0, i))
-    let b = theme.config_scheme_from_text(str.concat("colorscheme = \"x.toml\"\n", str.substr(txt, 0, i)), "/tmp/home", "/tmp/base")
+    let b = theme.config_scheme_from_text("colorscheme = \"x.toml\"\n" <> str.substr(txt, 0, i), "/tmp/home", "/tmp/base")
     if err_count(a) < 0 || err_count(b) < 0 {
       false
     } else {
@@ -160,8 +160,8 @@ fn trunc_ok(txt, i, step) {
 }
 fn sty(sc, tag) {
   match color.styles_for(sc, tag) {
-    color.Styles(fg, bg, bold, italic, underline) -> str.concat(hx(fg), str.concat("/", str.concat(hx(bg),
-      str.concat("/", str.concat(bit(bold), str.concat("/", str.concat(bit(italic), str.concat("/", bit(underline)))))))))
+    color.Styles(fg, bg, bold, italic, underline) -> hx(fg) <> "/" <> hx(bg)
+      <> "/" <> bit(bold) <> "/" <> bit(italic) <> "/" <> bit(underline)
   }
 }
 fn hx(o) {

@@ -142,7 +142,7 @@ fn find_named(rs, nm) {
 fn focus_info(ed) { find_info(infos(snap(ed)), fwid(ed)) }
 fn dot(ed) { info_dot(focus_info(ed)) }
 fn ctl_open(ed, path) {
-  send(ed, editor.EdCtl(str.concat("open ", path), self()))
+  send(ed, editor.EdCtl("open " <> path, self()))
   let r = recv_after(5000)
   if null?(r) { "timeout" } else { car(r) }
 }
@@ -150,31 +150,31 @@ fn wait_esc() { let _t = recv_after(90); 0 }
 
 // ---- checks ----
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 } else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
 }
 fn ck_int(name, got, want) {
   let ok = got == want
-  if ok { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+  if ok { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
     1
   }
 }
 fn ck_str(name, got, want) {
   let ok = str.eq(got, want)
-  if ok { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": got ", str.concat(got, str.concat(", want ", want))))))
+  if ok { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> ", want " <> want)
     1
   }
 }
 fn ck_has(name, txt, sub) {
-  if has(txt, sub) { print(str.concat("ok - ", name)); 0 }
-  else { print(str.concat("FAIL - ", str.concat(name, str.concat(": missing ", str.concat(sub, str.concat(" in ", txt)))))); 1 }
+  if has(txt, sub) { print("ok - " <> name); 0 }
+  else { print("FAIL - " <> name <> ": missing " <> sub <> " in " <> txt); 1 }
 }
 fn ck_lacks(name, txt, sub) {
   if has(txt, sub) {
-    print(str.concat("FAIL - ", str.concat(name, str.concat(": unexpected ", sub))))
+    print("FAIL - " <> name <> ": unexpected " <> sub)
     1
-  } else { print(str.concat("ok - ", name)); 0 }
+  } else { print("ok - " <> name); 0 }
 }
 
 fn search_case() {
@@ -292,8 +292,8 @@ fn menu_case() {
   keys(ed, " b")
   let _s4 = settle(snk)
   let menu1 = msg(snk)
-  let f9 = ck_has("M9 SPC b lists buffer 1 by creation order", menu1, str.concat("1 ", PA))
-  let f10 = ck_has("M10 SPC b lists buffer 2 by creation order", menu1, str.concat("2 ", PB))
+  let f9 = ck_has("M9 SPC b lists buffer 1 by creation order", menu1, "1 " <> PA)
+  let f10 = ck_has("M10 SPC b lists buffer 2 by creation order", menu1, "2 " <> PB)
   let f11 = ck_has("M11 buffer menu names the first buffer", menu1, "b39b-a")
   let f12 = ck_has("M12 buffer menu names the second buffer", menu1, "b39b-b")
   keys(ed, "1")
@@ -354,7 +354,7 @@ fn main() {
   let _ca = file.remove(PA)
   let _cb = file.remove(PB)
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }

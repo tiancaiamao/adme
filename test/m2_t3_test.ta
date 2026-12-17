@@ -90,10 +90,10 @@ fn quiesce(snk, idle) {
 fn check_str(label, got, want) {
   let ok = str.eq(got, want)
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '",
-      str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+    print("FAIL - " <> label <> ": got '"
+      <> got <> "', want '" <> want <> "'")
   }
   if ok { 1 } else { 0 }
 }
@@ -101,19 +101,19 @@ fn check_str(label, got, want) {
 fn check_int(label, got, want) {
   let ok = got == want
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if ok { 1 } else { 0 }
 }
 
 fn check_bool(label, ok) {
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if ok { 1 } else { 0 }
 }
@@ -190,7 +190,7 @@ fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 // cmd: type a whole `:` line and settle one frame. `st` is the cons triple
 // from mk (buffer/editor/sink).
 fn cmd(st, line) {
-  keys(p_ed(st), str.concat(":", str.concat(line, "\r")))
+  keys(p_ed(st), ":" <> line <> "\r")
   quiesce(p_snk(st), 250)
 }
 
@@ -246,7 +246,7 @@ fn main() {
 
   cmd(pa, "2s/a/Q/")
   let ok4 = check_str("A4 :2s/a/Q/ hits line 2", whole(p_buf(pa)), "Xlpha\nbetQ\ngamma\ndelta\n")
-  let ok5 = check_str("A5 ... and dot = the FIRST substitution point (row 2, col 3)", str.concat(str.from_int(row(pa)), str.concat(":", str.from_int(col(pa)))), "2:3")
+  let ok5 = check_str("A5 ... and dot = the FIRST substitution point (row 2, col 3)", str.from_int(row(pa)) <> ":" <> str.from_int(col(pa)), "2:3")
 
   keys(p_ed(pa), "u")
   quiesce(p_snk(pa), 250)
@@ -356,8 +356,8 @@ fn main() {
   let ok35 = check_int("C13 ... and created NO undo transaction", txn_count(p_buf(pe)), txnE0)
   let dotE1 = cur(pe)
   let ok36 = check_str("C14 ... and never moved dot",
-    str.concat(str.from_int(car(dotE1)), str.concat(":", str.from_int(car(cdr(dotE1))))),
-    str.concat(str.from_int(car(dotE0)), str.concat(":", str.from_int(car(cdr(dotE0))))))
+    str.from_int(car(dotE1)) <> ":" <> str.from_int(car(cdr(dotE1))),
+    str.from_int(car(dotE0)) <> ":" <> str.from_int(car(cdr(dotE0))))
 
   // 类（[/]）是匹配 '/' 的唯一写法（引擎无反斜杠转义的口径不变）。
   let pf = mk("a/b c\n", "/tmp/m2t3-f.txt")
@@ -382,7 +382,7 @@ fn main() {
   let dG0 = sdump(p_snk(pg))
   let ok39 = check_bool("D1 :1s in +output applies (no read-only refusal)", lacks(dG0, "只读"))
   let ok40 = check_str("D2 ... o1 became X",
-    str.concat(b01(has(dG0, "X")), b01(has(dG0, "o1"))), "10")
+    b01(has(dG0, "X")) <> b01(has(dG0, "o1")), "10")
   let ok41 = check_str("D3 ... the FILE window's text is untouched", whole(p_buf(pg)), T)
   let ok42 = check_int("D4 ... and the FILE buffer has no undo entry", txn_count(p_buf(pg)), txnG0)
 
@@ -466,6 +466,6 @@ fn main() {
   if total == 61 {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/61 checks passed")))
+    print("FAIL: " <> str.from_int(total) <> "/61 checks passed")
   }
 }

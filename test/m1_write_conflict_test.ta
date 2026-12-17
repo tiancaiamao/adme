@@ -117,11 +117,11 @@ fn wait_mtime(path, old, data) {
 }
 
 fn ck(name, ok) {
-  if ok { 1 } else { print(str.concat("FAIL ", name)) 0 }
+  if ok { 1 } else { print("FAIL " <> name) 0 }
 }
 
 fn main() {
-  let path = str.concat("/tmp/adme_wconflict_", str.concat(str.from_int(vm.time_us()), ".txt"))
+  let path = "/tmp/adme_wconflict_" <> str.from_int(vm.time_us()) <> ".txt"
   let initial = "alpha\nbeta\n"
   let _mk = file.write(path, initial)
   let fd = fileio_open(path)
@@ -129,7 +129,7 @@ fn main() {
   let _s = seed(b, initial)
   let snk = spawn(fn { dump(screen.Screen(0, 0, nil, "", screen.Cursor(0, 0), screen.Row("", nil), screen.Row("", nil), "", screen.Disp(nil, screen.Cursor(0, 0))), 0, 0) })
   let ed = editor.start(b, snk, path, 0, 24, 80)
-  let _ready = waits(snk, str.concat("NORMAL ", path), 5000)
+  let _ready = waits(snk, "NORMAL " <> path, 5000)
 
   // A real edit: `x` deletes the first byte and leaves dot at 0.
   let _k = send(ed, editor.Bytes("x"))
@@ -151,16 +151,16 @@ fn main() {
     str.eq(file.read(path), "EXTERNAL\n"))
   let ok4 = ck("refused :w left the buffer body alone", str.eq(body(b, 10), "lpha\nbeta\n"))
   let ok5 = ck("refused :w left dot alone", str.eq(cursor(before), cursor(refused)))
-  let ok6 = ck("refused :w left the dirty star", str.index_of(refused, str.concat("NORMAL ", str.concat(path, " *"))) >= 0)
+  let ok6 = ck("refused :w left the dirty star", str.index_of(refused, "NORMAL " <> path <> " *") >= 0)
   let ok7 = ck("refused :w left the undo log alone", undo_len(b) == u0)
-  let ok8 = ck("refused :w left no temp file", file.exists(str.concat(path, ".adme.tmp")) == 0)
+  let ok8 = ck("refused :w left no temp file", file.exists(path <> ".adme.tmp") == 0)
 
   let _w2 = send(ed, editor.Bytes(":w!\r"))
   let _t2 = recv_after(500)
   let forced = frame(snk)
   let ok9 = ck(":w! overwrote the external bytes", str.eq(file.read(path), "lpha\nbeta\n"))
   let ok10 = ck(":w! cleared the conflict message", str.index_of(msg(forced), "File changed on disk") < 0)
-  let ok11 = ck(":w! cleared the dirty bit", str.index_of(forced, str.concat("NORMAL ", str.concat(path, " *"))) < 0)
+  let ok11 = ck(":w! cleared the dirty bit", str.index_of(forced, "NORMAL " <> path <> " *") < 0)
 
   let _w3 = send(ed, editor.Bytes(":w\r"))
   let _t3 = recv_after(500)
@@ -173,7 +173,7 @@ fn main() {
   if total == 13 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(13 - total), " of 13 checks failed")))
+    print("FAIL - " <> str.from_int(13 - total) <> " of 13 checks failed")
     os.exit(1)
   }
 }

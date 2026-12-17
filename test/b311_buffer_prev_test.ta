@@ -118,23 +118,23 @@ fn whole(pid) {
 fn wids(rs) {
   match rs {
     nil -> ""
-    cons(r, t) -> str.concat(str.from_int(iw(r)), str.concat(",", wids(t)))
+    cons(r, t) -> str.from_int(iw(r)) <> "," <> wids(t)
   }
 }
 
 fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 }
-  else { print(str.concat("FAIL - ", name)); 1 }
+  if ok { print("ok - " <> name); 0 }
+  else { print("FAIL - " <> name); 1 }
 }
 fn ck_int(name, got, want) {
-  if got == want { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat(str.concat("FAIL - ", name), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
+  if got == want { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
     1
   }
 }
 fn ck_str(name, got, want) {
-  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat(str.concat("FAIL - ", name), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
+  if str.eq(got, want) { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got [" <> got <> "] want [" <> want <> "]")
     1
   }
 }
@@ -224,7 +224,7 @@ fn main() {
   let _c = file.remove(PF)
   let _d = file.remove(PN)
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }

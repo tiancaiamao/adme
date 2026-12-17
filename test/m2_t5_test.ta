@@ -136,23 +136,23 @@ fn ctrl(c) { str.chr(c) }
 
 // ---- fixtures ----
 
-fn pad2(i) { if i < 10 { str.concat("0", str.from_int(i)) } else { str.from_int(i) } }
+fn pad2(i) { if i < 10 { "0" <> str.from_int(i) } else { str.from_int(i) } }
 
-fn fline(i) { str.concat("f", pad2(i)) }
+fn fline(i) { "f" <> pad2(i) }
 
 // fx(k): "f00".."f(k-1)", "\n"-joined
 fn fx(k) {
   if k <= 0 { "" } else {
-    if k == 1 { fline(0) } else { str.concat(fx(k - 1), str.concat("\n", fline(k - 1))) }
+    if k == 1 { fline(0) } else { fx(k - 1) <> "\n" <> fline(k - 1) }
   }
 }
 
-fn repeat(s, n) { if n <= 0 { "" } else { str.concat(s, repeat(s, n - 1)) } }
+fn repeat(s, n) { if n <= 0 { "" } else { s <> repeat(s, n - 1) } }
 
 // 8 CJK chars = 24 BYTES but only 16 DISPLAY columns: wider than a 19-column
 // pane in bytes, narrower in columns — exactly the T5b-FIX2 discriminator.
 fn cjk_line() { repeat("漢", 8) }
-fn cjk_fx() { str.concat(repeat(str.concat(cjk_line(), "\n"), 29), cjk_line()) }
+fn cjk_fx() { repeat(cjk_line() <> "\n", 29) <> cjk_line() }
 
 fn mkp_text(txt, path, rows, cols) {
   let buf = buffer.start()
@@ -310,30 +310,30 @@ fn dcol_after(r, needle) {
 
 fn check_true(label, v) {
   if v {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
     1
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
     0
   }
 }
 
 fn check_str(label, got, want) {
   if str.eq(got, want) {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
     1
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(got, str.concat(" want ", want))))))
+    print("FAIL - " <> label <> ": got " <> got <> " want " <> want)
     0
   }
 }
 
 fn check_int(label, got, want) {
   if got == want {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
     1
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
     0
   }
 }
@@ -354,7 +354,7 @@ fn main() {
   let s1b = check_int("S1 ... and the caret stays in the top pane (row 1)", cur_row(s1), 1)
   let s1c = check_int("S1 ... exactly ONE frame for the split", z2 - z1, 1)
   let s1d = check_str("S1 the separator row sits at body row 4 with the [k/n] tag",
-    vrow(s1, 4), str.concat("--- [win 2/2] f.txt", dashes(21)))
+    vrow(s1, 4), "--- [win 2/2] f.txt" <> dashes(21))
   let s1e = check_str("S1 the bottom pane shows the SAME buffer (its first row is f00)",
     vrow(s1, 5), "f00")
 
@@ -632,7 +632,7 @@ fn main() {
   keys(eg, " ww")
   quiesce(sg, 250)
   let f9 = check_str("F7 the caret is inside the right pane's rect (row 1, col 27)",
-    str.concat(str.from_int(cur_row(sg)), str.concat(",", str.from_int(cur_col(sg)))), "1,27")
+    str.from_int(cur_row(sg)) <> "," <> str.from_int(cur_col(sg)), "1,27")
 
   // F8: `SPC w w` walks the DFS ring with tail wrap.
   keys(eg, " ww")
@@ -769,7 +769,7 @@ fn main() {
   inj(eo, "o2\n")
   quiesce(so, 250)
   let c10 = check_str("C5 ... the next append re-shows it with the ACCUMULATED bytes (o1 AND o2)",
-    str.concat(str.from_int(has(vjoin(so), "o1")), str.from_int(has(vjoin(so), "o2"))), "11")
+    str.from_int(has(vjoin(so), "o1")) <> str.from_int(has(vjoin(so), "o2")), "11")
 
   // C6: two views of one buffer close independently; the survivor still saves.
   let pv = mkp(3, "/tmp/adme-m2t5-c6.txt", 12, 40)
@@ -823,7 +823,7 @@ fn main() {
   keys(eh, " wc")
   quiesce(sh, 250)
   let c15 = check_str("C9 close the focused bottom leaf: the top takes over, caret at its first row",
-    str.concat(str.from_int(cur_row(sh)), str.concat(" ", hdr(sh))), "1 NORMAL f.txt")
+    str.from_int(cur_row(sh)) <> " " <> hdr(sh), "1 NORMAL f.txt")
 
   // C10: the dirty bit follows across views (the twin's leaf is broadcast):
   // edit in the left view, switch right, `:q` must be REFUSED.
@@ -965,29 +965,29 @@ fn main() {
   let t07a = check_str("T7/S7 three leaves: ancestor cnt=2:1, share 53/26",
     dline(lT7a, "split 0 "), "split 0 dir=1 wt=1:1 cnt=2:1 A=2 B=1 avail=79 a=53 b=26")
   let t07b = check_str("T7/S7 three leaves: 26 / 26 / 26 (cut-left determinism)",
-    str.concat(dline(lT7a, "leaf 0 "), str.concat(" | ", str.concat(dline(lT7a, "leaf 1 "),
-      str.concat(" | ", dline(lT7a, "leaf 2 "))))),
-    str.concat("leaf 0 wid=0 y=1 x=0 h=21 w=26 top=0 | ",
-      str.concat("leaf 1 wid=2 y=1 x=27 h=21 w=26 top=0 | ",
-        "leaf 2 wid=1 y=1 x=54 h=21 w=26 top=0")))
+    dline(lT7a, "leaf 0 ") <> " | " <> dline(lT7a, "leaf 1 ")
+      <> " | " <> dline(lT7a, "leaf 2 "),
+    "leaf 0 wid=0 y=1 x=0 h=21 w=26 top=0 | "
+      <> "leaf 1 wid=2 y=1 x=27 h=21 w=26 top=0 | "
+        <> "leaf 2 wid=1 y=1 x=54 h=21 w=26 top=0")
   keys(eT7, " wl")
   quiesce(sT7, 250)
   keys(eT7, " wv")
   quiesce(sT7, 250)
   let lT7b = layout(eT7)
   let t07c = check_str("T7/S7 four leaves: only the NEW split gets a weight slot",
-    str.concat(dline(lT7b, "split 0 "), str.concat(" | ", str.concat(dline(lT7b, "split 1 "),
-      str.concat(" | ", dline(lT7b, "split 2 "))))),
-    str.concat("split 0 dir=1 wt=1:1 cnt=3:1 A=3 B=1 avail=79 a=60 b=19 | ",
-      str.concat("split 1 dir=1 wt=1:1 cnt=1:2 A=1 B=2 avail=59 a=20 b=39 | ",
-        "split 2 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=38 a=19 b=19")))
+    dline(lT7b, "split 0 ") <> " | " <> dline(lT7b, "split 1 ")
+      <> " | " <> dline(lT7b, "split 2 "),
+    "split 0 dir=1 wt=1:1 cnt=3:1 A=3 B=1 avail=79 a=60 b=19 | "
+      <> "split 1 dir=1 wt=1:1 cnt=1:2 A=1 B=2 avail=59 a=20 b=39 | "
+        <> "split 2 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=38 a=19 b=19")
   let t07d = check_str("T7/S7 four leaves: 20 / 19 / 19 / 19",
-    str.concat(dline(lT7b, "leaf 0 "), str.concat(" | ", str.concat(dline(lT7b, "leaf 1 "),
-      str.concat(" | ", str.concat(dline(lT7b, "leaf 2 "), str.concat(" | ", dline(lT7b, "leaf 3 "))))))),
-    str.concat("leaf 0 wid=0 y=1 x=0 h=21 w=20 top=0 | ",
-      str.concat("leaf 1 wid=2 y=1 x=21 h=21 w=19 top=0 | ",
-        str.concat("leaf 2 wid=3 y=1 x=41 h=21 w=19 top=0 | ",
-          "leaf 3 wid=1 y=1 x=61 h=21 w=19 top=0"))))
+    dline(lT7b, "leaf 0 ") <> " | " <> dline(lT7b, "leaf 1 ")
+      <> " | " <> dline(lT7b, "leaf 2 ") <> " | " <> dline(lT7b, "leaf 3 "),
+    "leaf 0 wid=0 y=1 x=0 h=21 w=20 top=0 | "
+      <> "leaf 1 wid=2 y=1 x=21 h=21 w=19 top=0 | "
+        <> "leaf 2 wid=3 y=1 x=41 h=21 w=19 top=0 | "
+          <> "leaf 3 wid=1 y=1 x=61 h=21 w=19 top=0")
   keys(eT7, " w>")
   quiesce(sT7, 250)
   let lT7c = layout(eT7)
@@ -1005,7 +1005,7 @@ fn main() {
   quiesce(sT8, 250)
   let lT8a = layout(eT8)
   let t08a = check_str("T8/S8 horizontal split: 10 + 1 + 10 at rows 24",
-    str.concat(dline(lT8a, "split 0 "), str.concat(" | ", dline(lT8a, "leaf 1 "))),
+    dline(lT8a, "split 0 ") <> " | " <> dline(lT8a, "leaf 1 "),
     "split 0 dir=0 wt=1:1 cnt=1:1 A=1 B=1 avail=20 a=10 b=10 | leaf 1 wid=1 y=12 x=0 h=10 w=80 top=0")
   let t08b = check_int("T8/S8 the separator is display row 12 (body row index 10)",
     idxt(vrow(sT8, 10), "--- [win"), 0)
@@ -1013,7 +1013,7 @@ fn main() {
   quiesce(sT8, 250)
   let lT8b = layout(eT8)
   let t08c = check_str("T8/S8 `SPC w +` writes 2:1 -> 14 / 6",
-    str.concat(dline(lT8b, "split 0 "), str.concat(" | ", dline(lT8b, "leaf 1 "))),
+    dline(lT8b, "split 0 ") <> " | " <> dline(lT8b, "leaf 1 "),
     "split 0 dir=0 wt=2:1 cnt=1:1 A=2 B=1 avail=20 a=14 b=6 | leaf 1 wid=1 y=16 x=0 h=6 w=80 top=0")
   let t08d = check_int("T8/S8 the separator moves to display row 16 (body row index 14)",
     idxt(vrow(sT8, 14), "--- [win"), 0)
@@ -1058,7 +1058,7 @@ fn main() {
   quiesce(sT10, 250)
   let lT10b = layout(eT10)
   let t10e = check_str("T10/M7 passive resize still respects out_h: 17 / 9 at rows 30",
-    str.concat(dline(lT10b, "split 0 "), str.concat(" | ", dline(lT10b, "leaf 1 "))),
+    dline(lT10b, "split 0 ") <> " | " <> dline(lT10b, "leaf 1 "),
     "split 0 dir=0 wt=1:1 cnt=1:1 A=1 B=1 avail=26 a=17 b=9 mode=out | leaf 1 wid=1 y=19 x=0 h=9 w=50 top=0")
 
   // T11/M5: clamp EVERY leaf's top, and keep the focus' live dot in one place.
@@ -1119,7 +1119,7 @@ fn main() {
   quiesce(sT12, 250)
   let lT12b = layout(eT12)
   let t12c = check_str("T12/M4 at 5:1 the two leaves on b are 11 / 10 (the last legal step)",
-    str.concat(dline(lT12b, "leaf 1 "), str.concat(" | ", dline(lT12b, "leaf 2 "))),
+    dline(lT12b, "leaf 1 ") <> " | " <> dline(lT12b, "leaf 2 "),
     "leaf 1 wid=1 y=1 x=59 h=21 w=11 top=0 | leaf 2 wid=2 y=1 x=71 h=21 w=10 top=0")
   let qT12 = quiesce(sT12, 250)
   keys(eT12, " w>")
@@ -1127,9 +1127,9 @@ fn main() {
   let t12d = check_str("T12/M4 one more step makes the SECOND b leaf 9 (<10) although side total is 20: refused",
     msgtext(sT12), "Not enough room")
   let t12e = check_str("T12/M4 ... weight and geometry stay at 5:1 / 58 / 22",
-    str.concat(dline(layout(eT12), "split 0 "), str.concat(" | ", dline(layout(eT12), "split 1 "))),
-    str.concat("split 0 dir=1 wt=5:1 cnt=1:2 A=5 B=2 avail=80 a=58 b=22 | ",
-      "split 1 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=21 a=11 b=10"))
+    dline(layout(eT12), "split 0 ") <> " | " <> dline(layout(eT12), "split 1 "),
+    "split 0 dir=1 wt=5:1 cnt=1:2 A=5 B=2 avail=80 a=58 b=22 | "
+      <> "split 1 dir=1 wt=1:1 cnt=1:1 A=1 B=1 avail=21 a=11 b=10")
   let t12f = check_int("T12/M4 ... exactly one frame for the refusal", qT12b - qT12, 1)
 
   // ================= verdict =================
@@ -1145,23 +1145,23 @@ fn main() {
     t07a + t07b + t07c + t07d + t07e + t07f + t08a + t08b + t08c + t08d + t09a +
     t10a + t10b + t10c + t10d + t10e + t11a + t11b + t11c +
     t12a + t12b + t12c + t12d + t12e + t12f
-  print(str.concat("checks: ", str.from_int(total)))
+  print("checks: " <> str.from_int(total))
   if total == 119 {
     print("PASS")
   } else {
-    print(str.concat("FAIL (", str.concat(str.from_int(119 - total), " of 119 failed)")))
+    print("FAIL (" <> str.from_int(119 - total) <> " of 119 failed)")
 
     os.exit(1)
   }
 }
 
-fn dashes(k) { if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) } }
+fn dashes(k) { if k <= 0 { "" } else { "-" <> dashes(k - 1) } }
 
 fn vjoin(snk) { join_nl(vrows(snk)) }
 
 fn join_nl(ls) {
   match ls {
     nil -> ""
-    cons(h, t) -> if t == nil { h } else { str.concat(h, str.concat("\n", join_nl(t))) }
+    cons(h, t) -> if t == nil { h } else { h <> "\n" <> join_nl(t) }
   }
 }

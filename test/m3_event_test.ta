@@ -24,20 +24,20 @@ fn b2i(b) { if b { 1 } else { 0 } }
 
 fn check_str(label, got, want) {
   if str.eq(got, want) {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
     1
   } else {
-    print(str.concat(str.concat("FAIL - ", label), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
+    print("FAIL - " <> label <> ": got [" <> got <> "] want [" <> want <> "]")
     0
   }
 }
 
 fn check_int(label, got, want) {
   if got == want {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
     1
   } else {
-    print(str.concat(str.concat("FAIL - ", label), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
     0
   }
 }
@@ -144,17 +144,17 @@ fn reselect(ed, snk) {
 
 
 fn u32(n) {
-  str.concat(str.chr(n % 256), str.concat(str.chr((n / 256) % 256),
-    str.concat(str.chr((n / 65536) % 256), str.chr((n / 16777216) % 256))))
+  str.chr(n % 256) <> str.chr((n / 256) % 256)
+    <> str.chr((n / 65536) % 256) <> str.chr((n / 16777216) % 256)
 }
-fn u16(n) { str.concat(str.chr(n % 256), str.chr((n / 256) % 256)) }
+fn u16(n) { str.chr(n % 256) <> str.chr((n / 256) % 256) }
 fn u32_at(s, i) {
   str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216
 }
 fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
 fn resp_type(out) { if str.length(out) < 5 { -1 } else { str.char_at(out, 4) } }
 fn resp_read(out, tag) {
-  if resp_type(out) != 117 { str.concat("<ERR:", str.substr(out, 9, u16_at(out, 7))) } else {
+  if resp_type(out) != 117 { "<ERR:" <> str.substr(out, 9, u16_at(out, 7)) } else {
     let n = u32_at(out, 7)
     str.substr(out, 11, n)
   }
@@ -222,11 +222,11 @@ fn leading_num(s, i) {
 // ---- A6 payload helpers --------------------------------------------------
 
 fn expected_payload(kind, src, dst, data) {
-  let h1 = str.concat("execute ", kind)
-  let h2 = str.concat(h1, str.concat(" ", src))
-  let h3 = str.concat(h2, str.concat(" ", dst))
-  let h4 = str.concat(h3, str.concat(" ", str.from_int(str.length(data))))
-  str.concat(h4, str.concat("\n", str.concat(data, "\n")))
+  let h1 = "execute " <> kind
+  let h2 = h1 <> " " <> src
+  let h3 = h2 <> " " <> dst
+  let h4 = h3 <> " " <> str.from_int(str.length(data))
+  h4 <> "\n" <> data <> "\n"
 }
 
 fn ev_header(p) { car(str.split(p, "\n")) }
@@ -245,7 +245,7 @@ fn pushed(m) {
 }
 
 fn delivered(wid, kind, len) {
-  str.concat("9p: event delivered ", str.concat(wid, str.concat(" ", str.concat(kind, str.concat(" ", len)))))
+  "9p: event delivered " <> wid <> " " <> kind <> " " <> len
 }
 
 fn log_has(st, line) {
@@ -262,14 +262,14 @@ fn upper_at(s, i, acc) {
   if i >= str.length(s) { acc } else {
     let c = str.char_at(s, i)
     let u = if c >= 97 && c <= 122 { str.chr(c - 32) } else { str.chr(c) }
-    upper_at(s, i + 1, str.concat(acc, u))
+    upper_at(s, i + 1, acc <> u)
   }
 }
 
 fn main() {
   let line1 = "你好世界 alpha\n"
   let line2 = "second line\n"
-  let body = str.concat(line1, line2)
+  let body = line1 <> line2
   let fpath = "/tmp/adme_m3t4_event.txt"
   let p = mk(body, fpath)
   let ed = ped(p)
@@ -352,7 +352,7 @@ fn main() {
   let w2 = fs_write(ed, stw1, "/0/data", upper(ev_data(ev2)), 150, 16)
   let stw2 = st_of(w2)
   let c18 = check_str("E8 client write replaces dot", resp_read(out_of(fs_read(ed, stw2, "/0/body", 160, 13)), 160),
-    str.concat(upper(line1), line2))
+    upper(line1) <> line2)
   keys(ed, "u")
   let z5 = quiesce(snk, 250)
   let c19 = check_str("E8 one undo restores body", resp_read(out_of(fs_read(ed, st_of(attach(ed)), "/0/body", 170, 14)), 170), body)
@@ -403,7 +403,7 @@ fn main() {
     // ---- E12② / E11②: no pend after delivery => real builtin still runs ----
   let ex = exec.start()
   let _lex = send(ed, editor.EdExecLink(ex))
-  let want_up = str.concat(upper(line1), line2)
+  let want_up = upper(line1) <> line2
   let b0 = body_now(ed, 180, 18)
   let e_none = recv_after(150)
   let c30 = check_int("E12 delivery cleared the watch", match e_none { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
@@ -435,7 +435,7 @@ fn main() {
   keys(ed, ":1,2<echo XY\r")
   let eLnone = recv_after(150)
   let bL1 = body_after(ed, snk, 184, 22)
-  let c36 = check_str("E11 no pend => builtin < inserts output", bL1, str.concat("XY\n", body))
+  let c36 = check_str("E11 no pend => builtin < inserts output", bL1, "XY\n" <> body)
   let c37 = check_int("E11 no pend => no event from <", match eLnone { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
   keys(ed, "u")
   let z8 = quiesce(snk, 250)
@@ -554,13 +554,13 @@ fn main() {
 
   let total = len_of(rs, 0)
   let fails = fails_of(rs, 0)
-  print(str.concat("checks: ", str.from_int(total)))
-  print(str.concat(str.concat("E1 data bytes ", str.from_int(str.length(data1))), str.concat(" / payload bytes ", str.from_int(str.length(want1)))))
-  print(str.concat("E2 quiet ms ", "50"))
-  print(str.concat("E5 pending cap ", "4"))
-  print(str.concat("E11 body payload bytes ", str.from_int(str.length(wantL))))
+  print("checks: " <> str.from_int(total))
+  print("E1 data bytes " <> str.from_int(str.length(data1)) <> " / payload bytes " <> str.from_int(str.length(want1)))
+  print("E2 quiet ms " <> "50")
+  print("E5 pending cap " <> "4")
+  print("E11 body payload bytes " <> str.from_int(str.length(wantL)))
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL (", str.concat(str.from_int(fails), str.concat(" of ", str.concat(str.from_int(total), " failed)")))))
+    print("FAIL (" <> str.from_int(fails) <> " of " <> str.from_int(total) <> " failed)")
     os.exit(1)
   }
 }

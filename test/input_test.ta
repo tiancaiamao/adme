@@ -33,9 +33,9 @@ type FeedRes { FeedRes(st: input.DState, evs: List(input.Event)) }
 fn check_int(label, got, want) {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -43,9 +43,9 @@ fn check_int(label, got, want) {
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+    print("FAIL - " <> label <> " (strings differ)")
   }
   if pass { 1 } else { 0 }
 }
@@ -58,12 +58,12 @@ fn b2i(b) {
 // prove every Event constructor is visible to importers.
 fn ev_str(ev) {
   match ev {
-    input.KeyCh(ch) -> str.concat("ch:", ch)
-    input.Key(name) -> str.concat("key:", name)
-    input.Ctrl(code) -> str.concat("ctrl:", str.from_int(code))
-    input.Paste(text) -> str.concat("paste:", text)
-    input.Resize(rows, cols) -> str.concat("resize:", str.concat(str.from_int(rows), str.concat("x", str.from_int(cols))))
-    input.Mouse(btn, x, y, kind) -> str.concat("mouse:", kind)
+    input.KeyCh(ch) -> "ch:" <> ch
+    input.Key(name) -> "key:" <> name
+    input.Ctrl(code) -> "ctrl:" <> str.from_int(code)
+    input.Paste(text) -> "paste:" <> text
+    input.Resize(rows, cols) -> "resize:" <> str.from_int(rows) <> "x" <> str.from_int(cols)
+    input.Mouse(btn, x, y, kind) -> "mouse:" <> kind
   }
 }
 
@@ -73,7 +73,7 @@ fn join_evs(evs) {
     cons(h, t) ->
       match t {
         nil -> ev_str(h)
-        _ -> str.concat(ev_str(h), str.concat(",", join_evs(t)))
+        _ -> ev_str(h) <> "," <> join_evs(t)
       }
   }
 }
@@ -136,7 +136,7 @@ fn rep(s, n, acc) {
   if n <= 0 {
     acc
   } else {
-    rep(s, n - 1, str.concat(acc, s))
+    rep(s, n - 1, acc <> s)
   }
 }
 
@@ -230,8 +230,8 @@ fn main() {
     evs_of(cons("\x1b[200~z", cons("\x1b", cons("[", cons("201", cons("~", nil)))))), "paste:z")
   let big = rep("x", 300, "")
   let ok64 = check_str("big paste exact payload",
-    evs_of(cons(str.concat(str.concat("\x1b[200~", big), "\x1b[201~"), nil)),
-    str.concat("paste:", big))
+    evs_of(cons("\x1b[200~" <> big <> "\x1b[201~", nil)),
+    "paste:" <> big)
 
   // ---- mixed stream --------------------------------------------------------
   let ok65 = check_str("mixed stream one chunk",
@@ -254,7 +254,7 @@ fn main() {
   if total == 68 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(68 - total), " of 68 checks failed")))
+    print("FAIL - " <> str.from_int(68 - total) <> " of 68 checks failed")
     os.exit(1)
   }
 }
