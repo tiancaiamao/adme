@@ -401,6 +401,14 @@ fn ed_chg(st) {
   }
 }
 
+// A NORMAL-mode motion: settle the undo group (BUndoSettle is THE update point
+// for a pending edit group, so any motion commits what came before it), then
+// repaint at the new dot.
+fn ed_move(st, bufs, dd) {
+  send(bufs, buffer.BUndoSettle)
+  ed_chg(ed_dot(st, dd))
+}
+
 // The doc's text became b2 with the dot at dd: dirty = 1, no selection, and
 // the chg = 1 every in-place buffer edit carries. This is the only shape a
 // buffer mutation has — an edit site says what changed, not the other 4 facts.
@@ -554,8 +562,8 @@ fn ed_step(syn, st, esc_arm) {
     // acks may leave chg=1 (header/dirty/message changed) — settle them
     // now, not on the next keystroke
     buffer.BSaved(pth) -> ed_loop(syn, settle(saved_ev(st, pth)))
-    buffer.BUndone(ops, pos, dr) -> ed_loop(syn, settle(undone_ev(st, ops, pos, dr)))
-    buffer.BRedoned(ops, pos, dr) -> ed_loop(syn, settle(redone_ev(st, ops, pos, dr)))
+    buffer.BUndone(ops, pos, dr) -> ed_loop(syn, settle(undo_ack_ev(st, ops, pos, dr, "Already at oldest change")))
+    buffer.BRedoned(ops, pos, dr) -> ed_loop(syn, settle(undo_ack_ev(st, ops, pos, dr, "Already at newest change")))
     // B5: the buffer is the sole owner of the dot record; its ack carries
     // forward ops (or nil for "nothing to repeat") and the new dot.
     buffer.BDotRepeated(pos, ops) -> ed_loop(syn, settle(dot_ack(st, pos, ops)))
@@ -882,49 +890,29 @@ fn saved_ev(st, pth) {
   }
 }
 
-// BUndone ack: the anchor lands on the next rendered frame. A frame is
-// already in flight for every `u` (requested by the u handler), and the
-// buffer replies BUndone before BViewOk — so the in-flight frame carries
-// the update; only a spurious ack with no frame in flight needs one.
+// BUndone / BRedoned ack (u / ctrl+r): `ops == 0` means there was nothing to
+// undo (redo) — the one difference between the two directions is the notice
+// `none_msg` ("Already at oldest/newest change").
+// The anchor lands on the next rendered frame. A frame is already in flight
+// for every `u` (requested by the u handler), and the buffer replies BUndone
+// before BViewOk — so the in-flight frame carries the update; only a spurious
+// ack with no frame in flight needs one.
 // M1.5 U1 (G3/G7): the ack carries the buffer's computed dirty bit
 // (newest closed txn id != the id saved at the last `:w` — U1-FIX1), and dy
 // follows it — the header `*` and the `:q` gate both read dy, so undoing back
 // to the saved state makes `:q` pass again (and undoing past it makes it
-// refuse, like vim).
-fn undone_ev(st, ops, pos, dr) {
+// refuse, like vim). M2-T5 (§4.7.8): dr broadcasts to EVERY tree record
+// showing this buffer — the focus leaf is replaced live at render time, but
+// the TWINS would otherwise keep a stale dy and outvote the truth in
+// any_file_dirty.
+fn undo_ack_ev(st, ops, pos, dr, none_msg) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      // M2-T5 (§4.7.8): the computed dirty bit broadcasts to EVERY tree record
-      // showing this buffer — the focus leaf is replaced live at render time,
-      // but the TWINS would otherwise keep a stale dy and outvote the truth
-      // in any_file_dirty.
       let tr2 = dy_sync_tree(tr, bufs, dr)
       let br2 = win.buf_set_dirty(br, bufs, dr)
       let cg2 = if fl == 1 { cg } else { 1 }
-      if ops == 0 {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg("Already at oldest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
-      } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
-      }
-    }
-  }
-}
-
-// BRedoned ack: the mirror of undone_ev for ctrl+r (G2). ops == 0 = the redo
-// stack is empty ("Already at newest change"); the dirty bit rides along the
-// same way — redoing back TO the saved state clears the `*` again.
-fn redone_ev(st, ops, pos, dr) {
-  match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      // M2-T5 (§4.7.8): same dirty broadcast as undone_ev (see there).
-      let tr2 = dy_sync_tree(tr, bufs, dr)
-      let br2 = win.buf_set_dirty(br, bufs, dr)
-      let cg2 = if fl == 1 { cg } else { 1 }
-      if ops == 0 {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg("Already at newest change", 1, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
-      } else {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
-      }
+      let m2 = if ops == 0 { Msg(none_msg, 1, rg) } else { Msg(ms, mr, rg) }
+      Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dr, wio, bufs, pos, win.SelNone, ae), Wins(tr2, fw, rw, cc, pk, nx, br2, mt0), m2, Io(sn, ist, ep, fl, cg2, q, xp, xq, ws))
     }
   }
 }
@@ -1110,54 +1098,41 @@ fn normal_ch(st, ch, n) {
       match key_id(ch) {
         1 -> {
           // h: one char left (never crosses lines)
-          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
-          let dd = abs_of(b, l, back_n(line_at(b, l), cb, k))
-          ed_chg(ed_dot(st, dd))
+          ed_move(st, bufs, abs_of(b, l, back_n(line_at(b, l), cb, k)))
         }
         2 -> {
           // j: one line down, column clamped
-          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
-          let nn = nlines(b)
-          let l2 = mi(l + k, nn - 1)
-          let dd = abs_of(b, l2, mi(cb, str.length(line_at(b, l2))))
-          ed_chg(ed_dot(st, dd))
+          let l2 = mi(l + k, nlines(b) - 1)
+          ed_move(st, bufs, abs_of(b, l2, mi(cb, str.length(line_at(b, l2)))))
         }
         3 -> {
           // k: one line up, column clamped
-          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
           let l2 = ma(0, l - k)
-          let dd = abs_of(b, l2, mi(cb, str.length(line_at(b, l2))))
-          ed_chg(ed_dot(st, dd))
+          ed_move(st, bufs, abs_of(b, l2, mi(cb, str.length(line_at(b, l2)))))
         }
         4 -> {
           // l: one char right (never crosses lines; no-op at eol)
-          send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
           let cb = car(cdr(lb))
-          let ln = line_at(b, l)
-          let dd = abs_of(b, l, fwd_n(ln, cb, k))
-          ed_chg(ed_dot(st, dd))
+          ed_move(st, bufs, abs_of(b, l, fwd_n(line_at(b, l), cb, k)))
         }
         5 -> {
           // w: start of next word; e: last byte of current/next word (M3.5)
-          send(bufs, buffer.BUndoSettle)
-          let nd = if str.eq(ch, "e") { epos_n(b, d, k) } else { wpos_n(b, d, k) }
-          ed_chg(ed_dot(st, nd))
+          ed_move(st, bufs, if str.eq(ch, "e") { epos_n(b, d, k) } else { wpos_n(b, d, k) })
         }
         6 -> {
           // b: start of previous word
-          send(bufs, buffer.BUndoSettle)
-          ed_chg(ed_dot(st, bpos_n(b, d, k)))
+          ed_move(st, bufs, bpos_n(b, d, k))
         }
         7 -> {
           // 0: first byte of the line
@@ -1170,10 +1145,8 @@ fn normal_ch(st, ch, n) {
         }
         8 -> {
           // $: end of the line
-          send(bufs, buffer.BUndoSettle)
-          let lb = lb_of(b, d)
-          let l = car(lb)
-          ed_chg(ed_dot(st, abs_of(b, l, str.length(line_at(b, l)))))
+          let l = car(lb_of(b, d))
+          ed_move(st, bufs, abs_of(b, l, str.length(line_at(b, l))))
         }
         9 -> {
           // g: wait for the second key of gg / ge. The last find record rides
@@ -1207,10 +1180,9 @@ fn normal_ch(st, ch, n) {
         14 -> do_next_match(st, pat_back(p), k)
         15 -> {
           // G: last line, first column
-          send(bufs, buffer.BUndoSettle)
           // Uncounted G is the old last-line motion; with a prefix, line n.
-                    let gl = if n <= 0 { nlines(b) - 1 } else { mi(n - 1, nlines(b) - 1) }
-          ed_chg(ed_dot(st, abs_of(b, gl, 0)))
+          let gl = if n <= 0 { nlines(b) - 1 } else { mi(n - 1, nlines(b) - 1) }
+          ed_move(st, bufs, abs_of(b, gl, 0))
         }
         16 -> {
           // : : cmdline mode, echo the prefix
@@ -1351,18 +1323,12 @@ fn do_next_match(st, back, k) {
           } else {
             if nd == d {
               ed_chg(st)
-            } else {
-              send(bufs, buffer.BUndoSettle)
-              ed_chg(ed_dot(st, nd))
-            }
+            } else { ed_move(st, bufs, nd) }
           }
         } else {
           match addr.search_fwd(b, pr, d + 1) {
             addr.AFailed(f) -> ed_msg(st, addr.fail_msg(f))
-            addr.AAt(lo, hi, e) -> {
-              send(bufs, buffer.BUndoSettle)
-              ed_chg(ed_dot(st, lo))
-            }
+            addr.AAt(lo, hi, e) -> ed_move(st, bufs, lo)
           }
         }
       }
@@ -1620,10 +1586,8 @@ fn do_pan(st, n) {
 fn do_caret(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      send(bufs, buffer.BUndoSettle)
       let l = car(lb_of(b, d))
-      let cb = fns(line_at(b, l), 0)
-      Ed(cmd_st, Doc(b, abs_of(b, l, cb), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_move(st, bufs, abs_of(b, l, fns(line_at(b, l), 0)))
     }
   }
 }
@@ -2757,46 +2721,42 @@ fn do_kill(st) {
   }
 }
 
-fn do_search(st, p2) {
+// `/` (rev = 0) and `?` (rev = 1) are the same prompt: an empty pattern is
+// `n`'s own notice ("No search pattern"; M0's "Pattern not found" wording was
+// unified away), and the pattern is parked in Cmd.pat with its direction byte
+// in front so n/N know which way to continue.
+fn do_search(st, p2) { search_cmd(st, p2, 0) }
+
+// `?`: first hit is strictly before the current dot.
+fn do_search_rev(st, p2) { search_cmd(st, p2, 1) }
+
+fn search_cmd(st, p2, rev) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+    Ed(_, Doc(b, d, _, _, _, _, _, _, _, _, _), _, _, _) ->
       if str.length(p2) == 0 {
-        // 空模式：和 `n` 同一个词（口径从 M0 的 "Pattern not found" 统一过来）
         ed_msg(st, "No search pattern")
       } else {
-        match addr.search_fwd(b, p2, 0) {
-          addr.AFailed(f) ->
-            Ed(Cmd(m, ci, pd, wld, "/" <> p2, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          addr.AAt(lo, hi, e) -> {
-            send(bufs, buffer.BUndoSettle)
-            Ed(Cmd(m, ci, pd, wld, "/" <> p2, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          }
-        }
+        let res = if rev == 0 { addr.search_fwd(b, p2, 0) } else { search_back_result(b, p2, d) }
+        let pre = if rev == 0 { "/" } else { "?" }
+        search_land(st, res, pre <> p2)
       }
-    }
   }
 }
 
-// `?` prompt: the mirror of do_search. First hit is strictly before the
-// current dot; failures wrap once and keep addr's exact wording, as `/` does.
-// The stored pattern carries `?` so n/N know which way to continue.
-fn do_search_rev(st, p2) {
+// The landing of a `/` / `?`: the parked pattern is written either way; a hit
+// settles the undo group and moves the dot; a failure keeps the dot and takes
+// addr's own wording. So `*`,`n`, `/` and `?` all report the same failure.
+fn search_land(st, res, sp) {
   match st {
-    Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      if str.length(p2) == 0 {
-        ed_msg(st, "No search pattern")
-      } else {
-        let sp = "?" <> p2
-        match search_back_result(b, p2, d) {
-          addr.AFailed(f) ->
-            Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          addr.AAt(lo, hi, e) -> {
-            send(bufs, buffer.BUndoSettle)
-            Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-          }
+    Ed(Cmd(m, ci, pd, wld, _, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
+      match res {
+        addr.AFailed(f) ->
+          Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        addr.AAt(lo, hi, e) -> {
+          send(bufs, buffer.BUndoSettle)
+          Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
       }
-    }
   }
 }
 
@@ -3680,24 +3640,12 @@ fn output_focus(st, txt) {
       let w0 = out_win_of(tr, fw, bufs, d, t, cf, sl, ae)
       match w0 {
         win.Win(_, _, ls0, _, _, lf, io, nm, _dy, cf2, sl2, ae2, nt0, nb0) -> {
-          let add_nl = added_lines(txt)
-          let add_bytes = str.length(txt)
-          let nl1 = nt0 + add_nl
-          let nb1 = nb0 + add_bytes
-          let ls1 = out_append_rev(ls0, txt)
-          match if out_over(nl1, nb1) { cap_lines_rev(ls1, nl1, nb1) } else { OutCap(ls1, 0, 0, nl1, nb1) } {
+          match out_cap_append(ls0, nt0, nb0, txt) {
             OutCap(ls2, dl, db, nt1, nb2) -> {
               send(bufs, buffer.BInsert(nb0, txt))
               if dl > 0 { send(bufs, buffer.BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
-              let mlen = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
-                            let d2 = out_shift_dot(d, db, mlen, nb2)
-              let tp_adj = out_shift_top(t, dl, nt1)
-              let follow = and(nt0 > 0, and(h > 0, t + h >= nt0))
-              let t2 = if follow {
-                if nt1 > h { nt1 - h } else { 0 }
-              } else {
-                tp_adj
-              }
+              let d2 = out_shift_dot(d, db, out_mlen(dl), nb2)
+              let t2 = out_follow_top(t, nt0, nt1, h, dl)
               let w2 = win.Win(fw, bufs, ls2, d2, t2, lf, io, nm, dy, cf2, sl2, ae2, nt1, nb2)
               Ed(cmd_st, Doc(b, d2, t2, pa, cf, dy, wio, bufs, an, sl, ae), Wins(win.put(tr, fw, w2), fw, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             }
@@ -3827,6 +3775,32 @@ fn out_shift_top(tp, dl, nt) {
   if x > hi { hi } else { x }
 }
 
+// ONE append to an output mirror: split the chunk once onto the newest-first
+// mirror, carry the incremental (lines, bytes) stats forward, and enforce the
+// retained bound here — `cap_lines_rev` says what the head trim dropped.
+fn out_cap_append(lsrev, nt0, nb0, txt) {
+  let nl1 = nt0 + added_lines(txt)
+  let nb1 = nb0 + str.length(txt)
+  let ls1 = out_append_rev(lsrev, txt)
+  if out_over(nl1, nb1) { cap_lines_rev(ls1, nl1, nb1) } else { OutCap(ls1, 0, 0, nl1, nb1) }
+}
+
+// What a head trim of dl lines costs the cursor: the marker line takes the
+// dropped rows' place (the dots then shift by the dropped bytes / marker).
+fn out_mlen(dl) { if dl > 0 { str.length(out_marker()) + 1 } else { 0 } }
+
+// The +output tail-follow decision after an append: the tail follows only when
+// the last line was already visible (`tail_follow_top`'s criterion); otherwise
+// the top merely shifts by whatever the head trim removed.
+fn out_follow_top(top, nt0, nt1, h, dl) {
+  let shift = out_shift_top(top, dl, nt1)
+  if and(nt0 > 0, and(h > 0, top + h >= nt0)) {
+    tail_follow_top(top, nt0, nt1, h)
+  } else {
+    shift
+  }
+}
+
 fn out_win_of(t, wid, bufs, d, tp, cf, sl, ae) {
   match win.get(t, wid) {
     cons(w0, _) -> w0
@@ -3838,33 +3812,21 @@ fn out_win_of(t, wid, bufs, d, tp, cf, sl, ae) {
 // Append to an output window, leaving file windows alone: the buffer actor gets
 // the bytes and the Win record gets the new mirror (the mirror is the editor's
 // last-known content, so a non-focused window needs no BView round trip).
-// tail_follow_top below is the same single criterion the focused path uses;
+// out_cap_append / out_follow_top are the same two steps output_focus runs;
 // h <= 0 means the window is not in a laid-out tree yet.
 fn out_push(w, txt, h) {
   match w {
     win.Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt0, nb0) -> {
       if io == 1 {
-        let add_nl = added_lines(txt)
-        let add_bytes = str.length(txt)
-        let nl1 = nt0 + add_nl
-        let nb1 = nb0 + add_bytes
-        let ls1 = out_append_rev(ls, txt)
-        match if out_over(nl1, nb1) { cap_lines_rev(ls1, nl1, nb1) } else { OutCap(ls1, 0, 0, nl1, nb1) } {
+        match out_cap_append(ls, nt0, nb0, txt) {
           OutCap(ls2, dl, db, nt1, nb2) -> {
-            let follow = and(nt0 > 0, and(h > 0, tp + h >= nt0))
-            let tp_adj = out_shift_top(tp, dl, nt1)
-            let tp2 = if follow {
-              if nt1 > h { nt1 - h } else { 0 }
-            } else {
-              tp_adj
-            }
-            let mlen = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
-            let dt2 = out_shift_dot(dt, db, mlen, nb2)
             if dl > 0 {
               send(bu, buffer.BTrimHead(db, out_trim_prefix(ls2)))
             } else {
               send(bu, buffer.BInsert(nb0, txt))
             }
+            let dt2 = out_shift_dot(dt, db, out_mlen(dl), nb2)
+            let tp2 = out_follow_top(tp, nt0, nt1, h, dl)
             win.Win(id, bu, ls2, dt2, tp2, lf, io, nm, dy, cf, sl, ae, nt1, nb2)
           }
         }
@@ -3904,17 +3866,16 @@ fn output_new(st, txt) {
   match st {
     Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let ob = buffer.start()
-      let ls0 = out_mirror(str.split(txt, "\n"), 1)
-      let nl0 = list.length(ls0)
-      let nb0 = str.length(txt)
-      match if out_over(nl0, nb0) { cap_lines_rev(ls0, nl0, nb0) } else { OutCap(ls0, 0, 0, nl0, nb0) } {
+      // an empty buffer is one (empty) line and no bytes: the same stats an
+      // append sets out from, so the first chunk takes the same path.
+      match out_cap_append(nil, 1, 0, txt) {
         OutCap(ls2, dl, db, nl2, nb2) -> {
           // Even the first chunk goes through BInsert; a cap only ever sends a
           // small BTrimHead. BLoad stays reserved for :oclear and file loads.
           send(ob, buffer.BInsert(0, txt))
           if dl > 0 { send(ob, buffer.BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
-          let d2 = if dl > 0 { str.length(out_marker()) + 1 } else { 0 }
-                    let br1 = win.buf_add(br, ob, "+output", 1, 0)
+          let d2 = out_mlen(dl)
+          let br1 = win.buf_add(br, ob, "+output", 1, 0)
           let ow = win.Win(nx, ob, ls2, d2, 0, 0, 1, "+output", 0, 0, win.SelNone, "1,$", nl2, nb2)
           Ed(cmd_st, doc_st, Wins(win.split_at(tr, fw, 0, ow), fw, rw, cc, pk, nx + 1, br1, mt0), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
@@ -5732,7 +5693,7 @@ fn y_find_repeat(st, ch, k) {
       let rec = y_rec(pd)
       if str.length(rec) == 0 { y_cancel(st) } else {
         let kind = if str.eq(ch, ";") { rec_kind(rec) } else { reverse_kind(rec_kind(rec)) }
-        let nd = y_find_hit(st, kind, rec_target(rec), k)
+        let nd = find_hit(st, kind, rec_target(rec), k)
         if nd < 0 { y_cancel(st) } else { yank_abs(st, mi(d, nd), ma(d, nd) + 1, 0) }
       }
     }
@@ -5747,7 +5708,7 @@ fn y_find_next(st, ev) {
       match st {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) -> {
           let kind = y_stage(pd)
-          let hit = y_find_hit(st, kind, ch, count_value(ci))
+          let hit = find_hit(st, kind, ch, count_value(ci))
           if hit < 0 { y_cancel(st) } else {
             yank_abs(st, mi(d, hit), ma(d, hit) + 1, 0)
           }
@@ -5757,7 +5718,11 @@ fn y_find_next(st, ev) {
   }
 }
 
-fn y_find_hit(st, kind, target, k) {
+// The ONE find-motion resolver, shared by the `f`/`F`/`t`/`T` jumps and the
+// `yf`/`yF`/`yt`/`yT` yank find: kind byte -> direction (f/t search forward
+// from cb+1, F/T backward from cb-1), and on a hit the landing byte (`t`
+// lands ON the byte before the match, `T` one after). -1 = miss.
+fn find_hit(st, kind, target, k) {
   match st {
     Ed(_, Doc(b, d, _, _, _, _, _, _, _, _, _), _, _, _) -> {
       let lb = lb_of(b, d)
@@ -5854,27 +5819,14 @@ fn find_back(ln, i, tc, left) {
 fn find_jump(st, kind, target, k, rec, save) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      let lb = lb_of(b, d)
-      let l = car(lb)
-      let cb = car(cdr(lb))
-      let ln = line_at(b, l)
-      let tc = str.char_at(target, 0)
-      let kc = str.char_at(kind, 0)
-      let hit = if kc == 102 || kc == 116 {
-        find_fwd(ln, cb + 1, str.length(ln), tc, k)
-      } else {
-        find_back(ln, cb - 1, tc, k)
-      }
+      let hit = find_hit(st, kind, target, k)
       if hit < 0 {
         Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st,
            Msg("Pattern not found: " <> target, 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
-        let land = if kc == 116 { back_char(ln, hit) } else {
-          if kc == 84 { mi(hit + step_w(ln, hit), str.length(ln)) } else { hit }
-        }
         send(bufs, buffer.BUndoSettle)
         let rec2 = if save == 1 { make_find_rec(kind, target) } else { rec }
-        Ed(Cmd(m, "", rec2, wld, p, qs), Doc(b, abs_of(b, l, land), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st,
+        Ed(Cmd(m, "", rec2, wld, p, qs), Doc(b, hit, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st,
            Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
     }
@@ -5953,10 +5905,7 @@ fn do_percent(st, k) {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let lb = lb_of(b, d)
       let nd = percent_n(b, car(lb), car(cdr(lb)), k)
-      if nd < 0 { ed_chg(st) } else {
-        send(bufs, buffer.BUndoSettle)
-        ed_chg(ed_dot(st, nd))
-      }
+      if nd < 0 { ed_chg(st) } else { ed_move(st, bufs, nd) }
     }
   }
 }
@@ -6030,10 +5979,7 @@ fn do_para(st, forward, k) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let nd = para_n(b, d, forward, k)
-      if nd < 0 { ed_chg(st) } else {
-        send(bufs, buffer.BUndoSettle)
-        ed_chg(ed_dot(st, nd))
-      }
+      if nd < 0 { ed_chg(st) } else { ed_move(st, bufs, nd) }
     }
   }
 }
