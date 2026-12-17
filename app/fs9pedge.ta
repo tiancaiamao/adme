@@ -290,11 +290,18 @@ fn ctl_prefix(c, prefix) {
   else { str.eq(str.substr(c, 0, str.length(prefix)), prefix) }
 }
 
+// the /ctl verbs the editor takes whole: the bare verbs plus the ones whose
+// argument rides after a space. (Both arms of ctl_write's chain below sent the
+// same reply_data — they differ only in which verbs they accept.)
+fn ctl_ok(c) {
+  list.member(c, ["put", "get", "del", "dot=addr", "new", "focus", "display"]) ||
+    ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "open-here ") ||
+    ctl_prefix(c, "echo ") || ctl_prefix(c, "focus ") || ctl_prefix(c, "display ")
+}
+
 fn ctl_write(ed, data) {
   let c = trim_nl(data)
-  if str.eq(c, "put") || str.eq(c, "get") || str.eq(c, "del") || str.eq(c, "dot=addr") {
-    reply_data(ed, editor.EdCtl(c, self()), c)
-    } else if str.eq(c, "new") || ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "open-here ") || ctl_prefix(c, "echo ") || str.eq(c, "focus") || ctl_prefix(c, "focus ") || str.eq(c, "display") || ctl_prefix(c, "display ") {
+  if ctl_ok(c) {
     reply_data(ed, editor.EdCtl(c, self()), c)
   } else {
     match str.split(c, "=") {

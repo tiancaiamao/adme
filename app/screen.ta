@@ -228,10 +228,7 @@ fn dl(t, y, x, h, w, si, li, tops) {
       }
     }
     win.LSplit(d, wa, wb, a, b) -> {
-      let sep = if d == 0 { h_sep(h) } else { 1 }
-      let avail = if d == 0 { h - sep } else { w - 1 }
-      let sb = share_of(a, b, wa, wb, avail, d)
-      let sa = avail - sb
+      let e = extent(d, a, b, wa, wb, h, w)
       let na = win.nleaves(a)
       let nb = win.nleaves(b)
       let aa = na * wa
@@ -241,12 +238,12 @@ fn dl(t, y, x, h, w, si, li, tops) {
         <> " wt=" <> str.from_int(wa) <> ":" <> str.from_int(wb)
         <> " cnt=" <> str.from_int(na) <> ":" <> str.from_int(nb)
         <> " A=" <> str.from_int(aa) <> " B=" <> str.from_int(bb)
-        <> " avail=" <> str.from_int(avail) <> " a=" <> str.from_int(sa)
-        <> " b=" <> str.from_int(sb) <> out
-      match dl(a, y, x, if d == 0 { sa } else { h }, if d == 0 { w } else { sa }, si + 1, li, tops) {
+        <> " avail=" <> str.from_int(e.avail) <> " a=" <> str.from_int(e.sa)
+        <> " b=" <> str.from_int(e.sb) <> out
+      match dl(a, y, x, if d == 0 { e.sa } else { h }, if d == 0 { w } else { e.sa }, si + 1, li, tops) {
         DumpLayout(ra_si, ra_li, ra_tops, ra_lines) ->
-          match dl(b, if d == 0 { y + sa + sep } else { y }, if d == 0 { x } else { x + sa + 1 },
-            if d == 0 { sb } else { h }, if d == 0 { w } else { sb },
+          match dl(b, if d == 0 { y + e.sa + e.sep } else { y }, if d == 0 { x } else { x + e.sa + 1 },
+            if d == 0 { e.sb } else { h }, if d == 0 { w } else { e.sb },
             ra_si, ra_li, ra_tops) {
             DumpLayout(rb_si, rb_li, rb_tops, rb_lines) ->
               DumpLayout(rb_si, rb_li, rb_tops,
@@ -260,19 +257,14 @@ fn dl(t, y, x, h, w, si, li, tops) {
 fn solve(t, y, x, h, w) {
   match t {
     win.LLeaf(_) -> cons(win.Geo(y, x, h, w), nil)
-    win.LSplit(d, wa, wb, a, b) ->
+    win.LSplit(d, wa, wb, a, b) -> {
+      let e = extent(d, a, b, wa, wb, h, w)
       if d == 0 {
-        let sep = h_sep(h)
-        let avail = h - sep
-        let sb = share_of(a, b, wa, wb, avail, 0)
-        let sa = avail - sb
-        list.append(solve(a, y, x, sa, w), solve(b, y + sa + sep, x, sb, w))
+        list.append(solve(a, y, x, e.sa, w), solve(b, y + e.sa + e.sep, x, e.sb, w))
       } else {
-        let avail = w - 1
-        let sb = share_of(a, b, wa, wb, avail, 1)
-        let sa = avail - sb
-        list.append(solve(a, y, x, h, sa), solve(b, y, x + sa + 1, h, sb))
+        list.append(solve(a, y, x, h, e.sa), solve(b, y, x + e.sa + 1, h, e.sb))
       }
+    }
   }
 }
 
@@ -285,6 +277,18 @@ fn h_sep(h) {
   } else {
     0
   }
+}
+
+// one split node's solved extents: the gap (`sep`), the space left for the two
+// sides (`avail`) and the a/b shares — one algorithm, read by all three walks
+// over the tree (solve / dump_layout / sep_walk).
+type Extent { Extent(sep: Int, avail: Int, sa: Int, sb: Int) }
+
+fn extent(d, a, b, wa, wb, h, w) -> Extent {
+  let sep = if d == 0 { h_sep(h) } else { 1 }
+  let avail = if d == 0 { h - sep } else { w - 1 }
+  let sb = share_of(a, b, wa, wb, avail, d)
+  Extent(sep, avail, avail - sb, sb)
 }
 
 // the b side's share. A dir=0 split with an output LEAF in b keeps the M1
@@ -365,35 +369,29 @@ pub fn seps(rows, cols, t, fw, panes) -> SepWalk {
 fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) -> SepWalk {
   match t {
     win.LLeaf(_) -> SepWalk(ar, ac, cells)
-    win.LSplit(d, wa, wb, a, b) ->
+    win.LSplit(d, wa, wb, a, b) -> {
+      let e = extent(d, a, b, wa, wb, h, w)
+      let na = win.nleaves(a)
       if d == 0 {
-        let sep = h_sep(h)
-        let avail = h - sep
-        let sb = share_of(a, b, wa, wb, avail, 0)
-        let sa = avail - sb
-        let na = win.nleaves(a)
-        let r1 = sep_walk(a, y, x, sa, w, base, fw, panes, n, ar, ac, cells)
-        let r2 = sep_walk(b, y + sa + sep, x, sb, w, base + na, fw, panes, n, r1.rows, r1.cols, r1.cells)
-        if sep == 1 {
+        let r1 = sep_walk(a, y, x, e.sa, w, base, fw, panes, n, ar, ac, cells)
+        let r2 = sep_walk(b, y + e.sa + e.sep, x, e.sb, w, base + na, fw, panes, n, r1.rows, r1.cols, r1.cells)
+        if e.sep == 1 {
           let inv = if win.has_wid(b, fw) { 1 } else { 0 }
           let p = pane_idx(panes, base + na)
-          SepWalk(cons(SepR(y + sa, x, w, inv, sep_tag(p, base + na + 1, n)), r2.rows),
+          SepWalk(cons(SepR(y + e.sa, x, w, inv, sep_tag(p, base + na + 1, n)), r2.rows),
             r2.cols, r2.cells + w)
         } else {
           r2
         }
       } else {
-        let avail = w - 1
-        let sb = share_of(a, b, wa, wb, avail, 1)
-        let sa = avail - sb
-        let na = win.nleaves(a)
-        let r1 = sep_walk(a, y, x, h, sa, base, fw, panes, n, ar, ac, cells)
-        let r2 = sep_walk(b, y, x + sa + 1, h, sb, base + na, fw, panes, n, r1.rows, r1.cols, r1.cells)
+        let r1 = sep_walk(a, y, x, h, e.sa, base, fw, panes, n, ar, ac, cells)
+        let r2 = sep_walk(b, y, x + e.sa + 1, h, e.sb, base + na, fw, panes, n, r1.rows, r1.cols, r1.cells)
         // NOTE: SepC carries NO inverse flag — the vertical gutter is plain
         // ASCII with zero SGR (§4.7.8); the old "does the gutter border the
         // focus" bit had no consumer and is gone (sc_cells below).
-        SepWalk(r2.rows, cons(SepC(x + sa, y, h), r2.cols), r2.cells + h)
+        SepWalk(r2.rows, cons(SepC(x + e.sa, y, h), r2.cols), r2.cells + h)
       }
+    }
   }
 }
 
@@ -470,30 +468,15 @@ fn collect_runs(hits, abs, line_str, cols) {
   }
 }
 
-// Ascending-by-col insertion sort (hits per line are few; keeps golden
-// output stable regardless of the caller's hit order).
-fn sort_runs(rs) {
-  match rs {
-    nil -> nil
-    cons(h, t) -> ins_run(h, sort_runs(t))
-  }
-}
-
-fn ins_run(r, rs) {
-  match rs {
-    nil -> cons(r, nil)
-    cons(h, t) ->
-      match r {
-        StyleRun(c, _, _) ->
-          match h {
-            StyleRun(hc, _, _) ->
-              if c < hc {
-                cons(r, rs)
-              } else {
-                cons(h, ins_run(r, t))
-              }
-          }
-      }
+// Ascending-by-col order for the runs on one line — the insertion sort itself
+// lives in syntax.sort_runs (same algorithm as the semantic runs there; hits
+// per line are few, and the order keeps golden output stable whatever the
+// caller's hit order is).
+fn style_before(a, b) {
+  match a {
+    StyleRun(c, _, _) -> match b {
+      StyleRun(hc, _, _) -> c < hc
+    }
   }
 }
 
@@ -506,8 +489,8 @@ pub fn runs_of(hits, sel, abs, line_str, cols) {
 // is required (sorting is not enough): the renderer takes the FIRST covering
 // run, so an earlier syntax run would otherwise mask a later search run.
 fn runs_of_syn(hits, sel, syn, abs, line_str, cols) {
-  let upper = sort_runs(list.append(collect_runs(hits, abs, line_str, cols), collect_sel(sel, abs, line_str, cols)))
-  sort_runs(list.append(upper, below_runs(syn_runs(syn, abs, cols), upper)))
+  let upper = syntax.sort_runs(list.append(collect_runs(hits, abs, line_str, cols), collect_sel(sel, abs, line_str, cols)), style_before)
+  syntax.sort_runs(list.append(upper, below_runs(syn_runs(syn, abs, cols), upper)), style_before)
 }
 
 fn syn_runs(syn, abs, cols) {
