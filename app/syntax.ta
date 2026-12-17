@@ -108,12 +108,6 @@ pub fn off() { Cfg(0, "", "", nil, nil) }
 pub fn enabled(c) {
   match c { Cfg(on, _, _, _, _) -> on }
 }
-pub fn parser_dir(c) {
-  match c { Cfg(_, p, _, _, _) -> p }
-}
-pub fn query_dir(c) {
-  match c { Cfg(_, _, q, _, _) -> q }
-}
 
 // load(): same path rule as C2's theme.load(). No HOME -> no config -> off.
 pub fn load() {
@@ -132,7 +126,7 @@ pub fn load() {
 
 // from_text(): pure config parse. Same-name [filetypes.*] replaces the builtin
 // rule; a new section adds a rule. No config text still means all 7 builtins.
-pub fn from_text(text, home, base) {
+pub fn from_text(text, home, base) -> Cfg {
           let doc = toml.parse(text)
   let es = doc.entries
   let p = str_val(es, cons("tree_sitter", cons("parser_dir", nil)), "~/.adme/tree-sitter/parsers")
@@ -345,7 +339,7 @@ pub fn over_budget(elapsed_ms) {
   if elapsed_ms > FRAME_BUDGET_MS { 1 } else { 0 }
 }
 
-fn frame_query(c, path, first, ctx, win, top, total, cols, vis_n) {
+fn frame_query(c : Cfg, path, first, ctx, win, top, total, cols, vis_n) {
 
   match c {
     Cfg(on, _, _, _, _) -> {
@@ -355,8 +349,8 @@ fn frame_query(c, path, first, ctx, win, top, total, cols, vis_n) {
           any_too_long(ctx, LINE_CAP) == 1 {
         Frame(nil, "")
       } else {
-        let so = parser_dir(c) <> "/" <> lang <> ".so"
-        let q = query_dir(c) <> "/" <> lang <> "/highlights.scm"
+        let so = c.parser_dir <> "/" <> lang <> ".so"
+        let q = c.query_dir <> "/" <> lang <> "/highlights.scm"
         let op = ts.open(so, lang, q)
         if str.eq(field(op, 0), "err") {
           Frame(nil, load_msg(c, lang, op))

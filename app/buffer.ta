@@ -258,8 +258,8 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
     // single forward op list, which becomes a single undo transaction.
     BDotRepeat(pos, times, reply) -> {
       let rr = dot_apply(h, dot, pos, times, nil)
-      let ops = dot_ops(rr)
-      let newpos = dot_pos(rr)
+      let ops = rr.ops
+      let newpos = rr.pos
       if null?(ops) {
         send(reply, BDotRepeated(pos, nil))
         buffer_loop(h, closed_after(cur, closed, next), nil, 0, und, saved, next_after(cur, next), dot)
@@ -362,14 +362,6 @@ fn next_after(cur, next) {
   if null?(cur) { next } else { next + 1 }
 }
 
-fn dot_pos(r) {
-  match r { DotResult(p, _) -> p }
-}
-
-fn dot_ops(r) {
-  match r { DotResult(_, o) -> o }
-}
-
 
 // ---- B5: the single text-change record ----------------------------------
 //
@@ -424,7 +416,7 @@ fn first_ins_pos(ops) {
 
 // Apply the record `times` times at `pos`. `acc` is newest-first; the reply
 // gets the reversed (forward) list so the editor can mirror bytes verbatim.
-fn dot_apply(h, act, pos, times, acc) {
+fn dot_apply(h, act, pos, times, acc) -> DotResult {
   if times <= 0 {
     DotResult(pos, list.reverse(acc))
   } else {

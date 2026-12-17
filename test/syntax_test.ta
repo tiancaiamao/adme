@@ -129,8 +129,8 @@ fn main() {
 
   // ---- 1. config shape and the three ad matching rules ----
   let fails = fails + ck_int("config is enabled when parsed", syntax.enabled(cfg), 1)
-  let fails = fails + ck_str("parser_dir tilde expansion", syntax.parser_dir(cfg), "/home/u/.adme/p")
-  let fails = fails + ck_str("query_dir tilde expansion", syntax.query_dir(cfg), "/home/u/.adme/q")
+  let fails = fails + ck_str("parser_dir tilde expansion", cfg.parser_dir, "/home/u/.adme/p")
+  let fails = fails + ck_str("query_dir tilde expansion", cfg.query_dir, "/home/u/.adme/q")
   let fails = fails + ck_str("extension match", syntax.detect(cfg, "a.rs", ""), "rust")
   let fails = fails + ck_str("filename exact match", syntax.detect(cfg, "/x/Rakefile", ""), "rust")
   let fails = fails + ck_str("first_lines prefix match", syntax.detect(cfg, "script", "#!/bin/sh\n"), "shebang")
@@ -147,7 +147,7 @@ fn main() {
   let seven = seven + (if str.eq(syntax.detect(def, "a.scm", ""), "scheme") { 1 } else { 0 })
   let seven = seven + (if str.eq(syntax.detect(def, "a.ta", ""), "tinyactor") { 1 } else { 0 })
   let fails = fails + ck_int("all eight built-in extensions", seven, 8)
-  let fails = fails + ck_str("builtin query dir", syntax.query_dir(def), "/home/u/.adme/tree-sitter/queries")
+  let fails = fails + ck_str("builtin query dir", def.query_dir, "/home/u/.adme/tree-sitter/queries")
 
   // a same-name section REPLACES the built-in rule; a new section ADDS one
   let over = syntax.from_text("[filetypes.json]\nextensions = [\"js\"]\n", "/home/u", "/home/u/.adme")

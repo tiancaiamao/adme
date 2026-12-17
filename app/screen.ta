@@ -835,7 +835,7 @@ fn build2(rows, cols, header, panes : List(Pane), t, fw, cur_line, cur_byte, cmd
   let fh = nth_rect(rects, fi, 2)
   let fwid = nth_rect(rects, fi, 3)
   // Rows are already screen rows, so the rect-row caret needs no compaction.
-  let gcur = place_cursor_g(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, fp.lines, vis_gw(fv), vis_lft(fv))
+  let gcur = place_cursor_g(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, fp.lines, fv.gw, fv.lft)
   let lcur = place_cursor(rows, cols, fx, fwid, fh, fy, top_of(fp), cur_line, cur_byte, cmd, fp.lines)
 
   Screen(rows, cols, body, cmd, lcur, hdr, mrow, mode, Disp(dbody, gcur))
@@ -845,22 +845,13 @@ fn build2(rows, cols, header, panes : List(Pane), t, fw, cur_line, cur_byte, cmd
 // pair but the cursor wants the slice)
 // The legacy `body` channel has no gutter and no syntax: same Vis shape with
 // gw/lft zeroed, so rows2/leaf_cells run ONE body for both channels.
-fn vis_strip(v) {
-  match v { Vis(_, tp, _, ls) -> Vis(0, tp, 0, ls) }
-}
+fn vis_strip(v) { Vis(..v, gw: 0, lft: 0) }
 
 fn vis_strip_all(vs) {
   match vs {
     nil -> nil
     cons(v, t) -> cons(vis_strip(v), vis_strip_all(t))
   }
-}
-
-fn vis_gw(v) {
-  match v { Vis(gw, _, _, _) -> gw }
-}
-fn vis_lft(v) {
-  match v { Vis(_, _, lf, _) -> lf }
 }
 
 // each leaf's visible slice paired with its viewport top (the top rides along
