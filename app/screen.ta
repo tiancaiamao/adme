@@ -20,7 +20,6 @@ import "tinyactor:lib/list"
 
 type Cell { Cell(x: Int, w: Int, text: String, runs: List(StyleRun)) }
 type Vis { Vis(gw: Int, top: Int, lft: Int, lines: List(String)) }
-type Vis0 { Vis0(top: Int, lines: List(String)) }
 type DumpLayout { DumpLayout(si: Int, li: Int, tops: List(Int), lines: List(String)) }
 
 // M1-T2 (design §4.7.3): the part of a SELECTION that lands on one body line —
@@ -492,10 +491,6 @@ fn style_before(a, b) {
   }
 }
 
-pub fn runs_of(hits, sel, abs, line_str, cols) {
-  runs_of_syn(hits, sel, nil, abs, line_str, cols)
-}
-
 // Syntax is the BOTTOM layer: search / dot / error runs are computed first,
 // then every part of a syntax run that they cover is removed. That subtraction
 // is required (sorting is not enough): the renderer takes the FIRST covering
@@ -565,19 +560,12 @@ fn collect_sel(sel, abs, line_str, cols) {
 
 // ---- body construction ----
 
-fn make_body(bl, abs, cols, hits, sel) {
-  match bl {
-    nil -> nil
-    cons(h, t) ->
-      cons(Row(truncate(h, cols), runs_of(hits, sel, abs, h, cols)),
-        make_body(t, abs + 1, cols, hits, sel))
-  }
-}
-
-fn nth_line(lines, i) {
-  match lines {
-    nil -> ""
-    cons(h, t) -> if i <= 0 { h } else { nth_line(t, i - 1) }
+// Nth-or-default. Every index lookup in this file is the same narrow walk;
+// the default is data (a line's "", a pane's empty Vis, nil for "absent").
+fn nth_or(xs, i, dflt) {
+  match xs {
+    nil -> dflt
+    cons(h, t) -> if i <= 0 { h } else { nth_or(t, i - 1, dflt) }
   }
 }
 
@@ -605,7 +593,7 @@ fn place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline,
   } else {
     if bh > 0 {
       let idx = view.clamp(cur_line - top, 0, bh - 1)
-      let ln = nth_line(lines, top + idx)
+      let ln = nth_or(lines, top + idx, "")
       // col_of_byte is a PANE-LOCAL column: shift it by the gutter `gw` and
       // the left offset `lf`, clamp it inside the pane's own [gw, fw-1] (the
       // caret never sits in the gutter), THEN translate by fx — clamping a
@@ -768,14 +756,17 @@ fn clip_runs(rs, lo, hi) {
   }
 }
 
-fn make_body_g(bl, abs, cols, gw, lf, hits, sel, syn) {
+// The 1-D (single pane) body builder, shared with the 2-D channel: pane_rows
+// passes gw/lf = 0 and syn = nil, which is exactly the pre-M3.5 form
+// (truncate(h, cols), runs_of = runs_of_syn with nil).
+fn make_body(bl, abs, cols, gw, lf, hits, sel, syn) {
   match bl {
     nil -> nil
     cons(h, t) -> {
       let w = cols - gw
       let rs = clip_runs(shift_runs(runs_of_syn(hits, sel, syn, abs, h, w + lf), gw - lf), gw, gw + w)
       cons(Row(num_prefix(abs + 1, gw) <> slice_cols(h, lf, w), rs),
-        make_body_g(t, abs + 1, cols, gw, lf, hits, sel, syn))
+        make_body(t, abs + 1, cols, gw, lf, hits, sel, syn))
     }
   }
 }
@@ -787,7 +778,7 @@ fn pane_rows_g(panes : List(Pane), bh, cols, hits, sel, syn, acc) {
       let ls = p.lines
       let gw = gutter_width(p.ntot, cols)
       let lf = lft_of_pane(p)
-      list.append(acc, make_body_g(view.visible(ls, top_of(p), bh), top_of(p), cols, gw, lf, hits, sel, syn))
+      list.append(acc, make_body(view.visible(ls, top_of(p), bh), top_of(p), cols, gw, lf, hits, sel, syn))
     }
   }
 }
@@ -831,13 +822,13 @@ fn build2(rows, cols, header, panes : List(Pane), t, fw, cur_line, cur_byte, cmd
   let vis = vis_all(panes, rects)
   let vis0 = vis_strip_all(vis)
   let bh = body_h(rows)
-  let body = rows2(1, bh, rects, vis0, srws, scls, fi, hits, sel, nil)
-  let dbody = rows2_g(1, bh, rects, vis, srws, scls, fi, hits, sel, syn, nil)
+  let body = rows2(1, bh, rects, vis0, srws, scls, fi, hits, sel, nil, nil)
+  let dbody = rows2(1, bh, rects, vis, srws, scls, fi, hits, sel, syn, nil)
   let fp = pane_idx(panes, fi)
   let hdr = hdr_row(header, mode, cols)
   let cmd = truncate(cmdline, cols)
   let mrow = msg_row(message, msg_err, cols)
-  let fv = nth_vis(vis, fi)
+  let fv = nth_or(vis, fi, Vis(0, 0, 0, nil))
   // the focus rectangle's 4 sides (win.Geo order is y, x, h, w)
   let fy = nth_rect(rects, fi, 0)
   let fx = nth_rect(rects, fi, 1)
@@ -852,8 +843,10 @@ fn build2(rows, cols, header, panes : List(Pane), t, fw, cur_line, cur_byte, cmd
 
 // the focus leaf's visible slice (lines only — the top rides along in the
 // pair but the cursor wants the slice)
+// The legacy `body` channel has no gutter and no syntax: same Vis shape with
+// gw/lft zeroed, so rows2/leaf_cells run ONE body for both channels.
 fn vis_strip(v) {
-  match v { Vis(_, tp, _, ls) -> Vis0(tp, ls) }
+  match v { Vis(_, tp, _, ls) -> Vis(0, tp, 0, ls) }
 }
 
 fn vis_strip_all(vs) {
@@ -889,70 +882,17 @@ fn vis_all(panes : List(Pane), rects) {
 // cells), left to right, or an EMPTY row when no cell covers it. An underfilled
 // pane does not pull its neighbours up: split panes keep their solved screen
 // rows, and both channels (legacy dump + gutter display) have exactly bh rows.
-fn rows2(y, bh, rects, vis, srws, scls, fi, hits, sel, acc) {
+// `syn` is nil for the legacy body channel (runs_of is runs_of_syn with nil)
+// and the loaded syntax for the display channel — the only difference.
+fn rows2(y, bh, rects, vis, srws, scls, fi, hits, sel, syn, acc) {
   if y > bh {
     list.reverse(acc)
   } else {
     let cells = sort_cells(list.append(
-      leaf_cells(y, rects, vis, fi, hits, sel, nil),
+      leaf_cells(y, rects, vis, fi, hits, sel, syn, nil),
       sep_cells_at(y, srws, scls, nil)))
-    rows2(y + 1, bh, rects, vis, srws, scls, fi, hits, sel,
+    rows2(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, syn,
       cons(if null?(cells) { Row("", nil) } else { compose_row(cells, 0, "", nil) }, acc))
-  }
-}
-
-// The gutter/lft counterpart of rows2 (display-only; never dumped).
-fn rows2_g(y, bh, rects, vis, srws, scls, fi, hits, sel, syn, acc) {
-  if y > bh {
-    list.reverse(acc)
-  } else {
-    let cells = sort_cells(list.append(
-      leaf_cells_g(y, rects, vis, fi, hits, sel, syn, nil),
-      sep_cells_at(y, srws, scls, nil)))
-    rows2_g(y + 1, bh, rects, vis, srws, scls, fi, hits, sel, syn,
-      cons(if null?(cells) { Row("", nil) } else { compose_row(cells, 0, "", nil) }, acc))
-  }
-}
-
-fn nth_vis(vs, i) {
-  match vs {
-    nil -> Vis(0, 0, 0, nil)
-    cons(h, t) -> if i <= 0 { h } else { nth_vis(t, i - 1) }
-  }
-}
-
-// Pre-M3.5 leaf cell construction: the legacy `body` captured by screen.dump.
-fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
-  match rects {
-    nil -> acc
-    cons(win.Geo(ry, rx, rh, rw2), rt) ->
-      match vis {
-        cons(v, vt) -> {
-          match v {
-            Vis0(tp, lines) -> {
-          let oy = y - ry
-          if oy >= 0 && oy < rh {
-            match nth_line_p(lines, oy) {
-              nil -> leaf_cells(y, rt, vt, fi - 1, hits, sel, acc)
-              cons(ln, _) -> {
-                let runs = if fi == 0 {
-                  shift_runs(runs_of(hits, sel, tp + oy, ln, rw2), rx)
-                } else {
-                  nil
-                }
-                leaf_cells(y, rt, vt, fi - 1, hits, sel,
-                  cons(Cell(rx, rw2, truncate(ln, rw2), runs), acc))
-              }
-            }
-          } else {
-            leaf_cells(y, rt, vt, fi - 1, hits, sel, acc)
-          }
-            }
-          }
-        }
-        nil -> acc
-      }
-    nil -> acc
   }
 }
 
@@ -963,7 +903,12 @@ fn leaf_cells(y, rects, vis, fi, hits, sel, acc) {
 // (T5b-FIX1): every cell emits its style runs in ROW-ABSOLUTE columns at
 // CONSTRUCTION time (leaf: shift_runs(..., rx) here; separators: they already
 // know their x). compose_row only concatenates — it never translates a run.
-fn leaf_cells_g(y, rects, vis, fi, hits, sel, syn, acc) {
+//
+// ONE body for both channels: a gutter (gw) and a left scroll offset (lft) are
+// the only inputs the display channel adds. The legacy `body` captured by
+// screen.dump passes Vis(0, tp, 0, lines) and syn = nil, so every gw/lft term
+// and the syntax layer below degenerate to the pre-M3.5 form.
+fn leaf_cells(y, rects, vis, fi, hits, sel, syn, acc) {
   match rects {
     nil -> acc
     cons(win.Geo(ry, rx, rh, rw2), rt) ->
@@ -974,9 +919,9 @@ fn leaf_cells_g(y, rects, vis, fi, hits, sel, syn, acc) {
             Vis(gw, tp, lf, lines) -> {
           let oy = y - ry
           if oy >= 0 && oy < rh {
-            match nth_line_p(lines, oy) {
-              nil -> leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn, acc)
-              cons(ln, _) -> {
+            match nth_or(lines, oy, nil) {
+              nil -> leaf_cells(y, rt, vt, fi - 1, hits, sel, syn, acc)
+              ln -> {
                 let tw = rw2 - gw
                 let runs = if fi == 0 {
                   clip_runs(shift_runs(runs_of_syn(hits, sel, syn, tp + oy, ln, tw + lf), rx + gw - lf), rx + gw, rx + rw2)
@@ -984,24 +929,17 @@ fn leaf_cells_g(y, rects, vis, fi, hits, sel, syn, acc) {
                   nil
                 }
                 let sruns = if gw > 0 { cons(StyleRun(rx, gw, "signcol"), nil) } else { nil }
-                leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn,
+                leaf_cells(y, rt, vt, fi - 1, hits, sel, syn,
                   cons(Cell(rx, rw2, num_prefix(tp + oy + 1, gw) <> slice_cols(ln, lf, tw), list.append(sruns, runs)), acc))
               }
             }
           } else {
-            leaf_cells_g(y, rt, vt, fi - 1, hits, sel, syn, acc)
+            leaf_cells(y, rt, vt, fi - 1, hits, sel, syn, acc)
           }
             }
           }
         }
       }
-  }
-}
-
-fn nth_line_p(lines, i) {
-  match lines {
-    nil -> nil
-    cons(h, t) -> if i <= 0 { cons(h, nil) } else { nth_line_p(t, i - 1) }
   }
 }
 
@@ -1130,7 +1068,7 @@ fn pane_rows(panes, bh, cols, hits, sel) {
     nil -> nil
     cons(p, _) -> {
       let tp = top_of(p)
-      make_body(view.visible(p.lines, tp, bh), tp, cols, hits, sel)
+      make_body(view.visible(p.lines, tp, bh), tp, cols, 0, 0, hits, sel, nil)
     }
   }
 }
