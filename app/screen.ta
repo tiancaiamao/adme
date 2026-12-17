@@ -436,6 +436,30 @@ fn trunc_at(s, i, cols, col, acc) {
 
 // ---- search-hit runs ----
 
+// One [st, en) byte span on line `abs` -> at most one run, in display
+// columns clipped to the row width (cols). Both a search hit and a selection
+// span answer exactly this (only the tag differs); a span on another line,
+// an empty one, or one that starts at/after the row edge answers nil.
+// `en` past the line end is clamped here — a selection anchor can sit beyond
+// the last byte, a search hit never does.
+fn span_run(line_str, st, en, cols, tag) {
+  let n = str.length(line_str)
+  let e = if en > n { n } else { en }
+  let c0 = view.col_of_byte(line_str, st)
+  let c1 = view.col_of_byte(line_str, e)
+  let len = c1 - c0
+  if len <= 0 {
+    nil
+  } else {
+    let len2 = if c0 + len > cols { cols - c0 } else { len }
+    if len2 <= 0 {
+      nil
+    } else {
+      cons(StyleRun(c0, len2, tag), nil)
+    }
+  }
+}
+
 // One hit -> at most one run on line `abs` (display columns, clipped to
 // cols). Hits on other lines -> nil.
 fn hit_run(h, abs, line_str, cols) {
@@ -444,19 +468,7 @@ fn hit_run(h, abs, line_str, cols) {
       if ln != abs {
         nil
       } else {
-        let c0 = view.col_of_byte(line_str, st)
-        let c1 = view.col_of_byte(line_str, en)
-        let len = c1 - c0
-        if len <= 0 {
-          nil
-        } else {
-          let len2 = if c0 + len > cols { cols - c0 } else { len }
-          if len2 <= 0 {
-            nil
-          } else {
-            cons(StyleRun(c0, len2, "search"), nil)
-          }
-        }
+        span_run(line_str, st, en, cols, "search")
       }
   }
 }
@@ -539,21 +551,7 @@ fn sel_run(sp, abs, line_str, cols) {
       if ln != abs {
         nil
       } else {
-        let n = str.length(line_str)
-        let e = if en > n { n } else { en }
-        let c0 = view.col_of_byte(line_str, st)
-        let c1 = view.col_of_byte(line_str, e)
-        let len = c1 - c0
-        if len <= 0 {
-          nil
-        } else {
-          let len2 = if c0 + len > cols { cols - c0 } else { len }
-          if len2 <= 0 {
-            nil
-          } else {
-            cons(StyleRun(c0, len2, "dot"), nil)
-          }
-        }
+        span_run(line_str, st, en, cols, "dot")
       }
   }
 }
@@ -592,7 +590,12 @@ fn nth_line(lines, i) {
 // pane across a vertical gutter). `bot` is the pane's first screen row, `fx`/
 // `fw` its column span (the single-window pane is 0/cols — the pre-M1 clamp,
 // byte for byte). Degenerate windows (no body): caret drops to the cmdline row.
-fn place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines) {
+//
+// `gw`/`lf` are the pane's gutter width and horizontal viewport offset. A
+// single-window pane is 0/0; the gutter/left-offset panes (place_cursor) pass
+// the same two numbers their layout used, so caret and drawn columns can
+// never disagree.
+fn place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines, gw, lf) {
   let maxrow = if rows > 0 { rows - 1 } else { 0 }
   if str.length(cmdline) > 0 {
     // the cmdline is ONE global screen row (drawn by row_at from Screen.cmdline,
@@ -603,17 +606,26 @@ fn place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, l
     if bh > 0 {
       let idx = view.clamp(cur_line - top, 0, bh - 1)
       let ln = nth_line(lines, top + idx)
-      // col_of_byte is a PANE-LOCAL column: clamp it inside the pane's own
-      // width first, THEN translate by fx — clamping a local column against
-      // the absolute bounds [fx, fx+fw-1] pushes every column left of fx
-      // back onto the pane's first column (the fx>0 caret-never-moves bug).
-      Cursor(bot + idx, fx + view.clamp(view.col_of_byte(ln, cur_byte), 0, fw - 1))
+      // col_of_byte is a PANE-LOCAL column: shift it by the gutter `gw` and
+      // the left offset `lf`, clamp it inside the pane's own [gw, fw-1] (the
+      // caret never sits in the gutter), THEN translate by fx — clamping a
+      // local column against the absolute bounds [fx, fx+fw-1] pushes every
+      // column left of fx back onto the pane's first column (the fx>0
+      // caret-never-moves bug). gw=lf=0 reduces this to the pre-M1 clamp.
+      let c = view.clamp(view.col_of_byte(ln, cur_byte) - lf + gw, gw, fw - 1)
+      Cursor(bot + idx, fx + c)
     } else {
       let r = cmdline_row(rows)
       let r2 = if r >= 0 { r } else { header_row(rows) }
       Cursor(view.clamp(r2, 0, maxrow), 0)
     }
   }
+}
+
+// the single-window form (no gutter, no left offset): place_cursor_g with
+// gw/lf both 0 — the caret clamp the pre-M3.5 golden set locks byte for byte.
+fn place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines) {
+  place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines, 0, 0)
 }
 
 // ---- layout ----
@@ -776,27 +788,6 @@ fn pane_rows_g(panes : List(Pane), bh, cols, hits, sel, syn, acc) {
       let gw = gutter_width(p.ntot, cols)
       let lf = lft_of_pane(p)
       list.append(acc, make_body_g(view.visible(ls, top_of(p), bh), top_of(p), cols, gw, lf, hits, sel, syn))
-    }
-  }
-}
-
-// same clamp as place_cursor, plus the gutter/left-offset translation
-fn place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines, gw, lf) {
-  if str.length(cmdline) > 0 {
-    place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines)
-  } else {
-    if bh > 0 {
-      let idx = view.clamp(cur_line - top, 0, bh - 1)
-      let ln = nth_line(lines, top + idx)
-      // Same local-then-translate discipline as place_cursor: c lives in the
-      // pane's own columns [gw (the caret never sits in the gutter), fw-1]
-      // and only afterwards gains fx. Clamping it straight against the
-      // absolute [fx+gw, fx+fw-1] pinned an fx>0 pane's caret to its left
-      // edge no matter how far right the dot moved.
-      let c = view.clamp(view.col_of_byte(ln, cur_byte) - lf + gw, gw, fw - 1)
-      Cursor(bot + idx, fx + c)
-    } else {
-      place_cursor(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline, lines)
     }
   }
 }
