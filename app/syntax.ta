@@ -105,8 +105,8 @@ pub fn win_count(w) { match w { Window(_, c) -> c } }
 
 pub fn off() { Cfg(0, "", "", nil, nil) }
 
-pub fn enabled(c) {
-  match c { Cfg(on, _, _, _, _) -> on }
+pub fn enabled(c : Cfg) -> Int {
+  c.on
 }
 
 // load(): same path rule as C2's theme.load(). No HOME -> no config -> off.
@@ -233,11 +233,8 @@ fn str_val(es, path, fallback) {
 }
 
 // ad's three matching rules, in order: exact filename, extension, first line.
-pub fn detect(c, path, first) {
-  match c {
-    Cfg(on, _, _, ms, _) ->
-      if on == 0 { "" } else { detect_maps(ms, base_of(path), first) }
-  }
+pub fn detect(c : Cfg, path, first) {
+  if c.on == 0 { "" } else { detect_maps(c.maps, base_of(path), first) }
 }
 
 fn detect_maps(ms, base, first) {
@@ -306,8 +303,8 @@ fn last_from(s, ch, i) {
   if i < 0 { -1 } else { if str.char_at(s, i) == ch { i } else { last_from(s, ch, i - 1) } }
 }
 
-pub fn explicit(c, lang : String) -> Int {
-    match c { Cfg(_, _, _, _, xs) -> in_str(lang, langs(xs)) }
+pub fn explicit(c : Cfg, lang : String) -> Int {
+  in_str(lang, langs(c.explicit))
 }
 
 // A cap of 0 (or less) means "no cap": both gates only fire on a positive
@@ -341,45 +338,41 @@ pub fn over_budget(elapsed_ms) {
 
 fn frame_query(c : Cfg, path, first, ctx, win, top, total, cols, vis_n) {
 
-  match c {
-    Cfg(on, _, _, _, _) -> {
-      let lang = detect(c, path, first)
-      if on == 0 || str.length(path) == 0 || str.eq(lang, "") ||
-          too_big(total, FILE_CAP) == 1 ||
-          any_too_long(ctx, LINE_CAP) == 1 {
+  let lang = detect(c, path, first)
+  if c.on == 0 || str.length(path) == 0 || str.eq(lang, "") ||
+      too_big(total, FILE_CAP) == 1 ||
+      any_too_long(ctx, LINE_CAP) == 1 {
+    Frame(nil, "")
+  } else {
+    let so = c.parser_dir <> "/" <> lang <> ".so"
+    let q = c.query_dir <> "/" <> lang <> "/highlights.scm"
+    let op = ts.open(so, lang, q)
+    if str.eq(field(op, 0), "err") {
+      Frame(nil, load_msg(c, lang, op))
+    } else {
+      let text = str.join(ctx, "\n")
+      if too_big(str.length(text), CTX_BYTES) == 1 {
         Frame(nil, "")
       } else {
-        let so = c.parser_dir <> "/" <> lang <> ".so"
-        let q = c.query_dir <> "/" <> lang <> "/highlights.scm"
-        let op = ts.open(so, lang, q)
-        if str.eq(field(op, 0), "err") {
-          Frame(nil, load_msg(c, lang, op))
+        // ts.open is a one-time, process-lifetime registry load, not a
+        // per-frame cost; the budget starts at the repeated query below.
+        let t0 = time.now_ms()
+        let skip = if top > win_start(win) { top - win_start(win) } else { 0 }
+        let b = visible_bounds(text, skip, vis_n)
+        let base = list.nth(b, 0)
+        let vlen = list.nth(b, 1)
+        let v = visible_slice(ctx, skip, vis_n, base, vlen)
+        // Overlap query: a comment opened above the viewport still owns
+        // the visible rows, but context-only captures never enter Ta.
+        let cp = ts.captures_overlap(field(op, 1), text, base, base + vlen)
+        if str.eq(field(cp, 0), "err") {
+          Frame(nil, load_msg(c, lang, cp))
         } else {
-          let text = str.join(ctx, "\n")
-          if too_big(str.length(text), CTX_BYTES) == 1 {
-            Frame(nil, "")
-          } else {
-            // ts.open is a one-time, process-lifetime registry load, not a
-            // per-frame cost; the budget starts at the repeated query below.
-            let t0 = time.now_ms()
-            let skip = if top > win_start(win) { top - win_start(win) } else { 0 }
-            let b = visible_bounds(text, skip, vis_n)
-            let base = list.nth(b, 0)
-            let vlen = list.nth(b, 1)
-            let v = visible_slice(ctx, skip, vis_n, base, vlen)
-            // Overlap query: a comment opened above the viewport still owns
-            // the visible rows, but context-only captures never enter Ta.
-            let cp = ts.captures_overlap(field(op, 1), text, base, base + vlen)
-            if str.eq(field(cp, 0), "err") {
-              Frame(nil, load_msg(c, lang, cp))
-            } else {
-              // has_error is deliberately ignored: a half-typed file still
-              // keeps the captures tree-sitter did find.
-              let rs = runs_from_context(field(cp, 2), v.lines, base, vlen, top, cols)
+          // has_error is deliberately ignored: a half-typed file still
+          // keeps the captures tree-sitter did find.
+          let rs = runs_from_context(field(cp, 2), v.lines, base, vlen, top, cols)
 
-              if over_budget(time.now_ms() - t0) == 1 { Frame(nil, "") } else { Frame(rs, "") }
-            }
-          }
+          if over_budget(time.now_ms() - t0) == 1 { Frame(nil, "") } else { Frame(rs, "") }
         }
       }
     }
