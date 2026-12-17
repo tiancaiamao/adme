@@ -519,7 +519,8 @@ type Se {
 // FIFO of send-side t0s awaiting their frame; lats/opens accumulate
 // newest-first, reversed once for the report.
 type Bs {
-  Bs(on: Bool, ot0: Int, obytes: Int, pend, lats, opens, fc: Bool, fexp: Int)
+  Bs(on: Bool, ot0: Int, obytes: Int, pend : List(Int), lats : List(Int),
+    opens : List(OpenLat), fc: Bool, fexp: Int)
 }
 
 // Wf: wait_frame/settle outcome (a typed pair — the ad-hoc cons('ok, ...)
@@ -785,19 +786,15 @@ fn d_in(o, rest, se, bs) {
 fn d_in2(s, se, bs, rest) {
   match se {
     NoSess -> err("in: no session")
-    Se(ed, snk, eref, sref, nf, last, esc) -> {
+    Se(ed, _, _, _, _, _, _) -> {
       match bs {
-        Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
+        Bs(on, _, _, pend, _, _, _, _) -> {
           let t0 = if on { term.stamp_t0() } else { 0 }
           send(ed, editor.Bytes(s))
-          let b2 = if on {
-            Bs(true, ot0, obytes, list.append(pend, [t0]), lats, opens, fc, fexp)
-          } else {
-            bs
-          }
+          let b2 = if on { Bs(..bs, pend: list.append(pend, [t0])) } else { bs }
           let n = str.length(s)
           let esc2 = n > 0 && str.char_at(s, n - 1) == 27
-          loop(rest, Se(ed, snk, eref, sref, nf, last, esc2), b2)
+          loop(rest, Se(..se, esc: esc2), b2)
         }
       }
     }
@@ -899,14 +896,14 @@ fn d_noframe(o, rest, se, bs) {
 fn d_alive(rest, se, bs) {
   match se {
     NoSess -> err("alive: no session")
-    Se(ed, snk, eref, sref, nf, last, esc) -> {
+    Se(ed, _, eref, sref, nf, _, _) -> {
       let r2 = monitor(ed)
       let id = timer.send_after(self(), 50, RpTick)
       receive {
         RpTick -> loop(rest, se, bs)
         vterm.VFrame(s, t1) -> {
           let _c = timer.cancel(id)
-          loop(rest, Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+          loop(rest, Se(..se, nf: nf + 1, last: s), fv_bs(bs, t1))
         }
         down.Down(d, _, _) -> {
           let _c = timer.cancel(id)
@@ -969,13 +966,13 @@ fn se_last(se) {
 fn wait_frame(se, bs) {
   match se {
     NoSess -> WErr("no session")
-    Se(ed, snk, eref, sref, nf, last, esc) -> {
+    Se(ed, _, eref, sref, nf, _, _) -> {
       let id = timer.send_after(self(), 10000, RpTick)
       receive {
         RpTick -> WErr("timeout waiting for frame (10s)")
         vterm.VFrame(s, t1) -> {
           let _c = timer.cancel(id)
-          WOk(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1))
+          WOk(Se(..se, nf: nf + 1, last: s), fv_bs(bs, t1))
         }
         down.Down(d, _, reason) -> {
           let _c = timer.cancel(id)
@@ -1002,8 +999,8 @@ fn settle(se, bs, ms) {
     nil -> WOk(se, bs)
     vterm.VFrame(s, t1) -> {
       match se {
-        Se(ed, snk, eref, sref, nf, last, esc) ->
-          settle(Se(ed, snk, eref, sref, nf + 1, s, esc), fv_bs(bs, t1), ms)
+        Se(_, _, _, _, nf, _, _) ->
+          settle(Se(..se, nf: nf + 1, last: s), fv_bs(bs, t1), ms)
         NoSess -> WOk(se, fv_bs(bs, t1))
       }
     }
@@ -1015,7 +1012,7 @@ fn settle(se, bs, ms) {
 // (key latency) and, for the session's first frame, with the open stamp.
 fn fv_bs(bs, t1) {
   match bs {
-    Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
+    Bs(on, ot0, obytes, pend, lats, opens, _, _) -> {
       if !(on) {
         bs
       } else {
@@ -1023,7 +1020,7 @@ fn fv_bs(bs, t1) {
         let lats2 = if null?(pend) { lats } else { cons(t1 - car(pend), lats) }
         let opens2 = if ot0 >= 0 { cons(OpenLat(obytes, t1 - ot0), opens) } else { opens }
         let ot02 = if ot0 >= 0 { -1 } else { ot0 }
-        Bs(true, ot02, obytes, pop, lats2, opens2, fc, fexp)
+        Bs(..bs, ot0: ot02, pend: pop, lats: lats2, opens: opens2)
       }
     }
   }
@@ -1037,7 +1034,7 @@ fn fv_bs(bs, t1) {
 // read. Returns cons(se', cons(bs', nil)) or cons('err, m).
 fn open_sess(path, bs) {
   match bs {
-    Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
+    Bs(on, ot0, _, _, _, _, _, _) -> {
       let st0 = if on { term.stamp_t0() } else { ot0 }
       let fd = fileio.open_file(path)
       let e = fileio.fd_err(fd)
@@ -1047,7 +1044,7 @@ fn open_sess(path, bs) {
         let buf = buffer.start()
         let txt = fileio.fd_text(fd)
         send(buf, buffer.BLoad(txt))
-        let b2 = Bs(on, st0, str.length(txt), nil, lats, opens, fc, fexp)
+        let b2 = Bs(..bs, ot0: st0, obytes: str.length(txt), pend: nil)
         let snk = vterm.start("replay", self(), color.default_scheme())
         let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
         // M1-T5b: assemble the ONE exec actor and link it, exactly like
@@ -1183,7 +1180,7 @@ fn finish(se, bs) {
 // behind a red suite).
 fn report(bs : Bs) -> Int {
   match bs {
-    Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
+    Bs(on, _, _, _, lats, opens, _, _) -> {
       if !(on) {
         0
       } else {

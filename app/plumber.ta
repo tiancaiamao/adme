@@ -44,22 +44,6 @@ pub fn errors(c) {
   match c { PConfig(_, es, _, _) -> es }
 }
 
-pub fn defaults(c) {
-  match c { PConfig(_, _, d, _) -> d }
-}
-
-pub fn open_cmd(c) {
-  match c { PConfig(_, _, _, cmd) -> cmd }
-}
-
-fn rule_pattern(r) {
-  match r { Rule(_, p, _) -> p }
-}
-
-fn rule_action(r) {
-  match r { Rule(_, _, a) -> a }
-}
-
 // from_text: only [plumber] and [plumber.rule.<name>] entries are consumed.
 // TOML syntax errors are already reported by keyscfg.from_text on the same
 // text; this function reports only rule-level mistakes.
@@ -165,24 +149,24 @@ fn after_exec(a) {
 // choose: user rules in file order, then the built-ins if defaults are on.
 // The first match wins; a matched rule with an unusable open-line payload
 // yields NoRule rather than falling through to a later rule.
-pub fn choose(c, payload, cwd, bufdir) {
+pub fn choose(c : PConfig, payload, cwd, bufdir) {
   match choose_user(rules(c), payload, cwd, bufdir) {
     option.Some(a) -> a
-    option.None -> if defaults(c) == 1 { builtin(c, payload, cwd, bufdir) } else { NoRule }
+    option.None -> if c.defaults == 1 { builtin(c, payload, cwd, bufdir) } else { NoRule }
   }
 }
 
-fn choose_user(rs, payload, cwd, bufdir) {
+fn choose_user(rs : List(Rule), payload, cwd, bufdir) {
   match rs {
     nil -> option.None
     cons(r, rest) -> {
-      match regexp.compile(rule_pattern(r)) {
+      match regexp.compile(r.pattern) {
         regexp.BadPattern(why) -> {
           let _why = why
           choose_user(rest, payload, cwd, bufdir)
         }
         regexp.Compiled(re) -> if regexp.matches(re, payload) {
-                                 option.Some(action_of(rule_action(r), payload, cwd, bufdir))
+                                 option.Some(action_of(r.action, payload, cwd, bufdir))
                                } else {
                                  choose_user(rest, payload, cwd, bufdir)
                                }
@@ -205,9 +189,9 @@ fn action_of(a, payload, cwd, bufdir) {
   } else { ActExec(subst(after_exec(a), payload)) }
 }
 
-fn builtin(c, payload, cwd, bufdir) {
+fn builtin(c : PConfig, payload, cwd, bufdir) {
   if is_url(payload) {
-    ActExec(subst(open_cmd(c) <> " %s", payload))
+    ActExec(subst(c.open_cmd <> " %s", payload))
   } else {
     match parse_line(payload) {
       cons(path, cons(line, _)) -> match existing_path(path, cwd, bufdir) {

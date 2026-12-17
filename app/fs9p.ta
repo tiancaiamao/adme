@@ -52,7 +52,7 @@ const OTRUNC = 16
 // ---- public value shapes ------------------------------------------------
 
 pub type Qid {
-  Qid(kind, path)
+  Qid(kind : Int, path : Int)
 }
 
 pub type Req {
@@ -114,7 +114,7 @@ pub type WriteRes {
 }
 
 pub type State {
-  FsState(msize, fids, log, pending)
+  FsState(msize : Int, fids : List(Fid), log : String, pending : List(Pend))
 }
 
 pub type Step {
@@ -612,33 +612,22 @@ fn trim_log(log, need) {
   }
 }
 
-pub fn log_append(st, line) {
-  match st {
-    FsState(m, fids, log, pend) -> {
-      let nl = if str.length(line) == 0 || ends_nl(line) { line } else { line <> "\n" }
-      if str.length(nl) > LOGCAP { FsState(m, fids, log, pend) } else {
-        let need = str.length(log) + str.length(nl) - LOGCAP
-        let kept = if need > 0 { trim_log(log, need) } else { log }
-        FsState(m, fids, kept <> nl, pend)
-      }
-    }
+pub fn log_append(st : State, line) {
+  let nl = if str.length(line) == 0 || ends_nl(line) { line } else { line <> "\n" }
+  if str.length(nl) > LOGCAP { st } else {
+    let log = st.log
+    let need = str.length(log) + str.length(nl) - LOGCAP
+    let kept = if need > 0 { trim_log(log, need) } else { log }
+    FsState(..st, log: kept <> nl)
   }
 }
 
-pub fn log_read(st, off, n) {
-  match st {
-    FsState(_, _, log, _) -> clip(log, off, n)
-  }
-}
+pub fn log_read(st : State, off, n) { clip(st.log, off, n) }
 
 // B3-1: replace only the shared-log field, keeping every fid/pend untouched.
 // The router uses this to seed each connection's state from the one shared
 // ring before a step and to publish the resulting log back to all clients.
-pub fn log_set(st, text) {
-  match st {
-    FsState(m, fids, _, pend) -> FsState(m, fids, text, pend)
-  }
-}
+pub fn log_set(st, text) { FsState(..st, log: text) }
 
 // B3-1: decode a SERVER reply for the short-lived CLI. Requests use the
 // private ADT builders above; replies are deliberately plain lists because
@@ -743,11 +732,7 @@ pub fn fresh(msize) {
 // parked read. Pure state change — it emits NO reply, so no byte can be
 // written to a dead socket, and a later event cannot resurrect a dead pend.
 // The root fid is restored so a reconnect starts from a genuinely fresh table.
-pub fn drop_client(st) {
-  match st {
-    FsState(m, _, log, _) -> FsState(m, cons(Fid(0, NRoot), nil), log, nil)
-  }
-}
+pub fn drop_client(st) { FsState(..st, fids: cons(Fid(0, NRoot), nil), pending: nil) }
 
 // ---- step ---------------------------------------------------------------
 
@@ -793,11 +778,7 @@ fn pend_count_wid(xs, wid, n) {
   }
 }
 
-pub fn pend_count(st, wid) {
-  match st {
-    FsState(_, _, _, pend) -> pend_count_wid(pend, wid, 0)
-  }
-}
+pub fn pend_count(st : State, wid) { pend_count_wid(st.pending, wid, 0) }
 
 pub fn str_in(xs, s) {
   match xs {
@@ -815,11 +796,7 @@ fn pend_wids_acc(xs, acc) {
   }
 }
 
-pub fn pend_wids(st) {
-  match st {
-    FsState(_, _, _, pend) -> pend_wids_acc(pend, nil)
-  }
-}
+pub fn pend_wids(st : State) { pend_wids_acc(st.pending, nil) }
 
 // Take the oldest suspended read for one window; every other Pend survives
 // in its original order. The returned pair is (tag, remaining pendings).
@@ -838,12 +815,10 @@ fn pend_take_wid(xs, wid) {
 
 // One Tread = one event. With no parked event it just suspends; A9 caps the
 // number of suspended reads per connection.
-fn read_event(st, tag, fid, wid) {
-  match st {
-    FsState(m, f, l, pend) ->
-      if list_len(pend, 0) >= MAXPEND { err(st, tag, "9p: busy") }
-      else { NoReply(FsState(m, f, l, cons(Pend(tag, fid, wid), pend))) }
-  }
+fn read_event(st : State, tag, fid, wid) {
+  let pend = st.pending
+  if list_len(pend, 0) >= MAXPEND { err(st, tag, "9p: busy") }
+  else { NoReply(FsState(..st, pending: cons(Pend(tag, fid, wid), pend))) }
 }
 
 // Editor -> fs wakeup (no frame required): complete the oldest suspended read
@@ -864,13 +839,11 @@ fn delivered_line(wid, payload) {
   "9p: event delivered " <> wid <> " " <> kind <> " " <> len
 }
 
-pub fn push_event(st, wid, payload) {
-  match st {
-    FsState(m, f, l, pend) -> match pend_take_wid(pend, wid) {
-      Taken(tag, pend2) ->
-        out(log_append(FsState(m, f, l, pend2), delivered_line(wid, payload)), PRead(tag, payload))
-      NoTaken -> no_reply(st)
-    }
+pub fn push_event(st : State, wid, payload) {
+  match pend_take_wid(st.pending, wid) {
+    Taken(tag, pend2) ->
+      out(log_append(FsState(..st, pending: pend2), delivered_line(wid, payload)), PRead(tag, payload))
+    NoTaken -> no_reply(st)
   }
 }
 
@@ -923,20 +896,21 @@ fn write_reply(st, tag, node, off, data, write) {
 
 fn handle(tag, req, st, prov) {
   match st {
-    FsState(msize, fids, log, pend) -> match prov {
+    FsState(msize, fids, _, pend) -> match prov {
       Provider(read, stat, wins, write, ctl_write_ok) -> match req {
         QVersion(client, ver) -> {
           if client < 7 { err(st, tag, "9p: bad msize") }
           else if str.eq(ver, "9P2000") == false { err(st, tag, "9p: bad version") }
           else {
             let m = if client > MMAX { MMAX } else { client }
-            out(FsState(m, cons(Fid(0, NRoot), nil), log, nil), PVersion(tag, m, "9P2000"))
+            out(FsState(..st, msize: m, fids: cons(Fid(0, NRoot), nil), pending: nil),
+              PVersion(tag, m, "9P2000"))
           }
         }
         QAttach(fid, _, _) -> {
           if null?(fid_get(fids, fid)) == false { err(st, tag, "9p: fid in use") }
           else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
-          else { out(FsState(msize, fid_put(fids, fid, NRoot), log, pend), PAttach(tag, node_qid(NRoot))) }
+          else { out(FsState(..st, fids: fid_put(fids, fid, NRoot)), PAttach(tag, node_qid(NRoot))) }
         }
         QWalk(fid, newfid, names) ->
           on_fid(fids, fid, st, tag, fn(node) {
@@ -946,7 +920,7 @@ fn handle(tag, req, st, prov) {
             else {
               match walk_from(node, names, wins()) {
                 LErr(msg) -> err(st, tag, msg)
-                LNode(final, qs) -> out(FsState(msize, fid_put(fids, newfid, final), log, pend), PWalk(tag, qs))
+                LNode(final, qs) -> out(FsState(..st, fids: fid_put(fids, newfid, final)), PWalk(tag, qs))
               }
             }
           })
@@ -970,8 +944,7 @@ fn handle(tag, req, st, prov) {
             match node {
               NRoot -> err(st, tag, "9p: not a directory")
               NWinDir(_, _) -> err(st, tag, "9p: not a directory")
-              NWinFile(win, "event", _) ->
-                read_event(FsState(msize, fids, log, pend), tag, fid, win)
+              NWinFile(win, "event", _) -> read_event(st, tag, fid, win)
               NWinFile(_, _, _) ->
                 read_reply(st, tag, node, off, clamp_count(msize, count), read)
               NSys("log", _) ->
@@ -990,36 +963,25 @@ fn handle(tag, req, st, prov) {
             DDelNone -> err(st, tag, "9p: no such fid")
             // A clunk cancels every suspended read on this fid: no reply can
             // ever be emitted for a fid the client has already forgotten.
-            DDelOk(rest) -> out(FsState(msize, rest, log, pend_drop_fid(pend, fid)), PClunk(tag))
+            DDelOk(rest) -> out(FsState(..st, fids: rest, pending: pend_drop_fid(pend, fid)), PClunk(tag))
           }
         }
         QStat(fid) ->
           on_fid(fids, fid, st, tag, fn(node) {
+            let q = node_qid(node)
             out(st, PStat(tag, stat_bytes(node_name(node), node_kind(node),
-              qpath_of(node_qid(node)), stat(node_path(node)))))
+              q.path, stat(node_path(node)))))
           })
         QFlush(oldtag) ->
-          out(FsState(msize, fids, log, pend_drop_tag(pend, oldtag)), PFlush(tag))
+          out(FsState(..st, pending: pend_drop_tag(pend, oldtag)), PFlush(tag))
       }
     }
   }
 }
 
-fn qpath_of(q) {
-  match q {
-    Qid(_, p) -> p
-  }
-}
-
-pub fn step(st, frame, prov) {
-  match decode(frame, state_msize(st)) {
+pub fn step(st : State, frame, prov) {
+  match decode(frame, st.msize) {
     DBad(tag, msg) -> err(st, tag, msg)
     DReq(tag, req) -> handle(tag, req, st, prov)
-  }
-}
-
-fn state_msize(st) {
-  match st {
-    FsState(m, _, _, _) -> m
   }
 }
