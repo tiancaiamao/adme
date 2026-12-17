@@ -429,14 +429,16 @@ fn load_msg(c, lang, result) {
 }
 
 pub fn reason(result) {
-  let code = field(result, 1)
-  if str.eq(code, "no_so") || str.eq(code, "bad_lang") { "missing parser" }
-  else if str.eq(code, "query_read") { "missing query" }
-  else if str.eq(code, "query_compile") { "bad query" }
-  else if str.eq(code, "abi") { "abi mismatch" }
-  else if str.eq(code, "no_symbol") { "bad symbol" }
-  else if str.eq(code, "") { "bad result" }
-  else { code }
+  match field(result, 1) {
+    "no_so" -> "missing parser"
+    "bad_lang" -> "missing parser"
+    "query_read" -> "missing query"
+    "query_compile" -> "bad query"
+    "abi" -> "abi mismatch"
+    "no_symbol" -> "bad symbol"
+    "" -> "bad result"
+    code -> code
+  }
 }
 
 fn field(s, n) { list.nth(str.split(s, "|"), n) }
