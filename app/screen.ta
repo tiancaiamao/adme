@@ -709,7 +709,7 @@ fn build1(rows, cols, header, panes : List(Pane), cur_line, cur_byte, cmdline, m
   let cmd = truncate(cmdline, cols)
   let mrow = msg_row(message, msg_err, cols)
   let cur = place_cursor(rows, cols, 0, cols, bh, 1, pt, cur_line, cur_byte, cmd, plines)
-  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, cur, hdr, mrow, mode, Disp(nil, cur))
+  Screen(rows, cols, pane_rows(panes, bh, cols, hits, sel), cmd, cur, hdr, mrow, mode, Disp(nil, cur))
 }
 
 // ---- M3.5 line-number gutter + horizontal viewport (editor render path) ----
@@ -841,7 +841,7 @@ fn build1g(rows, cols, header, panes : List(Pane), cur_line, cur_byte, cmdline, 
   let mrow = msg_row(message, msg_err, cols)
   let gcur = place_cursor_g(rows, cols, 0, cols, bh, 1, top_of(p0), cur_line, cur_byte, cmd, plines, gw, lft_of_pane(p0))
   let lcur = place_cursor(rows, cols, 0, cols, bh, 1, top_of(p0), cur_line, cur_byte, cmd, plines)
-  Screen(rows, cols, pane_rows(panes, bh, 0, cols, 0, hits, sel, nil), cmd, lcur, hdr, mrow, mode,
+  Screen(rows, cols, pane_rows(panes, bh, cols, hits, sel), cmd, lcur, hdr, mrow, mode,
     Disp(pane_rows_g(panes, bh, cols, hits, sel, syn, nil), gcur))
 }
 
@@ -1148,17 +1148,15 @@ fn shift_runs(rs, off) {
 }
 
 
-// top pane first, forward accumulation (the single-window path: one pane, no
-// separator — the 2D layout composes in rows2 above). The separator belongs to
-// the gap between pane i and pane i+1 and points at the window BELOW it.
-fn pane_rows(panes, bh, sep, cols, fi, hits, sel, acc) {
+// top pane of the single-window path (one pane, no separator — the 2D layout
+// composes in rows2 above). The separator belongs to the gap between pane i
+// and pane i+1 and points at the window BELOW it.
+fn pane_rows(panes, bh, cols, hits, sel) {
   match panes {
-    nil -> acc
-    cons(p, t) -> {
-      let ph = if fi == 0 { hits } else { nil }
-      let ps = if fi == 0 { sel } else { nil }
+    nil -> nil
+    cons(p, _) -> {
       let tp = top_of(p)
-      list.append(acc, make_body(view.visible(p.lines, tp, bh), tp, cols, ph, ps))
+      make_body(view.visible(p.lines, tp, bh), tp, cols, hits, sel)
     }
   }
 }
@@ -1242,17 +1240,24 @@ fn dump_cursor(cur) {
   }
 }
 
+// dump_rows: THE frame dump, shared by dump() (the M1 fields) and dump_disp()
+// (the M3.5 display view). `body`/`cur` are the rows and caret to print, while
+// `nbody` is the `body N` count — always the Screen's body length, never the
+// display rows: a legacy Screen has Disp(nil, _) and still prints its count.
+fn dump_rows(rows, cols, nbody, body, cmd, cur, hdr, msg) {
+  let head = "screen " <> str.from_int(rows) <> " " <> str.from_int(cols)
+  let bl = "body " <> str.from_int(nbody)
+  let cd = "cmdline \"" <> cmd <> "\""
+  let lines = cons(head, cons(dump_row("header", hdr),
+    cons(bl, list.append(dump_body(body),
+      cons(cd, cons(dump_cursor(cur), cons(dump_row("message", msg), nil)))))))
+  str.join(lines, "\n") <> "\n"
+}
+
 pub fn dump(s) {
   match s {
-    Screen(rows, cols, body, cmd, cur, hdr, msg, _, _) -> {
-      let head = "screen " <> str.from_int(rows) <> " " <> str.from_int(cols)
-      let bl = "body " <> str.from_int(list.length(body))
-      let cd = "cmdline \"" <> cmd <> "\""
-      let lines = cons(head, cons(dump_row("header", hdr),
-        cons(bl, list.append(dump_body(body),
-          cons(cd, cons(dump_cursor(cur), cons(dump_row("message", msg), nil)))))))
-      str.join(lines, "\n") <> "\n"
-    }
+    Screen(rows, cols, body, cmd, cur, hdr, msg, _, _) ->
+      dump_rows(rows, cols, list.length(body), body, cmd, cur, hdr, msg)
   }
 }
 // Accessors for the M3.5 display view (renderer + tests).
@@ -1266,16 +1271,7 @@ pub fn disp_cursor(s) {
 
 pub fn dump_disp(s) {
   match s {
-    Screen(rows, cols, body, cmd, _cur, hdr, msg, _, _) -> {
-      let drs = disp_rows(s)
-      let dcur = disp_cursor(s)
-      let head = "screen " <> str.from_int(rows) <> " " <> str.from_int(cols)
-      let bl = "body " <> str.from_int(list.length(body))
-      let cd = "cmdline \"" <> cmd <> "\""
-      let lines = cons(head, cons(dump_row("header", hdr),
-        cons(bl, list.append(dump_body(drs),
-          cons(cd, cons(dump_cursor(dcur), cons(dump_row("message", msg), nil)))))))
-      str.join(lines, "\n") <> "\n"
-    }
+    Screen(rows, cols, body, cmd, _, hdr, msg, _, _) ->
+      dump_rows(rows, cols, list.length(body), disp_rows(s), cmd, disp_cursor(s), hdr, msg)
   }
 }
