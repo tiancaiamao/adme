@@ -917,7 +917,6 @@ fn vis_all(panes : List(Pane), rects) {
   }
 }
 
-
 // one Row per screen row: the cells covering `y` (leaf slices + separator
 // cells), left to right, or an EMPTY row when no cell covers it. An underfilled
 // pane does not pull its neighbours up: split panes keep their solved screen
@@ -946,7 +945,6 @@ fn rows2_g(y, bh, rects, vis, srws, scls, fi, hits, sel, syn, acc) {
       cons(if null?(cells) { Row("", nil) } else { compose_row(cells, 0, "", nil) }, acc))
   }
 }
-
 
 fn nth_vis(vs, i) {
   match vs {
@@ -1089,7 +1087,6 @@ fn sc_cells(y, scls, acc) {
   }
 }
 
-
 // cells sorted by x (they are disjoint by construction; few per row)
 fn sort_cells(cells) {
   match cells {
@@ -1157,7 +1154,6 @@ fn shift_runs(rs, off) {
 }
 
 
-
 // top pane first, forward accumulation (the single-window path: one pane, no
 // separator — the 2D layout composes in rows2 above). The separator belongs to
 // the gap between pane i and pane i+1 and points at the window BELOW it.
@@ -1172,7 +1168,6 @@ fn pane_rows(panes, bh, sep, cols, fi, hits, sel, acc) {
     }
   }
 }
-
 
 
 // the i-th pane of the list (0-based; out of range -> the empty pane)
@@ -1195,7 +1190,6 @@ fn pane_lines(p) {
     Pane(ls, _, _, _, _, _) -> ls
   }
 }
-
 
 
 fn pane_dirty(p) {

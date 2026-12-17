@@ -381,6 +381,24 @@ fn mt_put(es, path, m) {
   }
 }
 
+// A state transition is an Ed rebuild that changes ONE thing. These three do
+// the rebuild: a call site says which change it makes instead of re-listing
+// the 40 positional fields (and can no longer put one in the wrong slot).
+fn ed_dot(st, dd) {
+  match st {
+    Ed(cm, Doc(b, _, t, pa, cf, dy, wio, bufs, an, sl, ae), wins, msg, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
+      Ed(cm, Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins, msg, Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
+  }
+}
+
+// chg = 1: the window is dirty, the next settle paints it.
+fn ed_chg(st) {
+  match st {
+    Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins, msg, Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
+      Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins, msg, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
 // Adopt the current on-disk mtime after a 9p get/open/put: those paths write
 // the file directly, so their baseline must be just as fresh as after `:w`.
 fn wins_mt_set(st, path) {
@@ -726,7 +744,7 @@ fn clamp_tops(t, panes, gs) {
       match gs {
         nil -> t
         cons(win.Geo(_, _, h, _), gr) -> {
-          let lb = lb_of(str.join(out_display(ls, io), "\n"), d)
+          let lb = lb_of(str.join(out_mirror(ls, io), "\n"), d)
           let ntot = if io == 1 { nt } else { list.length(ls) }
           let ntop = view.scroll_top(tp, car(lb), ntot, h)
           clamp_tops(win.put(t, id, win.Win(id, bu, ls, d, ntop, lf, io, nm, dy, cf, sl, ae, ntot, nb)), rest, gr)
@@ -1084,7 +1102,7 @@ fn normal_ch(st, ch, n) {
           let l = car(lb)
           let cb = car(cdr(lb))
           let dd = abs_of(b, l, back_n(line_at(b, l), cb, k))
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(st, dd))
         }
         2 -> {
           // j: one line down, column clamped
@@ -1095,7 +1113,7 @@ fn normal_ch(st, ch, n) {
           let nn = nlines(b)
           let l2 = mi(l + k, nn - 1)
           let dd = abs_of(b, l2, mi(cb, str.length(line_at(b, l2))))
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(st, dd))
         }
         3 -> {
           // k: one line up, column clamped
@@ -1105,7 +1123,7 @@ fn normal_ch(st, ch, n) {
           let cb = car(cdr(lb))
           let l2 = ma(0, l - k)
           let dd = abs_of(b, l2, mi(cb, str.length(line_at(b, l2))))
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(st, dd))
         }
         4 -> {
           // l: one char right (never crosses lines; no-op at eol)
@@ -1115,18 +1133,18 @@ fn normal_ch(st, ch, n) {
           let cb = car(cdr(lb))
           let ln = line_at(b, l)
           let dd = abs_of(b, l, fwd_n(ln, cb, k))
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, dd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(st, dd))
         }
         5 -> {
           // w: start of next word; e: last byte of current/next word (M3.5)
           send(bufs, buffer.BUndoSettle)
           let nd = if str.eq(ch, "e") { epos_n(b, d, k) } else { wpos_n(b, d, k) }
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(st, nd))
         }
         6 -> {
           // b: start of previous word
           send(bufs, buffer.BUndoSettle)
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, bpos_n(b, d, k), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(st, bpos_n(b, d, k)))
         }
         7 -> {
           // 0: first byte of the line
@@ -1142,7 +1160,7 @@ fn normal_ch(st, ch, n) {
           send(bufs, buffer.BUndoSettle)
           let lb = lb_of(b, d)
           let l = car(lb)
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, abs_of(b, l, str.length(line_at(b, l))), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(st, abs_of(b, l, str.length(line_at(b, l)))))
         }
         9 -> {
           // g: wait for the second key of gg / ge. The last find record rides
@@ -1177,18 +1195,18 @@ fn normal_ch(st, ch, n) {
           // stays forward, `?` walks backwards; N mirrors either one.
           let pr = pat_raw(p)
           if str.eq(pr, "") {
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_msg(st, "No search pattern")
           } else {
             if pat_back(p) == 1 {
               let nd = search_back_n(b, pr, d, k)
               if nd < 0 {
-                Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Pattern not found", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                ed_msg(st, "Pattern not found")
               } else {
                 if nd == d {
-                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  ed_chg(st)
                 } else {
                   send(bufs, buffer.BUndoSettle)
-                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  ed_chg(ed_dot(st, nd))
                 }
               }
             } else {
@@ -1196,7 +1214,7 @@ fn normal_ch(st, ch, n) {
                 addr.AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 addr.AAt(lo, hi, e) -> {
                   send(bufs, buffer.BUndoSettle)
-                  Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  ed_chg(ed_dot(st, lo))
                 }
               }
             }
@@ -1207,7 +1225,7 @@ fn normal_ch(st, ch, n) {
           send(bufs, buffer.BUndoSettle)
           // Uncounted G is the old last-line motion; with a prefix, line n.
                     let gl = if n <= 0 { nlines(b) - 1 } else { mi(n - 1, nlines(b) - 1) }
-          Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, abs_of(b, gl, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(st, abs_of(b, gl, 0)))
         }
         16 -> {
           // : : cmdline mode, echo the prefix
@@ -1337,7 +1355,7 @@ fn do_search_back(st, n) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
             if str.eq(pat_raw(p), "") {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, "No search pattern")
       } else {
         let k = if n <= 0 { 1 } else { n }
         if pat_back(p) == 1 {
@@ -1345,19 +1363,19 @@ fn do_search_back(st, n) {
             addr.AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             addr.AAt(lo, hi, e) -> {
               send(bufs, buffer.BUndoSettle)
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_chg(ed_dot(st, lo))
             }
           }
         } else {
           let nd = search_back_n(b, pat_raw(p), d, k)
           if nd < 0 {
-            Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Pattern not found", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_msg(st, "Pattern not found")
           } else {
             if nd == d {
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_chg(st)
             } else {
               let _x = send(bufs, buffer.BUndoSettle)
-              Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, nd, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_chg(ed_dot(st, nd))
             }
           }
         }
@@ -1383,16 +1401,12 @@ fn do_plumb(st) {
     // directory, never let a same-named file in ADME_CWD win.
     let cwd = if dirview == 1 { "" } else { caller_dir() }
     let bufdir = if dirview == 1 { pa } else { path_dir_of(st) }
-    let act = plumber.choose(pc, payload, cwd, bufdir)
-    let kind = plumber.action_kind(act)
-    if str.eq(kind, "open") {
-      fs_state(fs_open(st, plumber.action_path(act)))
-    } else if str.eq(kind, "open-line") {
-      plumb_open_line(st, plumber.action_path(act), plumber.action_line(act))
-    } else if str.eq(kind, "exec") {
-      x_request(st, plumber.action_script(act))
-    } else {
-      ed_msg(st, plumber.no_rule_msg(payload))
+        let act = plumber.choose(pc, payload, cwd, bufdir)
+    match act {
+      plumber.ActOpen(p) -> fs_state(fs_open(st, p))
+      plumber.ActOpenLine(p, line) -> plumb_open_line(st, p, line)
+            plumber.ActExec(script) -> x_request(st, script)
+      plumber.NoRule -> ed_msg(st, plumber.no_rule_msg(payload))
     }
   }
 }
@@ -1490,7 +1504,7 @@ fn dot_ack(st, pos, ops) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if null?(ops) {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, pos, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_chg(ed_dot(st, pos))
       } else {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(dot_mirror(b, ops), pos, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       }
@@ -2767,7 +2781,7 @@ fn do_search(st, p2) {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if str.length(p2) == 0 {
         // 空模式：和 `n` 同一个词（口径从 M0 的 "Pattern not found" 统一过来）
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, "No search pattern")
       } else {
         match addr.search_fwd(b, p2, 0) {
           addr.AFailed(f) ->
@@ -2789,7 +2803,7 @@ fn do_search_rev(st, p2) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if str.length(p2) == 0 {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, "No search pattern")
       } else {
         let sp = "?" <> p2
         match search_back_result(b, p2, d) {
@@ -3464,7 +3478,7 @@ fn apply_focus(st, tr2, fw2) {
           // M1-T2: the whole dot VALUE (cursor + selection) comes back with the
           // window — `sl2` is the pair the window record kept, so a selection
           // survives a `SPC w w` and is not shared between windows.
-                    Ed(Cmd(m, ci, "", nil, p, qs), Doc(str.join(out_display(ls2, io2), "\n"), d2, t2, nm2, cf2,
+                    Ed(Cmd(m, ci, "", nil, p, qs), Doc(str.join(out_mirror(ls2, io2), "\n"), d2, t2, nm2, cf2,
             max_int(dy2, win.max_dirty_buf(tr2, bu2, w2)), io2, bu2, -1, sl2, ae),
             Wins(tr2, fw2, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         // fw2 always names a leaf of tr2 (win.neighbor/next_focus/close_at all
@@ -4478,7 +4492,7 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) -> ReplWalk {
       match w {
         win.Win(id, bu2, ls2, _d2, t2, lf2, io2, nm2, _dy2, cf2, _sl2, ae, _, _) ->
           if bu2 == bu {
-            let bj = str.join(out_display(ls2, io2), "\n")
+            let bj = str.join(out_mirror(ls2, io2), "\n")
             let blo = clampi(lo, 0, str.length(bj))
             let bhi = clampi(hi, blo, str.length(bj))
             if sent == 0 {
@@ -4662,7 +4676,7 @@ fn win_dirty_of(ws, pid) {
 fn fs_info(w) {
   match w {
         win.Win(wid, bu, ls, d, _, _, io, nm, dy, cf, _, ae, _, _) ->
-      WinRow(wid, nm, dy, bu, ae, d, out_display(ls, io), io, cf)
+      WinRow(wid, nm, dy, bu, ae, d, out_mirror(ls, io), io, cf)
   }
 }
 
@@ -4698,7 +4712,7 @@ fn fs_xdata(st, wid) {
       } else {
         match win.get(tr, wid) {
           cons(win.Win(_, _, ls, wd, _, _, io, _, _, _, sl, _, _, _), _) ->
-            xdata_of(str.join(out_display(ls, io), "\n"), wd, sl)
+            xdata_of(str.join(out_mirror(ls, io), "\n"), wd, sl)
           _ -> ""
         }
       }
@@ -5107,7 +5121,7 @@ fn panes_of(st, flines, ftop, ntot) {
 
 fn pane_of(w) {
   match w {
-    win.Win(_, _, ls, _, tp, lf, io, nm, dy, cf, _, ae, nt, _) -> screen.Pane(out_display(ls, io), tp, nm, file_dy(io, dy), lf, nt)
+    win.Win(_, _, ls, _, tp, lf, io, nm, dy, cf, _, ae, nt, _) -> screen.Pane(out_mirror(ls, io), tp, nm, file_dy(io, dy), lf, nt)
   }
 }
 
@@ -5115,7 +5129,6 @@ fn pane_of(w) {
 // `+output`'s leaf keeps lines newest-first so an append touches only the new
 // chunk. Readers reverse once, at the frame/snapshot boundary, never per chunk.
 fn out_mirror(ls, io) { if io == 1 { list.reverse(ls) } else { ls } }
-fn out_display(ls, io) { if io == 1 { list.reverse(ls) } else { ls } }
 
 // a `+output` window is never shown as dirty (spec §2.5(6): derived content)
 fn file_dy(io, dy) {
@@ -5536,140 +5549,22 @@ fn mi(a, b) { if a < b { a } else { b } }
 
 // ---- NORMAL key ids (§5.1 closed list; anything else -> 0 = ignore) ------
 
+// The normal-mode key table: a key's id IS its 1-based position here, so
+// adding a key means appending one character. `w` and `e` share id 5 — which
+// of the two motions runs is decided by the char in normal_ch.
 fn key_id(ch) {
-  if str.eq(ch, "h") { 1 } else {
-    if str.eq(ch, "j") { 2 } else {
-      if str.eq(ch, "k") { 3 } else {
-        if str.eq(ch, "l") { 4 } else {
-          if str.eq(ch, "w") { 5 } else {
-            if str.eq(ch, "b") { 6 } else {
-              if str.eq(ch, "0") { 7 } else {
-                if str.eq(ch, "$") { 8 } else {
-                  if str.eq(ch, "g") { 9 } else {
-                    if str.eq(ch, "x") { 10 } else {
-                      if str.eq(ch, "i") { 11 } else {
-                        if str.eq(ch, "a") { 12 } else {
-                          if str.eq(ch, "u") { 13 } else {
-                            if str.eq(ch, "n") { 14 } else {
-                    if str.eq(ch, "G") { 15 } else {
-                      if str.eq(ch, ":") { 16 } else {
-                        if str.eq(ch, "/") { 17 } else {
-                          if str.eq(ch, "d") { 18 } else {
-                            if str.eq(ch, "p") { 19 } else {
-                              if str.eq(ch, "o") { 20 } else {
-                                if str.eq(ch, "^") { 21 } else {
-                                  // M1-T2 (design §5.1 "选择键", §4.7.3): the three
-                                  // selection entries — appended to the list, the 21
-                                  // that came before keep their ids and meanings.
-                                  if str.eq(ch, "v") { 22 } else {
-                                    if str.eq(ch, "V") { 23 } else {
-                                      if str.eq(ch, "*") { 24 } else {
-                                        // M1-T3 (design §5.1 `@`, §4.7.1/§4.7.3):
-                                        // ExecuteDot — appended; ids 1..24 keep
-                                        // their meaning.
-                                        if str.eq(ch, "@") { 25 } else {
-                                          // M1-T4 (design §5.1 `|`, §4.7.1/§4.7.2):
-                                          // pipe the dot — appended; ids 1..25
-                                          // keep their meaning.
-                                          if str.eq(ch, "|") { 26 } else {
-                                            // M1.1 (design §4.7.4 `c`): change —
-                                            // the same deletion as `d`, then
-                                            // INSERT. Appended; ids 1..26 keep
-                                            // their meaning.
-                                            if str.eq(ch, "c") { 27 } else {
-                                              if str.eq(ch, "e") { 5 } else {
-                                                // B1: appended ids 28/29/30 —
-                                                // I / A / O. Every pre-existing
-                                                // id and meaning stays put.
-                                                if str.eq(ch, "I") { 28 } else {
-                                                  if str.eq(ch, "A") { 29 } else {
-                                                    if str.eq(ch, "O") { 30 } else {
-                                                      // B2: 1..9 are appended count-prefix ids. `0`
-                                                      // keeps its pre-existing id 7 (line start).
-                                                      if str.eq(ch, "1") { 31 } else {
-                                                        if str.eq(ch, "2") { 32 } else {
-                                                          if str.eq(ch, "3") { 33 } else {
-                                                            if str.eq(ch, "4") { 34 } else {
-                                                              if str.eq(ch, "5") { 35 } else {
-                                                                if str.eq(ch, "6") { 36 } else {
-                                                                  if str.eq(ch, "7") { 37 } else {
-                                                                    if str.eq(ch, "8") { 38 } else {
-                                                                                                                                            if str.eq(ch, "9") { 39 } else {
-                                                                                                                                                // B4: appended ids 40..48 — f/F/t/T, ;, ,, %, { and }.
-                                                                        // Ids 1..39 keep their meaning; the cmdline's
-                                                                        // sam `f` and address `%`/`,` are separate paths.
-                                                                        if str.eq(ch, "f") { 40 } else {
-                                                                          if str.eq(ch, "F") { 41 } else {
-                                                                            if str.eq(ch, "t") { 42 } else {
-                                                                              if str.eq(ch, "T") { 43 } else {
-                                                                                if str.eq(ch, ";") { 44 } else {
-                                                                                  if str.eq(ch, ",") { 45 } else {
-                                                                                    if str.eq(ch, "%") { 46 } else {
-                                                                                      if str.eq(ch, "{") { 47 } else {
-                                                                                        if str.eq(ch, "}") { 48 } else {
-                                                                                          // B5: appended ids 49/50 — `.` (repeat the last text
-                                                                                          // change) and `N` (reverse search). 1..48 keep their ids
-                                                                                          // and meanings; `.` is a mutation, `N` is a motion.
-                                                                                                                                                                                    if str.eq(ch, ".") { 49 } else {
-                                                                                            if str.eq(ch, "N") { 50 } else {
-                                                                                              // B3-3: appended id 51 — `K` (plumb the word/selection under dot).
-                                                                                              // B3-8: appended id 52 — `y` (operator prefix; yanks into the `p` register).
-                                                                                              if str.eq(ch, "K") { 51 } else {
-                                                                                                if str.eq(ch, "y") { 52 } else {
-                                                                                                // B3-9b: appended id 53 — `?` (reverse-search prompt). 1..52 keep their ids.
-                                                                                                if str.eq(ch, "?") { 53 } else { 0 }
-                                                                                              }
-                                                                                              }
-                                                                                            }
-                                                                                          }
-                                                                                        }
-                                                                                      }
-                                                                                    }
-                                                                                  }
-                                                                                }
-                                                                              }
-                                                                            }
-                                                                          }
-                                                                        }
-                                                                      }
-                                                                    }
-                                                                  }
-                                                                }
-                                                              }
-                                                            }
-                                                          }
-                                                        }
-                                                      }
-                                                    }
-                                                  }
-                                                }
-                                              }
-                                            }
-                                          }
-                                        }
-                                      }
-                                    }
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
+  if str.eq(ch, "e") {
+    5
+  } else {
+    if str.length(ch) == 1 { key_scan("hjklwb0$gxiaunG:/dpo^vV*@|cIAO123456789fFtT;,%{}.NKy?", str.char_at(ch, 0), 0) } else { 0 }
+  }
+}
+
+fn key_scan(t, c, i) {
+  if i >= str.length(t) {
+    0
+  } else {
+    if str.char_at(t, i) == c { i + 1 } else { key_scan(t, c, i + 1) }
   }
 }
 
@@ -6832,7 +6727,7 @@ fn do_at(st) {
       let lo = sel_lo(b, dt)
       let hi = sel_hi(b, dt)
             if lo < 0 || hi <= lo {
-                Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("at: no selection (v or V first)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                ed_msg(st, "at: no selection (v or V first)")
             } else {
         let st0 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
         let data = str.substr(b, lo, hi - lo)
@@ -6885,7 +6780,7 @@ fn do_pipe_start(st) {
       let lo = sel_lo(b, dt)
       let hi = sel_hi(b, dt)
       if lo < 0 || hi <= lo {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("pipe: no selection (v or V first)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, "pipe: no selection (v or V first)")
       } else {
         // the cmdline opens in pipe mode; the selection stays exactly as it
         // is (nothing here writes the buffer or the dot)

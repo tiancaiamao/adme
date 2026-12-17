@@ -312,7 +312,7 @@ fn subst_from(s, i, q, acc) {
   }
 }
 
-fn sh_quote(s) {
+pub fn sh_quote(s) {
   "'" <> str.replace(s, "'", "'\\''") <> "'"
 }
 

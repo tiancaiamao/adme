@@ -48,7 +48,6 @@ fn ask_sync(pid, msg) {
   }
 }
 
-
 // win row = (wid,path,dirty,bufs,ae,dot,lines,isout,cf)
 // buf row = (bid,path,dirty,isout,pid)
 
@@ -221,7 +220,6 @@ fn ctl_text(snap : editor.Snapshot) {
     _ -> ""
   }
 }
-
 
 fn clip(s, off, n) {
   if off >= str.length(s) { "" }

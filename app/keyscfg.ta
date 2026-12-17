@@ -461,14 +461,10 @@ fn join_status(es, acc) {
 // in front of the user's program. Absent values are omitted, never set empty.
 pub fn env_prefix(np, cli) {
   let a = if str.eq(np, "") { "" } else {
-    "export ADME_9P_PATH=" <> sh_quote(np) <> "; "
+    "export ADME_9P_PATH=" <> plumber.sh_quote(np) <> "; "
   }
   let b = if str.eq(cli, "") { "" } else {
-    "export ADME_CLI_CMD=" <> sh_quote(cli) <> "; "
+    "export ADME_CLI_CMD=" <> plumber.sh_quote(cli) <> "; "
   }
   a <> b
-}
-
-fn sh_quote(s) {
-  "'" <> str.replace(s, "'", "'\\''") <> "'"
 }
