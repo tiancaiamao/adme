@@ -137,7 +137,7 @@ fn finish(parts, rules, errs, defs, cmd) {
 }
 
 fn rule_err(name, why) {
-  str.concat("plumber: ", str.concat(name, str.concat(": ", why)))
+  "plumber: " <> name <> ": " <> why
 }
 
 
@@ -208,7 +208,7 @@ fn action_of(a, payload, cwd, bufdir) {
 
 fn builtin(c, payload, cwd, bufdir) {
   if is_url(payload) {
-    ActExec(subst(str.concat(open_cmd(c), " %s"), payload))
+    ActExec(subst(open_cmd(c) <> " %s", payload))
   } else {
     match parse_line(payload) {
       cons(path, cons(line, _)) -> match existing_path(path, cwd, bufdir) {
@@ -294,7 +294,7 @@ fn expand_home(p) {
 fn home(rest) {
   match os.getenv("HOME") {
     option.None -> ""
-    option.Some(h) -> str.concat(str.concat(h, "/"), str.substr(rest, 1, str.length(rest) - 1))
+    option.Some(h) -> h <> "/" <> str.substr(rest, 1, str.length(rest) - 1)
   }
 }
 
@@ -307,27 +307,27 @@ pub fn subst(cmd, payload) {
 fn subst_from(s, i, q, acc) {
   let tail = str.substr(s, i, str.length(s) - i)
   match str.index_of(tail, "%s") {
-    -1 -> str.concat(acc, tail)
+    -1 -> acc <> tail
     j -> subst_from(s, i + j + 2, q,
-      str.concat(str.concat(acc, str.substr(tail, 0, j)), q))
+      acc <> str.substr(tail, 0, j) <> q)
   }
 }
 
 fn sh_quote(s) {
-  str.concat("'", str.concat(str.replace(s, "'", "'\\''"), "'"))
+  "'" <> str.replace(s, "'", "'\\''") <> "'"
 }
 
 pub fn no_rule_msg(payload) {
   let n = str.length(payload)
   let k = if n < 24 { n } else { 24 }
-  str.concat("plumb: no rule for ", str.substr(payload, 0, k))
+  "plumb: no rule for " <> str.substr(payload, 0, k)
 }
 
 pub fn action_str(a) {
   match a {
-    ActOpen(p) -> str.concat("open:", p)
-    ActOpenLine(p, l) -> str.concat(str.concat("openline:", p), str.concat(":", l))
-    ActExec(s) -> str.concat("exec:", s)
+    ActOpen(p) -> "open:" <> p
+    ActOpenLine(p, l) -> "openline:" <> p <> ":" <> l
+    ActExec(s) -> "exec:" <> s
     NoRule -> "none"
   }
 }

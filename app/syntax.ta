@@ -122,11 +122,11 @@ pub fn load() {
   match os.getenv("HOME") {
     option.None -> off()
     option.Some(home) -> {
-      let p = str.concat(home, "/.adme/config.toml")
+      let p = home <> "/.adme/config.toml"
       if file.exists(p) != 1 {
-        from_text("", home, str.concat(home, "/.adme"))
+        from_text("", home, home <> "/.adme")
       } else {
-        from_text(file.read(p), home, str.concat(home, "/.adme"))
+        from_text(file.read(p), home, home <> "/.adme")
       }
     }
   }
@@ -373,9 +373,8 @@ fn frame_query(c, path, first, ctx, win, top, total, cols, vis_n) {
           any_too_long(ctx, LINE_CAP) == 1 {
         Frame(nil, "")
       } else {
-        let so = str.concat(parser_dir(c), str.concat("/", str.concat(lang, ".so")))
-        let q = str.concat(query_dir(c), str.concat("/",
-          str.concat(lang, "/highlights.scm")))
+        let so = parser_dir(c) <> "/" <> lang <> ".so"
+        let q = query_dir(c) <> "/" <> lang <> "/highlights.scm"
         let op = ts.open(so, lang, q)
         if str.eq(field(op, 0), "err") {
           Frame(nil, load_msg(c, lang, op))
@@ -423,7 +422,7 @@ pub fn msg_of_frame(f) {
 // At most one line, only for an explicitly configured language that failed.
 fn load_msg(c, lang, result) {
   if explicit(c, lang) == 1 {
-    str.concat("syntax: ", str.concat(lang, str.concat(": ", reason(result))))
+    "syntax: " <> lang <> ": " <> reason(result)
   } else {
     ""
   }

@@ -126,7 +126,7 @@ fn assign(txt, no, prefix, acc, errs, rest, nno) {
 }
 
 fn err_at(no : Int, msg : String, errs : List(String)) -> List(String) {
-  cons(str.concat("line ", str.concat(str.from_int(no), str.concat(": ", msg))), errs)
+  cons("line " <> str.from_int(no) <> ": " <> msg, errs)
 }
 
 fn not_empty(s) { str.length(s) > 0 }
@@ -215,7 +215,7 @@ fn unquote(seg) {
       }
     }
   } else {
-    if bare_ok(seg) { C2US(seg, "") } else { C2US("", str.concat("invalid bare key '", str.concat(seg, "'"))) }
+    if bare_ok(seg) { C2US(seg, "") } else { C2US("", "invalid bare key '" <> seg <> "'") }
   }
 }
 
@@ -271,7 +271,7 @@ fn parse_string_into(s, i, acc) {
       C2Ok(VStr(acc), i + 1)
     } else {
       if c == 92 { escaped(s, i, acc) }
-      else { parse_string_into(s, i + 1, str.concat(acc, str.chr(c))) }
+      else { parse_string_into(s, i + 1, acc <> str.chr(c)) }
     }
   }
 }
@@ -281,11 +281,11 @@ fn escaped(s, i, acc) {
     C2Err("unterminated escape", str.length(s))
   } else {
     let c = str.char_at(s, i + 1)
-    if c == 34 { parse_string_into(s, i + 2, str.concat(acc, "\"")) }
-    else if c == 92 { parse_string_into(s, i + 2, str.concat(acc, "\\")) }
-    else if c == 110 { parse_string_into(s, i + 2, str.concat(acc, "\n")) }
-    else if c == 114 { parse_string_into(s, i + 2, str.concat(acc, "\r")) }
-    else if c == 116 { parse_string_into(s, i + 2, str.concat(acc, "\t")) }
+    if c == 34 { parse_string_into(s, i + 2, acc <> "\"") }
+    else if c == 92 { parse_string_into(s, i + 2, acc <> "\\") }
+    else if c == 110 { parse_string_into(s, i + 2, acc <> "\n") }
+    else if c == 114 { parse_string_into(s, i + 2, acc <> "\r") }
+    else if c == 116 { parse_string_into(s, i + 2, acc <> "\t") }
     else if c == 117 { unicode_escape(s, i, acc) }
     else { C2Err("unknown escape", i + 1) }
   }
@@ -303,15 +303,15 @@ fn unicode_escape(s, i, acc) {
     if a < 0 || b < 0 || c < 0 || d < 0 {
       C2Err("bad \\u escape", i + 6)
     } else {
-      parse_string_into(s, i + 6, str.concat(acc, utf8(a * 4096 + b * 256 + c * 16 + d)))
+      parse_string_into(s, i + 6, acc <> utf8(a * 4096 + b * 256 + c * 16 + d))
     }
   }
 }
 
 fn utf8(n) {
   if n < 128 { str.chr(n) }
-  else if n < 2048 { str.concat(str.chr(192 + n / 64), str.chr(128 + n % 64)) }
-  else { str.concat(str.chr(224 + n / 4096), str.concat(str.chr(128 + (n / 64) % 64), str.chr(128 + n % 64))) }
+  else if n < 2048 { str.chr(192 + n / 64) <> str.chr(128 + n % 64) }
+  else { str.chr(224 + n / 4096) <> str.chr(128 + (n / 64) % 64) <> str.chr(128 + n % 64) }
 }
 
 fn hexd(c) {
@@ -410,7 +410,7 @@ fn join_path(p) {
   match p {
     nil -> ""
     cons(x, nil) -> x
-    cons(x, rest) -> str.concat(x, str.concat(".", join_path(rest)))
+    cons(x, rest) -> x <> "." <> join_path(rest)
   }
 }
 
