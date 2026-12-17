@@ -22,8 +22,8 @@ type Reply {
 pub fn run(path, verb, target, argdata) {
   let fd = unixsock.connect(path)
   if fd <= 0 {
-    err_line(str.concat("adme: 9p: cannot connect ", str.concat(path,
-      str.concat(" (errno=", str.concat(str.from_int(unixsock.errno()), ")")))))
+    err_line("adme: 9p: cannot connect " <> path <> " (errno="
+      <> str.from_int(unixsock.errno()) <> ")")
   } else {
     match handshake(fd) {
       Reply(f, _, "err", msg) -> { let _c = net.close(f); err_line(msg) }
@@ -67,7 +67,7 @@ fn stdin_all(acc) {
     'eof -> acc
     -1 -> acc
     nil -> { let _t = recv_after(5); stdin_all(acc) }
-    chunk -> stdin_all(str.concat(acc, chunk))
+    chunk -> stdin_all(acc <> chunk)
   }
 }
 
@@ -98,7 +98,7 @@ fn read_all(fd, fid, off, acc) {
   match rpc(fd, 5, fs9p.read_req(fid, off, MSIZE)) {
     Reply(f, _, "err", msg) -> Reply(f, 5, "err", msg)
     Reply(f, _, "data", "") -> Reply(f, 5, "text", acc)
-    Reply(f, _, "data", chunk) -> read_all(f, fid, off + str.length(chunk), str.concat(acc, chunk))
+    Reply(f, _, "data", chunk) -> read_all(f, fid, off + str.length(chunk), acc <> chunk)
     Reply(f, _, _, _) -> Reply(f, 5, "err", "9p: bad read reply")
   }
 }
@@ -148,7 +148,7 @@ fn recv_frame(fd, pending) {
         'eof -> nil
         -1 -> nil
         "" -> nil
-        chunk -> recv_frame(fd, str.concat(buf, chunk))
+        chunk -> recv_frame(fd, buf <> chunk)
       }
     } else {
       cons(fs9p.frame1(buf), cons(fs9p.frame_rest(buf), nil))
@@ -185,6 +185,6 @@ fn path_names2(xs, acc) {
 }
 
 fn err_line(msg) {
-  let _w = file.write("/dev/stderr", str.concat(msg, "\n"))
+  let _w = file.write("/dev/stderr", msg <> "\n")
   1
 }

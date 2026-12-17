@@ -59,7 +59,7 @@ fn lookup(tbl, path, key) {
     nil -> LCancel
     cons(h, t) -> match h {
       LGroup(p, k) -> if str.eq(p, path) && str.eq(k, key) {
-                        LMore(str.concat(p, k))
+                        LMore(p <> k)
                       } else { lookup(t, path, key) }
       LCommand(p, k, nm) -> if str.eq(p, path) && str.eq(k, key) {
                               LRun(nm)
@@ -88,7 +88,7 @@ fn hint_walk(tbl, path, acc) {
 
 fn hint_add(acc, p, k, path) {
   if str.eq(p, path) {
-    if str.length(acc) == 0 { k } else { str.concat(acc, str.concat(" ", k)) }
+    if str.length(acc) == 0 { k } else { acc <> " " <> k }
   } else { acc }
 }
 
@@ -100,6 +100,6 @@ pub fn prompt(path) {
   if str.eq(path, "") {
     "SPC"
   } else {
-    str.concat("SPC ", path)
+    "SPC " <> path
   }
 }

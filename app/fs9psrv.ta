@@ -273,7 +273,7 @@ fn conn_loop(cfd, reg, router, pending) {
     nil -> conn_loop(cfd, reg, router, pending)
     'eof -> finish(cfd, reg, router, pending)
     -1 -> finish(cfd, reg, router, pending)
-    chunk -> pump(cfd, reg, router, str.concat(pending, chunk))
+    chunk -> pump(cfd, reg, router, pending <> chunk)
   }
 }
 
