@@ -89,8 +89,10 @@ fn map_wids(ws, acc) {
   }
 }
 
+// the command word of a /ctl line: everything before the first space
 fn first_word(s, i) {
-  if i >= str.length(s) { s } else if str.char_at(s, i) == 32 { str.substr(s, 0, i) } else { first_word(s, i + 1) }
+  let k = str.index_of_char(s, i, 32)
+  if k < 0 { s } else { str.substr(s, 0, k) }
 }
 
 fn trim_nl(s) {
@@ -101,10 +103,10 @@ fn trim_nl(s) {
 
 fn seg_start(s) { if str.length(s) > 0 && str.char_at(s, 0) == 47 { 1 } else { 0 } }
 
+// index of the end of the segment starting at i: its '/' or the string end
 fn seg_end(s, i) {
-  if i >= str.length(s) { str.length(s) }
-  else if str.char_at(s, i) == 47 { i }
-  else { seg_end(s, i + 1) }
+  let k = str.index_of_char(s, i, 47)
+  if k < 0 { str.length(s) } else { k }
 }
 
 // "/0/data" -> ("0", "data"); "/ctl" -> ("", "ctl").

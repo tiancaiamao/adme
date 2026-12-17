@@ -506,7 +506,7 @@ fn line_end(h, pos) {
   }
 }
 
-fn has_nl(s) { count_nl(s, 0) > 0 }
+fn has_nl(s) { str.index_of_char(s, 0, 10) >= 0 }
 
 fn count_nl(s, i) {
   if i >= str.length(s) {
