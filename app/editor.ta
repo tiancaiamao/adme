@@ -450,6 +450,16 @@ fn ed_cmd(st, m, ci, pd) {
   }
 }
 
+// The prefix state is Cmd.ci + Cmd.pd and nothing else. A key that only grows
+// or clears a prefix changes nothing on screen, so unlike ed_cmd this one
+// keeps chg (no frame) and leaves the minibuffer's mode alone.
+fn ed_prefix(st, ci2, pd2) {
+  match st {
+    Ed(Cmd(m, _, _, wld, p, qs), doc, wins, msg, io) ->
+      Ed(Cmd(m, ci2, pd2, wld, p, qs), doc, wins, msg, io)
+  }
+}
+
 // Adopt the current on-disk mtime after a 9p get/open/put: those paths write
 // the file directly, so their baseline must be just as fresh as after `:w`.
 fn wins_mt_set(st, path) {
@@ -985,7 +995,7 @@ fn snap_key(ev) {
 
 fn normal_ev0(st, ev) {
   match st {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
+        Ed(Cmd(m, ci, pd, _, _, _), Doc(b, d, _, _, _, _, _, bufs, _, _, _), _, _, _) -> {
       // B3-8: `y` is an operator prefix. It takes precedence over both the
       // count state (its own digits are carried in `ci`) and the find/g
       // prefixes (whose last find record is parked inside `pd`).
@@ -1004,15 +1014,15 @@ fn normal_ev0(st, ev) {
           let n = count_value(ci)
           let ln = mi(n - 1, nlines(b) - 1)
           send(bufs, buffer.BUndoSettle)
-          Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, abs_of(b, ln, 0), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_chg(ed_dot(ed_cmd(st, m, "", rec), abs_of(b, ln, 0)))
         } else {
           if is_ech(ev) {
             // ge: the mirror of e; it is just the second key of the SAME g
             // prefix, so `gg` and `ge` can never be mistaken for each other.
             send(bufs, buffer.BUndoSettle)
-            Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, gepos_n(b, d, count_value(ci)), t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_chg(ed_dot(ed_cmd(st, m, "", rec), gepos_n(b, d, count_value(ci))))
           } else {
-            dispatch_norm(Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), ev, count_value(ci))
+            dispatch_norm(ed_prefix(st, "", rec), ev, count_value(ci))
           }
         }
       } else {
@@ -2452,17 +2462,11 @@ fn argv_split(s, i) {
   }
 }
 
-// One arg -> '...' with an embedded single quote as '\'' (POSIX idiom);
-// everything else is inert inside the quotes.
-fn argv_quote(a) {
-  "'" <> str.replace(a, "'", "'\\''") <> "'"
-}
-
 fn argv_join_args(args) {
   match args {
     nil -> ""
-    cons(a, nil) -> argv_quote(a)
-    cons(a, rest) -> argv_quote(a) <> " " <> argv_join_args(rest)
+    cons(a, nil) -> plumber.sh_quote(a)
+    cons(a, rest) -> plumber.sh_quote(a) <> " " <> argv_join_args(rest)
   }
 }
 
@@ -3210,8 +3214,8 @@ fn builtin_open_file(st) {
     let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; case \"$p\" in ~*) ;; *) case \"$p\" in /*) ;; *) p=\"$PWD/$p\";; esac; if [ -d \"$p\" ]; then p=$(cd -- \"$p\" && pwd -L) || exit 0; else d=$(cd -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -L) && p=\"$d/$(basename -- \"$p\")\"; fi;; esac; printf \"open-here %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
     let inner = keyscfg.env_prefix(np_of(st), cli_of(st)) <> body
     let cwd = open_base_dir(st)
-    let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
-    let script = "tmux display-popup -E -d " <> dir <> " bash -c " <> argv_quote(inner)
+    let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { plumber.sh_quote(cwd) }
+    let script = "tmux display-popup -E -d " <> dir <> " bash -c " <> plumber.sh_quote(inner)
 
     x_request(st, keyscfg.env_prefix(np_of(st), cli_of(st)) <> script)
   }
@@ -3228,8 +3232,8 @@ fn builtin_sel_to_term(st) {
       ed_msg(st, "SPC o t: no selection (v or V first)")
     } else {
       let cwd = env_s("ADME_CWD")
-      let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
-      let script = "tmux new-window -c " <> dir <> " -- sh -c " <> argv_quote(txt)
+      let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { plumber.sh_quote(cwd) }
+      let script = "tmux new-window -c " <> dir <> " -- sh -c " <> plumber.sh_quote(txt)
       x_request(st, keyscfg.env_prefix(np_of(st), cli_of(st)) <> script)
     }
   }
@@ -4241,8 +4245,10 @@ fn x_exit(st, code) {
                   // view, §4.7.8) gets the same mirror/dot/dirty silently
                   // (sync_twin_tree — its leaf is a snapshot, but the next
                   // apply_focus must not load a stale twin).
-                  let blo = clampi(lo, 0, str.length(b))
-                  let bhi = clampi(hi, blo, str.length(b))
+                  // view.clamp: the pinned range may point past the buffer if
+                  // keys moved the text while the child was running.
+                  let blo = view.clamp(lo, 0, str.length(b))
+                  let bhi = view.clamp(hi, blo, str.length(b))
                   send(bu, buffer.BReplace(blo, bhi - blo, nacc))
                   let b2 = ins_at(del_at(b, blo, bhi - blo), blo, nacc)
                   let ls2 = str.split(b2, "\n")
@@ -4320,16 +4326,6 @@ fn settle_outs_ws(ws) {
   }
 }
 
-// clampi: n forced into [lo, hi] — the pinned replace range may point past
-// the buffer if keys moved the text while the child was running.
-fn clampi(n, lo, hi) {
-  if n < lo {
-    lo
-  } else {
-    if n > hi { hi } else { n }
-  }
-}
-
 // repl_walk (M2-T5, §4.7.8): stdout replaced [lo, hi) of the buffer `bu`
 // while `bu` is NOT the focus' buffer — patch EVERY tree record showing `bu`
 // (two views of one buffer are normal now) and send the buffer actor the real
@@ -4348,8 +4344,8 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, adv) -> ReplWalk {
         win.Win(id, bu2, ls2, _d2, t2, lf2, io2, nm2, _dy2, cf2, _sl2, ae, _, _) ->
           if bu2 == bu {
             let bj = str.join(out_mirror(ls2, io2), "\n")
-            let blo = clampi(lo, 0, str.length(bj))
-            let bhi = clampi(hi, blo, str.length(bj))
+            let blo = view.clamp(lo, 0, str.length(bj))
+            let bhi = view.clamp(hi, blo, str.length(bj))
             if sent == 0 {
               send(bu2, buffer.BReplace(blo, bhi - blo, nacc))
             } else {
@@ -5573,6 +5569,12 @@ fn yank_dots(st, a, c, lw) {
   }
 }
 
+// Yank to a target the motion already computed: charwise [min, max+1) clamped
+// to the buffer. A search that found nothing (-1) cancels and keeps the register.
+fn y_to(st, b, d, nd) {
+  if nd < 0 { y_cancel(st) } else { yank_abs(st, mi(d, nd), mi(ma(d, nd) + 1, str.length(b)), 0) }
+}
+
 fn yank_visual(st) {
   match st {
     Ed(_, Doc(b, d, _, _, _, _, _, _, _, sl, _), _, _, _) -> {
@@ -5591,11 +5593,11 @@ fn y_next(st, ev) {
     input.Key(_) -> y_cancel(st)
     input.KeyCh(ch) -> {
       match st {
-        Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
+        Ed(Cmd(_, ci, pd, _, _, _), Doc(b, d, _, _, _, _, _, _, _, _, _), _, _, _) ->
           // `0` counts only once the count has begun (is_count_digit covers
           // 1-9), otherwise it is the line motion.
           if is_count_digit(ch) || (str.eq(ch, "0") && str.length(ci) > 0) {
-            Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+            ed_prefix(st, ci <> ch, pd)
           } else {
             if str.eq(ch, "y") {
               // yy: yank this whole line; 2yy: this line and the next.
@@ -5605,10 +5607,10 @@ fn y_next(st, ev) {
               yank_dots(st, d, abs_of(b, dest, 0), 1)
             } else {
               if is_find_key(ch) {
-                Ed(Cmd(m, ci, "y" <> ch <> y_rec(pd), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+                ed_prefix(st, ci, "y" <> ch <> y_rec(pd))
               } else {
                 if str.eq(ch, "g") {
-                  Ed(Cmd(m, ci, "yg" <> y_rec(pd), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+                  ed_prefix(st, ci, "yg" <> y_rec(pd))
                 } else {
                   y_motion(st, ch, ci)
                 }
@@ -5619,10 +5621,6 @@ fn y_next(st, ev) {
     }
     _ -> y_cancel(st)
   }
-}
-
-fn doc_st_of(st) {
-  match st { Ed(_, doc_st, _, _, _) -> doc_st }
 }
 
 // The motion half of the operator. Every branch either yanks a byte range
@@ -5668,18 +5666,9 @@ fn y_motion(st, ch, ci) {
           let dest = if str.length(ci) > 0 { mi(k - 1, nlines(b) - 1) } else { nlines(b) - 1 }
           yank_dots(st, d, abs_of(b, dest, 0), 1)
         }
-        46 -> {
-          let nd = percent_n(b, l, cb, k)
-          if nd >= 0 { yank_abs(st, mi(d, nd), mi(ma(d, nd) + 1, str.length(b)), 0) } else { y_cancel(st) }
-        }
-        47 -> {
-          let nd = para_n(b, d, 0, k)
-          if nd >= 0 { yank_abs(st, mi(d, nd), mi(ma(d, nd) + 1, str.length(b)), 0) } else { y_cancel(st) }
-        }
-        48 -> {
-          let nd = para_n(b, d, 1, k)
-          if nd >= 0 { yank_abs(st, mi(d, nd), mi(ma(d, nd) + 1, str.length(b)), 0) } else { y_cancel(st) }
-        }
+        46 -> y_to(st, b, d, percent_n(b, l, cb, k))
+        47 -> y_to(st, b, d, para_n(b, d, 0, k))
+        48 -> y_to(st, b, d, para_n(b, d, 1, k))
         44 -> y_find_repeat(st, ch, k)
         45 -> y_find_repeat(st, ch, k)
         _ -> y_cancel(st)
