@@ -907,6 +907,37 @@ fn sys_name(node) {
   }
 }
 
+// fid_get plus the shared "no such fid" arm (5 request types); `on_node`
+// handles the hit.
+fn on_fid(fids, fid, st, tag, on_node) {
+  match fid_get(fids, fid) {
+    nil -> err(st, tag, "9p: no such fid")
+    node -> on_node(node)
+  }
+}
+
+// a Tread's byte count, clamped to what one reply frame can carry (msize-11).
+fn clamp_count(msize, count) {
+  let cap = msize - 11
+  if count > cap { cap } else { count }
+}
+
+// a file read/write completed -> the matching reply, or the provider's error
+// (QRead's two file arms and QWrite's two file arms were byte-identical).
+fn read_reply(st, tag, node, off, n, read) {
+  match read(node_path(node), off, n) {
+    FReadOk(data) -> out(st, PRead(tag, data))
+    FReadErr(msg) -> err(st, tag, msg)
+  }
+}
+
+fn write_reply(st, tag, node, off, data, write) {
+  match write(node_path(node), off, data) {
+    FWriteOk(n) -> out(st, PWrite(tag, n))
+    FWriteErr(msg) -> err(st, tag, msg)
+  }
+}
+
 fn handle(tag, req, st, prov) {
   match st {
     FsState(msize, fids, log, pend) -> match prov {
@@ -924,26 +955,21 @@ fn handle(tag, req, st, prov) {
           else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
           else { out(FsState(msize, fid_put(fids, fid, NRoot), log, pend), PAttach(tag, node_qid(NRoot))) }
         }
-        QWalk(fid, newfid, names) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> {
-              if newfid == fid { err(st, tag, "9p: fid in use") }
-              else if null?(fid_get(fids, newfid)) == false { err(st, tag, "9p: fid in use") }
-              else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
-              else {
-                match walk_from(node, names, wins()) {
-                  LErr(msg) -> err(st, tag, msg)
-                  LNode(final, qs) -> out(FsState(msize, fid_put(fids, newfid, final), log, pend), PWalk(tag, qs))
-                }
+        QWalk(fid, newfid, names) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            if newfid == fid { err(st, tag, "9p: fid in use") }
+            else if null?(fid_get(fids, newfid)) == false { err(st, tag, "9p: fid in use") }
+            else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
+            else {
+              match walk_from(node, names, wins()) {
+                LErr(msg) -> err(st, tag, msg)
+                LNode(final, qs) -> out(FsState(msize, fid_put(fids, newfid, final), log, pend), PWalk(tag, qs))
               }
             }
-          }
-        }
-        QOpen(fid, mode) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> match node {
+          })
+        QOpen(fid, mode) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            match node {
               NSys(name, _) -> {
                 let ctl_ok = if str.eq(name, "ctl") { ctl_write_ok } else { 0 }
                 if write_bits(mode) && ctl_ok == 0 { err(st, tag, "9p: readonly: " <> sys_name(node)) }
@@ -955,56 +981,27 @@ fn handle(tag, req, st, prov) {
                 } else { out(st, POpen(tag, node_qid(node), msize - 11)) }
               _ -> out(st, POpen(tag, node_qid(node), msize - 11))
             }
-          }
-        }
-        QRead(fid, off, count) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> match node {
+          })
+        QRead(fid, off, count) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            match node {
               NRoot -> err(st, tag, "9p: not a directory")
               NWinDir(_, _) -> err(st, tag, "9p: not a directory")
               NWinFile(win, "event", _) ->
                 read_event(FsState(msize, fids, log, pend), tag, fid, win)
-              NWinFile(_, _, _) -> {
-                let cap = msize - 11
-                let n2 = if count > cap { cap } else { count }
-                match read(node_path(node), off, n2) {
-                  FReadOk(data) -> out(st, PRead(tag, data))
-                  FReadErr(msg) -> err(st, tag, msg)
-                }
-              }
-              NSys("log", _) -> {
-                let cap = msize - 11
-                let n = if count > cap { cap } else { count }
-                out(st, PRead(tag, log_read(st, off, n)))
-              }
-              NSys(_, _) -> {
-                let cap = msize - 11
-                let n = if count > cap { cap } else { count }
-                match read(node_path(node), off, n) {
-                  FReadOk(data) -> out(st, PRead(tag, data))
-                  FReadErr(msg) -> err(st, tag, msg)
-                }
-              }
+              NWinFile(_, _, _) ->
+                read_reply(st, tag, node, off, clamp_count(msize, count), read)
+              NSys("log", _) ->
+                out(st, PRead(tag, log_read(st, off, clamp_count(msize, count))))
+              NSys(_, _) ->
+                read_reply(st, tag, node, off, clamp_count(msize, count), read)
             }
-          }
-        }
-        QWrite(fid, off, data) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> match node {
-              NWinFile(_, _, _) -> match write(node_path(node), off, data) {
-                FWriteOk(n) -> out(st, PWrite(tag, n))
-                FWriteErr(msg) -> err(st, tag, msg)
-              }
-              NSys(_, _) -> match write(node_path(node), off, data) {
-                FWriteOk(n) -> out(st, PWrite(tag, n))
-                FWriteErr(msg) -> err(st, tag, msg)
-              }
-              _ -> err(st, tag, "9p: not a directory")
-            }
-          }
-        }
+          })
+        QWrite(fid, off, data) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            if node_kind(node) == QTFILE { write_reply(st, tag, node, off, data, write) }
+            else { err(st, tag, "9p: not a directory") }
+          })
         QClunk(fid) -> {
           match fid_del(fids, fid) {
             DDelNone -> err(st, tag, "9p: no such fid")
@@ -1013,13 +1010,11 @@ fn handle(tag, req, st, prov) {
             DDelOk(rest) -> out(FsState(msize, rest, log, pend_drop_fid(pend, fid)), PClunk(tag))
           }
         }
-        QStat(fid) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> out(st, PStat(tag, stat_bytes(node_name(node), node_kind(node),
+        QStat(fid) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            out(st, PStat(tag, stat_bytes(node_name(node), node_kind(node),
               qpath_of(node_qid(node)), stat(node_path(node)))))
-          }
-        }
+          })
         QFlush(oldtag) ->
           out(FsState(msize, fids, log, pend_drop_tag(pend, oldtag)), PFlush(tag))
       }

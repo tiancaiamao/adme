@@ -665,7 +665,7 @@ fn clip_all(rs, cols) {
 // re-walking all 100 runs for every insertion (O(runs²) -> O(runs × lines)).
 type Bucket { Bucket(line: Int, runs: List(SynRun)) }
 
-pub fn merge_runs(rs) { sort_runs(flatten_buckets(merge_buckets(rs, nil))) }
+pub fn merge_runs(rs) { sort_runs(flatten_buckets(merge_buckets(rs, nil)), run_before) }
 
 fn merge_buckets(rs, bs) {
   match rs {
@@ -734,18 +734,20 @@ fn subtract(h, r) {
   }
 }
 
-fn sort_runs(rs) {
+// insertion sort by `before` — shared with app/screen.ta, which sorts its
+// StyleRun list the same way (one sort, two element types).
+pub fn sort_runs(rs, before) {
   match rs {
     nil -> nil
-    cons(h, t) -> ins_run(h, sort_runs(t))
+    cons(h, t) -> ins_run(h, sort_runs(t, before), before)
   }
 }
 
-fn ins_run(r, rs) {
+fn ins_run(r, rs, before) {
   match rs {
     nil -> cons(r, nil)
     cons(h, t) ->
-      if run_before(r, h) { cons(r, rs) } else { cons(h, ins_run(r, t)) }
+      if before(r, h) { cons(r, rs) } else { cons(h, ins_run(r, t, before)) }
   }
 }
 

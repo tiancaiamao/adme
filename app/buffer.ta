@@ -161,7 +161,7 @@ fn buffer_init() {
 fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
   match recv() {
         BInsert(pos, t) -> {
-      let newlen = text.insert(h, pos, t)
+      text.insert(h, pos, t)
       let op = UndoIns(pos, t)
       // grp: inside an explicit group every op joins the open transaction
       let merge = if grp == 1 { true } else { ins_merges(cur, pos) }
@@ -549,16 +549,16 @@ fn del_merges(cur, p, s) {
 // Invert one op against the CURRENT buffer state; called in reverse
 // application order (ops list order), so each inversion sees the exact
 // state its op was applied to. text.insert -> int (new length) but
-// text.delete -> string (removed bytes), so the results are normalized
-// to a plain 1: the callers only need "done".
+// text.delete -> string (removed bytes), so the results are discarded and the
+// answer is a plain 1: the callers only need "done".
 fn invert(h, op) {
   match op {
     UndoIns(p, s) -> {
-      let removed = text.delete(h, p, str.length(s))
+      text.delete(h, p, str.length(s))
       1
     }
     UndoDel(p, s) -> {
-      let newlen = text.insert(h, p, s)
+      text.insert(h, p, s)
       1
     }
   }
