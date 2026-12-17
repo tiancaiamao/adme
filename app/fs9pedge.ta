@@ -187,18 +187,14 @@ fn tag_text(w) {
   win_path(w) <> (if win_dirty(w) == 1 { " *" } else { " -" })
 }
 
-fn cat3(a, b, c) { a <> b <> c }
-fn cat4(a, b, c, d) { a <> b <> c <> d }
-fn cat5(a, b, c, d, e) { a <> b <> c <> d <> e }
-
 fn index_text(snap) { idx_acc(snap_wins(snap), snap_focus(snap), "") }
 
 fn idx_acc(ws, fw, acc) {
   match ws {
     nil -> acc
-    cons(w, t) -> idx_acc(t, fw, acc <> cat5(str.from_int(win_wid(w)), " ", win_path(w), " ",
-      cat3(str.from_int(win_dirty(w)), " ",
-        str.from_int(if win_wid(w) == fw { 1 } else { 0 }) <> "\n")))
+    cons(w, t) -> idx_acc(t, fw, acc <> str.from_int(win_wid(w)) <> " "
+      <> win_path(w) <> " " <> str.from_int(win_dirty(w)) <> " "
+      <> str.from_int(if win_wid(w) == fw { 1 } else { 0 }) <> "\n")
     _ -> acc
   }
 }
@@ -214,8 +210,8 @@ fn buf_acc(br, ws, acc) {
       let dy = br_dirty(r)
       let pid = br_pid(r)
       let shown = if buf_shown(ws, pid) { 1 } else { 0 }
-      buf_acc(tl, ws, acc <> cat5(str.from_int(bid), " ", path, " ",
-        cat3(str.from_int(dy), " ", str.from_int(shown) <> "\n")))
+      buf_acc(tl, ws, acc <> str.from_int(bid) <> " " <> path <> " "
+        <> str.from_int(dy) <> " " <> str.from_int(shown) <> "\n")
     }
     _ -> acc
   }
@@ -234,9 +230,9 @@ fn ctl_text(snap) {
   match info_of(snap, str.from_int(snap_focus(snap))) {
     cons(w, _) -> {
       let d = win_dot(w)
-      cat4("dot ", str.from_int(d), " " <> str.from_int(d),
-        cat3("\naddr ", addr_interval_text(win_ae(w), body, d),
-          cat3("\nfocus ", str.from_int(snap_focus(snap)), "\n")))
+      "dot " <> str.from_int(d) <> " " <> str.from_int(d)
+      <> "\naddr " <> addr_interval_text(win_ae(w), body, d)
+      <> "\nfocus " <> str.from_int(snap_focus(snap)) <> "\n"
     }
     _ -> ""
   }
