@@ -85,8 +85,9 @@ fn lex_cmd(s) {
   }
 }
 
-// word_break: byte offset of the first whitespace in s (or its length).
-fn word_break(s, i) {
+// word_break: byte offset of the first whitespace in s (or its length). The
+// address layer's first_word uses this same one (addr imports cmd for it).
+pub fn word_break(s, i) {
   let n = str.length(s)
   if i >= n {
     n

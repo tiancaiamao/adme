@@ -30,6 +30,7 @@
 // 不做 UTF-8 解码；`. ` 之外的正则字符类按引擎原样（. 也吃 '\n'——引擎没有
 // 多行模式，这条写在 design §4.8 的 `/` 行里）。
 
+import "adme:app/cmd"
 import "tinyactor:lib/mpc"
 import "tinyactor-pkgs:regexp/regexp"
 import "tinyactor:lib/list"
@@ -269,7 +270,7 @@ pub fn noarg_verb(w) {
 }
 
 fn first_word(s) {
-  str.substr(s, 0, word_break(s, 0))
+  str.substr(s, 0, cmd.word_break(s, 0))
 }
 
 // hang_head: 动词词头（单字母动词后面直接接参数：`s/a/b/` 的 head 是 's'，
@@ -292,16 +293,6 @@ pub fn hang_head(s) {
 
 fn is_alnum_ch(c) {
   if is_digit_ch(c) { true } else { if and(c >= 65, c <= 90) { true } else { and(c >= 97, c <= 122) } }
-}
-
-fn word_break(s, i) {
-  let n = str.length(s)
-  if i >= n {
-    n
-  } else {
-    let c = str.char_at(s, i)
-    if c == 32 { i } else { if c == 9 { i } else { word_break(s, i + 1) } }
-  }
 }
 
 // ---- 文法（mpc 组合子）----

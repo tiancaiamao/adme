@@ -444,18 +444,11 @@ pub fn push_event(ed, fsst, wid, payload) {
   out
 }
 
-fn wid_seen(xs, w) {
-  match xs {
-    nil -> 0
-    cons(h, t) -> if str.eq(h, w) { 1 } else { wid_seen(t, w) }
-  }
-}
-
 fn sync_watch_acc(ed, wids, seen, newst) {
   match wids {
     nil -> seen
     cons(w, t) ->
-      if wid_seen(seen, w) == 1 { sync_watch_acc(ed, t, seen, newst) } else {
+      if list.member(w, seen) { sync_watch_acc(ed, t, seen, newst) } else {
         let _s = send(ed, editor.EdEventListen(str.to_int(w), self(), fs9p.pend_count(newst, w)))
         sync_watch_acc(ed, t, cons(w, seen), newst)
       }

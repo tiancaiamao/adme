@@ -230,31 +230,12 @@ fn str_val(es, path, fallback) {
   match es {
     nil -> fallback
     cons(toml.Entry(p, v), t) ->
-      if path_eq(p, path) {
+      if theme.path_eq(p, path) {
         match v { toml.VStr(s) -> s; _ -> fallback }
       } else {
         str_val(t, path, fallback)
       }
   }
-}
-
-fn path_eq(a, b) {
-  if list.length(a) != list.length(b) {
-    false
-  } else {
-    path_eq2(a, b)
-  }
-}
-
-fn path_eq2(a, b) {
-  match a {
-    nil -> true
-    cons(h, t) -> str.eq(h, list.nth(b, 0)) && path_eq2(t, cdr_list(b))
-  }
-}
-
-fn cdr_list(l) {
-  match l { nil -> nil; cons(_, t) -> t }
 }
 
 // ad's three matching rules, in order: exact filename, extension, first line.

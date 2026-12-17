@@ -317,7 +317,9 @@ fn strip_prefix(path, base) {
   }
 }
 
-fn path_eq(a, b) {
+// path_eq: two toml paths (List(String)) are the same key. Shared with
+// syntax.ta's filetype matcher, which used to spell this out twice over.
+pub fn path_eq(a, b) {
   match a {
     nil -> {
       match b {
