@@ -70,7 +70,7 @@ pub fn load() {
   match os.getenv("HOME") {
     option.None -> empty()
     option.Some(home) -> {
-      let p = str.concat(home, "/.adme/config.toml")
+      let p = home <> "/.adme/config.toml"
       if file.exists(p) != 1 { empty() } else { from_text(file.read(p)) }
     }
   }
@@ -105,7 +105,7 @@ fn build(es, errs, acc, bad) {
         option.Some(key) -> {
           match make_bind(key, toml.entry_val(e)) {
             option.Some(b) -> build(rest, errs, cons(b, acc), bad)
-            option.None -> build(rest, cons(str.concat("keys: ", str.concat(key, ": unsupported binding")), errs), acc, bad)
+            option.None -> build(rest, cons("keys: " <> key <> ": unsupported binding", errs), acc, bad)
           }
         }
       }
@@ -453,7 +453,7 @@ fn join_status(es, acc) {
     cons(e, rest) -> if str.eq(acc, "") {
                        join_status(rest, e)
                      } else {
-                       join_status(rest, str.concat(acc, str.concat(" | ", e)))
+                       join_status(rest, acc <> " | " <> e)
                      }
   }
 }
@@ -462,14 +462,14 @@ fn join_status(es, acc) {
 // in front of the user's program. Absent values are omitted, never set empty.
 pub fn env_prefix(np, cli) {
   let a = if str.eq(np, "") { "" } else {
-    str.concat("export ADME_9P_PATH=", str.concat(sh_quote(np), "; "))
+    "export ADME_9P_PATH=" <> sh_quote(np) <> "; "
   }
   let b = if str.eq(cli, "") { "" } else {
-    str.concat("export ADME_CLI_CMD=", str.concat(sh_quote(cli), "; "))
+    "export ADME_CLI_CMD=" <> sh_quote(cli) <> "; "
   }
-  str.concat(a, b)
+  a <> b
 }
 
 fn sh_quote(s) {
-  str.concat("'", str.concat(str.replace(s, "'", "'\\''"), "'"))
+  "'" <> str.replace(s, "'", "'\\''") <> "'"
 }

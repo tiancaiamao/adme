@@ -236,7 +236,7 @@ fn csi_step(buf, b) {
     } else {
       if between(b, 32, 63) {
         if str.length(buf) < CSI_MAX {
-          Step(Csi(str.concat(buf, str.chr(b))), nil)
+          Step(Csi(buf <> str.chr(b)), nil)
         } else {
           Step(Ground, nil)
         }
@@ -323,7 +323,7 @@ fn tilde_key(buf) {
 // start a new key).
 fn utf8_step(need, acc, b) {
   if between(b, 128, 191) {
-    let acc2 = str.concat(acc, str.chr(b))
+    let acc2 = acc <> str.chr(b)
     if need <= 1 {
       Step(Ground, KeyCh(acc2))
     } else {
@@ -339,7 +339,7 @@ fn utf8_step(need, acc, b) {
 // keeps step() total). Terminator-prefix matching: bytes that turn out not
 // to extend ESC[201~ stay in the paste body verbatim.
 fn paste_byte(body, seq, b) {
-  let cand = str.concat(seq, str.chr(b))
+  let cand = seq <> str.chr(b)
   if str.eq(cand, PASTE_TERM) {
     Step(Ground, Paste(paste_normalize(body)))
   } else {
@@ -347,9 +347,9 @@ fn paste_byte(body, seq, b) {
       Step(InPaste(body, cand), nil)
     } else {
       if b == 27 {
-        Step(InPaste(str.concat(body, seq), "\x1b"), nil)
+        Step(InPaste(body <> seq, "\x1b"), nil)
       } else {
-        Step(InPaste(str.concat(str.concat(body, seq), str.chr(b)), ""), nil)
+        Step(InPaste(body <> seq <> str.chr(b), ""), nil)
       }
     }
   }
@@ -359,10 +359,10 @@ fn paste_byte(body, seq, b) {
 // terminator-tracking tail from the previous chunk plus the new bytes.
 fn bulk_paste(body, seq, bytes, i, evs) {
   let rest = str.substr(bytes, i, str.length(bytes) - i)
-  let work = str.concat(seq, rest)
+  let work = seq <> rest
   let k = str.index_of(work, PASTE_TERM)
   if k >= 0 {
-    let ev = Paste(paste_normalize(str.concat(body, str.substr(work, 0, k))))
+    let ev = Paste(paste_normalize(body <> str.substr(work, 0, k)))
     let after = str.substr(work, k + 6, str.length(work) - k - 6)
     decode_scan(Ground, after, 0, cons(ev, evs))
   } else {
@@ -370,7 +370,7 @@ fn bulk_paste(body, seq, bytes, i, evs) {
     // seq, everything before it becomes body.
     let tlen = term_suffix_len(work)
     let wl = str.length(work)
-    let body2 = str.concat(body, str.substr(work, 0, wl - tlen))
+    let body2 = body <> str.substr(work, 0, wl - tlen)
     Decoded(InPaste(body2, str.substr(work, wl - tlen, tlen)), list.reverse(evs))
   }
 }
@@ -518,9 +518,9 @@ pub fn event_name(ev) {
     KeyCh(ch) -> if str.eq(ch, " ") { "space" } else { ch }
     Key(nm) -> nm
     Ctrl(code) -> if code >= 1 && code <= 26 {
-                    str.concat("C-", str.substr(LOWER_ABC, code - 1, 1))
+                    "C-" <> str.substr(LOWER_ABC, code - 1, 1)
                   } else if code >= 28 && code <= 31 {
-                    str.concat("C-", str.substr("4567", code - 28, 1))
+                    "C-" <> str.substr("4567", code - 28, 1)
                   } else { "" }
     _ -> ""
   }

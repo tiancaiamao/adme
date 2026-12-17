@@ -153,11 +153,11 @@ fn addr_interval_text(expr, body, d) {
   // "1,$" is the whole buffer by definition (including a trailing newline);
   // addr.eval's last-line range excludes the newline, so pin the default.
   if str.eq(str.trim(expr), "1,$") {
-    str.concat("0,", str.from_int(str.length(body)))
+    "0," <> str.from_int(str.length(body))
   } else {
     match addr.parse(expr) {
       addr.AParsed(a) -> match addr.eval(a, body, d) {
-        addr.AAt(lo, hi, _) -> str.concat(str.from_int(lo), str.concat(",", str.from_int(hi)))
+        addr.AAt(lo, hi, _) -> str.from_int(lo) <> "," <> str.from_int(hi)
         addr.AFailed(_) -> "0,0"
       }
       addr.ABadAddr(_) -> "0,0"
@@ -184,21 +184,21 @@ fn range_text(body, r) {
 }
 
 fn tag_text(w) {
-  str.concat(win_path(w), if win_dirty(w) == 1 { " *" } else { " -" })
+  win_path(w) <> (if win_dirty(w) == 1 { " *" } else { " -" })
 }
 
-fn cat3(a, b, c) { str.concat(str.concat(a, b), c) }
-fn cat4(a, b, c, d) { str.concat(str.concat(str.concat(a, b), c), d) }
-fn cat5(a, b, c, d, e) { str.concat(str.concat(str.concat(str.concat(a, b), c), d), e) }
+fn cat3(a, b, c) { a <> b <> c }
+fn cat4(a, b, c, d) { a <> b <> c <> d }
+fn cat5(a, b, c, d, e) { a <> b <> c <> d <> e }
 
 fn index_text(snap) { idx_acc(snap_wins(snap), snap_focus(snap), "") }
 
 fn idx_acc(ws, fw, acc) {
   match ws {
     nil -> acc
-    cons(w, t) -> idx_acc(t, fw, str.concat(acc, cat5(str.from_int(win_wid(w)), " ", win_path(w), " ",
+    cons(w, t) -> idx_acc(t, fw, acc <> cat5(str.from_int(win_wid(w)), " ", win_path(w), " ",
       cat3(str.from_int(win_dirty(w)), " ",
-        str.concat(str.from_int(if win_wid(w) == fw { 1 } else { 0 }), "\n")))))
+        str.from_int(if win_wid(w) == fw { 1 } else { 0 }) <> "\n")))
     _ -> acc
   }
 }
@@ -214,8 +214,8 @@ fn buf_acc(br, ws, acc) {
       let dy = br_dirty(r)
       let pid = br_pid(r)
       let shown = if buf_shown(ws, pid) { 1 } else { 0 }
-      buf_acc(tl, ws, str.concat(acc, cat5(str.from_int(bid), " ", path, " ",
-        cat3(str.from_int(dy), " ", str.concat(str.from_int(shown), "\n")))))
+      buf_acc(tl, ws, acc <> cat5(str.from_int(bid), " ", path, " ",
+        cat3(str.from_int(dy), " ", str.from_int(shown) <> "\n")))
     }
     _ -> acc
   }
@@ -234,7 +234,7 @@ fn ctl_text(snap) {
   match info_of(snap, str.from_int(snap_focus(snap))) {
     cons(w, _) -> {
       let d = win_dot(w)
-      cat4("dot ", str.from_int(d), str.concat(" ", str.from_int(d)),
+      cat4("dot ", str.from_int(d), " " <> str.from_int(d),
         cat3("\naddr ", addr_interval_text(win_ae(w), body, d),
           cat3("\nfocus ", str.from_int(snap_focus(snap)), "\n")))
     }
@@ -249,7 +249,7 @@ fn clip(s, off, n) {
   else { str.substr(s, off, if off + n > str.length(s) { str.length(s) - off } else { n }) }
 }
 
-fn readonly(name) { fs9p.FWriteErr(str.concat("9p: readonly: ", name)) }
+fn readonly(name) { fs9p.FWriteErr("9p: readonly: " <> name) }
 
 fn read_data(ed, snap, logtext, path, off, n) {
   let wid = win_part(path)
@@ -312,7 +312,7 @@ fn ctl_write(ed, data) {
   } else {
     match str.split(c, "=") {
       cons("addr", cons(expr, _)) -> reply_data(ed, editor.EdCtl(c, self()), expr)
-      _ -> fs9p.FWriteErr(str.concat("9p: unsupported: ", first_word(c, 0)))
+      _ -> fs9p.FWriteErr("9p: unsupported: " <> first_word(c, 0))
     }
   }
 }
