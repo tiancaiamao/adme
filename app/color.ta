@@ -3,7 +3,6 @@
 // 无全局、无 IO、不读配置（C2 的事）；Screen 不 import 本模块——RGB 只活在
 // renderer（和这里的默认表），语义层只有 tag 字符串。
 
-import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
 pub type Color {

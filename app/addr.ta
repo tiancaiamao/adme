@@ -31,7 +31,6 @@
 // 多行模式，这条写在 design §4.8 的 `/` 行里）。
 
 import "tinyactor:lib/mpc"
-import "tinyactor:lib/str"
 import "tinyactor-pkgs:regexp/regexp"
 
 // ---- 文法结果 ----

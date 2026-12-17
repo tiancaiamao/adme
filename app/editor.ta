@@ -80,7 +80,6 @@ import "adme:app/view"
 import "adme:app/win"
 import "tinyactor:lib/os"
 import "tinyactor:lib/path"
-import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "adme:lib/outq"
 import "tinyactor:lib/option"
@@ -597,7 +596,7 @@ fn paste_ev(st, txt) {
     match st {
       Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
         if str.eq(m, "cmd") {
-          Ed(Cmd(m, str.concat(ci, txt), pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          Ed(Cmd(m, ci <> txt, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
           send(bufs, buffer.BInsert(d, txt))
           Ed(Cmd(m, ci, pd, wld, p, qs), Doc(ins_at(b, d, txt), d + str.length(txt), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -1026,7 +1025,7 @@ fn count_next(st, ev) {
       match ev {
         input.KeyCh(ch) ->
           if is_count_digit(ch) || str.eq(ch, "0") {
-            Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                     } else {
               if str.eq(ch, "g") || is_find_key(ch) || str.eq(ch, "y") {
               // `g`, f/F/t/T and B3-8's `y` are prefixes themselves: keep the
@@ -1148,7 +1147,7 @@ fn normal_ch(st, ch, n) {
         9 -> {
           // g: wait for the second key of gg / ge. The last find record rides
           // along so a g-motion does not erase what `;` / `,` will repeat.
-          Ed(Cmd(m, ci, str.concat("g", find_rec(pd)), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          Ed(Cmd(m, ci, "g" <> find_rec(pd), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         }
         10 -> {
           // x: the ALIAS of `d` (M1.1, design §4.7.4): the selection when
@@ -1419,7 +1418,7 @@ fn plumb_open_line(st, path, line) {
     Ed(cm, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
       match fs_range(line, b, d) {
         cons(lo, cons(_hi, _)) -> fs_set_dot(fs_set_ae(st1, line), lo)
-        _ -> ed_msg(st1, str.concat("plumb: bad line: ", line))
+        _ -> ed_msg(st1, "plumb: bad line: " <> line)
       }
   }
 }
@@ -1810,7 +1809,7 @@ fn do_p(st, n) {
                     if l + 1 < nn { abs_of(b, l + 1, 0) } else { str.length(b) }
                   }
         let pre = if lw == 1 && pos == str.length(b) && pos > 0 && str.char_at(b, pos - 1) != 10 { "\n" } else { "" }
-        let ins = str.concat(pre, paste_text(txt, lw, n))
+        let ins = pre <> paste_text(txt, lw, n)
         send(bufs, buffer.BUndoSettle)
         send(bufs, buffer.BInsert(pos, ins))
         Ed(Cmd(m, ci, "", wld, p, qs), Doc(ins_at(b, pos, ins), pos + str.length(pre), t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -1991,7 +1990,7 @@ fn cmdline_ev(st, ev) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match ev {
-        input.KeyCh(ch) -> Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        input.KeyCh(ch) -> Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         input.Key(nm) -> {
           if str.eq(nm, "esc") {
             Ed(Cmd("normal", "", cmd_pd_done(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -2025,7 +2024,7 @@ fn cmdline_ev(st, ev) {
                   // §5.1 B4 的同一条口径搬到 `:` 行：`Tab` 不是命令，插一个
                   // `\t` 字节。`a`/`i` 的「余文不 trim」因此能在**键路径**上
                   // 断言（`:2a <TAB>x` ⇒ 余文 `\tx`），不必退回文法层。
-                  Ed(Cmd(m, str.concat(ci, "\t"), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  Ed(Cmd(m, ci <> "\t", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
                 } else {
                   st
                 }
@@ -2054,7 +2053,7 @@ fn exec_cmd(st, line) {
 fn exec_cmd_addr(st, line) {
   match addr.line(line) {
     addr.APass -> exec_cmd_m0(st, line)
-    addr.AUnsupLine(w) -> ed_msg(st, str.concat("Not supported yet: ", w))
+    addr.AUnsupLine(w) -> ed_msg(st, "Not supported yet: " <> w)
     addr.ABadLine(m) -> ed_msg(st, m)
     addr.AAddrCmd(a, verb) -> do_addr_cmd(st, a, verb)
   }
@@ -2182,7 +2181,7 @@ fn addr_verb(st, verb, lo, hi, e) {
       let txt = car(cdr(sp))
       let rest = addr.rtrim(txt)
       if and(addr.noarg_verb(w) == 1, str.length(rest) > 0) {
-        ed_msg(st, str.concat("trailing text: ", rest))
+        ed_msg(st, "trailing text: " <> rest)
       } else {
         addr_verb_go(st, w, txt, lo, hi, e)
       }
@@ -2206,7 +2205,7 @@ fn addr_verb_go(st, w, txt, lo, hi, e) {
               // the text (allowed on +output since 2026-11-24), `>`/`:|` never touch it.
               if str.eq(w, "<") { addr_lt(st, txt, lo, hi) } else {
                 if str.eq(w, ">") { addr_gt(st, txt, lo, hi) } else {
-                  if str.eq(w, "|") { addr_argv(st, txt, lo, hi) } else { ed_msg(st, str.concat("Not supported yet: ", w)) }
+                  if str.eq(w, "|") { addr_argv(st, txt, lo, hi) } else { ed_msg(st, "Not supported yet: " <> w) }
                 }
               }
             }
@@ -2252,7 +2251,7 @@ fn sep_at(v, i) {
 }
 
 // 三个文本动词（d/a/i）共用的成功消息口径：动词 + 生效的字节数。
-fn nbytes(verb, n) { str.concat(str.concat(verb, ": "), str.concat(str.from_int(n), " bytes")) }
+fn nbytes(verb, n) { verb <> ": " <> str.from_int(n) <> " bytes" }
 
 // 成功消息（merr=0，要一帧）——ed_msg 的错误版留着不动。
 fn ed_say(st, m) {
@@ -2292,8 +2291,8 @@ fn addr_del(st, lo, hi) {
 fn addr_subst(st, txt, lo, hi, e) {
   match addr.s_parse(txt) {
     addr.SNoPat -> ed_msg(st, "No search pattern")
-    addr.SBadFlag(rest) -> ed_msg(st, str.concat("Bad flag: ", rest))
-        addr.SBadRepl(raw) -> ed_msg(st, str.concat("Bad replacement: ", raw))
+    addr.SBadFlag(rest) -> ed_msg(st, "Bad flag: " <> rest)
+        addr.SBadRepl(raw) -> ed_msg(st, "Bad replacement: " <> raw)
     addr.SArgs(pat, repl, g) ->
       match st {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
@@ -2313,7 +2312,7 @@ fn addr_subst(st, txt, lo, hi, e) {
 }
 
 // s 的消息行文案（契约原文：`s: <n> subs`）。
-fn ssubs(n) { str.concat(str.concat("s: ", str.from_int(n)), " subs") }
+fn ssubs(n) { "s: " <> str.from_int(n) <> " subs" }
 
 // `i`（after=0）/ `a`（after=1）：在 range 头 / 尾插入「余文 + '\n'」。
 // 一次只插一行（多行 / 转义挂账）；余文原样带上，空余文 = 插一个空行。
@@ -2330,7 +2329,7 @@ fn addr_ins(st, lo, hi, txt, after) {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let at = if after == 1 { ma(hi, lo) } else { lo }
       let pre = if after == 1 { need_nl(b, at) } else { 0 }
-      let ins = if pre == 1 { str.concat("\n", str.concat(txt, "\n")) } else { str.concat(txt, "\n") }
+      let ins = if pre == 1 { "\n" <> txt <> "\n" } else { txt <> "\n" }
       send(bufs, buffer.BUndoSettle)
       send(bufs, buffer.BReplace(at, 0, ins))
       let b2 = ins_at(b, at, ins)
@@ -2361,7 +2360,7 @@ fn addr_print(st, lo, hi) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       let raw = str.substr(b, lo, hi - lo)
-      let txt = if ends_nl(raw) == 1 { raw } else { str.concat(raw, "\n") }
+      let txt = if ends_nl(raw) == 1 { raw } else { raw <> "\n" }
       ed_say(output_ev(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), txt), nbytes("p", str.length(txt)))
     }
   }
@@ -2490,21 +2489,21 @@ fn argv_split(s, i) {
 // One arg -> '...' with an embedded single quote as '\'' (POSIX idiom);
 // everything else is inert inside the quotes.
 fn argv_quote(a) {
-  str.concat("'", str.concat(str.replace(a, "'", "'\\''"), "'"))
+  "'" <> str.replace(a, "'", "'\\''") <> "'"
 }
 
 fn argv_join_args(args) {
   match args {
     nil -> ""
     cons(a, nil) -> argv_quote(a)
-    cons(a, rest) -> str.concat(argv_quote(a), str.concat(" ", argv_join_args(rest)))
+    cons(a, rest) -> argv_quote(a) <> " " <> argv_join_args(rest)
   }
 }
 
 fn argv_join(cmd, sel) {
   match argv_split(sel, 0) {
     nil -> cmd
-    args -> str.concat(cmd, str.concat(" ", argv_join_args(args)))
+    args -> cmd <> " " <> argv_join_args(args)
   }
 }
 
@@ -2612,7 +2611,7 @@ fn exec_cmd_m0(st, line) {
             if str.eq(w, "") {
               Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Not an editor command", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             } else {
-              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(str.concat("Unknown command: ", w), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Unknown command: " <> w, 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             }
           }
         }
@@ -2680,7 +2679,7 @@ fn export_write(st, pth, b, cf) {
 fn refuse_write(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(str.concat(pa, " is not a file (:w refused)"), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(pa <> " is not a file (:w refused)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
   }
 }
 
@@ -2772,10 +2771,10 @@ fn do_search(st, p2) {
       } else {
         match addr.search_fwd(b, p2, 0) {
           addr.AFailed(f) ->
-            Ed(Cmd(m, ci, pd, wld, str.concat("/", p2), qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            Ed(Cmd(m, ci, pd, wld, "/" <> p2, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           addr.AAt(lo, hi, e) -> {
             send(bufs, buffer.BUndoSettle)
-            Ed(Cmd(m, ci, pd, wld, str.concat("/", p2), qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            Ed(Cmd(m, ci, pd, wld, "/" <> p2, qs), Doc(b, lo, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
           }
         }
       }
@@ -2792,7 +2791,7 @@ fn do_search_rev(st, p2) {
       if str.length(p2) == 0 {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No search pattern", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
-        let sp = str.concat("?", p2)
+        let sp = "?" <> p2
         match search_back_result(b, p2, d) {
           addr.AFailed(f) ->
             Ed(Cmd(m, ci, pd, wld, sp, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
@@ -2868,7 +2867,7 @@ fn leader_table() {
 fn buf_cmds(i) {
   if i > 9 { nil } else {
     let nm = str.from_int(i)
-    cons(leader.LCommand("b", nm, str.concat("buf_", nm)), buf_cmds(i + 1))
+    cons(leader.LCommand("b", nm, "buf_" <> nm), buf_cmds(i + 1))
   }
 }
 
@@ -2901,7 +2900,7 @@ fn leader_handlers() {
 
 fn buf_handlers(i) {
   if i > 9 { nil } else {
-    cons(LHandler(str.concat("buf_", str.from_int(i)), fn(st) { buf_select(st, i) }), buf_handlers(i + 1))
+    cons(LHandler("buf_" <> str.from_int(i), fn(st) { buf_select(st, i) }), buf_handlers(i + 1))
   }
 }
 
@@ -2992,7 +2991,7 @@ fn buf_reload(st) {
       else {
         match fs_get(st) {
           FsDone(st2, rep) -> match rep {
-            cons("ok", _) -> ed_say(buf_clean_reg(st2), str.concat("reloaded ", pa))
+            cons("ok", _) -> ed_say(buf_clean_reg(st2), "reloaded " <> pa)
             cons("err", cons(m, _)) -> ed_msg(st, m)
             _ -> st
           }
@@ -3116,7 +3115,7 @@ fn buf_menu(st) {
 fn buf_menu_row(e) {
   match e {
     win.BufEnt(b, _, pa, _, _, _, _, _, _, _, _, _) ->
-      str.concat(str.from_int(b), str.concat(" ", pa))
+      str.from_int(b) <> " " <> pa
   }
 }
 
@@ -3137,10 +3136,10 @@ fn status_msg(st, ms) {
     Ed(Cmd(_, _, _, wld, _, _), _, _, _, _) -> match wld {
       nil -> ms
       cons(path, _) ->
-        if str.eq(path, "b") { str.concat("bufs ", buf_menu(st)) }
+        if str.eq(path, "b") { "bufs " <> buf_menu(st) }
         else {
           let hs = leader.hints(leader_table(), path)
-          if str.length(hs) == 0 { ms } else { str.concat("keys: ", hs) }
+          if str.length(hs) == 0 { ms } else { "keys: " <> hs }
         }
     }
   }
@@ -3156,7 +3155,7 @@ fn status_msg(st, ms) {
 // rebinding moves only the key, never the semantics.
 fn apply_bind(st, b) {
   if str.eq(keyscfg.bind_kind(b), "run") {
-    x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), keyscfg.bind_payload(b)))
+    x_request(st, keyscfg.env_prefix(np_of(st), cli_of(st)) <> keyscfg.bind_payload(b))
   } else {
     if str.eq(keyscfg.bind_kind(b), "send") {
       send_bindings(st, keyscfg.bind_payload(b))
@@ -3262,12 +3261,12 @@ fn builtin_open_file(st) {
     // keeps its raw path (its parent may not exist yet); `~*` is left to the
     // editor's expand_home, as before.
     let body = "p=; read -e -p \"open file> \" p || exit 0; [ -n \"$p\" ] || exit 0; case \"$p\" in ~*) ;; *) case \"$p\" in /*) ;; *) p=\"$PWD/$p\";; esac; if [ -d \"$p\" ]; then p=$(cd -- \"$p\" && pwd -L) || exit 0; else d=$(cd -- \"$(dirname -- \"$p\")\" 2>/dev/null && pwd -L) && p=\"$d/$(basename -- \"$p\")\"; fi;; esac; printf \"open-here %s\\n\" \"$p\" | \"$ADME_CLI_CMD\" -9p write /ctl"
-    let inner = str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), body)
+    let inner = keyscfg.env_prefix(np_of(st), cli_of(st)) <> body
     let cwd = open_base_dir(st)
     let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
-    let script = str.concat("tmux display-popup -E -d ", str.concat(dir, str.concat(" bash -c ", argv_quote(inner))))
+    let script = "tmux display-popup -E -d " <> dir <> " bash -c " <> argv_quote(inner)
 
-    x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), script))
+    x_request(st, keyscfg.env_prefix(np_of(st), cli_of(st)) <> script)
   }
 }
 
@@ -3283,8 +3282,8 @@ fn builtin_sel_to_term(st) {
     } else {
       let cwd = env_s("ADME_CWD")
       let dir = if str.eq(cwd, "") { "\"$PWD\"" } else { argv_quote(cwd) }
-      let script = str.concat("tmux new-window -c ", str.concat(dir, str.concat(" -- sh -c ", argv_quote(txt))))
-      x_request(st, str.concat(keyscfg.env_prefix(np_of(st), cli_of(st)), script))
+      let script = "tmux new-window -c " <> dir <> " -- sh -c " <> argv_quote(txt)
+      x_request(st, keyscfg.env_prefix(np_of(st), cli_of(st)) <> script)
     }
   }
 }
@@ -3342,7 +3341,7 @@ fn leader_step(st, key) {
   // compare against the same spelling the parser stored.
   let p = car(lead_of(st))
   let tail = if str.eq(p, "") { cons(key, nil) } else { cons(p, cons(key, nil)) }
-  let tail_s = if str.eq(p, "") { key } else { str.concat(p, str.concat(" ", key)) }
+  let tail_s = if str.eq(p, "") { key } else { p <> " " <> key }
   let ub = keyscfg.match_path(cfg_of(st), tail)
   if null?(ub) {
     if keyscfg.has_group(cfg_of(st), tail) {
@@ -3757,7 +3756,7 @@ fn out_append_rev(lsrev, txt) {
   match lsrev {
     nil -> list.reverse(parts)
     cons(oldlast, older) ->
-      list.append(list.reverse(cdr(parts)), cons(str.concat(oldlast, car(parts)), older))
+      list.append(list.reverse(cdr(parts)), cons(oldlast <> car(parts), older))
   }
 }
 
@@ -3826,7 +3825,7 @@ fn out_marker() { "[adme: 早期输出已丢弃]" }
 // the retained bytes stay in the C text and are never re-sent.
 fn out_trim_prefix(ls2) {
   let m = out_marker()
-  if null?(cdr(ls2)) { m } else { str.concat(m, "\n") }
+  if null?(cdr(ls2)) { m } else { m <> "\n" }
 }
 
 // Markers and dropped heads shift the surviving tail down in byte/line space.
@@ -4191,9 +4190,9 @@ fn x_out(st, txt) {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match xq {
         cons(XJob(s, inp, exec.XReplace, lo, hi, acc, _bu, _wd, kl), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XReplace, lo, hi, str.concat(acc, txt), _bu, _wd, kl), rest), ws))
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XReplace, lo, hi, acc <> txt, _bu, _wd, kl), rest), ws))
         cons(XJob(s, inp, exec.XInsert, lo, hi, acc, _bu, _wd, kl), rest) ->
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XInsert, lo, hi, str.concat(acc, txt), _bu, _wd, kl), rest), ws))
+          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, cons(XJob(s, inp, exec.XInsert, lo, hi, acc <> txt, _bu, _wd, kl), rest), ws))
         cons(XJob(_, _, exec.XDiscard, _, _, _, _, _, _), _) -> st
         _ -> output_ev(st, dev_acc(txt))
       }
@@ -4220,7 +4219,7 @@ fn exec_exit_msg(code, kl) {
   if code == 143 {
     if kl == 1 { "exec: killed" } else { "exec: timeout" }
   } else {
-    str.concat("exec: exit ", str.from_int(code))
+    "exec: exit " <> str.from_int(code)
   }
 }
 
@@ -4307,7 +4306,7 @@ fn x_exit(st, code) {
             let r = win_ins_tree(tr, bu, lo, hi, nacc, 0)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
-              Wins(rw_tree(r), fw, rw, cc, pk, nx, br, mt0),
+              Wins(r.tree, fw, rw, cc, pk, nx, br, mt0),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
             x_go(st2, rest)
@@ -4372,7 +4371,7 @@ fn x_exit(st, code) {
             let r = win_repl_tree(tr, bu, lo, hi, nacc, 0)
             let st2 = Ed(Cmd(m, ci, pd, wld, p, qs),
               Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae),
-              Wins(rw_tree(r), fw, rw, cc, pk, nx, br, mt0),
+              Wins(r.tree, fw, rw, cc, pk, nx, br, mt0),
               Msg(exec_exit_msg(code, kl), if code == 0 { 0 } else { 1 }, rg),
               Io(sn, ist, ep, fl, 1, q, xp, rest, ws))
             x_go(st2, rest)
@@ -4464,18 +4463,16 @@ fn clampi(n, lo, hi) {
 //                  insertion feel, like a/i)
 // Each answers ReplWalk(tree2, sent) — sent = 1 once the BReplace has gone out.
 type ReplWalk { ReplWalk(tree: win.LTree, sent: Int) }
-fn rw_tree(r) { match r { ReplWalk(t, _) -> t } }
-fn rw_sent(r) { match r { ReplWalk(_, n) -> n } }
 
-fn win_repl_tree(t, bu, lo, hi, nacc, sent) {
+fn win_repl_tree(t, bu, lo, hi, nacc, sent) -> ReplWalk {
   repl_walk(t, bu, lo, hi, nacc, sent, 0)
 }
-fn win_ins_tree(t, bu, lo, hi, acc, sent) {
+fn win_ins_tree(t, bu, lo, hi, acc, sent) -> ReplWalk {
   repl_walk(t, bu, lo, hi, acc, sent, 1)
 }
 
 // dot_at_end: 0 = `|` (dot after the insertion), 1 = `<` (dot at its start)
-fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) {
+fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) -> ReplWalk {
   match t {
     win.LLeaf(w) ->
       match w {
@@ -4498,8 +4495,8 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, dot_at_start) {
       }
     win.LSplit(d, wa, wb, a, b) -> {
       let r1 = repl_walk(a, bu, lo, hi, nacc, sent, dot_at_start)
-      let r2 = repl_walk(b, bu, lo, hi, nacc, rw_sent(r1), dot_at_start)
-      ReplWalk(win.LSplit(d, wa, wb, rw_tree(r1), rw_tree(r2)), rw_sent(r2))
+      let r2 = repl_walk(b, bu, lo, hi, nacc, r1.sent, dot_at_start)
+      ReplWalk(win.LSplit(d, wa, wb, r1.tree, r2.tree), r2.sent)
     }
   }
 }
@@ -4927,7 +4924,7 @@ fn fs_ctl(st, cmd) {
   else {
     match str.split(c, "=") {
       cons("addr", cons(expr, _)) -> fs_addr_set(st, focus_of(st), expr)
-      _ -> FsDone(st, err_reply(str.concat("9p: unsupported: ", first_word(c))))
+      _ -> FsDone(st, err_reply("9p: unsupported: " <> first_word(c)))
     }
   }
 }
@@ -4984,8 +4981,8 @@ fn expand_home(p) {
 
 fn home_dir(rest) {
   match os.getenv("HOME") {
-    option.Some(h) -> str.concat(home_prefix(h), rest)
-    option.None -> str.concat("~", rest)
+    option.Some(h) -> home_prefix(h) <> rest
+    option.None -> "~" <> rest
   }
 }
 
@@ -5133,12 +5130,11 @@ fn file_dy(io, dy) {
 fn header_of(st) {
   let n = nwin_of(st)
   let base = if n > 1 {
-    str.concat(pa_of(st), str.concat(" [", str.concat(str.from_int(idx_of(st) + 1),
-      str.concat("/", str.concat(str.from_int(n), "]")))))
+    pa_of(st) <> " [" <> str.from_int(idx_of(st) + 1) <> "/" <> str.from_int(n) <> "]"
   } else {
     pa_of(st)
   }
-  str.concat(str.concat(base, dmark(st)), pend_mark(st))
+  base <> dmark(st) <> pend_mark(st)
 }
 
 fn dmark(st) {
@@ -5148,7 +5144,7 @@ fn dmark(st) {
 fn pend_mark(st) {
   match lead_of(st) {
     nil -> ""
-    cons(p, _) -> str.concat(" [", str.concat(leader.prompt(p), "]"))
+    cons(p, _) -> " [" <> leader.prompt(p) <> "]"
   }
 }
 
@@ -5397,11 +5393,11 @@ fn count_nl(s, i, k) {
 }
 
 fn ins_at(s, pos, txt) {
-  str.concat(str.concat(str.substr(s, 0, pos), txt), str.substr(s, pos, str.length(s) - pos))
+  str.substr(s, 0, pos) <> txt <> str.substr(s, pos, str.length(s) - pos)
 }
 
 fn del_at(s, pos, n) {
-  str.concat(str.substr(s, 0, pos), str.substr(s, pos + n, str.length(s) - pos - n))
+  str.substr(s, 0, pos) <> str.substr(s, pos + n, str.length(s) - pos - n)
 }
 
 // vim w/b semantics on the byte level: w skips to the next word start
@@ -5748,7 +5744,7 @@ fn is_ech(ev) {
 fn find_rec(pd) {
   if str.length(pd) >= 4 && str.char_at(pd, 0) == 64 && str.char_at(pd, 2) == 58 { pd } else { "" }
 }
-fn make_find_rec(kind, target) { str.concat(str.concat(str.concat("@", kind), ":"), target) }
+fn make_find_rec(kind, target) { "@" <> kind <> ":" <> target }
 fn rec_kind(rec) { str.substr(rec, 1, 1) }
 fn rec_target(rec) { str.substr(rec, 3, str.length(rec) - 3) }
 fn reverse_kind(kind) {
@@ -5759,8 +5755,8 @@ fn reverse_kind(kind) {
   }
 }
 fn prefix_echo(ci, pd) {
-  if is_y_pending(pd) { str.concat(ci, y_echo(pd)) }
-  else { if is_find_pending(pd) { str.concat(ci, str.substr(pd, 0, 1)) }
+  if is_y_pending(pd) { ci <> y_echo(pd) }
+  else { if is_find_pending(pd) { ci <> str.substr(pd, 0, 1) }
   else { if count_active(ci) { ci } else { "" } } }
 }
 
@@ -5801,7 +5797,7 @@ fn y_begin(st) {
       match sl {
         // An active selection makes `y` a one-key operator: the selection IS
         // the yank text, exactly like `d` in the same state.
-        win.SelNone -> Ed(Cmd(m, ci, str.concat("y", y_rec(pd)), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        win.SelNone -> Ed(Cmd(m, ci, "y" <> y_rec(pd), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         _ -> yank_visual(st)
       }
   }
@@ -5865,10 +5861,10 @@ fn y_next(st, ev) {
       match st {
         Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, io_st) ->
           if str.eq(ch, "0") && str.length(ci) > 0 {
-            Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+            Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
           } else {
             if is_count_digit(ch) {
-              Ed(Cmd(m, str.concat(ci, ch), pd, wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+              Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
             } else {
               if str.eq(ch, "y") {
                 // yy: yank this whole line; 2yy: this line and the next.
@@ -5878,10 +5874,10 @@ fn y_next(st, ev) {
                 yank_dots(st, d, abs_of(b, dest, 0), 1)
               } else {
                 if is_find_key(ch) {
-                  Ed(Cmd(m, ci, str.concat(str.concat("y", ch), y_rec(pd)), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+                  Ed(Cmd(m, ci, "y" <> ch <> y_rec(pd), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
                 } else {
                   if str.eq(ch, "g") {
-                    Ed(Cmd(m, ci, str.concat("yg", y_rec(pd)), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
+                    Ed(Cmd(m, ci, "yg" <> y_rec(pd), wld, p, qs), doc_st_of(st), wins_st, msg_st, io_st)
                   } else {
                     y_motion(st, ch, ci)
                   }
@@ -6052,7 +6048,7 @@ fn paint(st) {
 fn find_begin(st, ch) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(Cmd(m, ci, str.concat(ch, find_rec(pd)), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      Ed(Cmd(m, ci, ch <> find_rec(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
   }
 }
 
@@ -6112,7 +6108,7 @@ fn find_jump(st, kind, target, k, rec, save) {
       }
       if hit < 0 {
         Ed(Cmd(m, "", rec, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st,
-           Msg(str.concat("Pattern not found: ", target), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+           Msg("Pattern not found: " <> target, 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
       } else {
         let land = if kc == 116 { back_char(ln, hit) } else {
           if kc == 84 { mi(hit + step_w(ln, hit), str.length(ln)) } else { hit }
@@ -6334,12 +6330,12 @@ fn ch_width_n(b, d, n) {
 fn paste_text(txt, lw, n) {
   if n <= 1 { txt } else {
     let sep = if lw == 1 && str.length(txt) > 0 && str.char_at(txt, str.length(txt) - 1) != 10 { "\n" } else { "" }
-    str.concat(txt, paste_more(str.concat(txt, sep), n - 1))
+    txt <> paste_more(txt <> sep, n - 1)
   }
 }
 
 fn paste_more(piece, k) {
-  if k <= 0 { "" } else { str.concat(piece, paste_more(piece, k - 1)) }
+  if k <= 0 { "" } else { piece <> paste_more(piece, k - 1) }
 }
 
 
@@ -6820,10 +6816,8 @@ fn event_push(st, kind, destwin, data) {
           let src = str.from_int(fw)
           let dst = str.from_int(destwin)
           let n = str.from_int(str.length(data))
-          let head = str.concat("execute ", str.concat(kind, str.concat(" ",
-            str.concat(src, str.concat(" ", str.concat(dst, str.concat(" ",
-              str.concat(n, "\n"))))))))
-          let payload = str.concat(head, str.concat(data, "\n"))
+          let head = "execute " <> kind <> " " <> src <> " " <> dst <> " " <> n <> "\n"
+          let payload = head <> data <> "\n"
           let _s = send(pid, EdEventPush(fw, payload))
           1
         }

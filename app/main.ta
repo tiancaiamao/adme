@@ -60,7 +60,6 @@ import "adme:app/keyscfg"
 import "tinyactor:lib/os"
 import "adme:app/replay"
 import "adme:app/rules"
-import "tinyactor:lib/str"
 import "adme:lib/term"
 import "adme:lib/text"
 import "adme:app/theme"
@@ -81,8 +80,8 @@ fn caller_path(s) {
   else {
     match os.getenv("ADME_CWD") {
       option.Some(cwd) -> if str.length(cwd) == 0 { s } else {
-        if str.eq(cwd, "/") { str.concat(cwd, s) }
-        else { str.concat(str.concat(trim_slash(cwd), "/"), s) }
+        if str.eq(cwd, "/") { cwd <> s }
+        else { trim_slash(cwd) <> "/" <> s }
       }
       option.None -> s
     }
@@ -102,7 +101,7 @@ fn main() {
     cons(_, rest) -> rest
   }
   match arg.parse_args(spec, norm9p(raw)) {
-    result.Err(m) -> fail(str.concat(str.concat("adme: ", m), str.concat("\n", USAGE)), 2)
+    result.Err(m) -> fail("adme: " <> m <> "\n" <> USAGE, 2)
     result.Ok(p) -> {
       let want9p = has_9p_token(raw)
             // B3-6: an explicit -9p together with --no-9p must not be resolved
@@ -141,7 +140,7 @@ fn main() {
         if null?(more) {
           start(p, path, np)
         } else {
-          fail(str.concat("adme: unexpected arguments after file\n", USAGE), 2)
+          fail("adme: unexpected arguments after file\n" <> USAGE, 2)
         }
       }
       }
@@ -257,14 +256,14 @@ fn real_tty_flags(p) -> Bool {
 fn np_default() {
   match os.getenv("TMPDIR") {
     option.Some(t) -> if str.length(t) > 0 {
-      str.concat(trim_slash(t), str.concat("/adme-", str.concat(str.from_int(unixsock.pid()), ".sock")))
+      trim_slash(t) <> "/adme-" <> str.from_int(unixsock.pid()) <> ".sock"
     } else { np_fallback() }
     option.None -> np_fallback()
   }
 }
 
 fn np_fallback() {
-  str.concat("/tmp/adme-", str.concat(str.from_int(unixsock.uid()), str.concat("-", str.concat(str.from_int(unixsock.pid()), ".sock"))))
+  "/tmp/adme-" <> str.from_int(unixsock.uid()) <> "-" <> str.from_int(unixsock.pid()) <> ".sock"
 }
 
 fn trim_slash(s) {
@@ -286,7 +285,7 @@ fn check_np_combo(p, np) {
 }
 
 fn np_fail(path, code) {
-  str.concat("adme: cannot listen 9p at ", str.concat(path, str.concat(": code=", str.concat(str.from_int(code), str.concat(" errno=", str.from_int(unixsock.errno()))))))
+  "adme: cannot listen 9p at " <> path <> ": code=" <> str.from_int(code) <> " errno=" <> str.from_int(unixsock.errno())
 }
 
 // C-module self-check (design D3): both modules probed at startup, before
@@ -426,7 +425,7 @@ fn open_and_go(path, rows, cols, md, rec, np) {
       send(buf, buffer.BLoad(txt))
       go(buf, path, fileio.fd_crlf(fd), rows, cols, md, rec, np)
     } else {
-      fail(str.concat("adme: ", e), 1)
+      fail("adme: " <> e, 1)
     }
   }
 }
@@ -440,8 +439,8 @@ fn keys_startup_msg(theme_err, key_errs) {
   let raw = if str.eq(theme_err, "") {
     ks
   } else {
-    let head = str.concat("theme: ", theme_err)
-    if str.eq(ks, "") { head } else { str.concat(head, str.concat(" | ", ks)) }
+    let head = "theme: " <> theme_err
+    if str.eq(ks, "") { head } else { head <> " | " <> ks }
   }
   str.replace(raw, "\n", " | ")
 }
@@ -462,7 +461,7 @@ fn go(buf, path, crlf, rows, cols, md, rec, np) {
     if fd <= 0 {
       fail(np_fail(np, fd), 1)
     } else {
-      let _w = file.write("/dev/stderr", str.concat("ADME_9P_PATH=", str.concat(np, "\n")))
+      let _w = file.write("/dev/stderr", "ADME_9P_PATH=" <> np <> "\n")
       fd
     }
   }
@@ -639,7 +638,7 @@ fn flag_str(p, name) -> String {
 // term.c's atexit backs the panic path), non-zero exit. Not swallowing:
 // every caller tail-calls fail, nothing continues after it.
 fn fail(msg, code) {
-  let _w = file.write("/dev/stderr", str.concat(msg, "\n"))
+  let _w = file.write("/dev/stderr", msg <> "\n")
   let _l = term.leave()
   os.exit(code)
 }

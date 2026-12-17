@@ -16,7 +16,6 @@
 import "adme:app/syntax"
 import "adme:app/view"
 import "adme:app/win"
-import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 
 type Cell { Cell(x: Int, w: Int, text: String, runs: List(StyleRun)) }
@@ -345,9 +344,6 @@ pub type SepC {
                                 // had no other consumer and was removed, see sc_cells)
 
 type SepWalk { SepWalk(rows: List(SepR), cols: List(SepC), cells: Int) }
-fn sw_rows(r) { match r { SepWalk(a, _, _) -> a } }
-fn sw_cols(r) { match r { SepWalk(_, b, _) -> b } }
-fn sw_cells(r) { match r { SepWalk(_, _, c) -> c } }
 
 // the separator cells of a solved tree, for the renderer and the sweep:
 //   dir=0 node -> one row "--- [win k/n] name *" spanning the node's width,
@@ -361,12 +357,12 @@ fn sw_cells(r) { match r { SepWalk(_, _, c) -> c } }
 //                 §4.7.8 "分隔两侧是否含焦点叶" rule.
 // Answers cons(row_list, cons(col_list, cons(cell_count, nil))); the cell
 // count is the sweep's separator summand.
-pub fn seps(rows, cols, t, fw, panes) {
+pub fn seps(rows, cols, t, fw, panes) -> SepWalk {
   let n = list.length(panes)
   sep_walk(t, 1, 0, body_h(rows), cols, 0, fw, panes, n, nil, nil, 0)
 }
 
-fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) {
+fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) -> SepWalk {
   match t {
     win.LLeaf(_) -> SepWalk(ar, ac, cells)
     win.LSplit(d, wa, wb, a, b) ->
@@ -377,12 +373,12 @@ fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) {
         let sa = avail - sb
         let na = win.nleaves(a)
         let r1 = sep_walk(a, y, x, sa, w, base, fw, panes, n, ar, ac, cells)
-        let r2 = sep_walk(b, y + sa + sep, x, sb, w, base + na, fw, panes, n, sw_rows(r1), sw_cols(r1), sw_cells(r1))
+        let r2 = sep_walk(b, y + sa + sep, x, sb, w, base + na, fw, panes, n, r1.rows, r1.cols, r1.cells)
         if sep == 1 {
           let inv = if win.has_wid(b, fw) { 1 } else { 0 }
           let p = pane_idx(panes, base + na)
-          SepWalk(cons(SepR(y + sa, x, w, inv, sep_tag(p, base + na + 1, n)), sw_rows(r2)),
-            sw_cols(r2), sw_cells(r2) + w)
+          SepWalk(cons(SepR(y + sa, x, w, inv, sep_tag(p, base + na + 1, n)), r2.rows),
+            r2.cols, r2.cells + w)
         } else {
           r2
         }
@@ -392,11 +388,11 @@ fn sep_walk(t, y, x, h, w, base, fw, panes, n, ar, ac, cells) {
         let sa = avail - sb
         let na = win.nleaves(a)
         let r1 = sep_walk(a, y, x, h, sa, base, fw, panes, n, ar, ac, cells)
-        let r2 = sep_walk(b, y, x + sa + 1, h, sb, base + na, fw, panes, n, sw_rows(r1), sw_cols(r1), sw_cells(r1))
+        let r2 = sep_walk(b, y, x + sa + 1, h, sb, base + na, fw, panes, n, r1.rows, r1.cols, r1.cells)
         // NOTE: SepC carries NO inverse flag — the vertical gutter is plain
         // ASCII with zero SGR (§4.7.8); the old "does the gutter border the
         // focus" bit had no consumer and is gone (sc_cells below).
-        SepWalk(sw_rows(r2), cons(SepC(x + sa, y, h), sw_cols(r2)), sw_cells(r2) + h)
+        SepWalk(r2.rows, cons(SepC(x + sa, y, h), r2.cols), r2.cells + h)
       }
   }
 }
@@ -754,11 +750,6 @@ fn lft_of_pane(p) {
 }
 
 // total lines of this pane's snapshot, captured when the snapshot was built
-fn pane_ntot(p) {
-  match p {
-    Pane(_, _, _, _, _, n) -> n
-  }
-}
 
 // text visible after a horizontal scroll: drop `lf` display columns, then
 // truncate to the space remaining after the gutter
@@ -799,12 +790,12 @@ fn make_body_g(bl, abs, cols, gw, lf, hits, sel, syn) {
   }
 }
 
-fn pane_rows_g(panes, bh, cols, hits, sel, syn, acc) {
+fn pane_rows_g(panes : List(Pane), bh, cols, hits, sel, syn, acc) {
   match panes {
     nil -> acc
     cons(p, t) -> {
       let ls = pane_lines(p)
-      let gw = gutter_width(pane_ntot(p), cols)
+      let gw = gutter_width(p.ntot, cols)
       let lf = lft_of_pane(p)
       list.append(acc, make_body_g(view.visible(ls, top_of(p), bh), top_of(p), cols, gw, lf, hits, sel, syn))
     }
@@ -836,7 +827,7 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
   let bh = body_h(rows)
   let p0 = pane_idx(panes, 0)
   let plines = pane_lines(p0)
-  let gw = gutter_width(pane_ntot(p0), cols)
+  let gw = gutter_width(p0.ntot, cols)
   let hdr = Row(truncate(mode_label(mode) <> " " <> header, cols), nil)
   let cmd = truncate(cmdline, cols)
   let mtxt = truncate(message, cols)
@@ -858,8 +849,8 @@ fn build1g(rows, cols, header, panes, cur_line, cur_byte, cmdline, message, msg_
 fn build2(rows, cols, header, panes, t, fw, cur_line, cur_byte, cmdline, message, msg_err, hits, mode, sel, syn) {
   let rects = geo(rows, cols, t)
   let sp = seps(rows, cols, t, fw, panes)
-  let srws = sw_rows(sp)
-  let scls = sw_cols(sp)
+  let srws = sp.rows
+  let scls = sp.cols
   let fi = win.idx(t, fw)
   let vis = vis_all(panes, rects)
   let vis0 = vis_strip_all(vis)
@@ -913,13 +904,13 @@ fn vis_lft(v) {
 
 // each leaf's visible slice paired with its viewport top (the top rides along
 // because search hits are absolute line numbers), aligned with the rect list
-fn vis_all(panes, rects) {
+fn vis_all(panes : List(Pane), rects) {
   match panes {
     nil -> nil
     cons(p, t) ->
       match rects {
         cons(win.Geo(_, _, hh, rw2), rt) ->
-          cons(Vis(gutter_width(pane_ntot(p), rw2), top_of(p), lft_of_pane(p),
+          cons(Vis(gutter_width(p.ntot, rw2), top_of(p), lft_of_pane(p),
                 view.visible(pane_lines(p), top_of(p), hh)), vis_all(t, rt))
         nil -> nil
       }
@@ -1098,7 +1089,6 @@ fn sc_cells(y, scls, acc) {
   }
 }
 
-fn cell_x(c) { match c { Cell(x, _, _, _) -> x } }
 
 // cells sorted by x (they are disjoint by construction; few per row)
 fn sort_cells(cells) {
@@ -1108,11 +1098,11 @@ fn sort_cells(cells) {
   }
 }
 
-fn ins_cell(c, cs) {
+fn ins_cell(c : Cell, cs : List(Cell)) {
   match cs {
     nil -> cons(c, nil)
     cons(h, t) ->
-      if cell_x(c) <= cell_x(h) {
+      if c.x <= h.x {
         cons(c, cs)
       } else {
         cons(h, ins_cell(c, t))
@@ -1195,8 +1185,8 @@ fn pane_idx(panes, i) {
 
 // a window's viewport top, clamped at 0 (the pre-M1 build() clamp — a stale
 // negative top must not walk off the front of the line list)
-fn top_of(p) {
-  let tp = pane_top(p)
+fn top_of(p : Pane) {
+  let tp = p.top
   if tp < 0 { 0 } else { tp }
 }
 
@@ -1206,17 +1196,7 @@ fn pane_lines(p) {
   }
 }
 
-fn pane_top(p) {
-  match p {
-    Pane(_, tp, _, _, _, _) -> tp
-  }
-}
 
-fn pane_name(p) {
-  match p {
-    Pane(_, _, nm, _, _, _) -> nm
-  }
-}
 
 fn pane_dirty(p) {
   match p {
@@ -1228,9 +1208,9 @@ fn pane_dirty(p) {
 // separator's own width and draws it inverse when that window is the focus.
 // Widths are display columns (truncate already resolved tabs) so the run
 // matches what the renderer draws.
-fn sep_tag(p, k, n) {
+fn sep_tag(p : Pane, k, n) {
   let dm = if pane_dirty(p) == 1 { " *" } else { "" }
-  "--- [win " <> str.from_int(k) <> "/" <> str.from_int(n) <> "] " <> pane_name(p) <> dm
+  "--- [win " <> str.from_int(k) <> "/" <> str.from_int(n) <> "] " <> p.wname <> dm
 }
 
 fn sep_pad(txt, w, cols) {

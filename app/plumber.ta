@@ -17,7 +17,6 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/path"
-import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
 pub type Rule {

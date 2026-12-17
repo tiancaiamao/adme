@@ -88,7 +88,6 @@ import "adme:app/exec"
 import "tinyactor:lib/file"
 import "adme:app/fileio"
 import "tinyactor:lib/list"
-import "tinyactor:lib/str"
 import "adme:lib/term"
 import "adme:app/vterm"
 import "tinyactor:lib/option"
@@ -117,16 +116,6 @@ type PInt { PInt(n: Int, next: Int) }
 type PMem { PMem(items: List(JMem), next: Int) }
 type PVal { PVal(v: JV, next: Int) }
 type JMem { JMem(key: String, val: JV) }
-fn ps_next(r) { match r { PStr(_, i) -> i } }
-fn ps_s(r) { match r { PStr(x, _) -> x } }
-fn pi_n(r) { match r { PInt(n, _) -> n } }
-fn pi_next(r) { match r { PInt(_, i) -> i } }
-fn pm_items(r) { match r { PMem(xs, _) -> xs } }
-fn pm_next(r) { match r { PMem(_, i) -> i } }
-fn pv_v(r) { match r { PVal(v, _) -> v } }
-fn pv_next(r) { match r { PVal(_, i) -> i } }
-fn jm_key(e) { match e { JMem(k, _) -> k } }
-fn jm_val(e) { match e { JMem(_, v) -> v } }
 
 // ---- recorder actor -------------------------------------------------------
 
@@ -186,8 +175,8 @@ pub fn parse_line(s) {
     if null?(r) {
       nil
     } else {
-      let j2 = p_ws(s, pm_next(r))
-      if j2 != str.length(s) { nil } else { pm_items(r) }
+      let j2 = p_ws(s, r.next)
+      if j2 != str.length(s) { nil } else { r.items }
     }
   }
 }
@@ -206,7 +195,7 @@ fn p_ws(s, i) {
 // Raw bytes pass through one at a time (tail-recursive cons — the join at
 // the end does the bulk copy), escapes are decoded here, including \uXXXX
 // with UTF-16 surrogate pairs (astral screen content is legal UTF-8).
-fn p_str(s, i, acc) {
+fn p_str(s, i, acc) -> PStr {
   if i >= str.length(s) {
     nil
   } else {
@@ -239,7 +228,7 @@ fn p_str(s, i, acc) {
                       if null?(hx) {
                         nil
                       } else {
-                        p_u16(s, pi_n(hx), pi_next(hx), acc)
+                        p_u16(s, hx.n, hx.next, acc)
                       }
                     } else {
                       nil
@@ -263,11 +252,11 @@ fn p_u16(s, cp0, i, acc) {
   if cp0 >= 55296 && cp0 <= 56319 {
     if str.char_at(s, i) == 92 && str.char_at(s, i + 1) == 117 {
       let hx = p_hex4(s, i + 2, 0, 4)
-      if null?(hx) || pi_n(hx) < 56320 || pi_n(hx) > 57343 {
+      if null?(hx) || hx.n < 56320 || hx.n > 57343 {
         nil
       } else {
-        let cp = 65536 + (cp0 - 55296) * 1024 + (pi_n(hx) - 56320)
-        p_str(s, pi_next(hx), cons(utf8(cp), acc))
+        let cp = 65536 + (cp0 - 55296) * 1024 + (hx.n - 56320)
+        p_str(s, hx.next, cons(utf8(cp), acc))
       }
     } else {
       nil
@@ -297,7 +286,7 @@ fn utf8(cp) {
   }
 }
 
-fn p_hex4(s, i, acc, n) {
+fn p_hex4(s, i, acc, n) -> PInt {
   if n == 0 {
     PInt(acc, i)
   } else {
@@ -314,13 +303,13 @@ fn p_int(s, i) {
   if null?(r) {
     nil
   } else {
-    PInt(if neg { 0 - pi_n(r) } else { pi_n(r) }, pi_next(r))
+    PInt(if neg { 0 - r.n } else { r.n }, r.next)
   }
 }
 
 // p_digits: k counts digits seen so far — a non-digit at k==0 means the
 // token was not an int at all (nil), not int 0.
-fn p_digits(s, i, acc, k) {
+fn p_digits(s, i, acc, k) -> PInt {
   let b = str.char_at(s, i)
   if b >= 48 && b <= 57 {
     p_digits(s, i + 1, acc * 10 + b - 48, k + 1)
@@ -330,12 +319,12 @@ fn p_digits(s, i, acc, k) {
 }
 
 // p_obj / p_mem: '{' members '}'; acc holds (key . JV) pairs newest-first.
-fn p_obj(s, i, acc) {
+fn p_obj(s, i, acc) -> PMem {
   let j = p_ws(s, i + 1)
   if j >= str.length(s) { nil } else { p_mem(s, j, acc) }
 }
 
-fn p_mem(s, j, acc) {
+fn p_mem(s, j, acc) -> PMem {
   if j >= str.length(s) {
     nil
   } else {
@@ -350,7 +339,7 @@ fn p_mem(s, j, acc) {
         if null?(k) {
           nil
         } else {
-          let j2 = p_ws(s, ps_next(k))
+          let j2 = p_ws(s, k.next)
           if j2 >= str.length(s) || str.char_at(s, j2) != 58 {
             nil
           } else {
@@ -359,8 +348,8 @@ fn p_mem(s, j, acc) {
             if null?(v) {
               nil
             } else {
-              let j4 = p_ws(s, pv_next(v))
-              let e = JMem(ps_s(k), pv_v(v))
+              let j4 = p_ws(s, v.next)
+              let e = JMem(k.s, v.v)
               if j4 >= str.length(s) {
                 nil
               } else {
@@ -385,14 +374,14 @@ fn p_mem(s, j, acc) {
 
 // p_val: "string" | int | true | false (true/false land as JI 1/0 — the
 // only boolean in the subset is frame_next).
-fn p_val(s, i) {
+fn p_val(s, i) -> PVal {
   if i >= str.length(s) {
     nil
   } else {
     let c0 = str.char_at(s, i)
     if c0 == 34 {
       let r = p_str(s, i + 1, nil)
-      if null?(r) { nil } else { PVal(JS(ps_s(r)), ps_next(r)) }
+      if null?(r) { nil } else { PVal(JS(r.s), r.next) }
     } else {
       if c0 == 116 && p_lit(s, i, "true") {
         PVal(JI(1), i + 4)
@@ -401,7 +390,7 @@ fn p_val(s, i) {
           PVal(JI(0), i + 5)
         } else {
           let r = p_int(s, i)
-          if null?(r) { nil } else { PVal(JI(pi_n(r)), pi_next(r)) }
+          if null?(r) { nil } else { PVal(JI(r.n), r.next) }
         }
       }
     }
@@ -486,10 +475,10 @@ fn uesc(b) {
 // oj: value of key k (JS/JI) or nil when absent — JS("") from a present
 // empty string is distinct from an absent key, which is why the raw JV
 // (not a bare string) is threaded through.
-fn oj(o, k) {
+fn oj(o : List(JMem), k) {
   match o {
     nil -> nil
-    cons(e, t) -> if str.eq(jm_key(e), k) { jm_val(e) } else { oj(t, k) }
+    cons(e, t) -> if str.eq(e.key, k) { e.val } else { oj(t, k) }
   }
 }
 
@@ -1200,7 +1189,7 @@ fn finish(se, bs) {
 // report: bench lines (perf marks never flip the exit code — overruns are
 // recorded in state.md Known Issues by the acceptance run, not hidden
 // behind a red suite).
-fn report(bs) -> Int {
+fn report(bs : Bs) -> Int {
   match bs {
     Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
       if !(on) {

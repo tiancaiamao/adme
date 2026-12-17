@@ -23,7 +23,6 @@ import "adme:app/view"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
-import "tinyactor:lib/str"
 import "tinyactor:lib/time"
 import "adme:lib/ts"
 import "tinyactor:lib/option"
@@ -90,7 +89,6 @@ fn visible_slice(ctx, skip, vis_n, base, vlen) {
   Visible(view.visible(ctx, skip, vn), base, vlen)
 }
 
-fn vis_lines(v) { match v { Visible(l, _, _) -> l } }
 
 pub fn context_window(top, vis_n, total) {
   let vn = if vis_n < 0 { 0 } else { vis_n }
@@ -399,7 +397,7 @@ fn frame_query(c, path, first, ctx, win, top, total, cols, vis_n) {
             } else {
               // has_error is deliberately ignored: a half-typed file still
               // keeps the captures tree-sitter did find.
-              let rs = runs_from_context(field(cp, 2), vis_lines(v), base, vlen, top, cols)
+              let rs = runs_from_context(field(cp, 2), v.lines, base, vlen, top, cols)
 
               if over_budget(time.now_ms() - t0) == 1 { Frame(nil, "") } else { Frame(rs, "") }
             }

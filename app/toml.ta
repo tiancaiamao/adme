@@ -2,7 +2,6 @@
 // Pure parser: text in, flat entries + ALL errors out. No IO, no editor types.
 // Unknown sections are parsed as data and never acted upon.
 
-import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 import "tinyactor:lib/list"
 
@@ -281,13 +280,15 @@ fn escaped(s, i, acc) {
     C2Err("unterminated escape", str.length(s))
   } else {
     let c = str.char_at(s, i + 1)
-    if c == 34 { parse_string_into(s, i + 2, acc <> "\"") }
-    else if c == 92 { parse_string_into(s, i + 2, acc <> "\\") }
-    else if c == 110 { parse_string_into(s, i + 2, acc <> "\n") }
-    else if c == 114 { parse_string_into(s, i + 2, acc <> "\r") }
-    else if c == 116 { parse_string_into(s, i + 2, acc <> "\t") }
-    else if c == 117 { unicode_escape(s, i, acc) }
-    else { C2Err("unknown escape", i + 1) }
+    match c {
+      34 -> parse_string_into(s, i + 2, acc <> "\"")
+      92 -> parse_string_into(s, i + 2, acc <> "\\")
+      110 -> parse_string_into(s, i + 2, acc <> "\n")
+      114 -> parse_string_into(s, i + 2, acc <> "\r")
+      116 -> parse_string_into(s, i + 2, acc <> "\t")
+      117 -> unicode_escape(s, i, acc)
+      _ -> C2Err("unknown escape", i + 1)
+    }
   }
 }
 

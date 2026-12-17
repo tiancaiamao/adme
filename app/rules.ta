@@ -11,7 +11,6 @@
 // us, so one hit = one request; two identical hits are two independent
 // deliveries and therefore two requests (no dedup state by design).
 import "adme:app/exec"
-import "tinyactor:lib/str"
 
 const PREFIX = "M3RULE "
 const ACTION = "echo m3rule-hit"

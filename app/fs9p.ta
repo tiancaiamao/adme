@@ -497,24 +497,28 @@ fn win_index(wins, win, i) {
 }
 
 fn leaf_index(name) {
-  if str.eq(name, "body") { 0 }
-  else if str.eq(name, "addr") { 1 }
-  else if str.eq(name, "data") { 2 }
-  else if str.eq(name, "tag") { 3 }
-  else if str.eq(name, "event") { 4 }
-  else if str.eq(name, "xdata") { 5 }
-  else { -1 }
+  match name {
+    "body" -> 0
+    "addr" -> 1
+    "data" -> 2
+    "tag" -> 3
+    "event" -> 4
+    "xdata" -> 5
+    _ -> -1
+  }
 }
 
 fn root_child(name, wins) {
-  if str.eq(name, "ctl") { LNode(NSys("ctl", 1), nil) }
-  else if str.eq(name, "log") { LNode(NSys("log", 2), nil) }
-      else if str.eq(name, "index") { LNode(NSys("index", 3), nil) }
-  else if str.eq(name, "buffers") { LNode(NSys("buffers", 4), nil) }
-  else {
-    let i = win_index(wins, name, 0)
-    if i >= 0 { LNode(NWinDir(name, 100 + i), nil) }
-    else { LErr("9p: no such file") }
+  match name {
+    "ctl" -> LNode(NSys("ctl", 1), nil)
+    "log" -> LNode(NSys("log", 2), nil)
+    "index" -> LNode(NSys("index", 3), nil)
+    "buffers" -> LNode(NSys("buffers", 4), nil)
+    _ -> {
+      let i = win_index(wins, name, 0)
+      if i >= 0 { LNode(NWinDir(name, 100 + i), nil) }
+      else { LErr("9p: no such file") }
+    }
   }
 }
 
@@ -698,19 +702,23 @@ fn t2_index(wins, focus, acc) {
 }
 
 fn t2_read(path, off, n) {
-  if str.eq(path, "/ctl") { FReadOk(clip(t2_ctl(), off, n)) }
-  else if str.eq(path, "/index") { FReadOk(clip(t2_index(t2_win_ids(), "0", ""), off, n)) }
   // The frozen wire goldens pin /log as an empty Rread; window leaves keep the
   // T2 "unavailable" error now that QRead asks the Provider instead of
   // hardcoding it. Production paths never use this stub Provider.
-  else if str.eq(path, "/log") { FReadOk("") }
-  else { FReadErr("9p: unavailable: " <> last_seg(path)) }
+  match path {
+    "/ctl" -> FReadOk(clip(t2_ctl(), off, n))
+    "/index" -> FReadOk(clip(t2_index(t2_win_ids(), "0", ""), off, n))
+    "/log" -> FReadOk("")
+    _ -> FReadErr("9p: unavailable: " <> last_seg(path))
+  }
 }
 
 fn t2_stat(path) {
-  if str.eq(path, "/ctl") { str.length(t2_ctl()) }
-  else if str.eq(path, "/index") { str.length(t2_index(t2_win_ids(), "0", "")) }
-  else { 0 }
+  match path {
+    "/ctl" -> str.length(t2_ctl())
+    "/index" -> str.length(t2_index(t2_win_ids(), "0", ""))
+    _ -> 0
+  }
 }
 
 // T2 wire-golden stub ONLY — production paths must never reach this provider.
@@ -724,10 +732,12 @@ fn last_seg(s) {
 }
 
 fn t2_write(path, off, data) {
-  if str.eq(path, "/ctl") { FWriteErr("9p: readonly: ctl") }
-  else if str.eq(path, "/log") { FWriteErr("9p: readonly: log") }
-  else if str.eq(path, "/index") { FWriteErr("9p: readonly: index") }
-  else { FWriteErr("9p: unavailable: " <> last_seg(path)) }
+  match path {
+    "/ctl" -> FWriteErr("9p: readonly: ctl")
+    "/log" -> FWriteErr("9p: readonly: log")
+    "/index" -> FWriteErr("9p: readonly: index")
+    _ -> FWriteErr("9p: unavailable: " <> last_seg(path))
+  }
 }
 
 // TEST-ONLY: kept because the T2 wire goldens pin these exact bytes.

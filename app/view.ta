@@ -22,7 +22,6 @@
 //     char boundaries anyway).
 
 import "adme:lib/text"
-import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 
 // One decoded character: Unicode codepoint + bytes consumed (>=1 whenever

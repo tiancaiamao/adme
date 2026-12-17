@@ -42,7 +42,6 @@
 import "adme:app/color"
 import "adme:app/screen"
 import "adme:app/view"
-import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 
 const ESC = "\x1b"

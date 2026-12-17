@@ -26,7 +26,6 @@
 // The cmdline grammar is the ONLY thing that parses `:w`-style input; `:`
 // addresses and `/` patterns are app/addr.ta's business (M2-T1).
 
-import "tinyactor:lib/str"
 
 // design §5.1 command ADT; Unknown(msg) carries the offending word (or ""
 // for an empty cmdline) for the status line.

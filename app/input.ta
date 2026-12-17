@@ -1,5 +1,4 @@
 import "tinyactor:lib/list"
-import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
 type AnglePair { AnglePair(spelling: String, name: String) }
