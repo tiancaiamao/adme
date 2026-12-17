@@ -54,14 +54,14 @@ pub type Cursor {
 // design §4.2 five fields verbatim + header/message extras (see header) +
 // `mode` (P2-T1: the editor's mode string, editor.ta mode_of).
 pub type Screen {
-  Screen(rows: Int, cols: Int, body, cmdline: String, cursor: Cursor, header: Row, message: Row, mode: String, disp: Disp)
+  Screen(rows: Int, cols: Int, body : List(Row), cmdline: String, cursor: Cursor, header: Row, message: Row, mode: String, disp: Disp)
 }
 
 // M3.5: the gutter/lft view is built at construction time but kept beside the
 // legacy `body`/`cursor` so screen.dump() (goldens, replay, unit tests) keeps
 // the pre-M3.5 structure. Only renderer.render() consumes `disp`.
 pub type Disp {
-  Disp(rows, cursor: Cursor)
+  Disp(rows : List(Row), cursor: Cursor)
 }
 
 // ---- mode indicator + native-cursor shape (A1-R1', user ruling Q1) ----
@@ -216,15 +216,11 @@ fn dl(t, y, x, h, w, si, li, tops) {
       }
       let top = car(tp)
       let rest = cdr(tp)
-      match wr {
-        win.Win(id, _, _, _, _, _, _, _, _, _, _, ae, _, _) -> {
-          let line = "leaf " <> str.from_int(li) <> " wid=" <> str.from_int(id)
-            <> " y=" <> str.from_int(y) <> " x=" <> str.from_int(x)
-            <> " h=" <> str.from_int(h) <> " w=" <> str.from_int(w)
-            <> " top=" <> str.from_int(top)
-          DumpLayout(si, li + 1, rest, cons(line, nil))
-        }
-      }
+      let line = "leaf " <> str.from_int(li) <> " wid=" <> str.from_int(wr.wid)
+        <> " y=" <> str.from_int(y) <> " x=" <> str.from_int(x)
+        <> " h=" <> str.from_int(h) <> " w=" <> str.from_int(w)
+        <> " top=" <> str.from_int(top)
+      DumpLayout(si, li + 1, rest, cons(line, nil))
     }
     win.LSplit(d, wa, wb, a, b) -> {
       let e = extent(d, a, b, wa, wb, h, w)
@@ -300,11 +296,7 @@ fn share_of(a, b, wa, wb, avail, dir) {
   let tot = aa + bb
   let sb = if tot <= 0 { 0 } else { (avail * bb) / tot }
   match b {
-    win.LLeaf(w) ->
-      match w {
-        win.Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) ->
-          if dir == 0 && io == 1 { out_h(avail) } else { sb }
-      }
+    win.LLeaf(lw) -> if dir == 0 && lw.isout == 1 { out_h(avail) } else { sb }
     _ -> sb
   }
 }
@@ -721,10 +713,8 @@ fn num_prefix(abs, gw) {
   }
 }
 
-fn lft_of_pane(p) {
-  match p {
-    Pane(_, _, _, _, lf, _) -> if lf < 0 { 0 } else { lf }
-  }
+fn lft_of_pane(p : Pane) {
+  if p.lft < 0 { 0 } else { p.lft }
 }
 
 // total lines of this pane's snapshot, captured when the snapshot was built
@@ -1151,24 +1141,14 @@ fn dump_rows(rows, cols, nbody, body, cmd, cur, hdr, msg) {
   str.join(lines, "\n") <> "\n"
 }
 
-pub fn dump(s) {
-  match s {
-    Screen(rows, cols, body, cmd, cur, hdr, msg, _, _) ->
-      dump_rows(rows, cols, list.length(body), body, cmd, cur, hdr, msg)
-  }
+pub fn dump(s : Screen) {
+  dump_rows(s.rows, s.cols, list.length(s.body), s.body, s.cmdline, s.cursor, s.header, s.message)
 }
 // Accessors for the M3.5 display view (renderer + tests).
-pub fn disp_rows(s) {
-  match s { Screen(_, _, _, _, _, _, _, _, Disp(rs, _)) -> rs }
-}
+pub fn disp_rows(s : Screen) { s.disp.rows }
 
-pub fn disp_cursor(s) {
-  match s { Screen(_, _, _, _, _, _, _, _, Disp(_, c)) -> c }
-}
+pub fn disp_cursor(s : Screen) { s.disp.cursor }
 
-pub fn dump_disp(s) {
-  match s {
-    Screen(rows, cols, body, cmd, _, hdr, msg, _, _) ->
-      dump_rows(rows, cols, list.length(body), disp_rows(s), cmd, disp_cursor(s), hdr, msg)
-  }
+pub fn dump_disp(s : Screen) {
+    dump_rows(s.rows, s.cols, list.length(s.body), disp_rows(s), s.cmdline, disp_cursor(s), s.header, s.message)
 }

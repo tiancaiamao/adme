@@ -763,19 +763,15 @@ fn d_in(o, rest, se, bs) {
       match se {
         NoSess -> err("in: no session (put {\"open\": ...} first)")
         Se(ed, snk, eref, sref, nf, last, esc) -> {
-          match bs {
-            Bs(on, ot0, obytes, pend, lats, opens, fc, fexp) -> {
-              let dt = jint_of(o, "dt", 0)
-              let w = if esc && dt < 41 { 41 } else { dt }
-              if w > 0 {
-                match settle(se, bs, w) {
-                  WOk(se3, bs3) -> d_in2(s, se3, bs3, rest)
-                  WErr(m) -> err(m)
-                }
-              } else {
-                d_in2(s, se, bs, rest)
-              }
+          let dt = jint_of(o, "dt", 0)
+          let w = if esc && dt < 41 { 41 } else { dt }
+          if w > 0 {
+            match settle(se, bs, w) {
+              WOk(se3, bs3) -> d_in2(s, se3, bs3, rest)
+              WErr(m) -> err(m)
             }
+          } else {
+            d_in2(s, se, bs, rest)
           }
         }
       }
@@ -783,20 +779,16 @@ fn d_in(o, rest, se, bs) {
   }
 }
 
-fn d_in2(s, se, bs, rest) {
+fn d_in2(s, se, bs : Bs, rest) {
   match se {
     NoSess -> err("in: no session")
-    Se(ed, _, _, _, _, _, _) -> {
-      match bs {
-        Bs(on, _, _, pend, _, _, _, _) -> {
-          let t0 = if on { term.stamp_t0() } else { 0 }
-          send(ed, editor.Bytes(s))
-          let b2 = if on { Bs(..bs, pend: list.append(pend, [t0])) } else { bs }
-          let n = str.length(s)
-          let esc2 = n > 0 && str.char_at(s, n - 1) == 27
-          loop(rest, Se(..se, esc: esc2), b2)
-        }
-      }
+    Se(ed, snk, eref, sref, nf, last, esc) -> {
+      let t0 = if bs.on { term.stamp_t0() } else { 0 }
+      send(ed, editor.Bytes(s))
+      let b2 = if bs.on { Bs(..bs, pend: list.append(bs.pend, [t0])) } else { bs }
+      let n = str.length(s)
+      let esc2 = n > 0 && str.char_at(s, n - 1) == 27
+      loop(rest, Se(..se, esc: esc2), b2)
     }
   }
 }
@@ -842,7 +834,7 @@ fn d_frame_closed(rest, se, bs) {
 fn d_frames(o, rest, se, bs) {
   match se {
     NoSess -> err("frames: no session")
-    Se(_, _, _, _, nf, _, _) -> {
+    Se(ed, snk, eref, sref, nf, last, esc) -> {
       let want = jint_of(o, "frames", 0 - 1)
       if nf == want {
         loop(rest, se, bs)
@@ -896,7 +888,7 @@ fn d_noframe(o, rest, se, bs) {
 fn d_alive(rest, se, bs) {
   match se {
     NoSess -> err("alive: no session")
-    Se(ed, _, eref, sref, nf, _, _) -> {
+    Se(ed, snk, eref, sref, nf, last, esc) -> {
       let r2 = monitor(ed)
       let id = timer.send_after(self(), 50, RpTick)
       receive {
@@ -950,10 +942,11 @@ fn d_exit(o, se, bs) {
   }
 }
 
-// se_last: frame accessor (TA has no field projection — destructure only).
+// se_last: frame accessor (Se carries NoSess, so a multi-constructor ADT
+// cannot use `se.last` field paths — destructure instead).
 fn se_last(se) {
   match se {
-    Se(_, _, _, _, _, last, _) -> last
+    Se(ed, snk, eref, sref, nf, last, esc) -> last
     NoSess -> ""
   }
 }
@@ -966,7 +959,7 @@ fn se_last(se) {
 fn wait_frame(se, bs) {
   match se {
     NoSess -> WErr("no session")
-    Se(ed, _, eref, sref, nf, _, _) -> {
+    Se(ed, snk, eref, sref, nf, last, esc) -> {
       let id = timer.send_after(self(), 10000, RpTick)
       receive {
         RpTick -> WErr("timeout waiting for frame (10s)")
@@ -999,7 +992,7 @@ fn settle(se, bs, ms) {
     nil -> WOk(se, bs)
     vterm.VFrame(s, t1) -> {
       match se {
-        Se(_, _, _, _, nf, _, _) ->
+        Se(ed, snk, eref, sref, nf, last, esc) ->
           settle(Se(..se, nf: nf + 1, last: s), fv_bs(bs, t1), ms)
         NoSess -> WOk(se, fv_bs(bs, t1))
       }
@@ -1010,19 +1003,15 @@ fn settle(se, bs, ms) {
 
 // fv_bs: a frame arrived — pair it with the oldest pending send stamp
 // (key latency) and, for the session's first frame, with the open stamp.
-fn fv_bs(bs, t1) {
-  match bs {
-    Bs(on, ot0, obytes, pend, lats, opens, _, _) -> {
-      if !(on) {
-        bs
-      } else {
-        let pop = if null?(pend) { nil } else { cdr(pend) }
-        let lats2 = if null?(pend) { lats } else { cons(t1 - car(pend), lats) }
-        let opens2 = if ot0 >= 0 { cons(OpenLat(obytes, t1 - ot0), opens) } else { opens }
-        let ot02 = if ot0 >= 0 { -1 } else { ot0 }
-        Bs(..bs, ot0: ot02, pend: pop, lats: lats2, opens: opens2)
-      }
-    }
+fn fv_bs(bs : Bs, t1) {
+  if !(bs.on) {
+    bs
+  } else {
+    let pop = if null?(bs.pend) { nil } else { cdr(bs.pend) }
+    let lats2 = if null?(bs.pend) { bs.lats } else { cons(t1 - car(bs.pend), bs.lats) }
+    let opens2 = if bs.ot0 >= 0 { cons(OpenLat(bs.obytes, t1 - bs.ot0), bs.opens) } else { bs.opens }
+    let ot02 = if bs.ot0 >= 0 { -1 } else { bs.ot0 }
+    Bs(..bs, ot0: ot02, pend: pop, lats: lats2, opens: opens2)
   }
 }
 
@@ -1032,35 +1021,31 @@ fn fv_bs(bs, t1) {
 // `u` right after open must not undo the file away (§5.1 R3). The bench
 // open stamp is taken BEFORE fileio.open_file so open latency includes the
 // read. Returns cons(se', cons(bs', nil)) or cons('err, m).
-fn open_sess(path, bs) {
-  match bs {
-    Bs(on, ot0, _, _, _, _, _, _) -> {
-      let st0 = if on { term.stamp_t0() } else { ot0 }
-      let fd = fileio.open_file(path)
-      let e = fileio.fd_err(fd)
-      if !(str.eq(e, "")) {
-        OpenErr("adme: " <> e)
-      } else {
-        let buf = buffer.start()
-        let txt = fileio.fd_text(fd)
-        send(buf, buffer.BLoad(txt))
-        let b2 = Bs(..bs, ot0: st0, obytes: str.length(txt), pend: nil)
-        let snk = vterm.start("replay", self(), color.default_scheme())
-        let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
-        // M1-T5b: assemble the ONE exec actor and link it, exactly like
-        // main.go() does for the tty/virtual/record paths. Without this the
-        // replay driver's sessions run with xp = nil: `@`/`|` answer
-        // "exec: no exec actor linked" and the M1 fixtures cannot even be
-        // expressed (record mode worked because go() wires the actor;
-        // open_sess is the replay-side session assembly and had no exec
-        // wiring — evidence in .pge/gen-m1-t5b-report.md §2).
-        let ex = exec.start()
-        let _xl = send(ed, editor.EdExecLink(ex))
-        let eref = monitor(ed)
-        let sref = monitor(snk)
-        OpenOk(Se(ed, snk, eref, sref, 0, "", false), b2)
-      }
-    }
+fn open_sess(path, bs : Bs) {
+  let st0 = if bs.on { term.stamp_t0() } else { bs.ot0 }
+  let fd = fileio.open_file(path)
+  let e = fileio.fd_err(fd)
+  if !(str.eq(e, "")) {
+    OpenErr("adme: " <> e)
+  } else {
+    let buf = buffer.start()
+    let txt = fileio.fd_text(fd)
+    send(buf, buffer.BLoad(txt))
+    let b2 = Bs(..bs, ot0: st0, obytes: str.length(txt), pend: nil)
+    let snk = vterm.start("replay", self(), color.default_scheme())
+    let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
+    // M1-T5b: assemble the ONE exec actor and link it, exactly like
+    // main.go() does for the tty/virtual/record paths. Without this the
+    // replay driver's sessions run with xp = nil: `@`/`|` answer
+    // "exec: no exec actor linked" and the M1 fixtures cannot even be
+    // expressed (record mode worked because go() wires the actor;
+    // open_sess is the replay-side session assembly and had no exec
+    // wiring — evidence in .pge/gen-m1-t5b-report.md §2).
+    let ex = exec.start()
+    let _xl = send(ed, editor.EdExecLink(ex))
+    let eref = monitor(ed)
+    let sref = monitor(snk)
+    OpenOk(Se(ed, snk, eref, sref, 0, "", false), b2)
   }
 }
 
@@ -1072,7 +1057,7 @@ fn open_sess(path, bs) {
 fn qsess(se, why) {
   match se {
     NoSess -> QOk
-    Se(ed, snk, _, _, _, _, _) -> {
+    Se(ed, snk, eref, sref, nf, last, esc) -> {
       let _e = monitor(ed)
       let _s = monitor(snk)
       qdown(2, why)
@@ -1140,21 +1125,17 @@ fn d_open(o, rest, se, bs) {
 // pacing settles, trailing drains all included), so deleting a golden frame
 // directive leaves the surplus visible here no matter how early the pacing
 // settles swallowed it. Same pair protocol as qsess.
-fn fc_check(se, bs) {
-  match bs {
-    Bs(_, _, _, _, _, _, fc, fexp) -> {
-      if !(fc) {
-        QOk
-      } else {
-        match se {
-          NoSess -> QOk
-          Se(_, _, _, _, nf, _, _) -> {
-            if nf == fexp {
-              QOk
-            } else {
-              QErr("frame_closed: the session drew " <> str.from_int(nf) <> " frames but the fixture expects " <> str.from_int(fexp) <> " — the replay is INCONSISTENT (missing or surplus frames)")
-            }
-          }
+fn fc_check(se, bs : Bs) {
+  if !(bs.fc) {
+    QOk
+  } else {
+    match se {
+      NoSess -> QOk
+      Se(ed, snk, eref, sref, nf, last, esc) -> {
+        if nf == bs.fexp {
+          QOk
+        } else {
+          QErr("frame_closed: the session drew " <> str.from_int(nf) <> " frames but the fixture expects " <> str.from_int(bs.fexp) <> " — the replay is INCONSISTENT (missing or surplus frames)")
         }
       }
     }
@@ -1179,34 +1160,30 @@ fn finish(se, bs) {
 // recorded in state.md Known Issues by the acceptance run, not hidden
 // behind a red suite).
 fn report(bs : Bs) -> Int {
-  match bs {
-    Bs(on, _, _, _, lats, opens, _, _) -> {
-      if !(on) {
-        0
-      } else {
-        let _o = list.foldl(fn(acc, om) {
-          let _p = print_bench_open(ol_bytes(om), ol_ms(om))
-          acc
-        }, 0, list.reverse(opens))
-        let rev = list.reverse(lats)
-        if null?(rev) {
-          0
-        } else {
-          let n = list.length(rev)
-          let sum = list.foldl(fn(a, x) { a + x }, 0, rev)
-          let mean = sum / n
-                    let lo = match list.min(fn(a, b) { a - b }, rev) {
-            option.Some(x) -> x
-            option.None -> 0
-          }
-          let hi = match list.max(fn(a, b) { a - b }, rev) {
-            option.Some(x) -> x
-            option.None -> 0
-          }
-          let _k = print("bench: key latency over " <> str.from_int(n) <> " keys: mean " <> str.from_int(mean) <> "ms min " <> str.from_int(lo) <> "ms max " <> str.from_int(hi) <> "ms (limit 16ms) " <> (if hi > 16 { "OVER" } else { "OK" }))
-          0
-        }
+  if !(bs.on) {
+    0
+  } else {
+    let _o = list.foldl(fn(acc, om) {
+      let _p = print_bench_open(ol_bytes(om), ol_ms(om))
+      acc
+    }, 0, list.reverse(bs.opens))
+    let rev = list.reverse(bs.lats)
+    if null?(rev) {
+      0
+    } else {
+      let n = list.length(rev)
+      let sum = list.foldl(fn(a, x) { a + x }, 0, rev)
+      let mean = sum / n
+                let lo = match list.min(fn(a, b) { a - b }, rev) {
+        option.Some(x) -> x
+        option.None -> 0
       }
+      let hi = match list.max(fn(a, b) { a - b }, rev) {
+        option.Some(x) -> x
+        option.None -> 0
+      }
+      let _k = print("bench: key latency over " <> str.from_int(n) <> " keys: mean " <> str.from_int(mean) <> "ms min " <> str.from_int(lo) <> "ms max " <> str.from_int(hi) <> "ms (limit 16ms) " <> (if hi > 16 { "OVER" } else { "OK" }))
+      0
     }
   }
 }

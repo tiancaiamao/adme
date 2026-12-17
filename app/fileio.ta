@@ -101,30 +101,23 @@ fn save_file_regular(path, text, crlf) {
   }
 }
 
-// ---- FileData field accessors (ADTs have no record selection) ----
+// ---- FileData field accessors (kept for editor.ta callers; the bodies are
+// plain field reads now that FileData is a single-constructor labeled record) ----
 
-pub fn fd_text(fd) {
-  match fd {
-    FileData(t, _, _, _) -> t
-  }
+pub fn fd_text(fd : FileData) {
+  fd.text
 }
 
-pub fn fd_crlf(fd) {
-  match fd {
-    FileData(_, c, _, _) -> c
-  }
+pub fn fd_crlf(fd : FileData) {
+  fd.crlf
 }
 
-pub fn fd_mtime(fd) {
-  match fd {
-    FileData(_, _, m, _) -> m
-  }
+pub fn fd_mtime(fd : FileData) {
+  fd.mtime
 }
 
-pub fn fd_err(fd) {
-  match fd {
-    FileData(_, _, _, e) -> e
-  }
+pub fn fd_err(fd : FileData) {
+  fd.err
 }
 
 // path_mtime: stat a path for the write-conflict check; -1 when unavailable
