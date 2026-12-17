@@ -47,7 +47,7 @@ pub fn open_file(p) {
 fn open_regular(p) {
   let raw = file.read(p)
   if null?(raw) {
-    FileData("", 0, -1, str.concat("cannot open ", p))
+    FileData("", 0, -1, "cannot open " <> p)
   } else {
     let crlf = if str.index_of(raw, "\r\n") >= 0 { 1 } else { 0 }
     let text = if crlf == 1 { str.replace(raw, "\r\n", "\n") } else { raw }
@@ -77,7 +77,7 @@ pub fn is_dir(p) {
 // the message line (buffer content is never lost, §4.8 / design P0).
 pub fn save_file(path, text, crlf) {
   if is_dir(path) == 1 {
-    str.concat("cannot write ", path)
+    "cannot write " <> path
   } else {
 
     save_file_regular(path, text, crlf)
@@ -86,16 +86,16 @@ pub fn save_file(path, text, crlf) {
 
 fn save_file_regular(path, text, crlf) {
   let data = if crlf == 1 { str.replace(text, "\n", "\r\n") } else { text }
-  let tmp = str.concat(path, ".adme.tmp")
+  let tmp = path <> ".adme.tmp"
   let w = file.write(tmp, data)
   if w != 1 {
     file.remove(tmp)
-    str.concat("cannot write ", path)
+    "cannot write " <> path
   } else {
     let r = file.rename(tmp, path)
     if r != 1 {
       file.remove(tmp)
-      str.concat("cannot rename ", path)
+      "cannot rename " <> path
     } else {
       ""
     }

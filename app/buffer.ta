@@ -416,7 +416,7 @@ fn dot_action(h, ops) {
         let txt = ins_run_text(rest)
         if first_ins_pos(rest) == p { DotOpen(1, txt) } else { DotOpen(0, txt) }
       } else {
-        DotIns(str.concat(first, ins_run_text(rest)))
+        DotIns(first <> ins_run_text(rest))
       }
     _ -> DotNone
   }
@@ -428,7 +428,7 @@ fn dot_action(h, ops) {
 fn ins_run_text(ops) {
   match ops {
     nil -> ""
-    cons(UndoIns(_, t), rest) -> str.concat(t, ins_run_text(rest))
+    cons(UndoIns(_, t), rest) -> t <> ins_run_text(rest)
     _ -> ""
   }
 }
@@ -481,7 +481,7 @@ fn dot_apply(h, act, pos, times, acc) {
       }
       DotOpen(above, txt) -> {
         let p = if above == 1 { line_start(h, pos) } else { line_end(h, pos) }
-        let ins = if above == 1 { str.concat(txt, "\n") } else { str.concat("\n", txt) }
+        let ins = if above == 1 { txt <> "\n" } else { "\n" <> txt }
         let _n = text.insert(h, p, ins)
         let np = if above == 1 { p + str.length(txt) } else { p + 1 + str.length(txt) }
         dot_apply(h, act, np, times - 1, cons(UndoIns(p, ins), acc))

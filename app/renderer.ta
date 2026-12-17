@@ -63,9 +63,7 @@ pub fn render_with(s, scheme) {
   match s {
     screen.Screen(rows, cols, body, cmdline, cursor, header, message, mode, disp) -> {
       let cur = eff_cursor(cursor, disp)
-      str.concat(str.concat(str.concat(ESC, "[?25l"), shape(mode)),
-        str.concat(str.concat(draw(s, 0, cache, scheme), cup(rows, cols, cur)),
-          str.concat(ESC, "[?25h")))
+      ESC <> "[?25l" <> shape(mode) <> draw(s, 0, cache, scheme) <> cup(rows, cols, cur) <> ESC <> "[?25h"
     }
   }
 }
@@ -111,7 +109,7 @@ fn eff_cursor(cursor, disp) {
 // DECSCUSR for this mode (screen.mode_cursor): `ESC[2 q` steady block /
 // `ESC[6 q` steady bar.
 fn shape(mode) {
-  str.concat(ESC, str.concat("[", str.concat(str.from_int(screen.mode_cursor(mode)), " q")))
+  ESC <> "[" <> str.from_int(screen.mode_cursor(mode)) <> " q"
 }
 
 // Rows 0..rows-1, recursively (rows <= 0 draws nothing but still returns
@@ -127,11 +125,9 @@ fn draw(s, r, cache, scheme) {
         } else {
           cached(cache, scheme, "default")
         }
-        str.concat(str.concat(str.concat(ESC, str.concat("[",
-            str.concat(str.from_int(r + 1), ";1H"))), base),
-          str.concat(str.concat(ESC, "[2K"),
-            str.concat(styled(row_at(s, r), cols, base, cache, scheme),
-              draw(s, r + 1, cache, scheme))))
+        ESC <> "[" <> str.from_int(r + 1) <> ";1H" <> base <> ESC <> "[2K"
+        <> styled(row_at(s, r), cols, base, cache, scheme)
+        <> draw(s, r + 1, cache, scheme)
       }
   }
 }
@@ -218,14 +214,14 @@ fn run_key(runs, col) {
   }
 }
 
-fn reset() { str.concat(ESC, "[0m") }
+fn reset() { ESC <> "[0m" }
 
 // Every switch resets first, then emits the full SGR for the new style.
 fn transition(cur, next) {
   if str.eq(cur, "") {
     next
   } else {
-    if str.eq(next, "") { reset() } else { str.concat(reset(), next) }
+    if str.eq(next, "") { reset() } else { reset() <> next }
   }
 }
 
@@ -235,8 +231,7 @@ fn cup(rows, cols, cursor) {
     screen.Cursor(r, c) -> {
       let rr = view.clamp(r, 0, if rows > 0 { rows - 1 } else { 0 })
       let cc = view.clamp(c, 0, if cols > 0 { cols - 1 } else { 0 })
-      str.concat(ESC, str.concat("[",
-        str.concat(str.from_int(rr + 1), str.concat(";", str.concat(str.from_int(cc + 1), "H")))))
+      ESC <> "[" <> str.from_int(rr + 1) <> ";" <> str.from_int(cc + 1) <> "H"
     }
   }
 }
