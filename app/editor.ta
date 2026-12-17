@@ -675,22 +675,16 @@ fn handle_key(st, ev) {
 }
 
 // A change was applied this drain: request one frame (unless one is
-// already in flight — its drain will pick the change up).
+// already in flight — its drain will pick the change up). Three states have
+// nothing to settle — quitting, nothing changed, a frame already in flight —
+// so the guard is one condition, not three nested gates.
 fn settle(st) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-      if str.eq(m, "quit") {
+      if str.eq(m, "quit") || cg != 1 || fl == 1 {
         st
       } else {
-        if cg == 1 {
-          if fl == 1 {
-            st
-          } else {
-            request(Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 0, q, xp, xq, ws)))
-          }
-        } else {
-          st
-        }
+        request(Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 0, q, xp, xq, ws)))
       }
     }
   }
@@ -3045,9 +3039,9 @@ fn buf_live_win(t, pid) {
     win.LLeaf(w) -> match w {
       win.Win(_, bp, _, _, _, _, _, _, _, _, _, _, _, _) -> if bp == pid { cons(w, nil) } else { nil }
     }
-    win.LSplit(_, _, _, a, b) -> match buf_live_win(a, pid) {
-      cons(_, _) -> buf_live_win(a, pid)
-      nil -> buf_live_win(b, pid)
+    win.LSplit(_, _, _, a, b) -> {
+      let hit = buf_live_win(a, pid)
+      if null?(hit) { buf_live_win(b, pid) } else { hit }
     }
   }
 }
@@ -4350,18 +4344,8 @@ fn settle_outs(st) {
       } else {
         nil
       }
-      settle_outs_tree(tr)
+      settle_outs_ws(win.flatten(tr))
       settle_outs_ws(pk)
-    }
-  }
-}
-
-fn settle_outs_tree(t) {
-  match t {
-    win.LLeaf(w) -> settle_outs_ws(cons(w, nil))
-    win.LSplit(_, _, _, a, b) -> {
-      settle_outs_tree(a)
-      settle_outs_tree(b)
     }
   }
 }
@@ -5526,6 +5510,11 @@ fn count_walk(ci, v) {
   }
 }
 
+// pend_head: the ONE reader of a pending prefix's first char ("" = nothing
+// pending). Every prefix test and echo goes through it, so no reader has to
+// know that the slot is a string or decode a bare codepoint.
+fn pend_head(pd) { if str.length(pd) > 0 { str.substr(pd, 0, 1) } else { "" } }
+
 // ---- B4: intraline find / paragraph / bracket motion ---------------------
 //
 // Cmd.pend is the ONE prefix slot. Its encodings:
@@ -5538,10 +5527,8 @@ fn count_walk(ci, v) {
 fn is_find_key(ch) {
   str.eq(ch, "f") || str.eq(ch, "F") || str.eq(ch, "t") || str.eq(ch, "T")
 }
-fn is_find_pending(pd) {
-  str.length(pd) > 0 && is_find_key(str.substr(pd, 0, 1))
-}
-fn is_g_pending(pd) { str.length(pd) > 0 && str.char_at(pd, 0) == 103 }
+fn is_find_pending(pd) { is_find_key(pend_head(pd)) }
+fn is_g_pending(pd) { str.eq(pend_head(pd), "g") }
 fn is_ech(ev) {
   match ev {
     input.KeyCh(c) -> str.eq(c, "e")
@@ -5563,7 +5550,7 @@ fn reverse_kind(kind) {
 }
 fn prefix_echo(ci, pd) {
   if is_y_pending(pd) { ci <> y_echo(pd) }
-  else { if is_find_pending(pd) { ci <> str.substr(pd, 0, 1) }
+  else { if is_find_pending(pd) { ci <> pend_head(pd) }
   else { if count_active(ci) { ci } else { "" } } }
 }
 
@@ -5583,7 +5570,7 @@ fn echo_of(m, ci, pd) {
 //   "yg@f:x"            after `y`, waiting for gg / ge
 //   "yf@f:x"            after `y`, waiting for the f/F/t/T target byte
 // `ci` keeps any count digits across the operator (count_next exempts `y`).
-fn is_y_pending(pd) { str.length(pd) > 0 && str.char_at(pd, 0) == 121 }
+fn is_y_pending(pd) { str.eq(pend_head(pd), "y") }
 fn y_stage(pd) { if str.length(pd) > 1 { str.substr(pd, 1, 1) } else { "" } }
 fn y_find_pending(pd) { is_y_pending(pd) && is_find_key(y_stage(pd)) }
 fn y_g_pending(pd) { is_y_pending(pd) && str.eq(y_stage(pd), "g") }
@@ -5854,7 +5841,7 @@ fn find_next(st, ev) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, io_st) -> {
       let rec = find_rec(pd)
-      let kind = str.substr(pd, 0, 1)
+      let kind = pend_head(pd)
       match ev {
         input.KeyCh(ch) -> find_jump(st, kind, ch, count_value(ci), rec, 1)
         _ -> cancel_find(st, rec)

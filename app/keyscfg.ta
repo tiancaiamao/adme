@@ -127,15 +127,13 @@ fn make_bind(key, val) {
   match raw {
     nil -> option.None
     cons(first, tail) -> {
-      let cs = canon_tokens(raw)
+            let cs = canon_tokens(raw)
       match cs {
         nil -> option.None
         _ -> {
-          if str.eq(first, "<space>") {
-            if null?(tail) { option.None } else { make_action(cs, val) }
-          } else {
-            if null?(tail) { make_action(cs, val) } else { option.None }
-          }
+          // A `<space>` path is a leader binding and needs a tail; any other
+          // path is a direct key and must have exactly one token.
+          if null?(tail) == str.eq(first, "<space>") { option.None } else { make_action(cs, val) }
         }
       }
     }
@@ -158,31 +156,30 @@ fn make_action2(ts, fs) {
   let rf = find_field(fs, "run")
   let sf = find_field(fs, "send_keys")
   let bf = find_field(fs, "builtin")
-  match bf {
-    option.Some(verb) -> {
-      match rf {
+  // "Exactly one action field" said once as a count: more than one is the
+  // same skip as none, so the dispatch below never needs a conflict arm.
+  if how_many(rf, sf, bf) > 1 { option.None } else {
+    match bf {
+      option.Some(verb) -> if builtin_verb(verb) { option.Some(Bind(ts, "builtin", verb)) } else { option.None }
+      option.None -> match rf {
+        option.Some(prog) -> if str.eq(prog, "") { option.None } else { option.Some(Bind(ts, "run", prog)) }
         option.None -> match sf {
-          option.None -> if builtin_verb(verb) { option.Some(Bind(ts, "builtin", verb)) } else { option.None }
-          option.Some(_) -> option.None
+          option.Some(seq) -> {
+            if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { option.None } else { option.Some(Bind(ts, "send", seq)) }
+          }
+          option.None -> option.None
         }
-        option.Some(_) -> option.None
-      }
-    }
-    option.None -> match rf {
-      option.Some(prog) -> {
-        match sf {
-          option.None -> if str.eq(prog, "") { option.None } else { option.Some(Bind(ts, "run", prog)) }
-          option.Some(_) -> option.None
-        }
-      }
-      option.None -> match sf {
-        option.Some(seq) -> {
-          if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { option.None } else { option.Some(Bind(ts, "send", seq)) }
-        }
-        option.None -> option.None
       }
     }
   }
+}
+
+// how_many: how many of the three action fields an entry carries.
+fn how_many(a, b, c) {
+  let n = if option.is_some(a) { 1 } else { 0 }
+  let m = if option.is_some(b) { 1 } else { 0 }
+  let k = if option.is_some(c) { 1 } else { 0 }
+  n + m + k
 }
 
 // B3-6: the builtin verb whitelist is EVERY built-in leader handler — the
@@ -193,53 +190,18 @@ fn make_action2(ts, fs) {
 // Keep this list in sync with editor.leader_handlers() (two pure-data lists,
 // same reason the leader table and its design.md §5.1 rows are twins).
 fn builtin_verb(v) {
-  verb_hit(str.replace(v, "-", "_"))
+  list.member(str.replace(v, "-", "_"), verb_names())
 }
 
-fn verb_hit(v) {
-  if str.eq(v, "plumb") { true } else {
-    if str.eq(v, "open_file") { true } else {
-      if str.eq(v, "sel_to_term") { true } else {
-        if str.eq(v, "buf_create") { true } else {
-          if str.eq(v, "buf_next") { true } else {
-            if str.eq(v, "buf_prev") { true } else {
-              if str.eq(v, "buf_delete") { true } else {
-                if str.eq(v, "buf_reload") { true } else { win_verb(v) }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-fn win_verb(v) {
-  if str.eq(v, "win_next") { true } else {
-    if str.eq(v, "win_up") { true } else {
-      if str.eq(v, "win_down") { true } else {
-        if str.eq(v, "win_left") { true } else {
-          if str.eq(v, "win_right") { true } else {
-            if str.eq(v, "win_split_h") { true } else {
-              if str.eq(v, "win_split_v") { true } else {
-                if str.eq(v, "win_grow_h") { true } else {
-                  if str.eq(v, "win_shrink_h") { true } else {
-                    if str.eq(v, "win_grow_w") { true } else {
-                      if str.eq(v, "win_shrink_w") { true } else {
-                        if str.eq(v, "win_equalize") { true } else {
-                          str.eq(v, "win_close")
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+// The whitelist IS this list — the same shape as editor.leader_handlers(), so
+// the two twins are compared by reading names, not by tracing nested ifs.
+fn verb_names() {
+  cons("plumb", cons("open_file", cons("sel_to_term", cons("buf_create",
+  cons("buf_next", cons("buf_prev", cons("buf_delete", cons("buf_reload",
+  cons("win_next", cons("win_up", cons("win_down", cons("win_left",
+  cons("win_right", cons("win_split_h", cons("win_split_v", cons("win_grow_h",
+  cons("win_shrink_h", cons("win_grow_w", cons("win_shrink_w", cons("win_equalize",
+  cons("win_close", nil)))))))))))))))))))))
 }
 
 // A field that exists but is not a string invalidates the whole entry; it
