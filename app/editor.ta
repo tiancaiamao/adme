@@ -381,8 +381,8 @@ fn mt_put(es, path, m) {
   }
 }
 
-// A state transition is an Ed rebuild that changes ONE thing. These three do
-// the rebuild: a call site says which change it makes instead of re-listing
+// A state transition is an Ed rebuild that changes ONE thing. These do the
+// rebuild: a call site says which change it makes instead of re-listing
 // the 40 positional fields (and can no longer put one in the wrong slot).
 fn ed_dot(st, dd) {
   match st {
@@ -408,6 +408,17 @@ fn ed_body(st, b2, dd) {
   match st {
     Ed(cm, Doc(_, _, t, pa, cf, _, wio, bufs, an, _, ae), wins, msg, Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
       Ed(cm, Doc(b2, dd, t, pa, cf, 1, wio, bufs, an, win.SelNone, ae), wins, msg, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+  }
+}
+
+// The minibuffer triple — mode, the typed line, and the pending prefix — is
+// Cmd's whole visible state: entering `:`/`/`/`?`/`|`, every keystroke inside
+// one, and leaving it are this one rebuild plus a repaint (chg = 1) that the
+// caller's `settle` turns into the frame.
+fn ed_cmd(st, m, ci, pd) {
+  match st {
+    Ed(Cmd(_, _, _, wld, p, qs), doc, wins, msg, Io(sn, ist, ep, fl, _, q, xp, xq, ws)) ->
+      Ed(Cmd(m, ci, pd, wld, p, qs), doc, wins, msg, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
   }
 }
 
@@ -490,7 +501,7 @@ fn ed_step(syn, st, esc_arm) {
       match fs_data_set(st, wid, data) {
         FsDone(st2, rep) -> {
           let _s = send(from, rep)
-          ed_loop(syn, if cg_of(st2) == 1 { settle(st2) } else { st2 })
+          ed_loop(syn, settle(st2))
         }
       }
     }
@@ -503,7 +514,7 @@ fn ed_step(syn, st, esc_arm) {
       match fs_ctl(st, cmd) {
         FsDone(st2, rep) -> {
           let _s = send(from, rep)
-          ed_loop(syn, if cg_of(st2) == 1 { settle(st2) } else { st2 })
+          ed_loop(syn, settle(st2))
         }
       }
     }
@@ -626,7 +637,7 @@ fn paste_ev(st, txt) {
     match st {
       Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
         if str.eq(m, "cmd") {
-          Ed(Cmd(m, ci <> txt, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_cmd(st, m, ci <> txt, pd)
         } else {
           send(bufs, buffer.BInsert(d, txt))
           ed_body(st, ins_at(b, d, txt), d + str.length(txt))
@@ -1055,23 +1066,23 @@ fn count_next(st, ev) {
       match ev {
         input.KeyCh(ch) ->
           if is_count_digit(ch) || str.eq(ch, "0") {
-            Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_cmd(st, m, ci <> ch, pd)
                     } else {
               if str.eq(ch, "g") || is_find_key(ch) || str.eq(ch, "y") {
               // `g`, f/F/t/T and B3-8's `y` are prefixes themselves: keep the
               // digits in `ci` so the consuming key still sees the count.
-              dispatch_norm(Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
+              dispatch_norm(ed_chg(st), ev, count_value(ci))
             } else {
-              dispatch_norm(Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
+              dispatch_norm(ed_cmd(st, m, "", pd), ev, count_value(ci))
             }
           }
         input.Key(nm) ->
           if str.eq(nm, "esc") {
-            Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_cmd(st, m, "", pd)
           } else {
-            dispatch_norm(Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
+            dispatch_norm(ed_cmd(st, m, "", pd), ev, count_value(ci))
           }
-        _ -> dispatch_norm(Ed(Cmd(m, "", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws)), ev, count_value(ci))
+        _ -> dispatch_norm(ed_cmd(st, m, "", pd), ev, count_value(ci))
       }
     }
   }
@@ -1177,7 +1188,7 @@ fn normal_ch(st, ch, n) {
         9 -> {
           // g: wait for the second key of gg / ge. The last find record rides
           // along so a g-motion does not erase what `;` / `,` will repeat.
-          Ed(Cmd(m, ci, "g" <> find_rec(pd), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_cmd(st, m, ci, "g" <> find_rec(pd))
         }
         10 -> {
           // x: the ALIAS of `d` (M1.1, design §4.7.4): the selection when
@@ -1202,36 +1213,8 @@ fn normal_ch(st, ch, n) {
           send(bufs, buffer.BUndo(self()))
           request(Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, -1, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 0, q, xp, xq, ws)))
         }
-                14 -> {
-          // n: next match in the DIRECTION of the last search (B3-9b). `/`
-          // stays forward, `?` walks backwards; N mirrors either one.
-          let pr = pat_raw(p)
-          if str.eq(pr, "") {
-            ed_msg(st, "No search pattern")
-          } else {
-            if pat_back(p) == 1 {
-              let nd = search_back_n(b, pr, d, k)
-              if nd < 0 {
-                ed_msg(st, "Pattern not found")
-              } else {
-                if nd == d {
-                  ed_chg(st)
-                } else {
-                  send(bufs, buffer.BUndoSettle)
-                  ed_chg(ed_dot(st, nd))
-                }
-              }
-            } else {
-              match addr.search_fwd(b, pr, d + 1) {
-                addr.AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-                addr.AAt(lo, hi, e) -> {
-                  send(bufs, buffer.BUndoSettle)
-                  ed_chg(ed_dot(st, lo))
-                }
-              }
-            }
-          }
-        }
+        // n: next match in the DIRECTION of the last search (B3-9b).
+        14 -> do_next_match(st, pat_back(p), k)
         15 -> {
           // G: last line, first column
           send(bufs, buffer.BUndoSettle)
@@ -1241,11 +1224,11 @@ fn normal_ch(st, ch, n) {
         }
         16 -> {
           // : : cmdline mode, echo the prefix
-          Ed(Cmd("cmd", ":", pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_cmd(st, "cmd", ":", pd)
         }
         17 -> {
           // / : search cmdline mode
-          Ed(Cmd("cmd", "/", pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_cmd(st, "cmd", "/", pd)
         }
         18 -> {
           // d: delete the selection; with NO selection, the N characters
@@ -1314,13 +1297,14 @@ fn normal_ch(st, ch, n) {
         47 -> do_para(st, 0, k)
         48 -> do_para(st, 1, k)
         49 -> do_dot(st, k)
-                50 -> do_search_back(st, k)
-                51 -> do_plumb(st)
+        // N: the same walk, mirrored through the same function.
+        50 -> do_next_match(st, 1 - pat_back(p), k)
+        51 -> do_plumb(st)
         52 -> y_begin(st)
         53 -> {
           // ?: reverse-search prompt. `pd = rev` tags the prompt so Enter on
           // this line searches backwards; `:?foo` stays a `:` command.
-          Ed(Cmd("cmd", "?", "rev", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_cmd(st, "cmd", "?", "rev")
         }
         _ -> st
       }
@@ -1359,35 +1343,35 @@ fn pat_raw(p) {
   } else { p }
 }
 
-// `N` = `n` mirrored. With a `?` pattern the recorded direction is backwards,
-// so `N` searches FORWARD through the same addr.search_fwd + wrap path `n`
-// uses. With a `/` pattern it keeps the original strictly-before backward walk.
-// Count semantics match each direction's existing path.
-fn do_search_back(st, n) {
+// One match step for `n` and `N`: the ONLY difference between them is which
+// way to walk, so the caller says that (`back` = 1 walks backwards) and the
+// forward/backward bodies live once. A backward walk that finds nothing reports
+// "Pattern not found"; a forward walk reports addr's own wording.
+fn do_next_match(st, back, k) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
-            if str.eq(pat_raw(p), "") {
+      let pr = pat_raw(p)
+      if str.eq(pr, "") {
         ed_msg(st, "No search pattern")
       } else {
-        let k = if n <= 0 { 1 } else { n }
-        if pat_back(p) == 1 {
-          match addr.search_fwd(b, pat_raw(p), d + 1) {
-            addr.AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
-            addr.AAt(lo, hi, e) -> {
-              send(bufs, buffer.BUndoSettle)
-              ed_chg(ed_dot(st, lo))
-            }
-          }
-        } else {
-          let nd = search_back_n(b, pat_raw(p), d, k)
+        if back == 1 {
+          let nd = search_back_n(b, pr, d, k)
           if nd < 0 {
             ed_msg(st, "Pattern not found")
           } else {
             if nd == d {
               ed_chg(st)
             } else {
-              let _x = send(bufs, buffer.BUndoSettle)
+              send(bufs, buffer.BUndoSettle)
               ed_chg(ed_dot(st, nd))
+            }
+          }
+        } else {
+          match addr.search_fwd(b, pr, d + 1) {
+            addr.AFailed(f) -> ed_msg(st, addr.fail_msg(f))
+            addr.AAt(lo, hi, e) -> {
+              send(bufs, buffer.BUndoSettle)
+              ed_chg(ed_dot(st, lo))
             }
           }
         }
@@ -1715,7 +1699,7 @@ fn del_chars(st, n) {
       let cnt = ch_width_n(b, d, n)
       if cnt == 0 {
         // no char under the cursor: nothing to delete, no undo entry
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_cmd(st, m, ci, "")
       } else {
         send(bufs, buffer.BUndoSettle)
         send(bufs, buffer.BDelete(d, cnt))
@@ -1825,7 +1809,7 @@ fn do_p(st, n) {
         RegChar(_) -> 0
       }
       if str.length(txt) == 0 {
-        Ed(Cmd(m, ci, "", wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_cmd(st, m, ci, "")
       } else {
         let nn = nlines(b)
         let l = car(lb_of(b, d))
@@ -1925,7 +1909,7 @@ fn insert_exit(st) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       send(bufs, buffer.BUndoSettle)
-      Ed(Cmd("normal", ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_cmd(st, "normal", ci, pd)
     }
   }
 }
@@ -2016,10 +2000,10 @@ fn cmdline_ev(st, ev) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match ev {
-        input.KeyCh(ch) -> Ed(Cmd(m, ci <> ch, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        input.KeyCh(ch) -> ed_cmd(st, m, ci <> ch, pd)
         input.Key(nm) -> {
           if str.eq(nm, "esc") {
-            Ed(Cmd("normal", "", cmd_pd_done(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_cmd(st, "normal", "", cmd_pd_done(pd))
           } else {
             if str.eq(nm, "enter") {
               let done = Ed(Cmd("normal", "", cmd_pd_done(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
@@ -2041,16 +2025,16 @@ fn cmdline_ev(st, ev) {
             } else {
               if str.eq(nm, "bspace") {
                 if str.length(ci) <= 1 {
-                  Ed(Cmd("normal", "", cmd_pd_done(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  ed_cmd(st, "normal", "", cmd_pd_done(pd))
                 } else {
-                  Ed(Cmd(m, chop(ci), pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  ed_cmd(st, m, chop(ci), pd)
                 }
               } else {
                 if str.eq(nm, "tab") {
                   // §5.1 B4 的同一条口径搬到 `:` 行：`Tab` 不是命令，插一个
                   // `\t` 字节。`a`/`i` 的「余文不 trim」因此能在**键路径**上
                   // 断言（`:2a <TAB>x` ⇒ 余文 `\tx`），不必退回文法层。
-                  Ed(Cmd(m, ci <> "\t", pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+                  ed_cmd(st, m, ci <> "\t", pd)
                 } else {
                   st
                 }
@@ -2148,7 +2132,7 @@ fn do_addr_cmd(st, a, verb) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match addr.eval(a, b, d) {
-        addr.AFailed(f) -> Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(addr.fail_msg(f), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        addr.AFailed(f) -> ed_msg(st, addr.fail_msg(f))
         addr.AAt(lo, hi, e) -> {
           if str.length(verb) > 0 {
             // FIX1: bare `:` / explicit `.` + a standing selection reads the
@@ -2612,7 +2596,7 @@ fn exec_cmd_m0(st, line) {
             // `+output` never blocks the exit (spec §2.5(6)): derived content,
             // so any_file_dirty ignores isout windows.
             if any_file_dirty(st) == 1 {
-              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("No write since last change (:q!)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_msg(st, "No write since last change (:q!)")
             } else {
               quit_now(st)
             }
@@ -2629,9 +2613,9 @@ fn exec_cmd_m0(st, line) {
             do_oclear(st)
           } else {
             if str.eq(w, "") {
-              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Not an editor command", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_msg(st, "Not an editor command")
             } else {
-              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("Unknown command: " <> w, 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_msg(st, "Unknown command: " <> w)
             }
           }
         }
@@ -2699,7 +2683,7 @@ fn export_write(st, pth, b, cf) {
 fn refuse_write(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(pa <> " is not a file (:w refused)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_msg(st, pa <> " is not a file (:w refused)")
   }
 }
 
@@ -3516,7 +3500,7 @@ fn win_split(st, dir) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if wio == 1 {
-        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(split_out_msg(), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, split_out_msg())
       } else {
         let gh = screen.leaf_h(rw, cc, tr, fw)
         let gw = screen.leaf_w(rw, cc, tr, fw)
@@ -3525,7 +3509,7 @@ fn win_split(st, dir) {
           let nw = win.win_new(nx, bufs, out_mirror(str.split(b, "\n"), wio), d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, win.SelNone, ae)
           Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(win.split_at(tr, fw, dir, nw), fw, rw, cc, pk, nx + 1, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
         } else {
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_msg(st, "Not enough room")
         }
       }
     }
@@ -3545,10 +3529,10 @@ fn win_resize(st, axis, delta, eq) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       match win.split_for(tr, fw, axis) {
-        win.NoSplit -> Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        win.NoSplit -> ed_msg(st, "Not enough room")
         win.SplitFor(target, start, cnt) -> {
           if win.split_out(target) == 1 {
-            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Cannot resize the output window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_msg(st, "Cannot resize the output window")
           } else {
             let cand = if eq == 1 { win.equalize_at(tr, fw, axis) } else { win.adjust_weight(tr, fw, axis, delta) }
             let ax = match target {
@@ -3558,7 +3542,7 @@ fn win_resize(st, axis, delta, eq) {
             if fits_range(screen.geo(rw, cc, cand), 0, start, cnt, ax) == 1 {
               Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(cand, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
             } else {
-              Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Not enough room", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+              ed_msg(st, "Not enough room")
             }
           }
         }
@@ -3613,7 +3597,7 @@ fn win_close(st) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if wio == 0 && nfile_of(st) == 1 {
-        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg(close_last_file_msg(st), 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, close_last_file_msg(st))
       } else {
                 let cw = win_refresh(tr, fw, bufs, out_mirror(str.split(b, "\n"), wio), d, t, wio, pa, dy, cf, sl, ae)
         // B3-12a: closing a WINDOW hides its buffer but must not lose that
@@ -3622,7 +3606,7 @@ fn win_close(st) {
           out_mirror(str.split(b, "\n"), wio), d, t, win.tree_lft(tr, fw), sl, ae, cf)
         match win.close_at(tr, fw) {
           option.None ->
-            Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br, mt0), Msg("Only one window", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+            ed_msg(st, "Only one window")
           option.Some(win.CloseRes(tr2, fw2)) -> {
             apply_focus(park_add(Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), Wins(tr, fw, rw, cc, pk, nx, br1, mt0), Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)), cw), tr2, fw2)
           }
@@ -3987,7 +3971,7 @@ fn output_unpark(st, txt) {
 fn out_find(pk) {
   match pk {
     nil -> nil
-    cons(h, tl) -> if is_out(h) == 1 { h } else { out_find(tl) }
+    cons(h, tl) -> if win.is_out(h) == 1 { h } else { out_find(tl) }
   }
 }
 
@@ -3995,7 +3979,7 @@ fn out_find(pk) {
 fn out_drop(pk) {
   match pk {
     nil -> nil
-    cons(h, tl) -> if is_out(h) == 1 { tl } else { cons(h, out_drop(tl)) }
+    cons(h, tl) -> if win.is_out(h) == 1 { tl } else { cons(h, out_drop(tl)) }
   }
 }
 
@@ -4006,13 +3990,7 @@ fn out_count(st) {
 fn has_out(ws) {
   match ws {
     nil -> 0
-    cons(h, t) -> if is_out(h) == 1 { 1 } else { has_out(t) }
-  }
-}
-
-fn is_out(w) {
-  match w {
-    win.Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> io
+    cons(h, t) -> if win.is_out(h) == 1 { 1 } else { has_out(t) }
   }
 }
 
@@ -4574,12 +4552,6 @@ type AddrReply {
 
 pub fn ok_reply() { cons("ok", nil) }
 pub fn err_reply(m) { cons("err", cons(m, nil)) }
-
-fn cg_of(st) {
-  match st {
-    Ed(_, _, _, _, Io(_, _, _, _, cg, _, _, _, ws)) -> cg
-  }
-}
 
 // The addr register is a SYMBOLIC expression stored with the window (`Win.ae`
 // for parked/non-focus windows, `Doc.ae` while it is focused). It is NOT a
@@ -5529,7 +5501,7 @@ fn count_active(ci) { str.length(ci) > 0 }
 fn count_begin(st, ch) {
   match st {
     Ed(Cmd(m, _, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(Cmd(m, ch, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_cmd(st, m, ch, pd)
   }
 }
 
@@ -5567,9 +5539,7 @@ fn is_find_key(ch) {
   str.eq(ch, "f") || str.eq(ch, "F") || str.eq(ch, "t") || str.eq(ch, "T")
 }
 fn is_find_pending(pd) {
-  str.length(pd) > 0 &&
-  (str.char_at(pd, 0) == 102 || str.char_at(pd, 0) == 70 ||
-   str.char_at(pd, 0) == 116 || str.char_at(pd, 0) == 84)
+  str.length(pd) > 0 && is_find_key(str.substr(pd, 0, 1))
 }
 fn is_g_pending(pd) { str.length(pd) > 0 && str.char_at(pd, 0) == 103 }
 fn is_ech(ev) {
@@ -5634,7 +5604,7 @@ fn y_begin(st) {
       match sl {
         // An active selection makes `y` a one-key operator: the selection IS
         // the yank text, exactly like `d` in the same state.
-        win.SelNone -> Ed(Cmd(m, ci, "y" <> y_rec(pd), wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        win.SelNone -> ed_cmd(st, m, ci, "y" <> y_rec(pd))
         _ -> yank_visual(st)
       }
   }
@@ -5644,7 +5614,7 @@ fn y_begin(st) {
 fn y_cancel(st) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(Cmd(m, "", y_rec(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_cmd(st, m, "", y_rec(pd))
   }
 }
 
@@ -5874,7 +5844,7 @@ fn y_g_next(st, ev) {
 fn find_begin(st, ch) {
   match st {
     Ed(Cmd(m, ci, pd, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(Cmd(m, ci, ch <> find_rec(pd), wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_cmd(st, m, ci, ch <> find_rec(pd))
   }
 }
 
@@ -5896,7 +5866,7 @@ fn find_next(st, ev) {
 fn cancel_find(st, rec) {
   match st {
     Ed(Cmd(m, _, _, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(Cmd(m, "", rec, wld, p, qs), doc_st, wins_st, msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      ed_cmd(st, m, "", rec)
   }
 }
 
@@ -6660,17 +6630,16 @@ fn do_at(st) {
             if lo < 0 || hi <= lo {
                 ed_msg(st, "at: no selection (v or V first)")
             } else {
-        let st0 = Ed(Cmd(m, ci, pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
         let data = str.substr(b, lo, hi - lo)
-        let ow = out_wid(st0)
+        let ow = out_wid(st)
         // 有人听就不兜底：结果归客户端，编辑器不改 buffer、不画自己的帧，
         // 选区也保留 —— 客户端要按 A6 写回来替换这一段（E8 的契约）。
-        if ow >= 0 && event_push(st0, "scratch", ow, data) == 1 { st0 }
+        if ow >= 0 && event_push(st, "scratch", ow, data) == 1 { st }
         else {
           // 选区只为 @ 服务（用户裁决 2026-11-24）：发车即收起 —— dot 回到裸光标
           // （停在移动端），反白不残留（与 `|` 落地时清选区的口径一致）。反白消失
           // 是可见变化，所以这里画一帧 —— `@` 自己不画帧的规矩只约束"无可见变化"。
-          let st1 = match st0 {
+          let st1 = match st {
             Ed(cmd0, Doc(b0, d0, t0, pa0, cf0, dy0, wio0, bufs0, _, _, ae0), w0, ms0, Io(sn0, ist0, ep0, fl0, _, q0, xp0, xq0, ws0)) ->
               Ed(cmd0, Doc(b0, d0, t0, pa0, cf0, dy0, wio0, bufs0, -1, win.SelNone, ae0), w0, ms0, Io(sn0, ist0, ep0, fl0, 1, q0, xp0, xq0, ws0))
           }
@@ -6715,7 +6684,7 @@ fn do_pipe_start(st) {
       } else {
         // the cmdline opens in pipe mode; the selection stays exactly as it
         // is (nothing here writes the buffer or the dot)
-        Ed(Cmd("cmd", "|", pd, wld, p, qs), Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_cmd(st, "cmd", "|", pd)
       }
     }
   }
@@ -6729,7 +6698,7 @@ fn pipe_enter(st, c) {
   match st {
     Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) -> {
       if str.eq(str.trim(c), "") {
-        Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("pipe: empty command", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+        ed_msg(st, "pipe: empty command")
       } else {
         let dt = dot_of(d, sl)
         let lo = sel_lo(b, dt)
@@ -6737,14 +6706,13 @@ fn pipe_enter(st, c) {
         if lo < 0 || hi <= lo {
           // unreachable through §5.1 keys (nothing in the cmdline writes the
           // dot), but the ruling stands: no range, no request.
-          Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg("pipe: no selection (v or V first)", 1, rg), Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+          ed_msg(st, "pipe: no selection (v or V first)")
                 } else {
-          let st0 = Ed(cmd_st, Doc(b, d, t, pa, cf, dy, wio, bufs, an, sl, ae), wins_st, Msg(ms, mr, rg), Io(sn, ist, ep, fl, cg, q, xp, xq, ws))
           let data = str.substr(b, lo, hi - lo)
           // E10: with a listener the bytes belong to the client. No builtin
           // replace may run here, even if the client never writes back.
-          if event_push(st0, "scratch", focus_of(st0), data) == 1 { st0 }
-          else { x_request_in(st0, c, data, lo, hi) }
+          if event_push(st, "scratch", focus_of(st), data) == 1 { st }
+          else { x_request_in(st, c, data, lo, hi) }
         }
       }
     }

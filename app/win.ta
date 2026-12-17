@@ -478,7 +478,7 @@ pub fn split_out(t) {
   }
 }
 
-fn is_out(w) {
+pub fn is_out(w) {
   match w {
     Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> io
   }
