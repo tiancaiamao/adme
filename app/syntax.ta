@@ -316,13 +316,15 @@ pub fn explicit(c, lang : String) -> Int {
     match c { Cfg(_, _, _, _, xs) -> in_str(lang, langs(xs)) }
 }
 
-pub fn too_long(line, limit) {
-  if limit <= 0 { 0 } else { if str.length(line) > limit { 1 } else { 0 } }
+// A cap of 0 (or less) means "no cap": both gates only fire on a positive
+// limit, and both are the same comparison — one takes bytes, one a length.
+fn over_cap(x, limit) {
+  if limit <= 0 { 0 } else { if x > limit { 1 } else { 0 } }
 }
 
-pub fn too_big(total, limit) {
-  if limit <= 0 { 0 } else { if total > limit { 1 } else { 0 } }
-}
+pub fn too_long(line, limit) { over_cap(str.length(line), limit) }
+
+pub fn too_big(total, limit) { over_cap(total, limit) }
 
 fn any_too_long(lines, limit) {
   match lines {

@@ -213,13 +213,6 @@ fn list_len(xs, n) {
   }
 }
 
-fn append(xs, ys) {
-  match xs {
-    nil -> ys
-    cons(h, t) -> cons(h, append(t, ys))
-  }
-}
-
 fn clip(s, off, n) {
   let len = str.length(s)
   if off >= len || n <= 0 {

@@ -1026,7 +1026,7 @@ fn compose_row(cells, xcur, txt, runs) {
       match c {
         Cell(cx, cw, ctext0, cruns) -> {
       let ctext = truncate(ctext0, cw)
-      let pad = sp_n(cx - xcur)
+      let pad = rep_str(" ", cx - xcur)
             let txt2 = txt <> pad <> ctext
       let runs2 = list.append(runs, cruns)
       // xcur is a DISPLAY column: str.length is BYTES on this toolchain, so
@@ -1036,14 +1036,6 @@ fn compose_row(cells, xcur, txt, runs) {
         }
       }
     }
-  }
-}
-
-fn sp_n(k) {
-  if k <= 0 {
-    ""
-  } else {
-    " " <> sp_n(k - 1)
   }
 }
 
@@ -1098,12 +1090,14 @@ fn sep_tag(p : Pane, k, n) {
   "--- [win " <> str.from_int(k) <> "/" <> str.from_int(n) <> "] " <> p.wname <> dm
 }
 
-fn sep_pad(txt, w, cols) {
-  if w >= cols { txt } else { txt <> dashes(cols - w) }
+// Repeat one byte k times (k <= 0 = ""). The separator row fills with '-' and
+// the cursor gap with ' ', so the byte is data; only the count varies.
+fn rep_str(c, k) {
+  if k <= 0 { "" } else { c <> rep_str(c, k - 1) }
 }
 
-fn dashes(k) {
-  if k <= 0 { "" } else { "-" <> dashes(k - 1) }
+fn sep_pad(txt, w, cols) {
+  if w >= cols { txt } else { txt <> rep_str("-", cols - w) }
 }
 
 // ---- golden serialization ----

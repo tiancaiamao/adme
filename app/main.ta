@@ -608,19 +608,19 @@ fn kick(ed, rec, s) {
 
 // ---- CLI accessors --------------------------------------------------------
 
-fn flag_bool(p, name) -> Bool {
+// One lookup rule, two typed spellings: an absent flag answers the caller's
+// default (false for the boolean gates, "" for the path-valued ones). The
+// default is the only thing that differs, so it is the argument.
+fn flag_or(p, name, dflt) {
   match arg.get(p, name) {
     option.Some(v) -> arg.value(v)
-    option.None -> false
+    option.None -> dflt
   }
 }
 
-fn flag_str(p, name) -> String {
-  match arg.get(p, name) {
-    option.Some(v) -> arg.value(v)
-    option.None -> ""
-  }
-}
+fn flag_bool(p, name) -> Bool { flag_or(p, name, false) }
+
+fn flag_str(p, name) -> String { flag_or(p, name, "") }
 
 // fail: readable stderr, restore the terminal (no-op unless entered;
 // term.c's atexit backs the panic path), non-zero exit. Not swallowing:
