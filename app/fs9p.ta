@@ -540,13 +540,10 @@ fn node_qid(node) {
   }
 }
 
+// The kind is already what node_qid encodes (QTDIR / QTFILE): read it back
+// instead of re-deriving the same four-variant mapping.
 fn node_kind(node) {
-  match node {
-    NRoot -> QTDIR
-    NSys(_, _) -> QTFILE
-    NWinDir(_, _) -> QTDIR
-    NWinFile(_, _, _) -> QTFILE
-  }
+  match node_qid(node) { Qid(k, _) -> k }
 }
 
 fn node_path(node) {

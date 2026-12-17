@@ -134,32 +134,35 @@ fn addr_text(expr, body, d) {
   if str.eq(str.trim(expr), "1,$") { "1,$" } else { addr_interval_text(expr, body, d) }
 }
 
-fn addr_interval_text(expr, body, d) {
-  // "1,$" is the whole buffer by definition (including a trailing newline);
-  // addr.eval's last-line range excludes the newline, so pin the default.
-  if str.eq(str.trim(expr), "1,$") {
-    "0," <> str.from_int(str.length(body))
-  } else {
-    match addr.parse(expr) {
-      addr.AParsed(a) -> match addr.eval(a, body, d) {
-        addr.AAt(lo, hi, _) -> str.from_int(lo) <> "," <> str.from_int(hi)
-        addr.AFailed(_) -> "0,0"
-      }
-      addr.ABadAddr(_) -> "0,0"
-    }
-  }
-}
-
-fn addr_range(expr, body, d) {
+// The ONE parse -> eval -> [lo, hi) pair for an expression; nil means "it does
+// not evaluate", so each caller keeps its own default (the range pins the whole
+// buffer, the text says "0,0").
+// "1,$" is the whole buffer by definition (including a trailing newline);
+// addr.eval's last-line range excludes the newline, so pin the default.
+fn addr_pair(expr, body, d) {
   if str.eq(str.trim(expr), "1,$") { cons(0, cons(str.length(body), nil)) }
   else {
     match addr.parse(expr) {
       addr.AParsed(a) -> match addr.eval(a, body, d) {
         addr.AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
-        addr.AFailed(_) -> cons(0, cons(str.length(body), nil))
+        addr.AFailed(_) -> nil
       }
-      addr.ABadAddr(_) -> cons(0, cons(str.length(body), nil))
+      addr.ABadAddr(_) -> nil
     }
+  }
+}
+
+fn addr_interval_text(expr, body, d) {
+  match addr_pair(expr, body, d) {
+    nil -> "0,0"
+    cons(lo, cons(hi, _)) -> str.from_int(lo) <> "," <> str.from_int(hi)
+  }
+}
+
+fn addr_range(expr, body, d) {
+  match addr_pair(expr, body, d) {
+    nil -> cons(0, cons(str.length(body), nil))
+    r -> r
   }
 }
 

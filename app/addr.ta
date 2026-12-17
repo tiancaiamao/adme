@@ -180,7 +180,9 @@ fn tail(a, rest0) {
 
 // parse: 整串必须正好是一个地址（测试 / T2 的 `:s` 复用）。
 pub fn parse(s) {
-  let t = strip_colon(str.trim(s))
+  // str.trim already ate the trailing blanks, so the leading-only strip of
+  // strip_colon_l is the same thing here (and it is the only colon rule left).
+  let t = strip_colon_l(str.trim(s))
   match run(t) {
     PreBad(m) -> ABadAddr(m)
     PreOk(a, i) -> {
@@ -200,10 +202,6 @@ pub fn run(s) {
     mpc.Ok(a, i) -> PreOk(a, i)
     mpc.Err(_, _) -> PreBad(mpc.fmt_err(s, r))
   }
-}
-
-fn strip_colon(s) {
-  if and(str.length(s) > 0, str.char_at(s, 0) == 58) { str.trim(str.substr(s, 1, str.length(s) - 1)) } else { s }
 }
 
 // strip_colon_l: 冒号可有可无；**只去前导**空白（句尾字节是 payload 的一部分）。
