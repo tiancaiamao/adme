@@ -82,7 +82,7 @@ pub fn from_text(text) {
   let doc = toml.parse(text)
   match doc {
     toml.TomlDoc(es, errs) -> {
-      let built = build(es, errs, nil, nil)
+      let built = build(es, errs, nil)
       Config(bindings(built), join_errs(errors(built), plumber.errors(pb)), pb)
     }
   }
@@ -95,16 +95,16 @@ fn join_errs(base, extra) {
   }
 }
 
-fn build(es, errs, acc, bad) {
+fn build(es, errs, acc) {
   match es {
     nil -> Config(list.reverse(acc), list.reverse(errs), plumber.empty())
     cons(e, rest) -> {
       match normal_key(e) {
-        option.None -> build(rest, errs, acc, bad)
+        option.None -> build(rest, errs, acc)
         option.Some(key) -> {
           match make_bind(key, toml.entry_val(e)) {
-            option.Some(b) -> build(rest, errs, cons(b, acc), bad)
-            option.None -> build(rest, cons("keys: " <> key <> ": unsupported binding", errs), acc, bad)
+            option.Some(b) -> build(rest, errs, cons(b, acc))
+            option.None -> build(rest, cons("keys: " <> key <> ": unsupported binding", errs), acc)
           }
         }
       }
@@ -124,19 +124,13 @@ fn normal_key(e) {
 
 fn make_bind(key, val) {
   let raw = split_tokens(key)
-  match raw {
-    nil -> option.None
-    cons(first, tail) -> {
-            let cs = canon_tokens(raw)
-      match cs {
-        nil -> option.None
-        _ -> {
-          // A `<space>` path is a leader binding and needs a tail; any other
-          // path is a direct key and must have exactly one token.
-          if null?(tail) == str.eq(first, "<space>") { option.None } else { make_action(cs, val) }
-        }
-      }
-    }
+  let cs = canon_tokens(raw)
+  // canon_tokens is nil for an unknown name AND for an empty path, so this
+  // one test covers both "nothing to bind" cases.
+  if null?(cs) { option.None } else {
+    // A `<space>` path is a leader binding and needs a tail; any other path
+    // is a direct key and must have exactly one token.
+    if null?(cdr(raw)) == str.eq(car(raw), "<space>") { option.None } else { make_action(cs, val) }
   }
 }
 
@@ -196,12 +190,10 @@ fn builtin_verb(v) {
 // The whitelist IS this list — the same shape as editor.leader_handlers(), so
 // the two twins are compared by reading names, not by tracing nested ifs.
 fn verb_names() {
-  cons("plumb", cons("open_file", cons("sel_to_term", cons("buf_create",
-  cons("buf_next", cons("buf_prev", cons("buf_delete", cons("buf_reload",
-  cons("win_next", cons("win_up", cons("win_down", cons("win_left",
-  cons("win_right", cons("win_split_h", cons("win_split_v", cons("win_grow_h",
-  cons("win_shrink_h", cons("win_grow_w", cons("win_shrink_w", cons("win_equalize",
-  cons("win_close", nil)))))))))))))))))))))
+  ["plumb", "open_file", "sel_to_term", "buf_create", "buf_next", "buf_prev",
+   "buf_delete", "buf_reload", "win_next", "win_up", "win_down", "win_left",
+   "win_right", "win_split_h", "win_split_v", "win_grow_h", "win_shrink_h",
+   "win_grow_w", "win_shrink_w", "win_equalize", "win_close"]
 }
 
 // A field that exists but is not a string invalidates the whole entry; it

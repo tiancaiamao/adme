@@ -268,6 +268,16 @@ fn flat(t, acc) {
   }
 }
 
+// apply `f` to every leaf window, keeping the split structure (direction and
+// weights) byte for byte. The ONE tree walk for "same tree, different leaves":
+// editor.ta used to hand-roll this recursion in five places.
+pub fn map_leaves(f, t) {
+  match t {
+    LLeaf(w) -> LLeaf(f(w))
+    LSplit(d, wa, wb, a, b) -> LSplit(d, wa, wb, map_leaves(f, a), map_leaves(f, b))
+  }
+}
+
 // 0-based DFS index of `wid` (= the position the frame shows as "k" of
 // "[k/n]"); 0 when the wid is not in the tree (the caller never asks for one
 // that isn't).

@@ -285,35 +285,19 @@ fn csi_tilde(buf) {
   }
 }
 
-fn tilde_key(buf) {
-  if str.eq(buf, "1") {
-    "home"
-  } else {
-    if str.eq(buf, "7") {
-      "home"
-    } else {
-      if str.eq(buf, "4") {
-        "end"
-      } else {
-        if str.eq(buf, "8") {
-          "end"
-        } else {
-          if str.eq(buf, "3") {
-            "del"
-          } else {
-            if str.eq(buf, "5") {
-              "pgup"
-            } else {
-              if str.eq(buf, "6") {
-                "pgdn"
-              } else {
-                ""
-              }
-            }
-          }
-        }
-      }
-    }
+// the `N~` escape table: sequence number -> key name, one row per key (both
+// Home and End have two encodings). No row = not a tilde key ("" = dropped).
+fn tilde_table() {
+  [["1", "home"], ["7", "home"], ["4", "end"], ["8", "end"],
+   ["3", "del"], ["5", "pgup"], ["6", "pgdn"]]
+}
+
+fn tilde_key(buf) { tilde_lookup(tilde_table(), buf) }
+
+fn tilde_lookup(xs, buf) {
+  match xs {
+    nil -> ""
+    cons(p, rest) -> if str.eq(car(p), buf) { car(cdr(p)) } else { tilde_lookup(rest, buf) }
   }
 }
 
@@ -462,16 +446,16 @@ fn named_angle(tok) {
 }
 
 fn angle_pairs() {
-  cons(AnglePair("<enter>", "enter"), cons(AnglePair("<cr>", "enter"),
-  cons(AnglePair("<return>", "enter"), cons(AnglePair("<tab>", "tab"),
-  cons(AnglePair("<bspace>", "bspace"), cons(AnglePair("<bs>", "bspace"),
-  cons(AnglePair("<backspace>", "bspace"), cons(AnglePair("<esc>", "esc"),
-  cons(AnglePair("<up>", "up"), cons(AnglePair("<down>", "down"),
-  cons(AnglePair("<left>", "left"), cons(AnglePair("<right>", "right"),
-  cons(AnglePair("<home>", "home"), cons(AnglePair("<end>", "end"),
-  cons(AnglePair("<pgup>", "pgup"), cons(AnglePair("<page-up>", "pgup"),
-  cons(AnglePair("<pgdn>", "pgdn"), cons(AnglePair("<page-down>", "pgdn"),
-  cons(AnglePair("<del>", "del"), cons(AnglePair("<backtab>", "backtab"), nil))))))))))))))))))))
+  [AnglePair("<enter>", "enter"), AnglePair("<cr>", "enter"),
+   AnglePair("<return>", "enter"), AnglePair("<tab>", "tab"),
+   AnglePair("<bspace>", "bspace"), AnglePair("<bs>", "bspace"),
+   AnglePair("<backspace>", "bspace"), AnglePair("<esc>", "esc"),
+   AnglePair("<up>", "up"), AnglePair("<down>", "down"),
+   AnglePair("<left>", "left"), AnglePair("<right>", "right"),
+   AnglePair("<home>", "home"), AnglePair("<end>", "end"),
+   AnglePair("<pgup>", "pgup"), AnglePair("<page-up>", "pgup"),
+   AnglePair("<pgdn>", "pgdn"), AnglePair("<page-down>", "pgdn"),
+   AnglePair("<del>", "del"), AnglePair("<backtab>", "backtab")]
 }
 
 fn angle_lookup(xs, tok) {

@@ -984,16 +984,12 @@ fn snap_output_top(st, ev) {
 // would then hide every later append from the output pane).
 fn snap_key(ev) {
   match ev {
+    // B4 added the find keys (f/F/t/T) and `;`/`,`/`%`/`{`/`}` to the motion
+    // set: a `+output` tail-follow viewport must re-anchor for them too. The
+    // set is a list, not a chain of comparisons.
     input.KeyCh(ch) ->
-      str.eq(ch, "h") || str.eq(ch, "j") || str.eq(ch, "k") || str.eq(ch, "l") ||
-      str.eq(ch, "w") || str.eq(ch, "e") || str.eq(ch, "b") ||
-      str.eq(ch, "0") || str.eq(ch, "$") || str.eq(ch, "^") ||
-      str.eq(ch, "g") || str.eq(ch, "G") ||
-      // B4: these four plus `;`/`,`/`%`/`{`/`}` are NORMAL motions too, so a
-      // `+output` tail-follow viewport must re-anchor for them as well.
-      str.eq(ch, "f") || str.eq(ch, "F") || str.eq(ch, "t") || str.eq(ch, "T") ||
-      str.eq(ch, ";") || str.eq(ch, ",") || str.eq(ch, "%") ||
-      str.eq(ch, "{") || str.eq(ch, "}")
+      list.member(ch, ["h", "j", "k", "l", "w", "e", "b", "0", "$", "^", "g", "G",
+                       "f", "F", "t", "T", ";", ",", "%", "{", "}"])
     _ -> false
   }
 }
@@ -2157,7 +2153,8 @@ fn do_addr_cmd(st, a, verb) {
 //
 // 一条动词 = 一个 undo 事务：d/a/i 各自先 BUndoSettle（和 del_sel/chg_at 同一条
 // 规矩），再接**一个**变异消息 —— BDelete 或 BReplace(len=0)。BReplace 每个消息
-// 自己 close_txn（buffer.ta），所以一次 `u` 就完整回退一次动词。
+// 自己关这个事务（buffer.ta 的 BReplace 分支调 closed_after/next_after），
+// 所以一次 `u` 就完整回退一次动词。
 //
 // 两道门在两件事之前：
 //   1. T2-FIX1 §F3：d / p / ! **不吃参数** —— 有余文就报 `trailing text: …`，
@@ -2834,72 +2831,71 @@ fn quit_now(st) {
 fn leader_table() {
   // B3-2 built-ins are DATA rows, like every other leader key. A user binding
   // on the same path wins in leader_step(), before this table is consulted.
-  cons(leader.LGroup("", "f"),
-    cons(leader.LCommand("f", "f", "open_file"),
-      cons(leader.LGroup("", "o"),
-        cons(leader.LCommand("o", "t", "sel_to_term"),
-        cons(leader.LGroup("", "w"),
-    cons(leader.LCommand("w", "w", "win_next"),
-    cons(leader.LCommand("w", "k", "win_up"),
-      cons(leader.LCommand("w", "j", "win_down"),
-        cons(leader.LCommand("w", "h", "win_left"),
-          cons(leader.LCommand("w", "l", "win_right"),
-                        cons(leader.LCommand("w", "s", "win_split_h"),
-              cons(leader.LCommand("w", "v", "win_split_v"),
-            // B3-6 (ad alignment): `-` = horizontal split, `/` = vertical
-            // split (ad's new-window / new-column); the height shrink moves
-            // to `_` (shift-minus, still "less height"). `s`/`v` stay on.
-                cons(leader.LCommand("w", "_", "win_shrink_h"),
-                  cons(leader.LCommand("w", "+", "win_grow_h"),
-                    cons(leader.LCommand("w", "-", "win_split_h"),
-                      cons(leader.LCommand("w", "/", "win_split_v"),
-                        cons(leader.LCommand("w", ">", "win_grow_w"),
-                          cons(leader.LCommand("w", "<", "win_shrink_w"),
-                            cons(leader.LCommand("w", "=", "win_equalize"),
-                              cons(leader.LCommand("w", "c", "win_close"),
-                                cons(leader.LGroup("", "b"), buf_cmds(1))))))))))))))))))))))
+  // One row per key, read top to bottom — the list IS the table.
+  list.append([
+    leader.LGroup("", "f"),
+    leader.LCommand("f", "f", "open_file"),
+    leader.LGroup("", "o"),
+    leader.LCommand("o", "t", "sel_to_term"),
+    leader.LGroup("", "w"),
+    leader.LCommand("w", "w", "win_next"),
+    leader.LCommand("w", "k", "win_up"),
+    leader.LCommand("w", "j", "win_down"),
+    leader.LCommand("w", "h", "win_left"),
+    leader.LCommand("w", "l", "win_right"),
+    leader.LCommand("w", "s", "win_split_h"),
+    leader.LCommand("w", "v", "win_split_v"),
+    // B3-6 (ad alignment): `-` = horizontal split, `/` = vertical split (ad's
+    // new-window / new-column); the height shrink moves to `_` (shift-minus,
+    // still "less height"). `s`/`v` stay on.
+    leader.LCommand("w", "_", "win_shrink_h"),
+    leader.LCommand("w", "+", "win_grow_h"),
+    leader.LCommand("w", "-", "win_split_h"),
+    leader.LCommand("w", "/", "win_split_v"),
+    leader.LCommand("w", ">", "win_grow_w"),
+    leader.LCommand("w", "<", "win_shrink_w"),
+    leader.LCommand("w", "=", "win_equalize"),
+    leader.LCommand("w", "c", "win_close"),
+    leader.LGroup("", "b")
+  ], buf_cmds(1))
 }
 
 // B3-9b: the buffer menu is DATA under the same leader table — nine numbered
 // commands generated from one function, no second dispatcher.
 fn buf_cmds(i) {
-  if i > 9 { nil } else {
-    let nm = str.from_int(i)
-    cons(leader.LCommand("b", nm, "buf_" <> nm), buf_cmds(i + 1))
-  }
+  list.map(fn(n) { leader.LCommand("b", str.from_int(n), "buf_" <> str.from_int(n)) }, list.range(i, 10))
 }
 
 
 // name -> handler, same shape (a handler is `fn(st) -> st`; a closure is a value,
 // so the table is plain data). apply_named below walks it.
 fn leader_handlers() {
-  cons(LHandler("open_file", fn(st) { builtin_open_file(st) }),
-    cons(LHandler("sel_to_term", fn(st) { builtin_sel_to_term(st) }),
-      cons(LHandler("win_next", fn(st) { win_move(st, 2) }),
-    cons(LHandler("win_up", fn(st) { win_move(st, 0) }),
-      cons(LHandler("win_down", fn(st) { win_move(st, 1) }),
-        cons(LHandler("win_left", fn(st) { win_move(st, 3) }),
-          cons(LHandler("win_right", fn(st) { win_move(st, 4) }),
-            cons(LHandler("win_split_h", fn(st) { win_split(st, 0) }),
-              cons(LHandler("win_split_v", fn(st) { win_split(st, 1) }),
-                cons(LHandler("win_grow_h", fn(st) { win_resize(st, 0, 1, 0) }),
-                  cons(LHandler("win_shrink_h", fn(st) { win_resize(st, 0, -1, 0) }),
-                    cons(LHandler("win_grow_w", fn(st) { win_resize(st, 1, 1, 0) }),
-                      cons(LHandler("win_shrink_w", fn(st) { win_resize(st, 1, -1, 0) }),
-                        cons(LHandler("win_equalize", fn(st) { win_resize(st, -1, 0, 1) }),
-                                                    cons(LHandler("win_close", fn(st) { win_close(st) }),
-                            cons(LHandler("buf_create", fn(st) { fs_state(fs_open_new(st, "", "", 0)) }),
-                              cons(LHandler("buf_next", fn(st) { buf_step(st, 1) }),
-                                cons(LHandler("buf_prev", fn(st) { buf_step(st, -1) }),
-                                  cons(LHandler("buf_delete", fn(st) { buf_delete(st) }),
-                                    cons(LHandler("buf_reload", fn(st) { buf_reload(st) }),
-                                    buf_handlers(1)))))))))))))))))))))
+  list.append([
+    LHandler("open_file", fn(st) { builtin_open_file(st) }),
+    LHandler("sel_to_term", fn(st) { builtin_sel_to_term(st) }),
+    LHandler("win_next", fn(st) { win_move(st, 2) }),
+    LHandler("win_up", fn(st) { win_move(st, 0) }),
+    LHandler("win_down", fn(st) { win_move(st, 1) }),
+    LHandler("win_left", fn(st) { win_move(st, 3) }),
+    LHandler("win_right", fn(st) { win_move(st, 4) }),
+    LHandler("win_split_h", fn(st) { win_split(st, 0) }),
+    LHandler("win_split_v", fn(st) { win_split(st, 1) }),
+    LHandler("win_grow_h", fn(st) { win_resize(st, 0, 1, 0) }),
+    LHandler("win_shrink_h", fn(st) { win_resize(st, 0, -1, 0) }),
+    LHandler("win_grow_w", fn(st) { win_resize(st, 1, 1, 0) }),
+    LHandler("win_shrink_w", fn(st) { win_resize(st, 1, -1, 0) }),
+    LHandler("win_equalize", fn(st) { win_resize(st, -1, 0, 1) }),
+    LHandler("win_close", fn(st) { win_close(st) }),
+    LHandler("buf_create", fn(st) { fs_state(fs_open_new(st, "", "", 0)) }),
+    LHandler("buf_next", fn(st) { buf_step(st, 1) }),
+    LHandler("buf_prev", fn(st) { buf_step(st, -1) }),
+    LHandler("buf_delete", fn(st) { buf_delete(st) }),
+    LHandler("buf_reload", fn(st) { buf_reload(st) })
+  ], buf_handlers(1))
 }
 
 fn buf_handlers(i) {
-  if i > 9 { nil } else {
-    cons(LHandler("buf_" <> str.from_int(i), fn(st) { buf_select(st, i) }), buf_handlers(i + 1))
-  }
+  list.map(fn(n) { LHandler("buf_" <> str.from_int(n), fn(st) { buf_select(st, n) }) }, list.range(i, 10))
 }
 
 // B3-12a: SPC b N displays the N-th CREATED buffer in the focused window.
@@ -3073,16 +3069,12 @@ fn buf_delete_apply(st, old, re, br0) {
 // Replace every view of the deleted buffer with the replacement's saved view.
 // Other wids and the whole split structure are kept byte-for-byte.
 fn buf_view_replace(t, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae) {
-  match t {
-    win.LLeaf(w) -> match w {
+  win.map_leaves(fn(w) {
+    match w {
       win.Win(wid, bp, _, _, _, _, _, _, _, _, _, _, _, _) ->
-        if bp == old { win.LLeaf(win.win_new(wid, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae)) }
-        else { win.LLeaf(w) }
+        if bp == old { win.win_new(wid, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae) } else { w }
     }
-    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb,
-      buf_view_replace(a, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae),
-      buf_view_replace(b, old, rp, ls, dot, top, lft, io, nm, dy, cf, sel, ae))
-  }
+  }, t)
 }
 
 // Creation-order ring INSIDE the focused window (never a window focus ring).
@@ -3723,7 +3715,7 @@ fn output_focus(st, txt) {
 fn output_here(st, txt) {
   match st {
     Ed(cmd_st, doc_st, Wins(tr, fw, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, cg, q, xp, xq, ws)) ->
-      Ed(cmd_st, doc_st, Wins(out_push_tree(tr, txt, rw, cc, tr), fw, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
+      Ed(cmd_st, doc_st, Wins(out_push_tree(tr, txt, rw, cc), fw, rw, cc, pk, nx, br, mt0), msg_st, Io(sn, ist, ep, fl, 1, q, xp, xq, ws))
   }
 }
 
@@ -3731,12 +3723,9 @@ fn output_here(st, txt) {
 // windows cannot be split), leaving file windows alone: the buffer actor gets
 // the bytes and each record gets the new mirror (join + concat + split — the
 // mirror is the editor's last-known content, so a non-focused window needs no
-// BView round trip).
-fn out_push_tree(t, txt, rw, cc, tree) {
-  match t {
-    win.LLeaf(w) -> win.LLeaf(out_push(w, txt, screen.leaf_h(rw, cc, tree, win.wid_of(w))))
-    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb, out_push_tree(a, txt, rw, cc, tree), out_push_tree(b, txt, rw, cc, tree))
-  }
+// BView round trip). One leaf map, no tree walk of its own.
+fn out_push_tree(t, txt, rw, cc) {
+  win.map_leaves(fn(w) { out_push(w, txt, screen.leaf_h(rw, cc, t, win.wid_of(w))) }, t)
 }
 // Number of NEW lines carried by one append. Only the incoming chunk is split:
 // the follow decision itself stays incremental (no full-buffer pass).
@@ -4014,12 +4003,7 @@ fn clear_outs(st) {
   }
 }
 
-fn clear_outs_tree(t) {
-  match t {
-    win.LLeaf(w) -> win.LLeaf(clear_out_win(w))
-    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb, clear_outs_tree(a), clear_outs_tree(b))
-  }
-}
+fn clear_outs_tree(t) { win.map_leaves(clear_out_win, t) }
 
 fn clear_outs_ws(ws) {
   match ws {
@@ -4425,36 +4409,32 @@ fn repl_walk(t, bu, lo, hi, nacc, sent, adv) -> ReplWalk {
 // silently (its leaf is a snapshot anyway — pane_list replaces it while
 // focused — but the next apply_focus must not load a stale twin).
 fn sync_twin_tree(t, bu, ls2, dot2, dy2, cf2, ntot) {
-  match t {
-    win.LLeaf(w) ->
-      match w {
-        win.Win(id, bu2, _ls2, _d2, t2, lf2, io2, nm2, _dy2, _cf2, _sl2, ae, _, nb) ->
-          if bu2 == bu {
-            win.LLeaf(win.Win(id, bu2, out_mirror(ls2, io2), dot2, t2, lf2, io2, nm2, dy2, cf2, win.SelNone, ae, ntot, nb))
-          } else {
-            t
-          }
-      }
-    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb, sync_twin_tree(a, bu, ls2, dot2, dy2, cf2, ntot), sync_twin_tree(b, bu, ls2, dot2, dy2, cf2, ntot))
-  }
+  win.map_leaves(fn(w) {
+    match w {
+      win.Win(id, bu2, _ls2, _d2, t2, lf2, io2, nm2, _dy2, _cf2, _sl2, ae, _, nb) ->
+        if bu2 == bu {
+          win.Win(id, bu2, out_mirror(ls2, io2), dot2, t2, lf2, io2, nm2, dy2, cf2, win.SelNone, ae, ntot, nb)
+        } else {
+          w
+        }
+    }
+  }, t)
 }
 
 // the dy broadcast (§4.7.8): every ack that moves a buffer's dirty bit
 // (BUndone/BRedoned/BSaved) patches ALL tree records showing that buffer —
 // a stale twin must never outvote the truth in any_file_dirty.
 fn dy_sync_tree(t, bu, dy2) {
-  match t {
-    win.LLeaf(w) ->
-      match w {
-        win.Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, _dy2, cf2, sl2, ae, nt, nb) ->
-          if bu2 == bu {
-            win.LLeaf(win.Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, dy2, cf2, sl2, ae, nt, nb))
-          } else {
-            t
-          }
-      }
-    win.LSplit(d, wa, wb, a, b) -> win.LSplit(d, wa, wb, dy_sync_tree(a, bu, dy2), dy_sync_tree(b, bu, dy2))
-  }
+  win.map_leaves(fn(w) {
+    match w {
+      win.Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, _dy2, cf2, sl2, ae, nt, nb) ->
+        if bu2 == bu {
+          win.Win(id, bu2, ls2, d2, t2, lf2, io2, nm2, dy2, cf2, sl2, ae, nt, nb)
+        } else {
+          w
+        }
+    }
+  }, t)
 }
 
 // ExecErr(why): no child was started at all (spawn failure, unsupported
@@ -5491,9 +5471,7 @@ fn count_begin(st, ch) {
 
 
 fn is_count_digit(ch) {
-  str.eq(ch, "1") || str.eq(ch, "2") || str.eq(ch, "3") ||
-  str.eq(ch, "4") || str.eq(ch, "5") || str.eq(ch, "6") ||
-  str.eq(ch, "7") || str.eq(ch, "8") || str.eq(ch, "9")
+  list.member(ch, ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
 }
 
 // The value is only an upper-bound input for clamps/repeats; cap it well past
@@ -5524,9 +5502,7 @@ fn pend_head(pd) { if str.length(pd) > 0 { str.substr(pd, 0, 1) } else { "" } }
 //   "@f:x"        the last find record (direction + target byte)
 // So the char-wait is a single state machine (find_next below), and B2's
 // count_value is the only count reader even here.
-fn is_find_key(ch) {
-  str.eq(ch, "f") || str.eq(ch, "F") || str.eq(ch, "t") || str.eq(ch, "T")
-}
+fn is_find_key(ch) { list.member(ch, ["f", "F", "t", "T"]) }
 fn is_find_pending(pd) { is_find_key(pend_head(pd)) }
 fn is_g_pending(pd) { str.eq(pend_head(pd), "g") }
 fn is_ech(ev) {
@@ -6445,13 +6421,16 @@ fn wob_hi(ln, i, n) {
 // brackets nest. `cb` on a delimiter counts as inside that pair, so `*` works
 // with the cursor on the quote (as `vi"` does).
 fn pair_at(ln, cb) {
-  let q = best_pair(quotable(ln, cb, quote_pairs(ln, 0, str.length(ln), 34, 0 - 1, nil)), cb)
-  let q2 = best_pair(quotable(ln, cb, quote_pairs(ln, 0, str.length(ln), 39, 0 - 1, nil)), cb)
-  let b1 = best_pair(quotable(ln, cb, br_pairs(ln, 0, str.length(ln), 40, 41, nil, nil)), cb)
-  let b2 = best_pair(quotable(ln, cb, br_pairs(ln, 0, str.length(ln), 91, 93, nil, nil)), cb)
-  let b3 = best_pair(quotable(ln, cb, br_pairs(ln, 0, str.length(ln), 123, 125, nil, nil)), cb)
-  let b4 = best_pair(quotable(ln, cb, br_pairs(ln, 0, str.length(ln), 60, 62, nil, nil)), cb)
-  innermost(innermost(innermost(q, q2), innermost(b1, b2)), innermost(b3, b4))
+  // one row per delimiter kind, scanned the same way; the innermost of the
+  // six wins (best_pair already picks the first one that encloses `cb`).
+  let n = str.length(ln)
+  let kinds = [quote_pairs(ln, 0, n, 34, 0 - 1, nil),
+               quote_pairs(ln, 0, n, 39, 0 - 1, nil),
+               br_pairs(ln, 0, n, 40, 41, nil, nil),
+               br_pairs(ln, 0, n, 91, 93, nil, nil),
+               br_pairs(ln, 0, n, 123, 125, nil, nil),
+               br_pairs(ln, 0, n, 60, 62, nil, nil)]
+  list.foldl(innermost, NoTok, list.map(fn(ps) { best_pair(ps, cb) }, kinds))
 }
 
 // every quote pair of one kind on the line, left to right
@@ -6488,14 +6467,6 @@ fn br_pairs(ln, i, n, o, c, stk, acc) {
         br_pairs(ln, i + 1, n, o, c, stk, acc)
       }
     }
-  }
-}
-
-// only the pairs that enclose `cb` survive (one kind's list -> one candidate)
-fn quotable(ln, cb, pairs) {
-  match pairs {
-    nil -> nil
-    cons(Tok(o, c), t) -> if o <= cb && cb <= c { pairs } else { quotable(ln, cb, t) }
   }
 }
 
