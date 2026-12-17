@@ -22,7 +22,7 @@ pub fn start(ed, ex) {
 fn loop(ed, ex) {
   match recv() {
     exec.ExecOut(txt) -> {
-      if has_hit(str.split(txt, "\n"), str.length(PREFIX)) == 1 {
+      if has_hit(str.split(txt, "\n")) {
                 let _s = send(ex, exec.ExecReq(ACTION, "", exec.XAppend, ed))
         nil
       } else {
@@ -34,10 +34,10 @@ fn loop(ed, ex) {
   }
 }
 
-fn has_hit(lines, n) {
+fn has_hit(lines) {
   match lines {
-    nil -> 0
+    nil -> false
     cons(line, rest) ->
-      if str.eq(str.substr(line, 0, n), PREFIX) { 1 } else { has_hit(rest, n) }
+      str.eq(str.substr(line, 0, str.length(PREFIX)), PREFIX) || has_hit(rest)
   }
 }

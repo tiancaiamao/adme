@@ -3,8 +3,8 @@
 // Pure values only: bytes in, bytes out. No I/O, no socket, no scheduler.
 // The caller threads an explicit State through step(); data arrives through
 // the 4-callback Provider (read/stat/win_ids/write). Only the Provider wiring
-// and the frame_node() introspection helper are project-side additions; the
-// wire format, codec, fid table and tree layout are unchanged.
+// is a project-side addition; the wire format, codec, fid table and tree
+// layout are unchanged.
 //
 // Wire: size[4 LE] | type[1] | tag[2] | payload.  string = u16 len + bytes.
 // qid = {type[1], version[4]=0, path[8]}.  msize is min(client, 8192).
@@ -1037,24 +1037,6 @@ pub fn step(st, frame, prov) {
   match decode(frame, state_msize(st)) {
     DBad(tag, msg) -> err(st, tag, msg)
     DReq(tag, req) -> handle(tag, req, st, prov)
-  }
-}
-
-// Read-only introspection for the editor bridge: which node does this frame
-// act on? No wire/codec change — it reuses decode(), fid_get() and the public
-// Node shape. Walk needs no body, so only I/O frames are resolved here.
-pub fn frame_node(st, frame) {
-  match decode(frame, state_msize(st)) {
-    DBad(_, _) -> NRoot
-    DReq(_, req) -> match st {
-      FsState(_, fids, _, _) -> match req {
-        QOpen(f, _) -> fid_get(fids, f)
-        QRead(f, _, _) -> fid_get(fids, f)
-        QWrite(f, _, _) -> fid_get(fids, f)
-        QStat(f) -> fid_get(fids, f)
-        _ -> NRoot
-      }
-    }
   }
 }
 

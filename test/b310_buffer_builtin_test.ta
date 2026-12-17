@@ -142,17 +142,6 @@ fn find_named(rs, nm) {
     cons(r, t) -> if str.eq(inm(r), nm) { r } else { find_named(t, nm) }
   }
 }
-// The DFS ring: after the last leaf, wrap to the first — exactly what
-// win.next_focus does. Computed from the observed snapshot order, not assumed.
-fn ring_next(rs, wid, first) {
-  match rs {
-    nil -> first
-    cons(r, t) ->
-      if iw(r) == wid {
-        match t { nil -> first; cons(h, _) -> iw(h) }
-      } else { ring_next(t, wid, first) }
-  }
-}
 fn whole(pid) {
   send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {

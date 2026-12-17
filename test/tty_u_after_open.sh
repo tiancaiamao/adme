@@ -14,7 +14,7 @@
 # One observable, two drivers (both: open -> u -> :w must leave the file
 # byte-identical to the original):
 #   part 1 (always runs, headless, deterministic): `--record` is main.ta's own
-#     session driver (run_record -> open_and_go, virtual term). It pins the
+#     session driver (run_collect -> open_and_go, virtual term). It pins the
 #     same function without needing a pty, and lets us read the frames back.
 #   part 2 (real tty): the same keystrokes into the real terminal ("term" sink)
 #     through test/lib/pty_drive.py (readiness handshake) — the tty_frame.sh
@@ -38,7 +38,7 @@ tty_home_init "$d"
 printf 'alpha\nbeta\ngamma\n' > "$d/want.txt" || exit 1
 
 # ---------------------------------------------------------------- part 1 ----
-# headless: --record drives main.ta's session (run_record -> open_and_go).
+# headless: --record drives main.ta's session (run_collect -> open_and_go).
 # TMO: 便携超时 —— timeout 不在 macOS 系统自带（brew coreutils 叫 gtimeout，
 # CI runner 两者皆无）；PERL 兜底用 alarm（alarm 跨 exec 保留，POSIX 行为）。
 TMO() {

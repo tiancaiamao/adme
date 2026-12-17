@@ -330,7 +330,7 @@ fn tag_name(raw) {
 }
 
 fn tag_name_ok(name) {
-  if str.eq(name, ".") || str.eq(name, "..") { false } else { true }
+  !(str.eq(name, ".") || str.eq(name, ".."))
 }
 
 fn tag_no_c0(s, i) {

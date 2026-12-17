@@ -293,8 +293,6 @@ fn wait_msg_at(snk, sub, n) {
   }
 }
 
-fn wait_msg(snk, sub) { wait_msg_at(snk, sub, 100) }
-
 fn main() {
   let t0 = "one two\nthree\nfour\n"
 

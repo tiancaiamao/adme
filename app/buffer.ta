@@ -168,7 +168,7 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
       let newlen = text.insert(h, pos, t)
       let op = UndoIns(pos, t)
       // grp: inside an explicit group every op joins the open transaction
-      let merge = if grp == 1 { true } else { ins_merges(cur, pos, t) }
+      let merge = if grp == 1 { true } else { ins_merges(cur, pos) }
       if merge {
         edited(h, closed, cons(op, cur), grp, saved, next, dot)
       } else {
@@ -493,8 +493,7 @@ fn dot_apply(h, act, pos, times, acc) {
 // DelLines(start, removed_bytes).
 fn del_lines(h, pos, n) {
   let len = text.length(h)
-  let p0 = if pos < 0 { 0 } else { if pos > len { len } else { pos } }
-  let ln = text.line_of(h, p0)
+  let ln = text.line_of(h, clamp_pos(pos, len))
   let start = if ln < 0 { len } else { text.pos_of_line(h, ln) }
   let nx = if ln < 0 { -1 } else { text.pos_of_line(h, ln + n) }
   let end = if nx < 0 { len } else { nx }
@@ -503,17 +502,21 @@ fn del_lines(h, pos, n) {
   DelLines(start, rem)
 }
 
+// clamp_pos: `pos` bounded to [0, len]. The line helpers below all start with
+// it, so a stale negative/oversized position cannot walk off the text.
+fn clamp_pos(pos, len) {
+  if pos < 0 { 0 } else { if pos > len { len } else { pos } }
+}
+
 fn line_start(h, pos) {
   let len = text.length(h)
-  let p0 = if pos < 0 { 0 } else { if pos > len { len } else { pos } }
-  let ln = text.line_of(h, p0)
+  let ln = text.line_of(h, clamp_pos(pos, len))
   if ln < 0 { len } else { text.pos_of_line(h, ln) }
 }
 
 fn line_end(h, pos) {
   let len = text.length(h)
-  let p0 = if pos < 0 { 0 } else { if pos > len { len } else { pos } }
-  let ln = text.line_of(h, p0)
+  let ln = text.line_of(h, clamp_pos(pos, len))
   if ln < 0 {
     len
   } else {
@@ -540,11 +543,11 @@ fn removed_lines(s) {
 
 // Insert merge: contiguous with the last inserted op (appendix A:
 // "相邻同方向 insert 且光标位置连续").
-fn ins_merges(cur, p, s) {
+fn ins_merges(cur, p) {
   match cur {
     nil -> false
     cons(hd, _) -> match hd {
-      UndoIns(lp, ls) -> if p == lp + str.length(ls) { true } else { false }
+      UndoIns(lp, ls) -> p == lp + str.length(ls)
       _ -> false
     }
   }
@@ -557,11 +560,7 @@ fn del_merges(cur, p, s) {
     nil -> false
     cons(hd, _) -> match hd {
       UndoDel(lp, ls) ->
-        if p == lp {
-          true
-        } else {
-          if p + str.length(s) == lp { true } else { false }
-        }
+        if p == lp { true } else { p + str.length(s) == lp }
       _ -> false
     }
   }

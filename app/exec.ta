@@ -530,23 +530,6 @@ fn spawn_pipe(fp, cmd, input, wd, who, rl) {
   }
 }
 
-// feed_stdin: push `s` into the child's stdin pipe from byte `off`, honoring
-// net.write's vocabulary: nil = EAGAIN (the fd poller parked us — retry),
-// -1 = hard error (stop; the child will see a short read or EOF),
-// n = bytes taken (a partial write is possible on a non-blocking fd).
-fn feed_stdin(fd, s, off) {
-  let n = str.length(s)
-  if off >= n {
-    0
-  } else {
-    match net.write(fd, str.substr(s, off, n - off)) {
-      nil -> feed_stdin(fd, s, off)
-      -1 -> -1
-      k -> feed_stdin(fd, s, off + k)
-    }
-  }
-}
-
 // err_path: the replace child's private stderr file. The name is drawn once
 // per request (random seeds lazily from time ^ pid, so two VMs cannot pick
 // the same name); the file exists only inside spawn_pipe and is removed there.
@@ -557,7 +540,11 @@ fn err_path() {
   }
 }
 
-// feeder (M1-T5a)
+// feeder (M1-T5a): push `s` into the child's stdin pipe from byte `off`, then
+// close the write end (EOF on the happy path, EPIPE when the child left
+// early). Honors net.write's vocabulary: nil = EAGAIN (the fd poller parked
+// us — retry), -1 = hard error (stop; the child sees a short read or EOF),
+// n = bytes taken (a partial write is possible on a non-blocking fd).
 fn feeder(w, s, off) {
   let n = str.length(s)
   if off >= n {

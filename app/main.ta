@@ -176,11 +176,15 @@ fn cli_verb(pos) {
 // falls through to ADME_9P_PATH. Absence of both is handled by main().
 fn cli_socket(ts) {
   let ex = explicit_9p(ts)
-  if str.length(ex) > 0 { ex } else {
-    match os.getenv("ADME_9P_PATH") {
-      option.Some(v) -> v
-      option.None -> ""
-    }
+  if str.length(ex) > 0 { ex } else { env9p() }
+}
+
+// env9p: ADME_9P_PATH, or "" when unset. The two places that resolve the
+// socket path (-9p= flag in cli_socket, priority list in np_path) share it.
+fn env9p() {
+  match os.getenv("ADME_9P_PATH") {
+    option.Some(v) -> v
+    option.None -> ""
   }
 }
 
@@ -224,10 +228,7 @@ fn ninep_eq(s) {
 // config (C2) — one gate, not a second one.
 fn np_path(p, want9p) {
   let cli = flag_str(p, "9p")
-  let envp = match os.getenv("ADME_9P_PATH") {
-    option.Some(v) -> v
-    option.None -> ""
-  }
+  let envp = env9p()
   if flag_bool(p, "no-9p") {
     ""
   } else if str.length(cli) > 0 {
@@ -331,10 +332,10 @@ fn start(p, path, np) {
         }
       } else {
         if !(str.eq(rec, "")) {
-          run_record(rec, path)
+          run_collect(path, "", replay.rec_start(rec))
         } else {
           if flag_bool(p, "virtual") || flag_bool(p, "headless") {
-            run_virt(path, np)
+            run_collect(path, np, nil)
           } else {
             run_term(path, np)
           }
@@ -354,31 +355,16 @@ fn run_replay(fixture, bench) {
   os.exit(rc)
 }
 
-// run_record (T9): a normal virtual session, but the sink forwards each
-// frame to the recorder actor (vterm "replay" mode) and the feed loop
-// reports every stdin batch. The jsonl lands on RDone after the session
-// quiesces (typically the :q! the pipe's EOF injects).
-fn run_record(out, path) {
-  let _i = vterm.init()
-  let te = vterm.enter()
-  if te == 1 {
-    let rec = replay.rec_start(out)
-    open_and_go(path, 24, 80, "collect", rec, "")
-  } else {
-    fail("adme: virtual terminal init failed", 1)
-  }
-}
-
-// run_virt: fixed 24x80 geometry (design §4.9 baseline; no TIOCGWINSZ
-// without a tty), collect-mode sink.
-fn run_virt(path, np) {
+// run_collect (T9): a fixed 24x80 virtual session (design §4.9 baseline; no
+// TIOCGWINSZ without a tty) with the collect-mode sink. `rec` is the recorder
+// actor pid (--record) or nil: a record run forwards each frame to it (vterm
+// "replay" mode) and its feed loop reports every stdin batch, so the jsonl
+// lands on RDone after the session quiesces (typically the :q! the pipe's EOF
+// injects). vterm.enter() is a plain 1 on this face — there is no tty to fail.
+fn run_collect(path, np, rec) {
   let _ti = vterm.init()
-  let te = vterm.enter()
-  if te == 1 {
-    open_and_go(path, 24, 80, "collect", nil, np)
-  } else {
-    fail("adme: virtual terminal init failed", 1)
-  }
+  let _te = vterm.enter()
+  open_and_go(path, 24, 80, "collect", rec, np)
 }
 
 // run_term: init + enter + TIOCGWINSZ; rows<3 is an error (§4.9), and a
