@@ -26,7 +26,17 @@ fn ck_int(name, got, want) {
     1
   }
 }
-fn ck_act(name, got, want) { ck_str(name, plumber.action_str(got), want) }
+// Action rendering is the test's own projection: prod only ever matches the
+// action ADT (editor.ta dispatches on it), so it stays out of plumber's API.
+fn act_str(a) {
+  match a {
+    plumber.ActOpen(p) -> "open:" <> p
+    plumber.ActOpenLine(p, l) -> "openline:" <> p <> ":" <> l
+    plumber.ActExec(s) -> "exec:" <> s
+    plumber.NoRule -> "none"
+  }
+}
+fn ck_act(name, got, want) { ck_str(name, act_str(got), want) }
 fn cat(a, b) { a <> b }
 fn len(xs) {
   match xs {

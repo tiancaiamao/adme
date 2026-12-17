@@ -306,15 +306,6 @@ pub fn no_rule_msg(payload) {
   "plumb: no rule for " <> str.substr(payload, 0, k)
 }
 
-pub fn action_str(a) {
-  match a {
-    ActOpen(p) -> "open:" <> p
-    ActOpenLine(p, l) -> "openline:" <> p <> ":" <> l
-    ActExec(s) -> "exec:" <> s
-    NoRule -> "none"
-  }
-}
-
 pub fn starts_with(s, prefix) {
   if str.length(s) < str.length(prefix) { false }
   else { str.eq(str.substr(s, 0, str.length(prefix)), prefix) }

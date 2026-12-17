@@ -153,48 +153,40 @@ fn find_eq(s, i, inq, depth) {
 
 // key_path: split on '.' outside quotes; quoted segments may contain dots,
 // spaces, '#' and '=' (ad's "function.macro" / "<space> w /" keys).
-fn key_path(s) { key_path_from(s, 0, 0, 0, nil, "") }
+fn key_path(s) { key_path_from(s, 0, 0, 0, nil) }
 
-fn key_path_from(s, i, start, inq, acc, err) {
-  if not_empty(err) {
-    C2KP(acc, err)
+fn key_path_from(s, i, start, inq, acc) {
+  let n = str.length(s)
+  if i >= n {
+    finish_key(str.trim(str.substr(s, start, n - start)), acc)
   } else {
-    let n = str.length(s)
-    if i >= n {
-      finish_key(str.trim(str.substr(s, start, n - start)), acc, "")
+    let c = str.char_at(s, i)
+    if inq == 1 {
+      if c == 92 { key_path_from(s, i + 2, start, 1, acc) }
+      else if c == 34 { key_path_from(s, i + 1, start, 0, acc) }
+      else { key_path_from(s, i + 1, start, 1, acc) }
     } else {
-      let c = str.char_at(s, i)
-      if inq == 1 {
-        if c == 92 { key_path_from(s, i + 2, start, 1, acc, "") }
-        else if c == 34 { key_path_from(s, i + 1, start, 0, acc, "") }
-        else { key_path_from(s, i + 1, start, 1, acc, "") }
-      } else {
-        if c == 34 { key_path_from(s, i + 1, start, 1, acc, "") }
-        else if c == 46 {
-          let seg = str.trim(str.substr(s, start, i - start))
-          match unquote(seg) {
-            C2US(uval, uerr) -> {
-              if not_empty(uerr) { C2KP(acc, uerr) }
-              else { key_path_from(s, i + 1, i + 1, 0, path_cat(acc, cons(uval, nil)), "") }
-            }
+      if c == 34 { key_path_from(s, i + 1, start, 1, acc) }
+      else if c == 46 {
+        let seg = str.trim(str.substr(s, start, i - start))
+        match unquote(seg) {
+          C2US(uval, uerr) -> {
+            if not_empty(uerr) { C2KP(acc, uerr) }
+            else { key_path_from(s, i + 1, i + 1, 0, path_cat(acc, cons(uval, nil))) }
           }
-        } else { key_path_from(s, i + 1, start, 0, acc, "") }
-      }
+        }
+      } else { key_path_from(s, i + 1, start, 0, acc) }
     }
   }
 }
 
-fn finish_key(seg, acc, err) {
-  if not_empty(err) {
-    C2KP(acc, err)
+fn finish_key(seg, acc) {
+  if str.eq(seg, "") {
+    C2KP(acc, "empty key")
   } else {
-    if str.eq(seg, "") {
-      C2KP(acc, "empty key")
-    } else {
-      match unquote(seg) {
-        C2US(uval, uerr) -> {
-          if not_empty(uerr) { C2KP(acc, uerr) } else { C2KP(path_cat(acc, cons(uval, nil)), "") }
-        }
+    match unquote(seg) {
+      C2US(uval, uerr) -> {
+        if not_empty(uerr) { C2KP(acc, uerr) } else { C2KP(path_cat(acc, cons(uval, nil)), "") }
       }
     }
   }

@@ -183,7 +183,6 @@ fn path_names2(xs, acc) {
   match xs {
     nil -> list.reverse(acc)
     cons(h, t) -> if str.length(h) == 0 { path_names2(t, acc) } else { path_names2(t, cons(h, acc)) }
-    _ -> list.reverse(acc)
   }
 }
 
