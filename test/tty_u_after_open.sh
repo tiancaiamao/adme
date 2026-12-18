@@ -28,9 +28,10 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
+. test/lib/tmo.sh
 
 fail=0
-say() { printf '%s\n' "$*"; }
 
 d=$(mktemp -d /tmp/adme-uo.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -41,12 +42,7 @@ printf 'alpha\nbeta\ngamma\n' > "$d/want.txt" || exit 1
 # headless: --record drives main.ta's session (run_collect -> open_and_go).
 # TMO: 便携超时 —— timeout 不在 macOS 系统自带（brew coreutils 叫 gtimeout，
 # CI runner 两者皆无）；PERL 兜底用 alarm（alarm 跨 exec 保留，POSIX 行为）。
-TMO() {
-    if command -v timeout >/dev/null 2>&1; then timeout "$@"
-    elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
-    else perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$@"
-    fi
-}
+
 say "== part 1/2 (headless, main.ta --record): open -> u -> :w"
 cp "$d/want.txt" "$d/rec.txt" || exit 1
 { printf 'u'; sleep 1; printf ':w\r'; sleep 1; printf ':q!\r'; sleep 1; } |

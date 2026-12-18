@@ -176,14 +176,6 @@ fn cur_walk(ls) {
 
 // ---- check helpers (buffer_test style) ----
 
-fn check_true(label, pass) {
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if pass { 1 } else { 0 }
-}
 
 fn main() {
   // =========== group 1: V d -> p round-trip + single-u undo (accept 1-3) ===========
@@ -325,7 +317,7 @@ fn main() {
   let ok33 = support.check_str_bar("6: o opens an empty line below", whole(b5), "a\n\nc\n")
   let c_o = cur_of(sdump(s5))
   let ok34 = support.check_int_comma("6: o -> cursor on the new line (row 2)", car(c_o), 2)
-  let ok35 = check_true("6: o enters INSERT", support.contains(sdump(s5), "INSERT"))
+  let ok35 = support.check_bool("6: o enters INSERT", support.contains(sdump(s5), "INSERT"))
 
   support.keys(e5, "bb")
   let v2 = quiesce(s5, 250)
@@ -334,7 +326,7 @@ fn main() {
   support.keys(e5, "\x1b")
   let w1 = wait_esc()
   let v3 = quiesce(s5, 250)
-  let ok37 = check_true("6: Esc leaves INSERT (NORMAL header)", support.contains(sdump(s5), "NORMAL"))
+  let ok37 = support.check_bool("6: Esc leaves INSERT (NORMAL header)", support.contains(sdump(s5), "NORMAL"))
 
   support.keys(e5, "u")
   let v4 = quiesce(s5, 250)
@@ -356,7 +348,7 @@ fn main() {
   let ok41 = support.check_str_bar("7: o on an empty file opens line 1", whole(bf), "\n")
   let c_of = cur_of(sdump(sf))
   let ok42 = support.check_int_comma("7: empty-file o -> cursor row 2", car(c_of), 2)
-  let ok43 = check_true("7: empty-file o enters INSERT", support.contains(sdump(sf), "INSERT"))
+  let ok43 = support.check_bool("7: empty-file o enters INSERT", support.contains(sdump(sf), "INSERT"))
 
   support.keys(ef, "q")
   let f2 = quiesce(sf, 250)
@@ -593,7 +585,7 @@ fn main() {
   let ok77 = support.check_str_bar("10: u right after open leaves the text alone", whole(bo), "abc\ndef\n")
   let c_uo = cur_of(sdump(so))
   let ok78 = support.check_int_comma("10: u right after open leaves the cursor alone", car(c_uo), 1)
-  let ok79 = check_true("10: u right after open reports oldest change", support.contains(sdump(so), "Already at oldest change"))
+  let ok79 = support.check_bool("10: u right after open reports oldest change", support.contains(sdump(so), "Already at oldest change"))
 
   support.keys(eo, ":w /tmp/adme-r3-uo.txt\r")
   let o2 = quiesce(so, 300)
@@ -613,7 +605,7 @@ fn main() {
   let o5 = quiesce(so, 250)
   let ok84 = support.check_str_bar("10: a second u still leaves the text alone", whole(bo), "abc\ndef\n")
   let ok85 = support.check_int_comma("10: editor alive after u u", sexit(so), 0)
-  let ok86 = check_true("10: second u reports oldest change", support.contains(sdump(so), "Already at oldest change"))
+  let ok86 = support.check_bool("10: second u reports oldest change", support.contains(sdump(so), "Already at oldest change"))
 
   // =========== group 10: unsaved protection (acceptance 11) ===========
   let pp = mkseed("q1\n")
@@ -629,7 +621,7 @@ fn main() {
   support.keys(ep, ":q\r")
   let pp2 = quiesce(sp, 300)
   let ok88 = support.check_int_comma("11: :q after V d refuses to exit", sexit(sp), 0)
-  let ok89 = check_true("11: :q after V d shows the unsaved message", support.contains(sdump(sp), "No write since last change"))
+  let ok89 = support.check_bool("11: :q after V d shows the unsaved message", support.contains(sdump(sp), "No write since last change"))
 
   support.keys(ep, ":q!\r")
   let pp3 = quiesce(sp, 300)
@@ -651,7 +643,7 @@ fn main() {
   support.keys(eq, ":q\r")
   let qq4 = quiesce(sq, 300)
   let ok91 = support.check_int_comma("11: :q after o refuses to exit", sexit(sq), 0)
-  let ok92 = check_true("11: :q after o shows the unsaved message", support.contains(sdump(sq), "No write since last change"))
+  let ok92 = support.check_bool("11: :q after o shows the unsaved message", support.contains(sdump(sq), "No write since last change"))
 
   // p alone dirties too: x -> :w clears the flag -> p -> :q refuses
   let pr = mkseed("r1\nr2\n")

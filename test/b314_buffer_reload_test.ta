@@ -87,7 +87,7 @@ fn idy(r) { wr_dirty(r) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
-    cons(r, t) -> if support.iw(r) == wid { r } else { find_info(t, wid) }
+    cons(r, t) -> if support.wr_wid(r) == wid { r } else { find_info(t, wid) }
   }
 }
 fn whole(pid) {

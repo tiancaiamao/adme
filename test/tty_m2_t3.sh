@@ -29,6 +29,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -38,9 +40,6 @@ fi
 ROWS=24
 COLS=80
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m2t3.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -56,44 +55,6 @@ n_leave=$(wc -c < "$d/leave.seq" | tr -d ' ')
 
 # fixture: three identical lines, two `a` and one `z` each (6 a-hits, 3 z-hits)
 printf 'aba\naba\naba\n' > "$d/f.txt" || exit 1
-
-split_frames() { # $1 = blob, $2 = output prefix; prints the frame count
-    python3 - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-frame_of() { # $1 = needle -> 1-based index of the FIRST frame holding it ("" if none)
-    n=1
-    while [ -f "$d/t.f$n" ]; do
-        if grep -qF -- "$1" "$d/t.f$n"; then printf '%s' "$n"; return 0; fi
-        n=$((n + 1))
-    done
-    printf ''
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/t.f$1"; then
-        ok "$3: '$2' on screen (frame $1)"
-    else
-        bad "$3: '$2' missing from frame $1"
-        LC_ALL=C tail -c 200 "$d/t.f$1" 2>/dev/null | od -c | head -4
-    fi
-}
-
-cnt() { # $1 = frame no, $2 = needle -> occurrences
-    grep -o -F -- "$2" "$d/t.f$1" 2>/dev/null | wc -l | tr -d ' '
-}
 
 say "== tty_m2_t3 (M2-T3 s-verb at a real pty ${ROWS}x${COLS})"
 
@@ -150,10 +111,10 @@ else
 fi
 
 # ---- g: every non-zero-width `a` on every line is replaced (`aba`→`Zbz` 3x) ----
-fg=$(frame_of 's: 6 subs')
+fg=$(frame_of "$d/t.f" 's: 6 subs')
 if [ -n "$fg" ]; then
     ok "s/a/Z/g: the count message reached the message row (frame $fg)"
-    nz=$(cnt "$fg" 'ZbZ')
+    nz=$(cnt "$d/t.f$fg" 'ZbZ')
     if [ "$nz" -ge 3 ]; then
         ok "s/a/Z/g: 'ZbZ' is drawn $nz times — every 'a' on every line is gone"
     else
@@ -164,10 +125,10 @@ else
 fi
 
 # ---- no g: only the FIRST match per line (`ZbZ`→`XbZ`, the trailing Z stays) ----
-fn=$(frame_of 's: 3 subs' | head -1)
+fn=$(frame_of "$d/t.f" 's: 3 subs' | head -1)
 if [ -n "$fn" ]; then
     ok "s/Z/X/: the count message reached the message row (frame $fn)"
-    nw=$(cnt "$fn" 'XbZ')
+    nw=$(cnt "$d/t.f$fn" 'XbZ')
     if [ "$nw" -ge 3 ]; then
         ok "s/Z/X/: 'XbZ' is drawn $nw times — only the first match per line is replaced"
     else
@@ -178,10 +139,10 @@ else
 fi
 
 # ---- ^: the `# ` lands at the line START of lines 2 and 3 only ----
-fh=$(frame_of 's: 2 subs')
+fh=$(frame_of "$d/t.f" 's: 2 subs')
 if [ -n "$fh" ]; then
     ok "s/^/# /: the ^-anchor count reached the message row (frame $fh)"
-    nh=$(cnt "$fh" '# XbZ')
+    nh=$(cnt "$d/t.f$fh" '# XbZ')
     if [ "$nh" -eq 2 ]; then
         ok "s/^/# /: '# XbZ' drawn exactly $nh times — ^ anchored lines 2,3 only"
     else
@@ -192,10 +153,10 @@ else
 fi
 
 # ---- $: the `;` lands at the line END of every line ----
-fd=$(frame_of 'XbZ;')
+fd=$(frame_of "$d/t.f" 'XbZ;')
 if [ -n "$fd" ]; then
     ok "s/$/;: the ; reached the end of a line (frame $fd)"
-    nd=$(cnt "$fd" 'XbZ;')
+    nd=$(cnt "$d/t.f$fd" 'XbZ;')
     if [ "$nd" -ge 3 ]; then
         ok "s/$/;: 'XbZ;' drawn $nd times — \$ anchored every line slice end"
     else

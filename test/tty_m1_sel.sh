@@ -43,6 +43,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/driver_image.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -61,9 +63,6 @@ ROWS=24
 COLS=80
 NKEY=11                 # key batches after readiness (they become f2..f12)
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m1sel.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -141,60 +140,6 @@ run_tty() {
     return 0
 }
 
-split_frames() { # $1 = blob, $2 = output prefix
-    python3 -u - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-frame_caret() { # $1 = frame no, $2 = expected CUP, $3 = label
-    printf '%s\x1b[?25h' "$2" > "$d/want.cup"
-    n=$(wc -c < "$d/want.cup" | tr -d ' ')
-    tail -c "$n" "$d/f$1" > "$d/got.cup"
-    if cmp -s "$d/got.cup" "$d/want.cup"; then
-        ok "$3: caret CUP $2"
-    else
-        bad "$3: caret CUP != $2 — got $(LC_ALL=C od -c "$d/got.cup" | head -1)"
-    fi
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        ok "$3: '$2' on screen"
-    else
-        bad "$3: '$2' missing"
-        LC_ALL=C tail -c 200 "$d/f$1" | od -c | head -6
-    fi
-}
-
-frame_lacks() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        bad "$3: '$2' is on screen but must not be"
-        LC_ALL=C tail -c 200 "$d/f$1" | od -c | head -6
-    else
-        ok "$3: no '$2' on screen"
-    fi
-}
-
-frame_same() { # $1 $2 = frame nos, $3 = label
-    if cmp -s "$d/f$1" "$d/f$2"; then
-        ok "$3: frames f$1 and f$2 are byte-identical"
-    else
-        bad "$3: frames f$1 and f$2 differ"
-        cmp "$d/f$1" "$d/f$2" 2>&1 | head -2
-    fi
-}
-
 say "== tty_m1_sel (selection dot style, pty ${ROWS}x${COLS}, real keys only)"
 
 if run_tty; then
@@ -212,55 +157,55 @@ if run_tty; then
         # f1: nothing selected => the frame is the pre-T2 frame, with NO dot
         # run anywhere (that is also §4.4's "选区基线帧" — the byte-identical
         # baseline seen from the terminal side)
-        frame_has 1 "NORMAL $d/s.txt" "f1 first draw (header names the file)"
-        frame_has 1 "echo hi" "f1 first draw"
-        frame_lacks 1 "$DOT_SGR" "f1 no selection => not one dot SGR in the frame"
-        frame_caret 1 "${ESC}[2;3H" "f1 first draw"
+        frame_has "$d/f1" "NORMAL $d/s.txt" "f1 first draw (header names the file)"
+        frame_has "$d/f1" "echo hi" "f1 first draw"
+        frame_lacks "$d/f1" "$DOT_SGR" "f1 no selection => not one dot SGR in the frame"
+        frame_caret "$d/f1" "${ESC}[2;3H" "f1 first draw"
 
         # f2: `V` — the whole line, inside ONE dot run
-        frame_has 2 "${DOT}echo hi${RST}" "f2 V dots exactly the whole line"
-        frame_caret 2 "${ESC}[2;3H" "f2 the cursor stayed on the line"
+        frame_has "$d/f2" "${DOT}echo hi${RST}" "f2 V dots exactly the whole line"
+        frame_caret "$d/f2" "${ESC}[2;3H" "f2 the cursor stayed on the line"
 
         # f3: `j` — linewise both ends, so line 2 joins the selection
-        frame_has 3 "${DOT}echo hi${RST}" "f3 V+j keeps line 1 dot"
-        frame_has 3 "${DOT}\"quoted txt\" here${RST}" "f3 ... and dots line 2 too"
+        frame_has "$d/f3" "${DOT}echo hi${RST}" "f3 V+j keeps line 1 dot"
+        frame_has "$d/f3" "${DOT}\"quoted txt\" here${RST}" "f3 ... and dots line 2 too"
 
         # f4: `k` — the range shrinks: line 2 is plain again
-        frame_has 4 "${DOT}echo hi${RST}" "f4 V+j+k still dots line 1"
-        frame_lacks 4 "${DOT}\"quoted txt\" here" "f4 ... and line 2 is NOT dot any more"
+        frame_has "$d/f4" "${DOT}echo hi${RST}" "f4 V+j+k still dots line 1"
+        frame_lacks "$d/f4" "${DOT}\"quoted txt\" here" "f4 ... and line 2 is NOT dot any more"
 
         # f5: ESC drops the range — back to the very frame of f1
-        frame_same 5 1 "f5 ESC leaves the selection (and only the selection)"
-        frame_lacks 5 "$DOT_SGR" "f5 no dot SGR at all"
+        frame_same "$d/f5" "$d/f1" "f5 ESC leaves the selection (and only the selection)"
+        frame_lacks "$d/f5" "$DOT_SGR" "f5 no dot SGR at all"
 
         # f6: two motions, no selection — control for f7/f9
-        frame_caret 6 "${ESC}[2;5H" "f6 ll moved the caret"
-        frame_lacks 6 "$DOT_SGR" "f6 ... and a motion alone selects nothing"
+        frame_caret "$d/f6" "${ESC}[2;5H" "f6 ll moved the caret"
+        frame_lacks "$d/f6" "$DOT_SGR" "f6 ... and a motion alone selects nothing"
 
         # f7: the charwise proof — 3 COLUMNS, not the line
-        frame_has 7 "${DOT}ech${BASE}" "f7 vll dots exactly 3 columns (0:3)"
-        frame_lacks 7 "${DOT}echo" "f7 ... not 4 columns (an off-by-one would show echo)"
-        frame_lacks 7 "${DOT}echo hi" "f7 ... and not the whole line"
-        frame_caret 7 "${ESC}[2;5H" "f7 the moving end is the caret"
+        frame_has "$d/f7" "${DOT}ech${BASE}" "f7 vll dots exactly 3 columns (0:3)"
+        frame_lacks "$d/f7" "${DOT}echo" "f7 ... not 4 columns (an off-by-one would show echo)"
+        frame_lacks "$d/f7" "${DOT}echo hi" "f7 ... and not the whole line"
+        frame_caret "$d/f7" "${ESC}[2;5H" "f7 the moving end is the caret"
 
         # f8: `*` on an existing Range changes nothing — not a single byte
-        frame_same 8 7 "f8 * on an existing Range is a no-op"
+        frame_same "$d/f8" "$d/f7" "f8 * on an existing Range is a no-op"
 
         # f9: ESC again — same caret, no run
-        frame_same 9 6 "f9 ESC back to Cur (same caret, no run)"
+        frame_same "$d/f9" "$d/f6" "f9 ESC back to Cur (same caret, no run)"
 
         # f10: `*` on `"quoted txt"` — exactly the bytes INSIDE the quotes
-        frame_has 10 "${DOT}quoted txt${BASE}" "f10 * dots exactly the 10 bytes inside the quotes"
-        frame_lacks 10 "${DOT}\"quoted txt\"" "f10 ... the quotes themselves are NOT inverted"
-        frame_has 10 "${BASE}\" here" "f10 ... and the closing quote + text stay outside the run"
+        frame_has "$d/f10" "${DOT}quoted txt${BASE}" "f10 * dots exactly the 10 bytes inside the quotes"
+        frame_lacks "$d/f10" "${DOT}\"quoted txt\"" "f10 ... the quotes themselves are NOT inverted"
+        frame_has "$d/f10" "${BASE}\" here" "f10 ... and the closing quote + text stay outside the run"
 
         # f11: ESC on that range — the row is plain again, caret where it was
-        frame_lacks 11 "$DOT_SGR" "f11 ESC leaves the selection (no dot SGR)"
-        frame_caret 11 "${ESC}[3;13H" "f11 ... the caret stays on the object's last char (display col 12)"
+        frame_lacks "$d/f11" "$DOT_SGR" "f11 ESC leaves the selection (no dot SGR)"
+        frame_caret "$d/f11" "${ESC}[3;13H" "f11 ... the caret stays on the object's last char (display col 12)"
 
         # f12: `*` on the path — the :address stays inside the selection
-        frame_has 12 "${DOT}src/exec.ta:12${BASE}" "f12 * dots the path WITH its :address"
-        frame_has 12 "${BASE} x" "f12 ... and stops before the blank"
+        frame_has "$d/f12" "${DOT}src/exec.ta:12${BASE}" "f12 * dots the path WITH its :address"
+        frame_has "$d/f12" "${BASE} x" "f12 ... and stops before the blank"
     fi
 fi
 

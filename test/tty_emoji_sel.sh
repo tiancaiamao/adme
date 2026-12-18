@@ -7,6 +7,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -19,8 +20,6 @@ d=$(mktemp -d /tmp/adme-emoji-sel.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 tty_home_init "$d"
 fail=0
-say() { printf '%s\n' "$*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 # bytes: "   ✅ PASS - \"hello world\" (3s)\n"; ✅ is U+2705 (e2 9c 85).
 printf '   \342\234\205 PASS - "hello world" (3s)\n' > "$d/f.txt"

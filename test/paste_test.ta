@@ -91,10 +91,6 @@ fn paste(ed, text) {
   support.keys(ed, "\x1b[200~" <> text <> "\x1b[201~")
 }
 
-fn check_true(label, pass) {
-  if pass { print("ok - " <> label) } else { print("FAIL - " <> label) }
-  if pass { 1 } else { 0 }
-}
 
 // byte-doubling instead of a deep recursion: 10240 bytes for the bulk path.
 fn grow(n, s) {
@@ -117,8 +113,8 @@ fn main() {
   let q2 = quiesce(s1, 200)
   let n1 = support.check_str_br("1: INSERT payload inserted verbatim", whole(support.p_buf(p1)), want)
   let d1 = sdump(s1)
-  let n2 = check_true("1: INSERT mode kept (payload 'i:' was not a key)", support.contains(d1, "header \"INSERT f.txt"))
-  let n3 = check_true("1: cursor lands just after the payload", support.contains(d1, "cursor 2 14"))
+  let n2 = support.check_bool("1: INSERT mode kept (payload 'i:' was not a key)", support.contains(d1, "header \"INSERT f.txt"))
+  let n3 = support.check_bool("1: cursor lands just after the payload", support.contains(d1, "cursor 2 14"))
 
   // ---- 2. NORMAL: insert, do not execute; stay NORMAL -------------------
   let p2 = mkpair(base)
@@ -129,8 +125,8 @@ fn main() {
   let q4 = quiesce(s2, 200)
   let n4 = support.check_str_br("2: NORMAL payload inserted verbatim", whole(support.p_buf(p2)), want)
   let d2 = sdump(s2)
-  let n5 = check_true("2: NORMAL mode kept (no command executed)", support.contains(d2, "header \"NORMAL f.txt"))
-  let n6 = check_true("2: NORMAL cursor lands just after the payload", support.contains(d2, "cursor 2 14"))
+  let n5 = support.check_bool("2: NORMAL mode kept (no command executed)", support.contains(d2, "header \"NORMAL f.txt"))
+  let n6 = support.check_bool("2: NORMAL cursor lands just after the payload", support.contains(d2, "cursor 2 14"))
 
   // ---- 3. CMDLINE: verbatim into the buffer, no key handler -------------
   let p3 = mkpair(base)
@@ -142,8 +138,8 @@ fn main() {
   paste(e3, "i:\x1bZcmdpaste")
   let q7 = quiesce(s3, 200)
   let d3 = sdump(s3)
-  let n7 = check_true("3: payload is in the cmdline buffer", support.contains(d3, "cmdline \":i:\x1bZcmdpaste\""))
-  let n8 = check_true("3: still in CMD mode (ESC in payload did not exit)", support.contains(d3, "header \"CMD f.txt"))
+  let n7 = support.check_bool("3: payload is in the cmdline buffer", support.contains(d3, "cmdline \":i:\x1bZcmdpaste\""))
+  let n8 = support.check_bool("3: still in CMD mode (ESC in payload did not exit)", support.contains(d3, "header \"CMD f.txt"))
   let n9 = support.check_str_br("3: document untouched by the cmdline paste", whole(support.p_buf(p3)), base)
 
   // ---- 4. large payload arriving in chunks (terminator split too) ------

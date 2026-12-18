@@ -47,6 +47,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/driver_image.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -65,9 +67,6 @@ ROWS=24
 COLS=80
 NKEY=8                  # key batches after readiness (they become f2..f9)
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m2t5.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -143,49 +142,6 @@ run_tty() { # $1 = pty log tag (t/g); the pty_drive step args are passed as $2..
     tail -c "+$((n_enter + 1))" "$d/$tag.log" |
         head -c $((sz - n_enter - n_leave)) > "$d/$tag.frames"
     return 0
-}
-
-split_frames() { # $1 = blob, $2 = output prefix
-    python3 - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-frame_caret() { # $1 = frame prefix (f/g), $2 = frame no, $3 = expected CUP, $4 = label
-    printf '%s\x1b[?25h' "$3" > "$d/want.cup"
-    n=$(wc -c < "$d/want.cup" | tr -d ' ')
-    tail -c "$n" "$d/$1$2" > "$d/got.cup"
-    if cmp -s "$d/got.cup" "$d/want.cup"; then
-        ok "$4: caret CUP $3"
-    else
-        bad "$4: caret CUP != $3 — got $(LC_ALL=C od -c "$d/got.cup" | head -1)"
-    fi
-}
-
-frame_has() { # $1 = frame prefix, $2 = frame no, $3 = needle, $4 = label
-    if grep -qF -- "$3" "$d/$1$2"; then
-        ok "$4"
-    else
-        bad "$4 — frame is missing: $3"
-    fi
-}
-
-frame_lacks() { # $1 = frame prefix, $2 = frame no, $3 = needle, $4 = label
-    if grep -qF -- "$3" "$d/$1$2"; then
-        bad "$4 — frame should NOT contain: $3"
-    else
-        ok "$4"
-    fi
 }
 
 # Parse one frame into a display-column grid. The needle assertions above are
@@ -284,55 +240,55 @@ if run_tty t \
         fi
 
         # f1: one window — the pre-M1 frame, byte for byte
-        frame_caret f 1 "${ESC}[2;4H" "f1 first draw"
-        frame_has f 1 "NORMAL $d/f.txt" "f1 first draw (header names the file)"
-        frame_lacks f 1 "--- [win" "f1 no separator before any split"
-        frame_lacks f 1 "[1/2]" "f1 no focus marker with one window"
+        frame_caret "$d/f1" "${ESC}[2;4H" "f1 first draw"
+        frame_has "$d/f1" "NORMAL $d/f.txt" "f1 first draw (header names the file)"
+        frame_lacks "$d/f1" "--- [win" "f1 no separator before any split"
+        frame_lacks "$d/f1" "[1/2]" "f1 no focus marker with one window"
 
         # f2: `SPC w s` — split below, the focus KEEPS the top pane
-        frame_has f 2 "NORMAL $d/f.txt [1/2]" "f2 split below: focus keeps the top ([1/2])"
-        frame_has f 2 "$SEP_TAG" "f2 the separator row is drawn"
-        frame_has f 2 "${SEP}$SEP_TAG" "f2 ... sep-styled (the focus is above it)"
-        frame_lacks f 2 "${DOT}$SEP_TAG" "f2 ... and NOT dot-styled"
-        frame_has f 2 "f09" "f2 the top pane keeps 10 rows (f09 is its last)"
-        frame_lacks f 2 "f10" "f2 ... so f10 is off both panes"
-        frame_caret f 2 "${ESC}[2;4H" "f2 the caret did not move"
+        frame_has "$d/f2" "NORMAL $d/f.txt [1/2]" "f2 split below: focus keeps the top ([1/2])"
+        frame_has "$d/f2" "$SEP_TAG" "f2 the separator row is drawn"
+        frame_has "$d/f2" "${SEP}$SEP_TAG" "f2 ... sep-styled (the focus is above it)"
+        frame_lacks "$d/f2" "${DOT}$SEP_TAG" "f2 ... and NOT dot-styled"
+        frame_has "$d/f2" "f09" "f2 the top pane keeps 10 rows (f09 is its last)"
+        frame_lacks "$d/f2" "f10" "f2 ... so f10 is off both panes"
+        frame_caret "$d/f2" "${ESC}[2;4H" "f2 the caret did not move"
 
         # f3: `SPC w j` — geometric down into the new pane
-        frame_has f 3 "NORMAL $d/f.txt [2/2]" "f3 SPC w j focuses the pane below"
-        frame_has f 3 "$SEP_FOCUS" "f3 separator row fully dot-styled (focus marker)"
-        frame_caret f 3 "${ESC}[13;4H" "f3 caret moved into the bottom pane (row 13)"
+        frame_has "$d/f3" "NORMAL $d/f.txt [2/2]" "f3 SPC w j focuses the pane below"
+        frame_has "$d/f3" "$SEP_FOCUS" "f3 separator row fully dot-styled (focus marker)"
+        frame_caret "$d/f3" "${ESC}[13;4H" "f3 caret moved into the bottom pane (row 13)"
 
         # f4: `SPC w k` — back up
-        frame_has f 4 "NORMAL $d/f.txt [1/2]" "f4 SPC w k focuses the pane above"
-        frame_has f 4 "$SEP_TAG" "f4 the separator row is still drawn"
-        frame_has f 4 "${SEP}$SEP_TAG" "f4 ... sep-styled again"
-        frame_lacks f 4 "${DOT}$SEP_TAG" "f4 ... and no longer dot-styled"
-        frame_caret f 4 "${ESC}[2;4H" "f4 caret back in the top pane"
+        frame_has "$d/f4" "NORMAL $d/f.txt [1/2]" "f4 SPC w k focuses the pane above"
+        frame_has "$d/f4" "$SEP_TAG" "f4 the separator row is still drawn"
+        frame_has "$d/f4" "${SEP}$SEP_TAG" "f4 ... sep-styled again"
+        frame_lacks "$d/f4" "${DOT}$SEP_TAG" "f4 ... and no longer dot-styled"
+        frame_caret "$d/f4" "${ESC}[2;4H" "f4 caret back in the top pane"
 
         # f5: `SPC w v` — vertical split: ASCII gutter, no SGR. The old
         # `frame_lacks dot SGR|` needle was green even on the byte-shifted
         # frame; the display-grid check below pins its real column, plainness
         # and the right pane's start column instead.
-        frame_has f 5 "NORMAL $d/f.txt [1/3]" "f5 vertical split: focus keeps the left ([1/3])"
+        frame_has "$d/f5" "NORMAL $d/f.txt [1/3]" "f5 vertical split: focus keeps the left ([1/3])"
         assert_gutter "$d/f5" 2 41 45 102 \
             "f5 the ASCII gutter is a plain '|' at display column 41; right text at 45"
-        frame_caret f 5 "${ESC}[2;4H" "f5 the caret stays in the left leaf"
+        frame_caret "$d/f5" "${ESC}[2;4H" "f5 the caret stays in the left leaf"
 
         # f6: `SPC w l` — geometric right: caret INSIDE the right leaf's rect
-        frame_has f 6 "NORMAL $d/f.txt [2/3]" "f6 SPC w l focuses the right leaf ([2/3] at column 42)"
-        frame_caret f 6 "${ESC}[2;45H" "f6 caret at column 45 (the right leaf's text starts there)"
+        frame_has "$d/f6" "NORMAL $d/f.txt [2/3]" "f6 SPC w l focuses the right leaf ([2/3] at column 42)"
+        frame_caret "$d/f6" "${ESC}[2;45H" "f6 caret at column 45 (the right leaf's text starts there)"
 
         # f7: `SPC w c` — the sibling SUBTREE takes over, focus = its DFS-first
-        frame_has f 7 "NORMAL $d/f.txt [1/2]" "f7 close: sibling subtree takes over ([1/2])"
-        frame_caret f 7 "${ESC}[2;4H" "f7 caret lands on the subtree's DFS-first leaf (row 2)"
+        frame_has "$d/f7" "NORMAL $d/f.txt [1/2]" "f7 close: sibling subtree takes over ([1/2])"
+        frame_caret "$d/f7" "${ESC}[2;4H" "f7 caret lands on the subtree's DFS-first leaf (row 2)"
 
         # f8: `SPC w c` again — one window, the pre-M1 frame is back
-        frame_has f 8 "NORMAL $d/f.txt" "f8 close: one window (plain header)"
-        frame_lacks f 8 "--- [win" "f8 no separator with one window"
-        frame_has f 8 "f20" "f8 the whole 21-row body is back (f20 drawn)"
-        frame_lacks f 8 "f21" "f8 ... and f21 is clipped again"
-                frame_caret f 8 "${ESC}[2;4H" "f8 caret at the first body row"
+        frame_has "$d/f8" "NORMAL $d/f.txt" "f8 close: one window (plain header)"
+        frame_lacks "$d/f8" "--- [win" "f8 no separator with one window"
+        frame_has "$d/f8" "f20" "f8 the whole 21-row body is back (f20 drawn)"
+        frame_lacks "$d/f8" "f21" "f8 ... and f21 is clipped again"
+                frame_caret "$d/f8" "${ESC}[2;4H" "f8 caret at the first body row"
     fi
 fi
 
@@ -374,17 +330,17 @@ if run_tty g \
         else
             bad "g2 T5b-FIX1 (a): the vertical-split frame carries $nd dot SGR — the gutter must not be selected"
         fi
-        frame_has g 2 "NORMAL $d/f.txt [1/2]" "g2 vertical split ([1/2])"
-        frame_caret g 3 "${ESC}[2;45H" "g3 focus right: caret at column 45"
-        frame_has g 4 "NORMAL $d/f.txt [2/2]" "g4 edge SPC-w-j is a no-op (header unchanged)"
-        frame_has g 5 "NORMAL $d/f.txt [2/3]" "g5 nested split: focus keeps the top-right ([2/3])"
-        frame_lacks g 5 "${DOT}--- [win 3/3]" "g5 ... its separator is NOT dot-styled (focus is above it)"
-        frame_has g 6 "NORMAL $d/f.txt [3/3]" "g6 focus moves below the nested separator ([3/3])"
-        frame_has g 6 "${DOT}$(printf '%s' "--- [win 3/3] $d/f.txt" | cut -c1-39)" \
+        frame_has "$d/g2" "NORMAL $d/f.txt [1/2]" "g2 vertical split ([1/2])"
+        frame_caret "$d/g3" "${ESC}[2;45H" "g3 focus right: caret at column 45"
+        frame_has "$d/g4" "NORMAL $d/f.txt [2/2]" "g4 edge SPC-w-j is a no-op (header unchanged)"
+        frame_has "$d/g5" "NORMAL $d/f.txt [2/3]" "g5 nested split: focus keeps the top-right ([2/3])"
+        frame_lacks "$d/g5" "${DOT}--- [win 3/3]" "g5 ... its separator is NOT dot-styled (focus is above it)"
+        frame_has "$d/g6" "NORMAL $d/f.txt [3/3]" "g6 focus moves below the nested separator ([3/3])"
+        frame_has "$d/g6" "${DOT}$(printf '%s' "--- [win 3/3] $d/f.txt" | cut -c1-39)" \
             "g6 T5b-FIX1 (b): the nested separator's dot-styled run STARTS at its tag, not at column 1"
         # T5c: the nested split lives in the 2-leaf right subtree, so that
         # subtree now owns 2/3 of 79 columns = 52; it starts at column 29.
-        frame_caret g 6 "${ESC}[13;32H" "g6 caret inside the bottom-right leaf (row 13, column 32 = leaf start 29 + M3.5 gutter 3)"
+        frame_caret "$d/g6" "${ESC}[13;32H" "g6 caret inside the bottom-right leaf (row 13, column 32 = leaf start 29 + M3.5 gutter 3)"
     fi
 fi
 
@@ -412,7 +368,7 @@ if run_tty c \
     if [ -z "${nc:-}" ]; then
         bad "could not split the CJK-session frames"; cat "$d/split3.err"
     else
-        frame_has c 2 "NORMAL $d/cjk.txt [1/2]" "c2 CJK fixture: vertical split keeps the left pane"
+        frame_has "$d/c2" "NORMAL $d/cjk.txt [1/2]" "c2 CJK fixture: vertical split keeps the left pane"
         # 28450 = U+6F22 (漢): the right pane's first cell must be that char.
         assert_gutter "$d/c2" 2 41 45 28450 \
             "c2 CJK line: gutter at column 41, right text at 45 (wide char decoded)"

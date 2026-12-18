@@ -241,14 +241,6 @@ fn vrow(snk, i) { list.nth(vrows(snk), i) }
 
 // ---- check helpers ----
 
-fn check_true(label : String, pass : Bool) -> Int {
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if pass { 1 } else { 0 }
-}
 
 fn ne_str(a : String, b : String) -> Int { if str.eq(a, b) { 0 } else { 1 } }
 
@@ -343,7 +335,7 @@ fn main() {
     vrow(sA, 0), "ab      cd")
   let ok152 = support.check_int_comma("A1: caret col after 'd' = 10 (past the expanded tab)",
     cur_col(sdump(sA)), 10)
-  let ok8 = check_true("A1: mode indicator is INSERT",
+  let ok8 = support.check_bool("A1: mode indicator is INSERT",
     support.contains(sdump(sA), "header \"INSERT"))
   let ok9 = support.check_int_comma("A1: tab + chars are ONE new undo transaction",
     txn_count(bA), tx0 + 1)
@@ -811,7 +803,7 @@ fn main() {
   let n13 = quiesce(sD, 250)
   let ok128 = support.check_int_comma("D: ctrl+f in the command line renders no frame",
     scount(sD), cn12)
-  let ok129 = check_true("D: ctrl+f in the command line leaves the minibuffer alone",
+  let ok129 = support.check_bool("D: ctrl+f in the command line leaves the minibuffer alone",
     support.contains(sdump(sD), "cmdline \":\""))
   support.keys(eD, "\x1b")
   let n14 = quiesce(sD, 250)
@@ -823,7 +815,7 @@ fn main() {
   let n16 = quiesce(sD, 250)
   let ok130 = support.check_int_comma("D: ctrl+y in the search line renders no frame",
     scount(sD), cn15)
-  let ok131 = check_true("D: ctrl+y in the search line leaves the pattern alone",
+  let ok131 = support.check_bool("D: ctrl+y in the search line leaves the pattern alone",
     support.contains(sdump(sD), "cmdline \"/\""))
   support.keys(eD, "\x1b")
   let n17 = quiesce(sD, 250)

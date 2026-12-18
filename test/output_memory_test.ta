@@ -64,7 +64,7 @@ fn infos(ed) { support.sn_wins(support.snap(ed)) }
 fn find_out(rs) {
   match rs {
     nil -> nil
-    cons(r, t) -> if support.io_of(r) == 1 { r } else { find_out(t) }
+    cons(r, t) -> if support.wr_isout(r) == 1 { r } else { find_out(t) }
   }
 }
 fn out_row(ed) { find_out(infos(ed)) }

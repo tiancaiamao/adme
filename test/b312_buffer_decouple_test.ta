@@ -68,7 +68,7 @@ fn idot(r) { support.wr_dot(r) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
-    cons(r, t) -> if support.iw(r) == wid { r } else { find_info(t, wid) }
+    cons(r, t) -> if support.wr_wid(r) == wid { r } else { find_info(t, wid) }
   }
 }
 fn whole(pid) {
@@ -328,7 +328,7 @@ fn twin_case() {
     whole(ipid(support.nth_head(infos(ed), 1))), "X" <> TEXT)
   t1 + t2 + t3 + t4 + t5
 }
-fn has_sub(txt, sub) { support.has_at(txt, sub, 0) }
+fn has_sub(txt, sub) { support.contains(txt, sub) }
 
 // The 9p gate accepts only well-formed bids; refusals are errors with zero
 // side effects, and /index keeps its right-to-left window format.

@@ -94,7 +94,7 @@ fn iio(r) { support.wr_isout(r) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
-    cons(r, t) -> if support.iw(r) == wid { r } else { find_info(t, wid) }
+    cons(r, t) -> if support.wr_wid(r) == wid { r } else { find_info(t, wid) }
   }
 }
 fn find_named(rs, nm) {
@@ -279,7 +279,7 @@ fn ctl_case() {
   send(ed, editor.EdOutput("out\n"))
   let _q4 = quiesce(snk, 500)
   let out = find_named(infos(ed), "+output")
-  let out_wid = support.iw(out)
+  let out_wid = support.wr_wid(out)
   let a3 = ctl_write(ed, "display 3\n")
   let _q5 = quiesce(snk, 500)
   let f9 = support.ck("F9 ctl display reaches +output by bid", resp_write(a3, 6, str.length("display 3")))

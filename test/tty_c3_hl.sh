@@ -7,6 +7,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -14,7 +15,6 @@ if ! reason=$(pty_available); then
 fi
 
 fail=0
-say() { printf '%s\n' "$*"; }
 d=$(mktemp -d /tmp/adme-c3-hl.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 tty_home_init "$d"
@@ -90,7 +90,6 @@ if [ "$(wc -l < "$d/big.json")" -lt 3000 ] || [ "$(wc -c < "$d/big.json")" -lt 1
     fail=1
 fi
 
-
 session() { # $1 = HOME, $2 = log prefix, $3 = file, $4... = extra pty args
     rc=0
     home=$1; prefix=$2; file=$3
@@ -161,7 +160,6 @@ PY
         fail=1
     fi
 }
-
 
 say "== real tty C3b: assets -> colour; no assets -> silent; explicit failures -> one line"
 session "$d/with" "$d/with" "$d/sample.json"
