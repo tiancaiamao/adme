@@ -15,6 +15,7 @@
 
 import "adme:app/addr"
 import "adme:app/buffer"
+import "adme:app/edfs"
 import "adme:app/editor"
 import "adme:app/fs9p"
 import "adme:app/view"
@@ -135,20 +136,13 @@ fn addr_text(expr, body, d) {
 
 // The ONE parse -> eval -> [lo, hi) pair for an expression; nil means "it does
 // not evaluate", so each caller keeps its own default (the range pins the whole
-// buffer, the text says "0,0").
+// buffer, the text says "0,0"). The parse/eval pair itself is edfs.fs_range
+// (9p `/addr` opens with the same rule); only the "1,$" pin lives here.
 // "1,$" is the whole buffer by definition (including a trailing newline);
 // addr.eval's last-line range excludes the newline, so pin the default.
 fn addr_pair(expr, body, d) {
   if str.eq(str.trim(expr), "1,$") { cons(0, cons(str.length(body), nil)) }
-  else {
-    match addr.parse(expr) {
-      addr.AParsed(a) -> match addr.eval(a, body, d) {
-        addr.AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
-        addr.AFailed(_) -> nil
-      }
-      addr.ABadAddr(_) -> nil
-    }
-  }
+  else { edfs.fs_range(expr, body, d) }
 }
 
 fn addr_interval_text(expr, body, d) {

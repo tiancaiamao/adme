@@ -153,15 +153,6 @@ count_of() { # $1 = frame no, $2 = needle -> number of byte occurrences
     tr -dc 'ab' < "$d/f$1" | grep -o "$2" | wc -l | tr -d ' '
 }
 
-check_count() { # $1 = frame no, $2 = needle, $3 = want, $4 = label
-    got=$(count_of "$1" "$2")
-    if [ "$got" = "$3" ]; then
-        ok "$4: '$2' appears $got time(s) on screen (f$1)"
-    else
-        bad "$4: '$2' appears $got time(s) on screen (f$1), want $3"
-    fi
-}
-
 say "== tty_m1_exec (@ executes dot's selection, output streams, pty ${ROWS}x${COLS})"
 
 if run_tty; then
