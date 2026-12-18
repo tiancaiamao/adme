@@ -16,6 +16,8 @@ import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/option"
 
+// `tokens` is never nil (make_bind's `null?(canon_tokens(...))` skip), so the
+// car/cdr tests below are total without a nil-safe wrapper.
 pub type Bind {
   Bind(tokens: List(String), kind: String, payload: String)
 }
@@ -323,7 +325,7 @@ fn find_exact(bs, want) {
     nil -> nil
     cons(b, rest) -> {
       match b {
-        Bind(ts, _, _) -> if tokens_eq(ks_cdr(ts), want) { b } else { find_exact(rest, want) }
+        Bind(ts, _, _) -> if tokens_eq(cdr(ts), want) { b } else { find_exact(rest, want) }
       }
     }
   }
@@ -339,8 +341,8 @@ fn group_scan(bs, prefix) {
     cons(b, rest) -> {
       match b {
         Bind(ts, _, _) -> {
-          let tail = ks_cdr(ts)
-          if str.eq(ks_car(ts), "space") && longer_prefix(tail, prefix) {
+          let tail = cdr(ts)
+          if str.eq(car(ts), "space") && longer_prefix(tail, prefix) {
             true
           } else { group_scan(rest, prefix) }
         }
@@ -349,22 +351,16 @@ fn group_scan(bs, prefix) {
   }
 }
 
+// longer_prefix: `tail` continues `prefix` with at least one token left over.
+// A plain token-list prefix test counts the equal case as a prefix, so "strictly
+// longer" is the walk itself: the prefix running out first is the answer, and a
+// tail that runs out first (or matches to the end) is not.
 fn longer_prefix(tail, prefix) {
-  if tokens_eq(tail, prefix) {
-    false
-  } else {
-    starts_with(tail, prefix)
-  }
-}
-
-fn starts_with(xs, ys) {
-  match ys {
-    nil -> true
-    cons(y, rest) -> {
-      match xs {
-        nil -> false
-        cons(x, xrest) -> if str.eq(x, y) { starts_with(xrest, rest) } else { false }
-      }
+  match prefix {
+    nil -> if null?(tail) { false } else { true }
+    cons(y, rest) -> match tail {
+      nil -> false
+      cons(x, xrest) -> if str.eq(x, y) { longer_prefix(xrest, rest) } else { false }
     }
   }
 }
@@ -378,20 +374,6 @@ fn tokens_eq(xs, ys) {
         cons(y, yrest) -> if str.eq(x, y) { tokens_eq(rest, yrest) } else { false }
       }
     }
-  }
-}
-
-fn ks_cdr(xs) {
-  match xs {
-    nil -> nil
-    cons(_, rest) -> rest
-  }
-}
-
-fn ks_car(xs) {
-  match xs {
-    nil -> ""
-    cons(x, _) -> x
   }
 }
 

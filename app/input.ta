@@ -249,16 +249,8 @@ fn csi_step(buf, b) {
 // ("<0;12;10M") land here with a non-empty buf and a non-~ final: dropped.
 fn csi_final(buf, fin) {
   if str.eq(buf, "") {
-    match fin {
-      65 -> Step(Ground, Key("up"))
-      66 -> Step(Ground, Key("down"))
-      67 -> Step(Ground, Key("right"))
-      68 -> Step(Ground, Key("left"))
-      72 -> Step(Ground, Key("home"))
-      70 -> Step(Ground, Key("end"))
-      90 -> Step(Ground, Key("backtab"))
-      _ -> Step(Ground, nil)
-    }
+    let nm = pair_lookup(csi_table(), str.from_int(fin))
+    if str.eq(nm, "") { Step(Ground, nil) } else { Step(Ground, Key(nm)) }
   } else {
     if fin == 126 {
       csi_tilde(buf)
@@ -289,12 +281,20 @@ fn tilde_table() {
    ["3", "del"], ["5", "pgup"], ["6", "pgdn"]]
 }
 
-fn tilde_key(buf) { tilde_lookup(tilde_table(), buf) }
+fn tilde_key(buf) { pair_lookup(tilde_table(), buf) }
 
-fn tilde_lookup(xs, buf) {
+// the bare-CSI table: final byte -> key name, one row per key. Same shape as
+// the `N~` table above; no row = not a key (dropped).
+fn csi_table() {
+  [["65", "up"], ["66", "down"], ["67", "right"], ["68", "left"],
+   ["72", "home"], ["70", "end"], ["90", "backtab"]]
+}
+
+// first field is the key, second the value: one scan serves both tables.
+fn pair_lookup(xs, k) {
   match xs {
     nil -> ""
-    cons(p, rest) -> if str.eq(car(p), buf) { car(cdr(p)) } else { tilde_lookup(rest, buf) }
+    cons(p, rest) -> if str.eq(car(p), k) { car(cdr(p)) } else { pair_lookup(rest, k) }
   }
 }
 

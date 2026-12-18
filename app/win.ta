@@ -65,7 +65,8 @@ pub type Sel {
 // One window. `wid` (first field, M2-T5) is its stable identity; everything
 // else is the M1 record unchanged.
 pub type Win {
-  Win(wid: Int, bufs: Pid, lines, dot: Int, top: Int, lft: Int, isout: Int, wname: String, dirty: Int, cf: Int, sel: Sel, ae: String, ntot: Int, nbytes: Int)
+  Win(wid: Int, bufs: Pid, lines : List(String), dot: Int, top: Int, lft: Int, isout: Int,
+    wname: String, dirty: Int, cf: Int, sel: Sel, ae: String, ntot: Int, nbytes: Int)
 }
 
 // B3-12a: buffers are FIRST-CLASS and independent of the window tree. A
@@ -234,11 +235,8 @@ pub fn win_new(wid, bufs, lines, dot, top, lft, isout, wname, dirty, cf, sel, ae
   Win(wid, bufs, lines, dot, top, lft, isout, wname, dirty, cf, sel, ae, list.length(lines), 0)
 }
 
-pub fn with_lft(w, lf) {
-  match w {
-    Win(id, bu, ls, d, tp, _, io, nm, dy, cf, sl, ae, nt, nb) ->
-      Win(id, bu, ls, d, tp, lf, io, nm, dy, cf, sl, ae, nt, nb)
-  }
+pub fn with_lft(w : Win, lf) {
+  Win(..w, lft: lf)
 }
 
 pub fn tree_lft(t, wid) {
@@ -305,17 +303,11 @@ pub fn get(t, wid) {
 }
 
 // replace the record for `wid` (the give-back half of a focus switch, and the
-// broadcast patches); a wid that is not in the tree answers the tree unchanged.
+// broadcast patches); a wid that is not in the tree answers a tree of the same
+// shape. map_leaves' walk, not a second recursion: "the leaf whose wid this is"
+// is the whole rule.
 pub fn put(t, wid, w) {
-  match t {
-    LLeaf(old) -> if wid_of(old) == wid { LLeaf(w) } else { t }
-    LSplit(d, wa, wb, a, b) ->
-      if has_wid(a, wid) {
-        LSplit(d, wa, wb, put(a, wid, w), b)
-      } else {
-        LSplit(d, wa, wb, a, put(b, wid, w))
-      }
-  }
+  map_leaves(fn(leaf) { if wid_of(leaf) == wid { w } else { leaf } }, t)
 }
 
 pub fn has_wid(t, wid) {

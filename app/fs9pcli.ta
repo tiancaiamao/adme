@@ -6,6 +6,7 @@
 // polled by TA code. No actor is spawned: main() stays in this call until the
 // whole command has finished and then exits with its status.
 import "adme:app/fs9p"
+import "adme:lib/unixsock"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/net"
