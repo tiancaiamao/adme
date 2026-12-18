@@ -8,7 +8,7 @@
 //      same final Screen (golden dump) and buffer content as the same script
 //      run against a direct (zero-delay) buffer.
 //   3. closed key list (§5.1) regression: every in-list NORMAL key produces
-//      exactly one frame; out-of-list keys (Q J Y Z) produce none and change
+//      exactly one frame; out-of-list support.keys (Q J Y Z) produce none and change
 //      nothing; x/u mutate and restore content.
 //      R3 NOTE (adapted, not weakened): the out-of-list sample used to be
 //      (d, o, A). `d` and `o` are IN the list since R3 (§5.1), so the sample
@@ -168,12 +168,6 @@ fn mkpair_proxy(txt, path) {
   cons(pxy, cons(ed, cons(snk, nil)))
 }
 
-fn p_buf(p) { car(p) }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
-
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-
 // esc disambiguation window: let the 40ms timer flush before the next key
 // (otherwise the next byte is consumed as an Alt-combo by input.ta).
 fn wait_esc() { recv_after(250) }
@@ -201,25 +195,6 @@ fn cur_walk(ls) {
 }
 
 // check helpers (buffer_test style)
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_str(label, got, want) {
-  let pass = str.eq(got, want)
-  if pass {
-    print("ok - " <> label)
-  } else {
-        print("FAIL - " <> label <> ": got " <> got <> " | want " <> want)
-  }
-  if pass { 1 } else { 0 }
-}
 
 fn check_true(label, pass) {
   if pass {
@@ -233,176 +208,176 @@ fn check_true(label, pass) {
 fn main() {
   // ================= 1. iabc Esc h + undo =================
   let p1 = mkpair("", "f.txt")
-  let b1 = p_buf(p1)
-  let e1 = p_ed(p1)
-  let s1 = p_snk(p1)
+  let b1 = support.p_buf(p1)
+  let e1 = support.p_ed(p1)
+  let s1 = support.p_snk(p1)
   let q0 = quiesce(s1, 200) // initial frame
 
-  keys(e1, "iabc")
+  support.keys(e1, "iabc")
   let q1 = quiesce(s1, 200)
-  keys(e1, "\x1b")
+  support.keys(e1, "\x1b")
   let w1 = wait_esc()
-  keys(e1, "h")
+  support.keys(e1, "h")
   let q2 = quiesce(s1, 200)
 
-  let ok1 = check_str("1: content after iabc/Esc/h", whole(b1), "abc")
+  let ok1 = support.check_str_bar("1: content after iabc/Esc/h", whole(b1), "abc")
   let c1 = cur_of(sdump(s1))
-  let ok2 = check_int("1: cursor row (line 0 -> screen row 1)", car(c1), 1)
-  let ok3 = check_int("1: cursor col after h (byte 2)", car(cdr(c1)), 2)
+  let ok2 = support.check_int_comma("1: cursor row (line 0 -> screen row 1)", car(c1), 1)
+  let ok3 = support.check_int_comma("1: cursor col after h (byte 2)", car(cdr(c1)), 2)
 
-  keys(e1, "u")
+  support.keys(e1, "u")
   let q3 = quiesce(s1, 200)
-  let ok4 = check_str("1: u reverts whole insert txn", whole(b1), "")
+  let ok4 = support.check_str_bar("1: u reverts whole insert txn", whole(b1), "")
   let c2 = cur_of(sdump(s1))
-  let ok5 = check_int("1: cursor back to col 0", car(cdr(c2)), 0)
+  let ok5 = support.check_int_comma("1: cursor back to col 0", car(cdr(c2)), 0)
 
-  keys(e1, "u")
+  support.keys(e1, "u")
   let q4 = quiesce(s1, 200)
   let ok6 = check_true("1: second u reports already-oldest", support.contains(sdump(s1), "Already at oldest change"))
 
   // ================= 2. async consistency (delayed proxy vs direct) =================
   let pa = mkpair_proxy("ab\ncd", "f.txt")
-  let ea = p_ed(pa)
-  let sa = p_snk(pa)
+  let ea = support.p_ed(pa)
+  let sa = support.p_snk(pa)
   let qa0 = quiesce(sa, 500) // initial frame travels the proxy
 
   // inject keys during the in-flight window: i -> frame request (held),
   // "oX" + Esc land while in-flight; the Esc timer (40ms) flushes inside
   // the hold window and the Key("esc") joins the pending queue in order.
-  keys(ea, "i")
+  support.keys(ea, "i")
   let w2 = recv_after(10)
-  keys(ea, "oX")
-  keys(ea, "\x1b")
+  support.keys(ea, "oX")
+  support.keys(ea, "\x1b")
   let w3 = recv_after(400)
-  keys(ea, "jx")
+  support.keys(ea, "jx")
   let qa1 = quiesce(sa, 600)
   let dump_a = sdump(sa)
-  let whole_a = whole(p_buf(pa))
+  let whole_a = whole(support.p_buf(pa))
 
   let pb = mkpair("ab\ncd", "f.txt")
-  let eb = p_ed(pb)
-  let sb = p_snk(pb)
+  let eb = support.p_ed(pb)
+  let sb = support.p_snk(pb)
   let qb0 = quiesce(sb, 200)
-  keys(eb, "i")
+  support.keys(eb, "i")
   let w4 = recv_after(10)
-  keys(eb, "oX")
-  keys(eb, "\x1b")
+  support.keys(eb, "oX")
+  support.keys(eb, "\x1b")
   let w5 = recv_after(400)
-  keys(eb, "jx")
+  support.keys(eb, "jx")
   let qb1 = quiesce(sb, 200)
   let dump_b = sdump(sb)
-  let whole_b = whole(p_buf(pb))
+  let whole_b = whole(support.p_buf(pb))
 
-  let ok7 = check_str("2: async content == serial content", whole_a, whole_b)
-  let ok8 = check_str("2: async final screen == serial final screen (golden)", dump_a, dump_b)
-  let ok9 = check_str("2: async final content sanity", whole_a, "oXab\ncd")
+  let ok7 = support.check_str_bar("2: async content == serial content", whole_a, whole_b)
+  let ok8 = support.check_str_bar("2: async final screen == serial final screen (golden)", dump_a, dump_b)
+  let ok9 = support.check_str_bar("2: async final content sanity", whole_a, "oXab\ncd")
 
   // ================= 3. closed key list =================
   let p3 = mkpair("abc def\nghi\n", "f.txt")
-  let e3 = p_ed(p3)
-  let s3 = p_snk(p3)
+  let e3 = support.p_ed(p3)
+  let s3 = support.p_snk(p3)
   let r0 = quiesce(s3, 200)
 
   // movement keys: each in-list key -> exactly one frame
-  keys(e3, "h")
+  support.keys(e3, "h")
   let n_h = quiesce(s3, 150)
-  keys(e3, "j")
+  support.keys(e3, "j")
   let n_j = quiesce(s3, 150)
-  keys(e3, "k")
+  support.keys(e3, "k")
   let n_k = quiesce(s3, 150)
-  keys(e3, "l")
+  support.keys(e3, "l")
   let n_l = quiesce(s3, 150)
-  let ok10 = check_int("3: h frame", n_h, r0 + 1)
-  let ok11 = check_int("3: j frame", n_j, n_h + 1)
-  let ok12 = check_int("3: k frame", n_k, n_j + 1)
-  let ok13 = check_int("3: l frame", n_l, n_k + 1)
+  let ok10 = support.check_int_comma("3: h frame", n_h, r0 + 1)
+  let ok11 = support.check_int_comma("3: j frame", n_j, n_h + 1)
+  let ok12 = support.check_int_comma("3: k frame", n_k, n_j + 1)
+  let ok13 = support.check_int_comma("3: l frame", n_l, n_k + 1)
   let c3 = cur_of(sdump(s3))
-  let ok14 = check_int("3: after j/k net row 1", car(c3), 1)
-  let ok15 = check_int("3: after l col 1", car(cdr(c3)), 1)
+  let ok14 = support.check_int_comma("3: after j/k net row 1", car(c3), 1)
+  let ok15 = support.check_int_comma("3: after l col 1", car(cdr(c3)), 1)
 
-  keys(e3, "w")
+  support.keys(e3, "w")
   let n_w = quiesce(s3, 150)
   let cw = cur_of(sdump(s3))
-  keys(e3, "b")
+  support.keys(e3, "b")
   let n_b = quiesce(s3, 150)
-  keys(e3, "0")
+  support.keys(e3, "0")
   let n_0 = quiesce(s3, 150)
-  keys(e3, "$")
+  support.keys(e3, "$")
   let n_dol = quiesce(s3, 150)
   let cdol = cur_of(sdump(s3))
-  let ok16 = check_int("3: w frame", n_w, n_l + 1)
-  let ok17 = check_int("3: w -> word start col 4", car(cdr(cw)), 4)
-  let ok18a = check_int("3: b frame", n_b, n_w + 1)
-  let ok18b = check_int("3: 0 frame", n_0, n_b + 1)
-  let ok18c = check_int("3: $ frame", n_dol, n_0 + 1)
-  let ok19 = check_int("3: $ -> line end col 7", car(cdr(cdol)), 7)
+  let ok16 = support.check_int_comma("3: w frame", n_w, n_l + 1)
+  let ok17 = support.check_int_comma("3: w -> word start col 4", car(cdr(cw)), 4)
+  let ok18a = support.check_int_comma("3: b frame", n_b, n_w + 1)
+  let ok18b = support.check_int_comma("3: 0 frame", n_0, n_b + 1)
+  let ok18c = support.check_int_comma("3: $ frame", n_dol, n_0 + 1)
+  let ok19 = support.check_int_comma("3: $ -> line end col 7", car(cdr(cdol)), 7)
 
-  keys(e3, "g")
+  support.keys(e3, "g")
   let n_g1 = quiesce(s3, 150)
-  keys(e3, "g")
+  support.keys(e3, "g")
   let n_gg = quiesce(s3, 150)
   let cgg = cur_of(sdump(s3))
-  keys(e3, "G")
+  support.keys(e3, "G")
   let n_G = quiesce(s3, 150)
   let cG = cur_of(sdump(s3))
-  let ok20 = check_int("3: g/g frames (separate chunks)", n_gg, n_dol + 2)
-  let ok20b = check_int("3: first g frame", n_g1, n_dol + 1)
-  let ok21 = check_int("3: gg row 1 (line 0)", car(cgg), 1)
-  let ok22 = check_int("3: G frame", n_G, n_gg + 1)
-  let ok23 = check_int("3: G -> last line row 3", car(cG), 3)
+  let ok20 = support.check_int_comma("3: g/g frames (separate chunks)", n_gg, n_dol + 2)
+  let ok20b = support.check_int_comma("3: first g frame", n_g1, n_dol + 1)
+  let ok21 = support.check_int_comma("3: gg row 1 (line 0)", car(cgg), 1)
+  let ok22 = support.check_int_comma("3: G frame", n_G, n_gg + 1)
+  let ok23 = support.check_int_comma("3: G -> last line row 3", car(cG), 3)
 
   // G lands on the model's real trailing empty line (x there is a no-op);
   // k up to "ghi" then x deletes its first char
-  keys(e3, "k")
+  support.keys(e3, "k")
   let n_k2 = quiesce(s3, 150)
   let ck2 = cur_of(sdump(s3))
-  keys(e3, "x")
+  support.keys(e3, "x")
   let n_x = quiesce(s3, 150)
-  let ok24b = check_int("3: k frame (off the empty last line)", n_k2, n_G + 1)
-  let ok24c = check_int("3: k row 2 (line 1)", car(ck2), 2)
-  let ok24 = check_int("3: x frame", n_x, n_k2 + 1)
-  let ok25 = check_str("3: x deleted char at line 1", whole(p_buf(p3)), "abc def\nhi\n")
-  keys(e3, "u")
+  let ok24b = support.check_int_comma("3: k frame (off the empty last line)", n_k2, n_G + 1)
+  let ok24c = support.check_int_comma("3: k row 2 (line 1)", car(ck2), 2)
+  let ok24 = support.check_int_comma("3: x frame", n_x, n_k2 + 1)
+  let ok25 = support.check_str_bar("3: x deleted char at line 1", whole(support.p_buf(p3)), "abc def\nhi\n")
+  support.keys(e3, "u")
   let n_u = quiesce(s3, 150)
-  let ok26 = check_int("3: u frame", n_u, n_x + 1)
-  let ok27 = check_str("3: u restored", whole(p_buf(p3)), "abc def\nghi\n")
+  let ok26 = support.check_int_comma("3: u frame", n_u, n_x + 1)
+  let ok27 = support.check_str_bar("3: u restored", whole(support.p_buf(p3)), "abc def\nghi\n")
 
-  keys(e3, "n")
+  support.keys(e3, "n")
   let n_n = quiesce(s3, 150)
-  let ok28 = check_int("3: n frame (no pattern)", n_n, n_u + 1)
+  let ok28 = support.check_int_comma("3: n frame (no pattern)", n_n, n_u + 1)
   let ok29 = check_true("3: n without pattern says so", support.contains(sdump(s3), "No search pattern"))
 
-  keys(e3, "i")
+  support.keys(e3, "i")
   let n_i = quiesce(s3, 150)
-  keys(e3, "\x1b")
+  support.keys(e3, "\x1b")
   let w6 = wait_esc()
   let n_ie = quiesce(s3, 150)
-  keys(e3, "a")
+  support.keys(e3, "a")
   let n_a = quiesce(s3, 150)
-  keys(e3, "\x1b")
+  support.keys(e3, "\x1b")
   let w7 = wait_esc()
   let n_ae = quiesce(s3, 150)
-  let ok30a = check_int("3: i frame", n_i, n_n + 1)
-  let ok30b = check_int("3: esc frame (insert exit)", n_ie, n_i + 1)
-  let ok30c = check_int("3: a frame", n_a, n_ie + 1)
-  let ok30d = check_int("3: esc frame (second insert exit)", n_ae, n_a + 1)
+  let ok30a = support.check_int_comma("3: i frame", n_i, n_n + 1)
+  let ok30b = support.check_int_comma("3: esc frame (insert exit)", n_ie, n_i + 1)
+  let ok30c = support.check_int_comma("3: a frame", n_a, n_ie + 1)
+  let ok30d = support.check_int_comma("3: esc frame (second insert exit)", n_ae, n_a + 1)
 
-  keys(e3, ":")
+  support.keys(e3, ":")
   let n_col = quiesce(s3, 150)
   let ok32 = check_true("3: : echoes cmdline", support.contains(sdump(s3), "\":\""))
-  keys(e3, "\x1b")
+  support.keys(e3, "\x1b")
   let w8 = wait_esc()
   let n_ce = quiesce(s3, 150)
-  keys(e3, "/")
+  support.keys(e3, "/")
   let n_sl = quiesce(s3, 150)
   let ok33 = check_true("3: / echoes cmdline", support.contains(sdump(s3), "\"/\""))
-  keys(e3, "\x1b")
+  support.keys(e3, "\x1b")
   let w9 = wait_esc()
   let n_se = quiesce(s3, 150)
-  let ok34a = check_int("3: : frame", n_col, n_ae + 1)
-  let ok34b = check_int("3: cmdline esc frame", n_ce, n_col + 1)
-  let ok34c = check_int("3: / frame", n_sl, n_ce + 1)
-  let ok34d = check_int("3: search esc frame", n_se, n_sl + 1)
+  let ok34a = support.check_int_comma("3: : frame", n_col, n_ae + 1)
+  let ok34b = support.check_int_comma("3: cmdline esc frame", n_ce, n_col + 1)
+  let ok34c = support.check_int_comma("3: / frame", n_sl, n_ce + 1)
+  let ok34d = support.check_int_comma("3: search esc frame", n_se, n_sl + 1)
 
   // out-of-list keys: no frames, no changes (R3: d/p/o left this set — they
   // are in-list now; T3: `@` left it too; B1: A became an INSERT entry, so
@@ -415,36 +390,36 @@ fn main() {
   // B3-9b: `?` is now an in-list reverse-search prompt (id 53); `J` (unmapped)
   // took its place, keeping the four-key sample and the same frame assertion.
   let before_d = sdump(s3)
-  let cbefore_d = whole(p_buf(p3))
-  keys(e3, "QJYZ")
+  let cbefore_d = whole(support.p_buf(p3))
+  support.keys(e3, "QJYZ")
   let n_out = quiesce(s3, 250)
-  let ok35 = check_int("3: out-of-list Q/J/Y/Z -> zero frames", n_out, n_se)
-  let ok36 = check_str("3: out-of-list keys change nothing", sdump(s3), before_d)
-  let ok37 = check_str("3: out-of-list keys: content intact", whole(p_buf(p3)), cbefore_d)
+  let ok35 = support.check_int_comma("3: out-of-list Q/J/Y/Z -> zero frames", n_out, n_se)
+  let ok36 = support.check_str_bar("3: out-of-list keys change nothing", sdump(s3), before_d)
+  let ok37 = support.check_str_bar("3: out-of-list keys: content intact", whole(support.p_buf(p3)), cbefore_d)
 
   // ================= 4. :w failure + success =================
   let p4 = mkpair("hi", "f.txt")
-  let b4 = p_buf(p4)
-  let e4 = p_ed(p4)
-  let s4 = p_snk(p4)
+  let b4 = support.p_buf(p4)
+  let e4 = support.p_ed(p4)
+  let s4 = support.p_snk(p4)
   let m0 = quiesce(s4, 200)
 
-  keys(e4, "iZ")
+  support.keys(e4, "iZ")
   let m1 = quiesce(s4, 200)
-  keys(e4, "\x1b")
+  support.keys(e4, "\x1b")
   let w10 = wait_esc()
   let m2 = quiesce(s4, 200)
 
-  keys(e4, ":w /nonexistent-xyz/f.txt\r")
+  support.keys(e4, ":w /nonexistent-xyz/f.txt\r")
   let m3 = quiesce(s4, 250)
   let ok38 = check_true("4: :w failure message row", support.contains(sdump(s4), "cannot write /nonexistent-xyz/f.txt"))
-  let ok39 = check_str("4: buffer intact after failed :w", whole(b4), "Zhi")
+  let ok39 = support.check_str_bar("4: buffer intact after failed :w", whole(b4), "Zhi")
   let ok40 = check_true("4: header still dirty after failed :w", support.contains(sdump(s4), "f.txt *"))
 
-  keys(e4, ":w /tmp/adme-t7-w.txt\r")
+  support.keys(e4, ":w /tmp/adme-t7-w.txt\r")
   let m4 = quiesce(s4, 250)
   let saved = file.read("/tmp/adme-t7-w.txt")
-  let ok41 = check_str("4: :w success writes buffer to disk", saved, "Zhi")
+  let ok41 = support.check_str_bar("4: :w success writes buffer to disk", saved, "Zhi")
   // M3.5: an explicit path is an EXPORT — the file appears on disk but the
   // buffer keeps its own path and its dirty bit (section 8/9 use a bare
   // `:w` to pin the save-point path).
@@ -454,160 +429,160 @@ fn main() {
 
   // ================= 5. :q dirty -> stays; :q! -> exits =================
   let p5 = mkpair("q", "f.txt")
-  let e5 = p_ed(p5)
-  let s5 = p_snk(p5)
+  let e5 = support.p_ed(p5)
+  let s5 = support.p_snk(p5)
   let k0 = quiesce(s5, 200)
 
-  keys(e5, "i!")
+  support.keys(e5, "i!")
   let k1 = quiesce(s5, 200)
-  keys(e5, "\x1b")
+  support.keys(e5, "\x1b")
   let w11 = wait_esc()
   let k2 = quiesce(s5, 200)
 
-  keys(e5, ":q\r")
+  support.keys(e5, ":q\r")
   let k3 = quiesce(s5, 250)
-  let ok44 = check_int("5: :q on dirty buffer does not exit", sexit(s5), 0)
+  let ok44 = support.check_int_comma("5: :q on dirty buffer does not exit", sexit(s5), 0)
   let ok45 = check_true("5: :q dirty message shown", support.contains(sdump(s5), "No write since last change"))
-  keys(e5, "h")
+  support.keys(e5, "h")
   let k4 = quiesce(s5, 200)
-  let ok46 = check_int("5: editor alive after refused :q", k4, k3 + 1)
+  let ok46 = support.check_int_comma("5: editor alive after refused :q", k4, k3 + 1)
 
-  keys(e5, ":q!\r")
+  support.keys(e5, ":q!\r")
   let k5 = quiesce(s5, 250)
-  let ok47 = check_int("5: :q! exits", sexit(s5), 1)
+  let ok47 = support.check_int_comma("5: :q! exits", sexit(s5), 1)
 
   // clean :q exits directly
   let p6 = mkpair("", "f.txt")
-  let e6 = p_ed(p6)
-  let s6 = p_snk(p6)
+  let e6 = support.p_ed(p6)
+  let s6 = support.p_snk(p6)
   let z0 = quiesce(s6, 200)
-  keys(e6, ":q\r")
+  support.keys(e6, ":q\r")
   let z1 = quiesce(s6, 250)
-  let ok48 = check_int("5: :q on clean buffer exits", sexit(s6), 1)
+  let ok48 = support.check_int_comma("5: :q on clean buffer exits", sexit(s6), 1)
 
   // ================= 6. search: /abc, n, n wrap =================
   let p7 = mkpair("zabc qabc\n", "f.txt")
-  let e7 = p_ed(p7)
-  let s7 = p_snk(p7)
+  let e7 = support.p_ed(p7)
+  let s7 = support.p_snk(p7)
   let t0 = quiesce(s7, 200)
 
-  keys(e7, "/abc\r")
+  support.keys(e7, "/abc\r")
   let t1 = quiesce(s7, 250)
   let c7a = cur_of(sdump(s7))
-  let ok49 = check_int("6: /abc -> match row 1 (line 0)", car(c7a), 1)
-  let ok50 = check_int("6: /abc -> match col 1", car(cdr(c7a)), 1)
+  let ok49 = support.check_int_comma("6: /abc -> match row 1 (line 0)", car(c7a), 1)
+  let ok50 = support.check_int_comma("6: /abc -> match col 1", car(cdr(c7a)), 1)
 
-  keys(e7, "n")
+  support.keys(e7, "n")
   let t2 = quiesce(s7, 200)
   let c7b = cur_of(sdump(s7))
-  let ok51 = check_int("6: n -> second match col 6", car(cdr(c7b)), 6)
+  let ok51 = support.check_int_comma("6: n -> second match col 6", car(cdr(c7b)), 6)
 
-  keys(e7, "n")
+  support.keys(e7, "n")
   let t3 = quiesce(s7, 200)
   let c7c = cur_of(sdump(s7))
-  let ok52 = check_int("6: n wraps to first match col 1", car(cdr(c7c)), 1)
+  let ok52 = support.check_int_comma("6: n wraps to first match col 1", car(cdr(c7c)), 1)
 
   // ================= 7. INSERT Backspace family + Enter (fix round 2) ======
   // 7a: row-start Backspace joins lines. The buffer op must delete the
   // "\n" ending the previous line (byte at d-1, len 1) so that mirror,
   // buffer, cursor and undo log stay consistent.
   let pb = mkpair("ab\ncd", "f.txt")
-  let eb = p_ed(pb)
-  let sb = p_snk(pb)
+  let eb = support.p_ed(pb)
+  let sb = support.p_snk(pb)
   let b0 = quiesce(sb, 200)
 
-  keys(eb, "j")
+  support.keys(eb, "j")
   let b1 = quiesce(sb, 150)
-  keys(eb, "i")
+  support.keys(eb, "i")
   let b2q = quiesce(sb, 150)
-  keys(eb, "\x7f")
+  support.keys(eb, "\x7f")
   let b3 = quiesce(sb, 200)
-  let ok53 = check_str("7: row-start bspace joins lines", whole(p_buf(pb)), "abcd")
+  let ok53 = support.check_str_bar("7: row-start bspace joins lines", whole(support.p_buf(pb)), "abcd")
   let cb3 = cur_of(sdump(sb))
-  let ok54 = check_int("7: join cursor row 1", car(cb3), 1)
-  let ok55 = check_int("7: join cursor col 2 (end of prev line)", car(cdr(cb3)), 2)
+  let ok54 = support.check_int_comma("7: join cursor row 1", car(cb3), 1)
+  let ok55 = support.check_int_comma("7: join cursor col 2 (end of prev line)", car(cdr(cb3)), 2)
   let ok56 = check_true("7: screen body shows joined line", support.contains(sdump(sb), "row \"abcd\""))
 
-  keys(eb, "\x1b")
+  support.keys(eb, "\x1b")
   let b4 = quiesce(sb, 250)
-  keys(eb, "u")
+  support.keys(eb, "u")
   let b5 = quiesce(sb, 250)
-  let ok57 = check_str("7: undo restores split (legal undo op)", whole(p_buf(pb)), "ab\ncd")
+  let ok57 = support.check_str_bar("7: undo restores split (legal undo op)", whole(support.p_buf(pb)), "ab\ncd")
 
   // 7b: mirror sync — a follow-up insert must land at the joined cursor
   // (a desynced mirror shifts the offset: probe expectation "abZZcd").
   let pc = mkpair("ab\ncd", "f.txt")
-  let ec = p_ed(pc)
-  let sc = p_snk(pc)
+  let ec = support.p_ed(pc)
+  let sc = support.p_snk(pc)
   let c00 = quiesce(sc, 200)
-  keys(ec, "j")
+  support.keys(ec, "j")
   let c01 = quiesce(sc, 150)
-  keys(ec, "i")
+  support.keys(ec, "i")
   let c02 = quiesce(sc, 150)
-  keys(ec, "\x7f")
+  support.keys(ec, "\x7f")
   let c03 = quiesce(sc, 200)
-  keys(ec, "ZZ")
+  support.keys(ec, "ZZ")
   let c04 = quiesce(sc, 200)
-  let ok58 = check_str("7: insert after join at correct offset", whole(p_buf(pc)), "abZZcd")
-  keys(ec, "\x1b")
+  let ok58 = support.check_str_bar("7: insert after join at correct offset", whole(support.p_buf(pc)), "abZZcd")
+  support.keys(ec, "\x1b")
   let c05 = quiesce(sc, 250)
 
   // 7c: Backspace at buffer (0,0) stays a no-op and the editor stays alive
   let pd = mkpair("ab\ncd", "f.txt")
-  let ed7 = p_ed(pd)
-  let sd = p_snk(pd)
+  let ed7 = support.p_ed(pd)
+  let sd = support.p_snk(pd)
   let d0 = quiesce(sd, 200)
-  keys(ed7, "i")
+  support.keys(ed7, "i")
   let d1 = quiesce(sd, 150)
-  keys(ed7, "\x7f")
+  support.keys(ed7, "\x7f")
   let d2 = quiesce(sd, 200)
-  let ok59 = check_str("7: bspace at (0,0) no-op", whole(p_buf(pd)), "ab\ncd")
-  keys(ed7, "X")
+  let ok59 = support.check_str_bar("7: bspace at (0,0) no-op", whole(support.p_buf(pd)), "ab\ncd")
+  support.keys(ed7, "X")
   let d3 = quiesce(sd, 200)
-  let ok60 = check_str("7: alive after no-op bspace (insert at 0)", whole(p_buf(pd)), "Xab\ncd")
-  keys(ed7, "\x1b")
+  let ok60 = support.check_str_bar("7: alive after no-op bspace (insert at 0)", whole(support.p_buf(pd)), "Xab\ncd")
+  support.keys(ed7, "\x1b")
   let d4 = quiesce(sd, 250)
 
   // 7d: INSERT Enter control — split at dot, cursor to the new line start
   let pe = mkpair("ab\ncd", "f.txt")
-  let ee = p_ed(pe)
-  let se = p_snk(pe)
+  let ee = support.p_ed(pe)
+  let se = support.p_snk(pe)
   let e00 = quiesce(se, 200)
-  keys(ee, "i")
+  support.keys(ee, "i")
   let e01 = quiesce(se, 150)
-  keys(ee, "X")
+  support.keys(ee, "X")
   let e02 = quiesce(se, 150)
-  keys(ee, "\r")
+  support.keys(ee, "\r")
   let e03 = quiesce(se, 200)
   let ce3 = cur_of(sdump(se))
-  let ok61 = check_int("7: enter -> new line row 2", car(ce3), 2)
-  let ok62 = check_int("7: enter -> new line col 0", car(cdr(ce3)), 0)
-  keys(ee, "Y")
+  let ok61 = support.check_int_comma("7: enter -> new line row 2", car(ce3), 2)
+  let ok62 = support.check_int_comma("7: enter -> new line col 0", car(cdr(ce3)), 0)
+  support.keys(ee, "Y")
   let e04 = quiesce(se, 200)
-  let ok63 = check_str("7: insert after enter at correct offset", whole(p_buf(pe)), "X\nYab\ncd")
-  keys(ee, "\x1b")
+  let ok63 = support.check_str_bar("7: insert after enter at correct offset", whole(support.p_buf(pe)), "X\nYab\ncd")
+  support.keys(ee, "\x1b")
   let e05 = quiesce(se, 250)
 
   // 7e: Enter at line start — splits out an empty line above the old
   // content; the cursor follows the post-split text down (vim model), so
   // the typed Z lands on line 2, not on the empty line.
   let pf = mkpair("ab\ncd", "f.txt")
-  let ef = p_ed(pf)
-  let sf = p_snk(pf)
+  let ef = support.p_ed(pf)
+  let sf = support.p_snk(pf)
   let f0 = quiesce(sf, 200)
-  keys(ef, "j")
+  support.keys(ef, "j")
   let f1 = quiesce(sf, 150)
-  keys(ef, "i")
+  support.keys(ef, "i")
   let f2 = quiesce(sf, 150)
-  keys(ef, "\r")
+  support.keys(ef, "\r")
   let f3 = quiesce(sf, 200)
   let cf3 = cur_of(sdump(sf))
-  let ok64 = check_int("7: enter at line start -> row 3", car(cf3), 3)
-  let ok65 = check_int("7: enter at line start -> col 0", car(cdr(cf3)), 0)
-  keys(ef, "Z")
+  let ok64 = support.check_int_comma("7: enter at line start -> row 3", car(cf3), 3)
+  let ok65 = support.check_int_comma("7: enter at line start -> col 0", car(cdr(cf3)), 0)
+  support.keys(ef, "Z")
   let f4 = quiesce(sf, 200)
-  let ok66 = check_str("7: insert after line-start enter at correct offset", whole(p_buf(pf)), "ab\n\nZcd")
-  keys(ef, "\x1b")
+  let ok66 = support.check_str_bar("7: insert after line-start enter at correct offset", whole(support.p_buf(pf)), "ab\n\nZcd")
+  support.keys(ef, "\x1b")
   let f5 = quiesce(sf, 250)
 
     // ================= 8. M1.5 U1: ctrl+r redo + dirty placement =============
@@ -617,41 +592,41 @@ fn main() {
   // passes again — the dirty bit the cmdline gate reads must track
   // undo/redo, not just edits.
   let p8 = mkpair("ab\ncd", "/tmp/adme-u1-t8.txt")
-  let e8 = p_ed(p8)
-  let s8 = p_snk(p8)
+  let e8 = support.p_ed(p8)
+  let s8 = support.p_snk(p8)
   let g0 = quiesce(s8, 200)
   // establish the saved point explicitly (the seeding BInsert is itself a
   // transaction, so without this the pair starts dirty): `:w` to /tmp and
   // remove the file at the end, section-4 style.
-  keys(e8, ":w /tmp/adme-u1-t8.txt\r")   // M3.5 export: bytes out, no state change
+  support.keys(e8, ":w /tmp/adme-u1-t8.txt\r")   // M3.5 export: bytes out, no state change
   let g0a = quiesce(s8, 250)
-  keys(e8, ":w\r")                       // the save point still needs a bare :w
+  support.keys(e8, ":w\r")                       // the save point still needs a bare :w
   let g0b = quiesce(s8, 250)
 
-  keys(e8, "x")
+  support.keys(e8, "x")
   let g1 = quiesce(s8, 200)
-  let ok67 = check_str("8: x deletes the char", whole(p_buf(p8)), "b\ncd")
+  let ok67 = support.check_str_bar("8: x deletes the char", whole(support.p_buf(p8)), "b\ncd")
   let ok68 = check_true("8: header shows dirty after x", support.contains(sdump(s8), "u1-t8.txt *"))
 
-  keys(e8, "u")
+  support.keys(e8, "u")
   let g2 = quiesce(s8, 200)
-  let ok69 = check_str("8: u restores the bytes", whole(p_buf(p8)), "ab\ncd")
+  let ok69 = support.check_str_bar("8: u restores the bytes", whole(support.p_buf(p8)), "ab\ncd")
       let ok70 = check_true("8: undo back to the saved state clears the star",
     support.contains(sdump(s8), "u1-t8.txt *") == false)
 
-  keys(e8, "\x12")
+  support.keys(e8, "\x12")
   let g3 = quiesce(s8, 250)
-  let ok71 = check_str("8: ctrl+r redoes the delete", whole(p_buf(p8)), "b\ncd")
+  let ok71 = support.check_str_bar("8: ctrl+r redoes the delete", whole(support.p_buf(p8)), "b\ncd")
   let ok72 = check_true("8: redo past the save point marks dirty again",
     support.contains(sdump(s8), "u1-t8.txt *"))
 
-  keys(e8, "u")
+  support.keys(e8, "u")
   let g4 = quiesce(s8, 200)
-  keys(e8, "\x1b")
+  support.keys(e8, "\x1b")
   let g5 = wait_esc()
-  keys(e8, ":q\r")
+  support.keys(e8, ":q\r")
   let g6 = quiesce(s8, 250)
-    let ok73 = check_int("8: :q passes once undo returns to the saved state", sexit(s8), 1)
+    let ok73 = support.check_int_comma("8: :q passes once undo returns to the saved state", sexit(s8), 1)
   let rm8 = file.remove("/tmp/adme-u1-t8.txt")
 
   // ========= 9. M1.5 U1-W2: save-point round trips + the `:q` gate =========
@@ -662,143 +637,143 @@ fn main() {
   // header AND make `:q` refuse, and u+ctrl+r back to the save point is clean
   // again (`:q` exits).
   let p9 = mkpair("abcd", "/tmp/adme-u1-w9.txt")
-  let e9 = p_ed(p9)
-  let s9 = p_snk(p9)
+  let e9 = support.p_ed(p9)
+  let s9 = support.p_snk(p9)
   let n0 = quiesce(s9, 200)
-  keys(e9, ":w /tmp/adme-u1-w9.txt\r") // M3.5 export first (state untouched)
+  support.keys(e9, ":w /tmp/adme-u1-w9.txt\r") // M3.5 export first (state untouched)
   let n0b = quiesce(s9, 250)
-  keys(e9, ":w\r")                     // save point = the seeding txn
+  support.keys(e9, ":w\r")                     // save point = the seeding txn
   let n1 = quiesce(s9, 250)
-  keys(e9, "x")                        // edit 1 -> "bcd"
+  support.keys(e9, "x")                        // edit 1 -> "bcd"
   let n2 = quiesce(s9, 200)
-  keys(e9, "x")                        // edit 2 -> "cd"
+  support.keys(e9, "x")                        // edit 2 -> "cd"
   let n3 = quiesce(s9, 200)
-  let ok74 = check_str("9: two edits applied", whole(p_buf(p9)), "cd")
-  keys(e9, "u")
+  let ok74 = support.check_str_bar("9: two edits applied", whole(support.p_buf(p9)), "cd")
+  support.keys(e9, "u")
   let n4 = quiesce(s9, 200)
-  keys(e9, "u")
+  support.keys(e9, "u")
   let n5 = quiesce(s9, 200)
-  let ok75 = check_str("9: u u walks back to the saved bytes", whole(p_buf(p9)), "abcd")
+  let ok75 = support.check_str_bar("9: u u walks back to the saved bytes", whole(support.p_buf(p9)), "abcd")
   let ok76 = check_true("9: undo to the save point clears the star",
     support.contains(sdump(s9), "u1-w9.txt *") == false)
   // Re-save at a deeper state, then undo below it and make TWO fresh edits:
   // back at the saved depth, different bytes.
-  keys(e9, "x")
+  support.keys(e9, "x")
   let n6 = quiesce(s9, 200)
-  keys(e9, "x")
+  support.keys(e9, "x")
   let n7 = quiesce(s9, 200)
-  keys(e9, ":w\r")                     // save point = the "cd" stack
+  support.keys(e9, ":w\r")                     // save point = the "cd" stack
   let n8 = quiesce(s9, 250)
   let ok77 = check_true("9: re-saved at the deeper state (star gone)",
     support.contains(sdump(s9), "u1-w9.txt *") == false)
-  keys(e9, "u")
+  support.keys(e9, "u")
   let n9 = quiesce(s9, 200)
-  keys(e9, "u")
+  support.keys(e9, "u")
   let n10 = quiesce(s9, 200)
-  keys(e9, "$aQ")
+  support.keys(e9, "$aQ")
   let n11 = quiesce(s9, 200)
-  keys(e9, "\x1b")
+  support.keys(e9, "\x1b")
   let w91 = wait_esc()
-  keys(e9, "$aW")
+  support.keys(e9, "$aW")
   let n12 = quiesce(s9, 200)
-  keys(e9, "\x1b")
+  support.keys(e9, "\x1b")
   let w92 = wait_esc()
-  let ok78 = check_str("9: same depth as the save point, different bytes",
-    whole(p_buf(p9)), "abcdQW")
+  let ok78 = support.check_str_bar("9: same depth as the save point, different bytes",
+    whole(support.p_buf(p9)), "abcdQW")
   let ok79 = check_true("9: ... the header shows dirty", support.contains(sdump(s9), "u1-w9.txt *"))
-  keys(e9, ":q\r")
+  support.keys(e9, ":q\r")
   let n13 = quiesce(s9, 250)
-  let ok80 = check_int("9: :q is REFUSED at the same-depth dirty state", sexit(s9), 0)
+  let ok80 = support.check_int_comma("9: :q is REFUSED at the same-depth dirty state", sexit(s9), 0)
   let ok81 = check_true("9: ... with the guard message",
     support.contains(sdump(s9), "No write since last change"))
     // W5: u + ctrl+r each once. The ack's anchor is where the replayed txn
   // sits, so the dot must MOVE there — park it at col 0 first, otherwise a
   // stale dot would satisfy the check and a lost anchor would go unnoticed.
-  keys(e9, ":w\r")                     // save point = the newest txn
+  support.keys(e9, ":w\r")                     // save point = the newest txn
   let n14 = quiesce(s9, 250)
   let ok82 = check_true("9: re-save clears the star", support.contains(sdump(s9), "u1-w9.txt *") == false)
-  keys(e9, "0")                        // park the dot at col 0
+  support.keys(e9, "0")                        // park the dot at col 0
   let n14b = quiesce(s9, 150)
-  keys(e9, "u")
+  support.keys(e9, "u")
   let n15 = quiesce(s9, 200)
   let ok83 = check_true("9: u past the save point dirties again",
     support.contains(sdump(s9), "u1-w9.txt *"))
   let cu9 = cur_of(sdump(s9))
-  let ok84 = check_int("9: u anchors the dot at the undone insert (col 5)", car(cdr(cu9)), 5)
-  keys(e9, "0")                        // park again for the redo
+  let ok84 = support.check_int_comma("9: u anchors the dot at the undone insert (col 5)", car(cdr(cu9)), 5)
+  support.keys(e9, "0")                        // park again for the redo
   let n15b = quiesce(s9, 150)
-  keys(e9, "\x12")
+  support.keys(e9, "\x12")
   let n16 = quiesce(s9, 250)
   let ok85 = check_true("9: ctrl+r back to the save point clears the star",
     support.contains(sdump(s9), "u1-w9.txt *") == false)
-  let ok86 = check_str("9: ... the redone bytes are back", whole(p_buf(p9)), "abcdQW")
+  let ok86 = support.check_str_bar("9: ... the redone bytes are back", whole(support.p_buf(p9)), "abcdQW")
   let cr9 = cur_of(sdump(s9))
-  let ok87 = check_int("9: redo anchors the dot at the replayed insert (col 5)", car(cdr(cr9)), 5)
+  let ok87 = support.check_int_comma("9: redo anchors the dot at the replayed insert (col 5)", car(cdr(cr9)), 5)
   let ok88 = check_true("9: ... the redone dot is inside the buffer (col < 6)",
-    car(cdr(cr9)) < str.length(whole(p_buf(p9))))
-  keys(e9, ":q\r")
+    car(cdr(cr9)) < str.length(whole(support.p_buf(p9))))
+  support.keys(e9, ":q\r")
   let n17 = quiesce(s9, 250)
-  let ok89 = check_int("9: :q passes once the save point is current", sexit(s9), 1)
+  let ok89 = support.check_int_comma("9: :q passes once the save point is current", sexit(s9), 1)
   let rm9 = file.remove("/tmp/adme-u1-w9.txt")
 
   // ================= 10. M2-T1: `:` addresses + regex `/` =================
   // text = "alpha\nbeta\ngamma\n" (17 bytes, 4 lines — the trailing \n opens
   // an empty 4th line). Row/col are 1-based on the screen dump.
   let p10 = mkpair("alpha\nbeta\ngamma\n", "/tmp/adme-t1-addr.txt")
-  let e10 = p_ed(p10)
-  let s10 = p_snk(p10)
+  let e10 = support.p_ed(p10)
+  let s10 = support.p_snk(p10)
   let t10 = quiesce(s10, 200)
 
-  keys(e10, ":3\r")
+  support.keys(e10, ":3\r")
   let u10 = quiesce(s10, 250)
   let c10 = cur_of(sdump(s10))
-  let ok90 = check_int("10: :3 goes to line 3 (row 3)", car(c10), 3)
-  let ok91 = check_int("10: ... column 0 (line start)", car(cdr(c10)), 0)
+  let ok90 = support.check_int_comma("10: :3 goes to line 3 (row 3)", car(c10), 3)
+  let ok91 = support.check_int_comma("10: ... column 0 (line start)", car(cdr(c10)), 0)
 
-  keys(e10, ":$\r")
+  support.keys(e10, ":$\r")
   let u11 = quiesce(s10, 250)
   let c11 = cur_of(sdump(s10))
-  let ok92 = check_int("10: :$ goes to the last line (row 4)", car(c11), 4)
+  let ok92 = support.check_int_comma("10: :$ goes to the last line (row 4)", car(c11), 4)
 
-  keys(e10, ":1+1\r")
+  support.keys(e10, ":1+1\r")
   let u12 = quiesce(s10, 250)
   let c12 = cur_of(sdump(s10))
-  let ok93 = check_int("10: :1+1 is the relative address (row 2)", car(c12), 2)
+  let ok93 = support.check_int_comma("10: :1+1 is the relative address (row 2)", car(c12), 2)
 
   // `a.b`: `.` eats '\n', so the first hit starts at byte 4 ('a' of alpha)
   // and spans the newline — a literal search would find nothing at all.
-  keys(e10, "/a.b\r")
+  support.keys(e10, "/a.b\r")
   let u13 = quiesce(s10, 250)
   let c13 = cur_of(sdump(s10))
-  let ok94 = check_int("10: /a.b is a regex hit (row 1 = where 'a' is)", car(c13), 1)
-  let ok95 = check_int("10: ... at the match head (col 4)", car(cdr(c13)), 4)
+  let ok94 = support.check_int_comma("10: /a.b is a regex hit (row 1 = where 'a' is)", car(c13), 1)
+  let ok95 = support.check_int_comma("10: ... at the match head (col 4)", car(cdr(c13)), 4)
 
   // M2-T2 adapted this pair (was: ":2d says the verb is not supported" + "changed
   // nothing"). `d` IS implemented now, so the same slot checks the real thing —
   // the deletion is visible in the frame AND in the bytes; the unsupported-verb
   // invariant moved to `:s` (ok99) and to test/m2_t2_test.ta §B.
-  keys(e10, ":2d\r")
+  support.keys(e10, ":2d\r")
   let u14 = quiesce(s10, 250)
   let ok96 = check_true("10: :2d reports the deleted bytes", support.contains(sdump(s10), "d: 5 bytes"))
-  let ok97 = check_str("10: ... and line 2 is gone from the buffer", whole(p_buf(p10)), "alpha\ngamma\n")
+  let ok97 = support.check_str_bar("10: ... and line 2 is gone from the buffer", whole(support.p_buf(p10)), "alpha\ngamma\n")
 
-  keys(e10, ":9\r")
+  support.keys(e10, ":9\r")
   let u15 = quiesce(s10, 250)
   let ok98 = check_true("10: :9 is out of range", support.contains(sdump(s10), "Address out of range"))
 
-    keys(e10, ":1,2s/a/b/\r")
+    support.keys(e10, ":1,2s/a/b/\r")
   let u16 = quiesce(s10, 250)
   let ok99 = check_true("10: :1,2s/a/b/ substitutes (M2-T3; was `Not supported yet: s`)", support.contains(sdump(s10), "s: 2 subs"))
 
   // s 真的改了文本，先撤回去，让下面的 `:w` 断言还是原三条文本。
-  keys(e10, "u")
+  support.keys(e10, "u")
   quiesce(s10, 250)
 
       // M2-T2: the file now holds what the buffer holds (the `:2d` above is real),
   // which is exactly what this check is about — `:w` still reaches the save path.
-  keys(e10, ":w\r")
+  support.keys(e10, ":w\r")
   let u17 = quiesce(s10, 250)
-  let ok100 = check_str("10: :w still saves (APass -> cmd path)", file.read("/tmp/adme-t1-addr.txt"), "alpha\ngamma\n")
+  let ok100 = support.check_str_bar("10: :w still saves (APass -> cmd path)", file.read("/tmp/adme-t1-addr.txt"), "alpha\ngamma\n")
   let rm10 = file.remove("/tmp/adme-t1-addr.txt")
 
   // ================= verdict =================

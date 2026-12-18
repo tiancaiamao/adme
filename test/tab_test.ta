@@ -35,31 +35,7 @@ import "adme:app/renderer"
 import "adme:app/view"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
-
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_str(label, got, want) {
-  let pass = str.eq(got, want)
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> " (strings differ)")
-    print("---- got ----")
-    print(got)
-    print("---- want ----")
-    print(want)
-  }
-  if pass { 1 } else { 0 }
-}
+import "adme:test/support"
 
 // ---- small string helpers (same style as test/screen_test.ta) ----
 
@@ -163,58 +139,58 @@ fn want_rows() {
 
 fn main() {
   // ================= view.ta: the tab stop is one named constant ==========
-  let ok1 = check_int("TAB_STOP is 8 columns", view.TAB_STOP, 8)
-  let ok2 = check_int("tab advance from col 0", view.tabw(0), 8)
-  let ok3 = check_int("tab advance from col 5 (alpha)", view.tabw(5), 3)
-  let ok4 = check_int("tab advance from col 7 (after CJK)", view.tabw(7), 1)
-  let ok5 = check_int("tab advance on an exact stop is a full stop", view.tabw(8), 8)
-  let ok6 = check_int("advw(tab) is the tab stop, not 1", view.advw(9, 5), 3)
-  let ok7 = check_int("advw(ascii) stays 1", view.advw(97, 5), 1)
-  let ok8 = check_int("advw(CJK) stays 2", view.advw(20013, 5), 2)
+  let ok1 = support.check_int_comma("TAB_STOP is 8 columns", view.TAB_STOP, 8)
+  let ok2 = support.check_int_comma("tab advance from col 0", view.tabw(0), 8)
+  let ok3 = support.check_int_comma("tab advance from col 5 (alpha)", view.tabw(5), 3)
+  let ok4 = support.check_int_comma("tab advance from col 7 (after CJK)", view.tabw(7), 1)
+  let ok5 = support.check_int_comma("tab advance on an exact stop is a full stop", view.tabw(8), 8)
+  let ok6 = support.check_int_comma("advw(tab) is the tab stop, not 1", view.advw(9, 5), 3)
+  let ok7 = support.check_int_comma("advw(ascii) stays 1", view.advw(97, 5), 1)
+  let ok8 = support.check_int_comma("advw(CJK) stays 2", view.advw(20013, 5), 2)
 
   // ================= view.ta: widths/columns are tab-aware ================
-  let ok9 = check_int("width alpha<TAB>beta = 12", view.width("alpha\tbeta"), 12)
-  let ok10 = check_int("width <TAB>x = 9", view.width("\tx"), 9)
-  let ok11 = check_int("col_of_byte before tab", view.col_of_byte("alpha\tbeta", 5), 5)
-  let ok12 = check_int("col_of_byte after tab (alpha=5, tab->8)",
+  let ok9 = support.check_int_comma("width alpha<TAB>beta = 12", view.width("alpha\tbeta"), 12)
+  let ok10 = support.check_int_comma("width <TAB>x = 9", view.width("\tx"), 9)
+  let ok11 = support.check_int_comma("col_of_byte before tab", view.col_of_byte("alpha\tbeta", 5), 5)
+  let ok12 = support.check_int_comma("col_of_byte after tab (alpha=5, tab->8)",
     view.col_of_byte("alpha\tbeta", 6), 8)
-  let ok13 = check_int("col_of_byte one char past the tab", view.col_of_byte("alpha\tbeta", 7), 9)
-  let ok14 = check_int("col_of_byte at line end", view.col_of_byte("alpha\tbeta", 10), 12)
+  let ok13 = support.check_int_comma("col_of_byte one char past the tab", view.col_of_byte("alpha\tbeta", 7), 9)
+  let ok14 = support.check_int_comma("col_of_byte at line end", view.col_of_byte("alpha\tbeta", 10), 12)
   // CJK + tab: the tab stop is computed from DISPLAY columns (中 takes 2).
-  let ok15 = check_int("width CJK<TAB>x = 9", view.width(WIDE <> "\tx"), 9)
-  let ok16 = check_int("col_of_byte after CJK", view.col_of_byte(WIDE <> "\tx", 3), 2)
-  let ok17 = check_int("col_of_byte after CJK+tab (=8, not 3)",
+  let ok15 = support.check_int_comma("width CJK<TAB>x = 9", view.width(WIDE <> "\tx"), 9)
+  let ok16 = support.check_int_comma("col_of_byte after CJK", view.col_of_byte(WIDE <> "\tx", 3), 2)
+  let ok17 = support.check_int_comma("col_of_byte after CJK+tab (=8, not 3)",
     view.col_of_byte(WIDE <> "\tx", 4), 8)
-  let ok18 = check_int("col_of_byte CJK+tab+x end",
+  let ok18 = support.check_int_comma("col_of_byte CJK+tab+x end",
     view.col_of_byte(WIDE <> "\tx", 5), 9)
 
   // ================= screen.truncate: expand + truncate, one pass =========
-  let ok19 = check_str("expand alpha<TAB>beta", screen.truncate("alpha\tbeta", 80), "alpha   beta")
-  let ok20 = check_str("expand leading tab", screen.truncate("\tx", 80), rep(" ", 8) <> "x")
-  let ok21 = check_str("expand two tabs", screen.truncate("\t\tx", 80),
+  let ok19 = support.check_str_dump("expand alpha<TAB>beta", screen.truncate("alpha\tbeta", 80), "alpha   beta")
+  let ok20 = support.check_str_dump("expand leading tab", screen.truncate("\tx", 80), rep(" ", 8) <> "x")
+  let ok21 = support.check_str_dump("expand two tabs", screen.truncate("\t\tx", 80),
     rep(" ", 16) <> "x")
-  let ok22 = check_int("no raw tab in display text",
+  let ok22 = support.check_int_comma("no raw tab in display text",
     count_sub(screen.truncate("a" <> TAB <> TAB <> "b", 80), TAB), 0)
   // Truncation boundary is measured in EXPANDED columns (§4.8: no wrap).
-  let ok23 = check_str("truncate cuts inside the expanded tab's spaces",
+  let ok23 = support.check_str_dump("truncate cuts inside the expanded tab's spaces",
     screen.truncate("abc\tdef", 7), "abc")
-  let ok24 = check_str("tab fits exactly to the edge", screen.truncate("abc\tdef", 8), "abc     ")
-  let ok25 = check_str("char after the tab fits", screen.truncate("abc\tdef", 9), "abc     d")
+  let ok24 = support.check_str_dump("tab fits exactly to the edge", screen.truncate("abc\tdef", 8), "abc     ")
+  let ok25 = support.check_str_dump("char after the tab fits", screen.truncate("abc\tdef", 9), "abc     d")
   // 70 a's then a tab: stop 70 -> next stop 72 (2 spaces), then 'b'.
-  let ok26 = check_str("long line: tab cannot fit at the cut -> dropped",
+  let ok26 = support.check_str_dump("long line: tab cannot fit at the cut -> dropped",
     screen.truncate(rep("a", 70) <> TAB <> "b", 71), rep("a", 70))
-  let ok27 = check_str("long line: tab fills to the cut",
+  let ok27 = support.check_str_dump("long line: tab fills to the cut",
     screen.truncate(rep("a", 70) <> TAB <> "b", 72),
     rep("a", 70) <> "  ")
-  let ok28 = check_str("long line: 20-col cut of a 70-col prefix",
+  let ok28 = support.check_str_dump("long line: 20-col cut of a 70-col prefix",
     screen.truncate(rep("a", 70) <> TAB <> "b", 20), rep("a", 20))
-  let ok29 = check_str("CJK+tab expands from the display column",
+  let ok29 = support.check_str_dump("CJK+tab expands from the display column",
     screen.truncate(WIDE <> "\tx", 80), WIDE <> rep(" ", 6) <> "x")
-  let ok30 = check_str("CJK+tab: truncated to the stop",
+  let ok30 = support.check_str_dump("CJK+tab: truncated to the stop",
     screen.truncate(WIDE <> "\tx", 8), WIDE <> rep(" ", 6))
 
   // ================= Screen: rows + caret share the expanded columns ======
-  let ok31 = check_str("screen dump: rows expanded, caret on the expanded column",
+  let ok31 = support.check_str_dump("screen dump: rows expanded, caret on the expanded column",
     screen.dump(tsrc()),
     "screen 7 20\nheader \"NORMAL Makefile\" -\nbody 4\n"
       <> "row \"alpha   beta\" -\n"
@@ -225,23 +201,23 @@ fn main() {
 
   // ================= renderer: frame bytes are the expanded screen ========
   let fr = renderer.render(tsrc())
-  let ok32 = check_int("frame carries no raw tab byte", count_sub(fr, TAB), 0)
-  let ok33 = check_str("frame rows == expanded rows, in screen order",
+  let ok32 = support.check_int_comma("frame carries no raw tab byte", count_sub(fr, TAB), 0)
+  let ok33 = support.check_str_dump("frame rows == expanded rows, in screen order",
     strip(fr), "NORMAL Makefile" <> want_rows() <> "")
-  let ok34 = check_str("caret CUP = 1 + expanded columns before the caret (8 -> 9)",
+  let ok34 = support.check_str_dump("caret CUP = 1 + expanded columns before the caret (8 -> 9)",
     suffix(fr, 12), "\x1b[2;9H\x1b[?25h")
   // A caret BEFORE the tab is unaffected by it (byte 3 = after "alp" -> col
   // 3 -> CUP col 4): the tab only moves what comes after it.
-  let ok35 = check_str("caret before the tab keeps its own column",
+  let ok35 = support.check_str_dump("caret before the tab keeps its own column",
     suffix(renderer.render(screen.build(7, 20, "Makefile", tablines(), 0, 0, 3, "", "", 0, nil, "normal")), 12),
     "\x1b[2;4H\x1b[?25h")
   // A caret on the CJK+tab line, one char past the tab (byte 9 = before "x"):
   // 中 occupies cols 0-1, the tab jumps 2 -> 8, so the caret column is 8.
-  let ok36 = check_str("CJK+tab caret CUP column",
+  let ok36 = support.check_str_dump("CJK+tab caret CUP column",
     suffix(renderer.render(screen.build(7, 20, "Makefile", tablines(), 0, 3, 9, "", "", 0, nil, "normal")), 12),
     "\x1b[5;9H\x1b[?25h")
   // Long tab line truncated to the window: 20 a's, no tab, caret clamped.
-  let ok37 = check_str("truncated tab line renders as the cut prefix",
+  let ok37 = support.check_str_dump("truncated tab line renders as the cut prefix",
     strip(renderer.render(screen.build(4, 20, "long.txt",
       cons(rep("a", 70) <> TAB <> "b", nil),
       0, 0, 70, "", "", 0, nil, "normal"))),
@@ -252,7 +228,7 @@ fn main() {
   // row: "beta" starts at expanded col 8, and the caret (byte 6) is at 8 as
   // well -> row text, highlight run and caret all share one coordinate space.
   // (Before the fix the run said 6:4 while the terminal drew "beta" at 9.)
-  let ok38 = check_str("search run + caret on the expanded columns of a tab row",
+  let ok38 = support.check_str_dump("search run + caret on the expanded columns of a tab row",
     screen.dump(screen.build(4, 20, "t.txt", cons("alpha" <> TAB <> "beta", nil),
       0, 0, 6, "", "", 0, cons(screen.Hit(0, 6, 10), nil), "normal")),
     "screen 4 20\nheader \"NORMAL t.txt\" -\nbody 1\n"

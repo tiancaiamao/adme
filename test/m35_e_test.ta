@@ -7,6 +7,7 @@ import "adme:app/buffer"
 import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeRep {
   PR3(a: String, b: Int, c: Int)
 }
@@ -63,11 +64,6 @@ fn pair(txt) {
   cons(buf, cons(editor.start(buf, snk, "f.txt", 0, 8, 40), cons(snk, nil)))
 }
 
-fn ed(p) { car(cdr(p)) }
-fn psnk(p) { car(cdr(cdr(p))) }
-
-fn press(p, s) { send(ed(p), editor.Bytes(s)) }
-
 fn cur(d) { cur_walk(str.split(d, "\n")) }
 fn cur_walk(ls) {
   match ls {
@@ -90,12 +86,12 @@ fn txlen(t) { match t { nil -> 0; cons(_, x) -> 1 + txlen(x) } }
 
 fn cell(txt, before, after, row, col) {
   let p = pair(txt)
-  press(p, before)
-  quiesce(psnk(p))
-  let a = dump(psnk(p))
-  press(p, after)
-  quiesce(psnk(p))
-  let b = dump(psnk(p))
+  support.press(p, before)
+  quiesce(support.p_snk(p))
+  let a = dump(support.p_snk(p))
+  support.press(p, after)
+  quiesce(support.p_snk(p))
+  let b = dump(support.p_snk(p))
   let got = cons(crow(b), cons(ccol(b), nil))
   // M3.5 gutter: digits(total lines) + 1 = 2 columns in every fixture here
   let want = cons(row, cons(col + 2, nil))
@@ -129,22 +125,22 @@ fn main() {
 
   // pure move: no undo entry, no dirty marker, exactly one new frame.
   let p = pair("alpha beta")
-  quiesce(psnk(p))
-  let f0 = frames(psnk(p))
+  quiesce(support.p_snk(p))
+  let f0 = frames(support.p_snk(p))
   let t0 = txns(car(p))
-  press(p, "e")
-  quiesce(psnk(p))
-  let d = dump(psnk(p))
+  support.press(p, "e")
+  quiesce(support.p_snk(p))
+  let d = dump(support.p_snk(p))
   let ok9 = if txns(car(p)) == t0 { 1 } else { print("FAIL - undo entry added"); 0 }
-  let ok10 = if frames(psnk(p)) == f0 + 1 { 1 } else { print("FAIL - frame count " <> str.from_int(f0) <> " -> " <> str.from_int(frames(psnk(p)))); 0 }
+  let ok10 = if frames(support.p_snk(p)) == f0 + 1 { 1 } else { print("FAIL - frame count " <> str.from_int(f0) <> " -> " <> str.from_int(frames(support.p_snk(p)))); 0 }
   let ok11 = if str.index_of(d, "NORMAL f.txt") >= 0 { 1 } else { print("FAIL - dirty marker"); 0 }
   // empty buffer: no-op, still one frame
   let q = pair("")
-  quiesce(psnk(q))
-  let f1 = frames(psnk(q))
-  press(q, "e")
-  quiesce(psnk(q))
-  let ok12 = if frames(psnk(q)) == f1 + 1 { 1 } else { print("FAIL - empty buffer e " <> str.from_int(f1) <> " -> " <> str.from_int(frames(psnk(q)))); 0 }
+  quiesce(support.p_snk(q))
+  let f1 = frames(support.p_snk(q))
+  support.press(q, "e")
+  quiesce(support.p_snk(q))
+  let ok12 = if frames(support.p_snk(q)) == f1 + 1 { 1 } else { print("FAIL - empty buffer e " <> str.from_int(f1) <> " -> " <> str.from_int(frames(support.p_snk(q)))); 0 }
 
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 + ok11 + ok12
   if total == NCHECKS { print("PASS") } else {

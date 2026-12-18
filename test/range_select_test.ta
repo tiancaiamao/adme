@@ -125,18 +125,12 @@ fn mk(txt) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
-fn p_buf(p) { car(p) }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
-
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-
 // a clean start: Esc drops any selection, gg lands on line 1 column 0, then
 // the case's keys arrive as ONE batch.
 fn at(ed, snk, s) {
-  keys(ed, "\x1b")
+  support.keys(ed, "\x1b")
   let _e = recv_after(250)
-  keys(ed, "gg" <> s)
+  support.keys(ed, "gg" <> s)
   let _t = recv_after(350)
   sdump(snk)
 }
@@ -144,27 +138,7 @@ fn at(ed, snk, s) {
 // fresh_frame: the expected V-path frame from the same clean fixture.
 fn fresh_frame(s) {
   let p = mk(FIX)
-  at(p_ed(p), p_snk(p), s)
-}
-
-fn check_str(label, got, want) {
-  let ok = str.eq(got, want)
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got '"
-      <> got <> "', want '" <> want <> "'")
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_bool(label, ok) {
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if ok { 1 } else { 0 }
+  at(support.p_ed(p), support.p_snk(p), s)
 }
 
 fn no_runs(d) {
@@ -177,52 +151,52 @@ fn main() {
   // R: one editor for the frame assertions, a second for V j j, and a third
   //    for the delete — a mutation must never leak into a later assertion.
   let pR = mk(FIX)
-  let dR = at(p_ed(pR), p_snk(pR), ":1,3\r")
+  let dR = at(support.p_ed(pR), support.p_snk(pR), ":1,3\r")
   let pWV = mk(FIX)
-  let dWV = at(p_ed(pWV), p_snk(pWV), "Vjj")
-  let ok1 = check_str("R1 `:1,3` draws the same frame as `V j j`", dR, dWV)
-  let ok2 = check_bool("R2 rows 1..3 are inverse, row 4 is not",
+  let dWV = at(support.p_ed(pWV), support.p_snk(pWV), "Vjj")
+  let ok1 = support.check_str_q("R1 `:1,3` draws the same frame as `V j j`", dR, dWV)
+  let ok2 = support.check_bool("R2 rows 1..3 are inverse, row 4 is not",
     and(str.eq(runs_i(dR, 0), "-") == false,
       and(str.eq(runs_i(dR, 1), "-") == false,
         and(str.eq(runs_i(dR, 2), "-") == false, str.eq(runs_i(dR, 3), "-")))))
-  let ok3 = check_str("R3 the cursor lands on line 3 column 0",
+  let ok3 = support.check_str_q("R3 the cursor lands on line 3 column 0",
     cursor_of(dR), "cursor 3 0")
 
   let pD = mk(FIX)
-  at(p_ed(pD), p_snk(pD), ":1,3\r")
-  keys(p_ed(pD), "d")
+  at(support.p_ed(pD), support.p_snk(pD), ":1,3\r")
+  support.keys(support.p_ed(pD), "d")
   let _d = recv_after(350)
-  let gotD = whole(p_buf(pD))
-  let ok4 = check_str("R4 `d` after `:1,3` deletes exactly lines 1..3",
+  let gotD = whole(support.p_buf(pD))
+  let ok4 = support.check_str_q("R4 `d` after `:1,3` deletes exactly lines 1..3",
     gotD, "line four")
-  keys(p_ed(pWV), "d")
+  support.keys(support.p_ed(pWV), "d")
   let _vd = recv_after(350)
-  let ok5 = check_str("R5 ... byte-identical to `V j j d`",
-    gotD, whole(p_buf(pWV)))
+  let ok5 = support.check_str_q("R5 ... byte-identical to `V j j d`",
+    gotD, whole(support.p_buf(pWV)))
 
   let pS = mk(FIX)
-  let dS = at(p_ed(pS), p_snk(pS), ":3\r")
-  let ok6 = check_bool("S1 `:3` jumps without selecting anything",
+  let dS = at(support.p_ed(pS), support.p_snk(pS), ":3\r")
+  let ok6 = support.check_bool("S1 `:3` jumps without selecting anything",
     and(str.eq(cursor_of(dS), "cursor 3 0"),
       and(str.eq(runs_i(dS, 0), "-"),
         and(str.eq(runs_i(dS, 1), "-"), str.eq(runs_i(dS, 2), "-")))))
 
   let pErr = mk(FIX)
-  let _e1 = at(p_ed(pErr), p_snk(pErr), ":3,1\r")
-  let ok7 = check_str("S2 a reverse range keeps the addr error",
-    msg(p_snk(pErr)), "Address out of range")
-  let _e2 = at(p_ed(pErr), p_snk(pErr), ":1,9\r")
-  let ok8 = check_str("S3 an out-of-range end keeps the addr error",
-    msg(p_snk(pErr)), "Address out of range")
+  let _e1 = at(support.p_ed(pErr), support.p_snk(pErr), ":3,1\r")
+  let ok7 = support.check_str_q("S2 a reverse range keeps the addr error",
+    msg(support.p_snk(pErr)), "Address out of range")
+  let _e2 = at(support.p_ed(pErr), support.p_snk(pErr), ":1,9\r")
+  let ok8 = support.check_str_q("S3 an out-of-range end keeps the addr error",
+    msg(support.p_snk(pErr)), "Address out of range")
 
   let pE = mk("")
-  let dE = at(p_ed(pE), p_snk(pE), ":1,1\r")
-  let ok9 = check_bool("E1 an empty buffer stays at 1 0 with no selection",
+  let dE = at(support.p_ed(pE), support.p_snk(pE), ":1,1\r")
+  let ok9 = support.check_bool("E1 an empty buffer stays at 1 0 with no selection",
     and(str.eq(cursor_of(dE), "cursor 1 0"), str.eq(runs_i(dE, 0), "-")))
 
   let pT = mk(TAIL)
-  let dT = at(p_ed(pT), p_snk(pT), ":1,$\r")
-  let ok10 = check_bool("E2 `$` selects through the implicit trailing empty line",
+  let dT = at(support.p_ed(pT), support.p_snk(pT), ":1,$\r")
+  let ok10 = support.check_bool("E2 `$` selects through the implicit trailing empty line",
     and(str.eq(cursor_of(dT), "cursor 4 0"),
       and(str.eq(runs_i(dT, 0), "-") == false,
         str.eq(runs_i(dT, 2), "-") == false)))
@@ -231,47 +205,47 @@ fn main() {
   // One editor per case: a success leaves a selection and an error leaves a
   // message, neither of which may leak into the next frame comparison.
   let pA1 = mk(FIX)
-  let dA1 = at(p_ed(pA1), p_snk(pA1), ":/one/,/three/\r")
-  let ok11 = check_str("A1 `/one/,/three/` = V j j", dA1, fresh_frame("Vjj"))
+  let dA1 = at(support.p_ed(pA1), support.p_snk(pA1), ":/one/,/three/\r")
+  let ok11 = support.check_str_q("A1 `/one/,/three/` = V j j", dA1, fresh_frame("Vjj"))
 
   let pA2 = mk(FIX)
-  let dA2 = at(p_ed(pA2), p_snk(pA2), ":1,/three/\r")
-  let ok12 = check_str("A2 `1,/three/` = V j j", dA2, fresh_frame("Vjj"))
+  let dA2 = at(support.p_ed(pA2), support.p_snk(pA2), ":1,/three/\r")
+  let ok12 = support.check_str_q("A2 `1,/three/` = V j j", dA2, fresh_frame("Vjj"))
 
   let pA3 = mk(FIX)
-  let dA3 = at(p_ed(pA3), p_snk(pA3), ":/nomatch/,3\r")
-  let ok13 = check_str("A3 a failing left side keeps Pattern not found",
-    msg(p_snk(pA3)), "Pattern not found")
+  let dA3 = at(support.p_ed(pA3), support.p_snk(pA3), ":/nomatch/,3\r")
+  let ok13 = support.check_str_q("A3 a failing left side keeps Pattern not found",
+    msg(support.p_snk(pA3)), "Pattern not found")
   let pA4 = mk(FIX)
-  let dA4 = at(p_ed(pA4), p_snk(pA4), ":1,/nomatch/\r")
-  let ok14 = check_str("A4 a failing right side keeps Pattern not found",
-    msg(p_snk(pA4)), "Pattern not found")
+  let dA4 = at(support.p_ed(pA4), support.p_snk(pA4), ":1,/nomatch/\r")
+  let ok14 = support.check_str_q("A4 a failing right side keeps Pattern not found",
+    msg(support.p_snk(pA4)), "Pattern not found")
 
   let pA5 = mk(FIX)
-  let dA5 = at(p_ed(pA5), p_snk(pA5), "j:.,3\r")
-  let ok15 = check_str("A5 `.,3` from line 2 = j V j", dA5, fresh_frame("jVj"))
+  let dA5 = at(support.p_ed(pA5), support.p_snk(pA5), "j:.,3\r")
+  let ok15 = support.check_str_q("A5 `.,3` from line 2 = j V j", dA5, fresh_frame("jVj"))
 
   let pA6 = mk(FIX)
-  let dA6 = at(p_ed(pA6), p_snk(pA6), ":$,$\r")
-  let ok16 = check_str("A6 `$,$` selects that ONE line, not a no-op",
+  let dA6 = at(support.p_ed(pA6), support.p_snk(pA6), ":$,$\r")
+  let ok16 = support.check_str_q("A6 `$,$` selects that ONE line, not a no-op",
     dA6, fresh_frame("GV"))
 
   let pA7 = mk(FIX)
-  let dA7 = at(p_ed(pA7), p_snk(pA7), ":+2,4\r")
-  let ok17 = check_str("A7 leading `+2` = V j j from line 3",
+  let dA7 = at(support.p_ed(pA7), support.p_snk(pA7), ":+2,4\r")
+  let ok17 = support.check_str_q("A7 leading `+2` = V j j from line 3",
     dA7, fresh_frame("jjVj"))
 
   let pA8 = mk(FIX)
-  let dA8 = at(p_ed(pA8), p_snk(pA8), "G:1,-2\r")
-  let ok18 = check_str("A8 trailing `-2` from the last line = V j",
+  let dA8 = at(support.p_ed(pA8), support.p_snk(pA8), "G:1,-2\r")
+  let ok18 = support.check_str_q("A8 trailing `-2` from the last line = V j",
     dA8, fresh_frame("Vj"))
 
   let pA9 = mk(FIX)
-  let dA9 = at(p_ed(pA9), p_snk(pA9), ":?x?\r")
-  let ok19 = check_str("A9 `?` is not in the closed grammar (M0 wording kept)",
-    msg(p_snk(pA9)), "Unknown command: ?x?")
+  let dA9 = at(support.p_ed(pA9), support.p_snk(pA9), ":?x?\r")
+  let ok19 = support.check_str_q("A9 `?` is not in the closed grammar (M0 wording kept)",
+    msg(support.p_snk(pA9)), "Unknown command: ?x?")
 
-  let ok20 = check_bool("A10 every failed address left the buffer unselected",
+  let ok20 = support.check_bool("A10 every failed address left the buffer unselected",
     and(str.eq(cursor_of(dA3), "cursor 1 0"),
       and(no_runs(dA3),
         and(str.eq(cursor_of(dA4), "cursor 1 0"),

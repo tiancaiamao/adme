@@ -59,24 +59,18 @@ fn txns(pid) {
   }
 }
 
-fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
 fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
-fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn infos(ed) { sn_wins(snap(ed)) }
-fn io_of(r) { wr_isout(r) }
+fn infos(ed) { support.sn_wins(support.snap(ed)) }
 fn find_out(rs) {
   match rs {
     nil -> nil
-    cons(r, t) -> if io_of(r) == 1 { r } else { find_out(t) }
+    cons(r, t) -> if support.io_of(r) == 1 { r } else { find_out(t) }
   }
 }
 fn out_row(ed) { find_out(infos(ed)) }
-fn out_buf(ed) { wr_bufs(out_row(ed)) }
+fn out_buf(ed) { support.wr_bufs(out_row(ed)) }
 fn out_lines(ed) { wr_lines(out_row(ed)) }
-fn out_dot(ed) { wr_dot(out_row(ed)) }
+fn out_dot(ed) { support.wr_dot(out_row(ed)) }
 
 fn count_mark(s) {
   let i = str.index_of(s, MARK)

@@ -7,6 +7,7 @@ import "adme:app/buffer"
 import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeRep {
   PR3(a: String, b: Int, c: Int)
 }
@@ -56,9 +57,6 @@ fn pair(txt) {
   let snk = spawn(fn { sink("", 0, 0) })
   cons(buf, cons(editor.start(buf, snk, "f.txt", 0, 8, 40), cons(snk, nil)))
 }
-fn ed(p) { car(cdr(p)) }
-fn psnk(p) { car(cdr(cdr(p))) }
-fn press(p, s) { send(ed(p), editor.Bytes(s)) }
 
 fn cur(d) { cur_walk(str.split(d, "\n")) }
 fn cur_walk(ls) {
@@ -76,11 +74,11 @@ fn ccol(d) { car(cdr(cur(d))) }
 
 fn cell(txt, before, after, row, col) {
   let p = pair(txt)
-  press(p, before)
-  quiesce(psnk(p))
-  press(p, after)
-  quiesce(psnk(p))
-  let d = dump(psnk(p))
+  support.press(p, before)
+  quiesce(support.p_snk(p))
+  support.press(p, after)
+  quiesce(support.p_snk(p))
+  let d = dump(support.p_snk(p))
   // gutter width = digits(total lines) + 1 = 2 for every fixture here
   let got = cons(crow(d), cons(ccol(d) - 2, nil))
   if car(got) == row && car(cdr(got)) == col {

@@ -29,29 +29,10 @@
 import "adme:app/buffer"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 
 const WRITER_N = 50   // lines the concurrent writer inserts into b4
 const STRESS_N = 1000 // alternating buffer.BInsert/buffer.BView rounds (acceptance 5)
-
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_str(label, got, want) {
-  let pass = str.eq(got, want)
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> " (strings differ)")
-  }
-  if pass { 1 } else { 0 }
-}
 
 // ---- protocol helpers: every buffer access is a message round trip ----
 
@@ -338,39 +319,39 @@ fn main() {
 
   send(b1, buffer.BInsert(0, "hello"))
   send(b1, buffer.BInsert(5, ", world"))
-  let ok1 = check_str("buffer.BSlice whole after inserts", slice(b1, 0, 12), "hello, world")
-  let ok2 = check_str("buffer.BSlice head", slice(b1, 0, 5), "hello")
-  let ok3 = check_str("fresh buffer empty (isolation)", slice(b2, 0, 0), "")
-  let ok4 = check_int("dirty set by edits", dirty(b1), 1)
-  let ok5 = check_int("fresh buffer clean (isolation)", dirty(b2), 0)
+  let ok1 = support.check_str_diff("buffer.BSlice whole after inserts", slice(b1, 0, 12), "hello, world")
+  let ok2 = support.check_str_diff("buffer.BSlice head", slice(b1, 0, 5), "hello")
+  let ok3 = support.check_str_diff("fresh buffer empty (isolation)", slice(b2, 0, 0), "")
+  let ok4 = support.check_int_comma("dirty set by edits", dirty(b1), 1)
+  let ok5 = support.check_int_comma("fresh buffer clean (isolation)", dirty(b2), 0)
 
   send(b1, buffer.BDelete(5, 7))
-  let ok6 = check_str("buffer.BSlice after delete", slice(b1, 0, 5), "hello")
-  let ok7 = check_str("other buffer untouched by delete", slice(b2, 0, 0), "")
-  let ok8 = check_str("buffer.BUndo restores delete (ops/pos)", undo_rp(b1), "1/5")
-  let ok9 = check_str("content after delete undo", whole(b1), "hello, world")
-  let ok10 = check_str("other buffer still isolated", whole(b2), "")
+  let ok6 = support.check_str_diff("buffer.BSlice after delete", slice(b1, 0, 5), "hello")
+  let ok7 = support.check_str_diff("other buffer untouched by delete", slice(b2, 0, 0), "")
+  let ok8 = support.check_str_diff("buffer.BUndo restores delete (ops/pos)", undo_rp(b1), "1/5")
+  let ok9 = support.check_str_diff("content after delete undo", whole(b1), "hello, world")
+  let ok10 = support.check_str_diff("other buffer still isolated", whole(b2), "")
 
   // ============ dirty collaboration: BSave ack + clear ============
   send(b1, buffer.BSave("/tmp/adme-t4-save.txt", self()))
   let saver = recv_after(5000)
-  let ok11 = check_int("buffer.BSave ack", match saver {
+  let ok11 = support.check_int_comma("buffer.BSave ack", match saver {
     buffer.BSaved(p) -> if str.eq(p, "/tmp/adme-t4-save.txt") { 1 } else { 0 }
     _ -> 0
   }, 1)
-  let ok12 = check_int("dirty cleared after buffer.BSave", dirty(b1), 0)
+  let ok12 = support.check_int_comma("dirty cleared after buffer.BSave", dirty(b1), 0)
   send(b1, buffer.BInsert(12, "!"))
-  let ok13 = check_int("dirty set again by edit", dirty(b1), 1)
-  let ok14 = check_str("content after save+edit", whole(b1), "hello, world!")
+  let ok13 = support.check_int_comma("dirty set again by edit", dirty(b1), 1)
+  let ok14 = support.check_str_diff("content after save+edit", whole(b1), "hello, world!")
 
   // epoch echoed verbatim
   send(b1, buffer.BView(0, 100, 77777, self()))
   let rv = recv_after(5000)
-  let ok15 = check_int("buffer.BView echoes epoch", match rv {
+  let ok15 = support.check_int_comma("buffer.BView echoes epoch", match rv {
     buffer.BViewOk(_, ep) -> ep
     _ -> -1
   }, 77777)
-  let ok16 = check_int("buffer.BView returns 1 line", match rv {
+  let ok16 = support.check_int_comma("buffer.BView returns 1 line", match rv {
     buffer.BViewOk(lines, _) -> line_count(lines)
     _ -> -1
   }, 1)
@@ -380,72 +361,72 @@ fn main() {
   send(b3, buffer.BInsert(0, "a"))
   send(b3, buffer.BInsert(1, "b"))
   send(b3, buffer.BInsert(2, "c"))
-  let ok17 = check_str("3 contiguous inserts -> abc", whole(b3), "abc")
-  let ok18 = check_str("undo log merged txn (data only)",
+  let ok17 = support.check_str_diff("3 contiguous inserts -> abc", whole(b3), "abc")
+  let ok18 = support.check_str_diff("undo log merged txn (data only)",
     undo_log(b3), "txn[ins(2,c),ins(1,b),ins(0,a)]")
-  let ok19 = check_str("buffer.BUndo reverts whole run", undo_rp(b3), "3/0")
-  let ok20 = check_str("content empty after undo", whole(b3), "")
-  let ok21 = check_str("buffer.BUndo on empty log", undo_rp(b3), "0/-1")
+  let ok19 = support.check_str_diff("buffer.BUndo reverts whole run", undo_rp(b3), "3/0")
+  let ok20 = support.check_str_diff("content empty after undo", whole(b3), "")
+  let ok21 = support.check_str_diff("buffer.BUndo on empty log", undo_rp(b3), "0/-1")
 
   // position jump without settle splits the transaction
   send(b3, buffer.BInsert(0, "a"))
   send(b3, buffer.BInsert(1, "b"))
   send(b3, buffer.BInsert(0, "x"))
-  let ok22 = check_str("jump insert applied", whole(b3), "xab")
-  let ok23 = check_str("jump insert is its own txn", undo_rp(b3), "1/0")
-  let ok24 = check_str("only x reverted", whole(b3), "ab")
-  let ok25 = check_str("contiguous pair reverted together", undo_rp(b3), "2/0")
-  let ok26 = check_str("buffer empty", whole(b3), "")
+  let ok22 = support.check_str_diff("jump insert applied", whole(b3), "xab")
+  let ok23 = support.check_str_diff("jump insert is its own txn", undo_rp(b3), "1/0")
+  let ok24 = support.check_str_diff("only x reverted", whole(b3), "ab")
+  let ok25 = support.check_str_diff("contiguous pair reverted together", undo_rp(b3), "2/0")
+  let ok26 = support.check_str_diff("buffer empty", whole(b3), "")
 
   // BUndoSettle splits the transaction mid-run
   send(b3, buffer.BInsert(0, "x"))
   send(b3, buffer.BInsert(1, "y"))
   send(b3, buffer.BUndoSettle)
   send(b3, buffer.BInsert(2, "z"))
-  let ok27 = check_str("xyz applied", whole(b3), "xyz")
-  let ok28 = check_str("settle splits: only z undone", undo_rp(b3), "1/2")
-  let ok29 = check_str("xy kept", whole(b3), "xy")
-  let ok30 = check_str("xy undone as one txn", undo_rp(b3), "2/0")
-  let ok31 = check_str("buffer empty again", whole(b3), "")
+  let ok27 = support.check_str_diff("xyz applied", whole(b3), "xyz")
+  let ok28 = support.check_str_diff("settle splits: only z undone", undo_rp(b3), "1/2")
+  let ok29 = support.check_str_diff("xy kept", whole(b3), "xy")
+  let ok30 = support.check_str_diff("xy undone as one txn", undo_rp(b3), "2/0")
+  let ok31 = support.check_str_diff("buffer empty again", whole(b3), "")
 
   // delete transaction: undo restores the removed bytes (appendix A)
   send(b3, buffer.BInsert(0, "hello"))
   send(b3, buffer.BUndoSettle)
   send(b3, buffer.BDelete(0, 1))
-  let ok32 = check_str("delete applied", whole(b3), "ello")
-  let ok33 = check_str("undo log two txns (data only)",
+  let ok32 = support.check_str_diff("delete applied", whole(b3), "ello")
+  let ok33 = support.check_str_diff("undo log two txns (data only)",
     undo_log(b3), "txn[del(0,h)] txn[ins(0,hello)]")
-  let ok34 = check_str("delete undone restores text", undo_rp(b3), "1/0")
-  let ok35 = check_str("hello back", whole(b3), "hello")
-  let ok36 = check_str("insert txn undone", undo_rp(b3), "1/0")
-  let ok37 = check_str("buffer empty after both", whole(b3), "")
+  let ok34 = support.check_str_diff("delete undone restores text", undo_rp(b3), "1/0")
+  let ok35 = support.check_str_diff("hello back", whole(b3), "hello")
+  let ok36 = support.check_str_diff("insert txn undone", undo_rp(b3), "1/0")
+  let ok37 = support.check_str_diff("buffer empty after both", whole(b3), "")
 
   // adjacent backspace-style deletes merge into one transaction
   send(b3, buffer.BInsert(0, "abc"))
   send(b3, buffer.BUndoSettle)
   send(b3, buffer.BDelete(2, 1))
   send(b3, buffer.BDelete(1, 1))
-  let ok38 = check_str("two backspace deletes applied", whole(b3), "a")
-  let ok39 = check_str("delete run merges (ops/pos)", undo_rp(b3), "2/1")
-  let ok40 = check_str("both deletes undone at once", whole(b3), "abc")
-  let ok41 = check_str("insert txn undone after that", undo_rp(b3), "1/0")
-  let ok42 = check_str("buffer empty at end of undo section", whole(b3), "")
+  let ok38 = support.check_str_diff("two backspace deletes applied", whole(b3), "a")
+  let ok39 = support.check_str_diff("delete run merges (ops/pos)", undo_rp(b3), "2/1")
+  let ok40 = support.check_str_diff("both deletes undone at once", whole(b3), "abc")
+  let ok41 = support.check_str_diff("insert txn undone after that", undo_rp(b3), "1/0")
+  let ok42 = support.check_str_diff("buffer empty at end of undo section", whole(b3), "")
 
   // ============ b4: concurrent writer vs rapid BViews ============
   let b4 = buffer.start()
   spawn(fn { writer(b4, 0, 0) })
   let vsum = view_loop(b4, 0, 0)
-  let ok43 = check_int("30 concurrent views self-consistent (epoch+prefix)", vsum, 30)
-  let ok44 = check_int("poll until full writer snapshot", poll_full(b4, 1000, vm.time_ms()), WRITER_N)
-  let ok45 = check_int("final view self-consistent", view_ok(b4, 9999), 1)
+  let ok43 = support.check_int_comma("30 concurrent views self-consistent (epoch+prefix)", vsum, 30)
+  let ok44 = support.check_int_comma("poll until full writer snapshot", poll_full(b4, 1000, vm.time_ms()), WRITER_N)
+  let ok45 = support.check_int_comma("final view self-consistent", view_ok(b4, 9999), 1)
 
   // ============ b5: 1000 alternating BInsert -> BView (R1 canary) ============
   let b5 = buffer.start()
   let sok = stress(b5, 0, 0)
-  let ok46 = check_int("1000 alternating insert/view replies", sok, STRESS_N)
-  let ok47 = check_int("stressed buffer byte length", str.length(whole(b5)), 1000)
-  let ok48 = check_str("buffer.BSlice head after stress", slice(b5, 0, 10), "xxxxxxxxxx")
-    let ok49 = check_str("buffer.BSlice tail after stress", slice(b5, 990, 10), "xxxxxxxxxx")
+  let ok46 = support.check_int_comma("1000 alternating insert/view replies", sok, STRESS_N)
+  let ok47 = support.check_int_comma("stressed buffer byte length", str.length(whole(b5)), 1000)
+  let ok48 = support.check_str_diff("buffer.BSlice head after stress", slice(b5, 0, 10), "xxxxxxxxxx")
+    let ok49 = support.check_str_diff("buffer.BSlice tail after stress", slice(b5, 990, 10), "xxxxxxxxxx")
 
   // ============ M1.5 U1 G2: redo round trip ============
   // three transactions; undo all three, redo all three, bytes identical.
@@ -456,17 +437,17 @@ fn main() {
   send(b6, buffer.BUndoSettle)
   send(b6, buffer.BDelete(2, 6))
   send(b6, buffer.BUndoSettle)
-  let ok50 = check_str("buffer.BRedo with nothing undone", redo_rp(b6), "0/-1")
+  let ok50 = support.check_str_diff("buffer.BRedo with nothing undone", redo_rp(b6), "0/-1")
   let _u1 = undo_rp(b6)
   let _u2 = undo_rp(b6)
   let _u3 = undo_rp(b6)
-  let ok51 = check_str("u×3 returns to the empty buffer", whole(b6), "")
-  let ok52 = check_str("u on the empty stack", undo_rp(b6), "0/-1")
+  let ok51 = support.check_str_diff("u×3 returns to the empty buffer", whole(b6), "")
+  let ok52 = support.check_str_diff("u on the empty stack", undo_rp(b6), "0/-1")
   let _rr1 = redo_rp(b6)
   let _rr2 = redo_rp(b6)
   let _rr3 = redo_rp(b6)
-  let ok53 = check_str("buffer.BRedo×3 restores the bytes exactly", whole(b6), "XYworld")
-  let ok54 = check_str("buffer.BRedo on the empty redo stack", redo_rp(b6), "0/-1")
+  let ok53 = support.check_str_diff("buffer.BRedo×3 restores the bytes exactly", whole(b6), "XYworld")
+  let ok54 = support.check_str_diff("buffer.BRedo on the empty redo stack", redo_rp(b6), "0/-1")
 
   // any new edit empties `undone` — even when the depth happens to come back
   let b8 = buffer.start()
@@ -477,37 +458,37 @@ fn main() {
   let _u4 = undo_rp(b8)
   send(b8, buffer.BInsert(1, "c"))
   send(b8, buffer.BUndoSettle)
-  let ok55 = check_str("a new edit empties `undone` (no redo after edit)", redo_rp(b8), "0/-1")
-  let ok56 = check_str("... and the buffer keeps the edited state", whole(b8), "ac")
+  let ok55 = support.check_str_diff("a new edit empties `undone` (no redo after edit)", redo_rp(b8), "0/-1")
+  let ok56 = support.check_str_diff("... and the buffer keeps the edited state", whole(b8), "ac")
 
     // ============ M1.5 U1 G3/G7: dirty bit (newest closed txn id) ============
   let b7 = buffer.start()
   send(b7, buffer.BLoad("AB"))
-  let ok57 = check_int("dirty is 0 right after buffer.BLoad", dirty(b7), 0)
+  let ok57 = support.check_int_comma("dirty is 0 right after buffer.BLoad", dirty(b7), 0)
   send(b7, buffer.BInsert(2, "C"))
   send(b7, buffer.BUndoSettle)
   send(b7, buffer.BInsert(3, "D"))
   send(b7, buffer.BUndoSettle)
-  let ok58 = check_int("dirty after two edits", dirty(b7), 1)
+  let ok58 = support.check_int_comma("dirty after two edits", dirty(b7), 1)
   send(b7, buffer.BSave("/tmp/adme-u1-saved.txt", self()))
   let _sv = recv_after(5000)
-  let ok59 = check_int("dirty is 0 at the save point", dirty(b7), 0)
+  let ok59 = support.check_int_comma("dirty is 0 at the save point", dirty(b7), 0)
   send(b7, buffer.BInsert(4, "E"))
   send(b7, buffer.BUndoSettle)
-  let ok60 = check_int("dirty after an edit past the save point", dirty(b7), 1)
+  let ok60 = support.check_int_comma("dirty after an edit past the save point", dirty(b7), 1)
   let _u5 = undo_rp(b7)
-  let ok61 = check_int("dirty back to 0 at the saved state (C1)", dirty(b7), 0)
-  let ok62 = check_str("... and the content is the saved content", whole(b7), "ABCD")
+  let ok61 = support.check_int_comma("dirty back to 0 at the saved state (C1)", dirty(b7), 0)
+  let ok62 = support.check_str_diff("... and the content is the saved content", whole(b7), "ABCD")
   let _u6 = undo_rp(b7)
-  let ok63 = check_int("undoing PAST the save point is dirty again (C2)", dirty(b7), 1)
-  let ok64 = check_str("... one byte less", whole(b7), "ABC")
+  let ok63 = support.check_int_comma("undoing PAST the save point is dirty again (C2)", dirty(b7), 1)
+  let ok64 = support.check_str_diff("... one byte less", whole(b7), "ABC")
   let _rr4 = redo_rp(b7)
-  let ok65 = check_int("redo back to the saved state is clean", dirty(b7), 0)
+  let ok65 = support.check_int_comma("redo back to the saved state is clean", dirty(b7), 0)
   let _rr5 = redo_rp(b7)
-  let ok66 = check_int("redo past the save point is dirty", dirty(b7), 1)
-  let ok67 = check_str("... the redone bytes are back", whole(b7), "ABCDE")
+  let ok66 = support.check_int_comma("redo past the save point is dirty", dirty(b7), 1)
+  let ok67 = support.check_str_diff("... the redone bytes are back", whole(b7), "ABCDE")
   send(b7, buffer.BLoad("zz"))
-  let ok68 = check_str("buffer.BLoad drops the redo stack too", redo_rp(b7), "0/-1")
+  let ok68 = support.check_str_diff("buffer.BLoad drops the redo stack too", redo_rp(b7), "0/-1")
 
     // ============ U1-FIX1 F4: BRedo carries the anchor position ============
   // Two undos then two redos: the redo stack is LIFO on the undo order, so
@@ -521,9 +502,9 @@ fn main() {
   send(b9, buffer.BUndoSettle)
   let _u9a = undo_rp(b9)
   let _u9b = undo_rp(b9)
-  let ok69 = check_str("F4: redo replays the last-undone txn anchored at its start", redo_rp(b9), "1/0")
-  let ok70 = check_str("F4: redo replays the next undone txn anchored at its start", redo_rp(b9), "1/3")
-  let ok70b = check_str("F4: ... the redo order reproduces the original bytes", whole(b9), "abcXY")
+  let ok69 = support.check_str_diff("F4: redo replays the last-undone txn anchored at its start", redo_rp(b9), "1/0")
+  let ok70 = support.check_str_diff("F4: redo replays the next undone txn anchored at its start", redo_rp(b9), "1/3")
+  let ok70b = support.check_str_diff("F4: ... the redo order reproduces the original bytes", whole(b9), "abcXY")
 
 
   // ============ U1-FIX1 F1: dirty follows txn identity, not depth ============
@@ -541,14 +522,14 @@ fn main() {
   let _u10a = undo_rp(b10)            // undo D -> dirty
   send(b10, buffer.BInsert(3, "X"))          // same position, different byte
   send(b10, buffer.BUndoSettle)
-  let ok71 = check_int("F1: same-depth different content is dirty", dirty(b10), 1)
-  let ok72 = check_str("F1: diverging content is present", whole(b10), "ABCX")
+  let ok71 = support.check_int_comma("F1: same-depth different content is dirty", dirty(b10), 1)
+  let ok72 = support.check_str_diff("F1: diverging content is present", whole(b10), "ABCX")
   let _u10b = undo_rp(b10)            // undo X
-  let ok73 = check_int("F1: undo diverging txn stays dirty (below save)", dirty(b10), 1)
-  let ok74 = check_str("F1: content back to pre-save state", whole(b10), "ABC")
+  let ok73 = support.check_int_comma("F1: undo diverging txn stays dirty (below save)", dirty(b10), 1)
+  let ok74 = support.check_str_diff("F1: content back to pre-save state", whole(b10), "ABC")
   let _r10a = redo_rp(b10)            // redo X
-    let ok75 = check_int("F1: redo back to the diverging branch is still dirty", dirty(b10), 1)
-  let ok76 = check_str("F1: diverging content redone", whole(b10), "ABCX")
+    let ok75 = support.check_int_comma("F1: redo back to the diverging branch is still dirty", dirty(b10), 1)
+  let ok76 = support.check_str_diff("F1: diverging content redone", whole(b10), "ABCX")
 
   // ============ U1-W2: save-point round trips (F1 formula, closed) ========
   // save at depth 2, undo twice BELOW the save point, then two fresh edits:
@@ -563,22 +544,22 @@ fn main() {
   send(b11, buffer.BUndoSettle)
   send(b11, buffer.BSave("/tmp/adme-u1-w2.txt", self()))
   let _sv11 = recv_after(5000)
-  let ok77 = check_int("W2: clean at the deep save point", dirty(b11), 0)
-  let ok78 = check_str("W2: the save point is txn 2", undo_ids(b11), "2 1")
+  let ok77 = support.check_int_comma("W2: clean at the deep save point", dirty(b11), 0)
+  let ok78 = support.check_str_diff("W2: the save point is txn 2", undo_ids(b11), "2 1")
   let _u11a = undo_rp(b11)            // undo D -> depth 1
   let _u11b = undo_rp(b11)            // undo C -> depth 0
-  let ok79 = check_int("W2: below the save point is dirty", dirty(b11), 1)
+  let ok79 = support.check_int_comma("W2: below the save point is dirty", dirty(b11), 1)
   send(b11, buffer.BInsert(0, "X"))
   send(b11, buffer.BUndoSettle)              // txn 3
   send(b11, buffer.BInsert(1, "Y"))
   send(b11, buffer.BUndoSettle)              // txn 4
-  let ok80 = check_int("W2: same depth as the save point, different content -> dirty", dirty(b11), 1)
-  let ok81 = check_str("W2: ... the diverging bytes", whole(b11), "XYAB")
-  let ok82 = check_str("W2: ... and the fresh txns got fresh ids", undo_ids(b11), "4 3")
+  let ok80 = support.check_int_comma("W2: same depth as the save point, different content -> dirty", dirty(b11), 1)
+  let ok81 = support.check_str_diff("W2: ... the diverging bytes", whole(b11), "XYAB")
+  let ok82 = support.check_str_diff("W2: ... and the fresh txns got fresh ids", undo_ids(b11), "4 3")
   let _u11c = undo_rp(b11)
   let _u11d = undo_rp(b11)
-  let ok83 = check_int("W2: undoing the fresh edits does not reach the save point", dirty(b11), 1)
-  let ok84 = check_str("W2: ... content back to the pre-save state", whole(b11), "AB")
+  let ok83 = support.check_int_comma("W2: undoing the fresh edits does not reach the save point", dirty(b11), 1)
+  let ok84 = support.check_str_diff("W2: ... content back to the pre-save state", whole(b11), "AB")
 
   // The ordinary round trip: save, two edits, two undos -> the same txn id is
   // on top again, so the depth coincidence IS the save point (clean).
@@ -590,11 +571,11 @@ fn main() {
   send(b12, buffer.BUndoSettle)
   send(b12, buffer.BInsert(3, "d"))
   send(b12, buffer.BUndoSettle)
-  let ok85 = check_int("W2: two edits past the save point are dirty", dirty(b12), 1)
+  let ok85 = support.check_int_comma("W2: two edits past the save point are dirty", dirty(b12), 1)
   let _u12a = undo_rp(b12)
   let _u12b = undo_rp(b12)
-  let ok86 = check_int("W2: u u back to the save point is clean", dirty(b12), 0)
-  let ok87 = check_str("W2: ... the saved bytes are back", whole(b12), "ab")
+  let ok86 = support.check_int_comma("W2: u u back to the save point is clean", dirty(b12), 0)
+  let ok87 = support.check_str_diff("W2: ... the saved bytes are back", whole(b12), "ab")
 
   // save -> u -> ctrl+r: the redo replays the very transaction that was
   // newest at the save point, so the buffer is clean again (G2 idempotence).
@@ -604,12 +585,12 @@ fn main() {
   send(b12, buffer.BUndoSettle)
   send(b12, buffer.BSave("/tmp/adme-u1-w2c.txt", self()))
   let _sv13 = recv_after(5000)
-  let ok88 = check_int("W2: clean at the deeper save point", dirty(b12), 0)
+  let ok88 = support.check_int_comma("W2: clean at the deeper save point", dirty(b12), 0)
   let _u12c = undo_rp(b12)
-  let ok89 = check_int("W2: u below the save point is dirty", dirty(b12), 1)
+  let ok89 = support.check_int_comma("W2: u below the save point is dirty", dirty(b12), 1)
   let _r12a = redo_rp(b12)
-  let ok90 = check_int("W2: ctrl+r back to the save point is clean", dirty(b12), 0)
-  let ok91 = check_str("W2: ... the saved bytes", whole(b12), "abcd")
+  let ok90 = support.check_int_comma("W2: ctrl+r back to the save point is clean", dirty(b12), 0)
+  let ok91 = support.check_str_diff("W2: ... the saved bytes", whole(b12), "abcd")
 
   // The explicit group (`c`): delete + typed bytes = ONE transaction, and the
   // dirty bit follows the group's id across repeated undo/redo round trips.
@@ -621,18 +602,18 @@ fn main() {
   send(b13, buffer.BDelete(1, 2))
   send(b13, buffer.BInsert(1, "XY"))
   send(b13, buffer.BUndoSettle)
-  let ok92 = check_str("W2: c-group is ONE transaction", undo_ids(b13), "1")
-  let ok93 = check_str("W2: c-group swapped the bytes", whole(b13), "aXYd")
-  let ok94 = check_int("W2: c-group dirties the buffer", dirty(b13), 1)
+  let ok92 = support.check_str_diff("W2: c-group is ONE transaction", undo_ids(b13), "1")
+  let ok93 = support.check_str_diff("W2: c-group swapped the bytes", whole(b13), "aXYd")
+  let ok94 = support.check_int_comma("W2: c-group dirties the buffer", dirty(b13), 1)
   let _u13a = undo_rp(b13)
-  let ok95 = check_int("W2: undo of the c-group is clean (back on the save point)", dirty(b13), 0)
-  let ok96 = check_str("W2: ... the original bytes", whole(b13), "abcd")
+  let ok95 = support.check_int_comma("W2: undo of the c-group is clean (back on the save point)", dirty(b13), 0)
+  let ok96 = support.check_str_diff("W2: ... the original bytes", whole(b13), "abcd")
   let _r13a = redo_rp(b13)
-  let ok97 = check_int("W2: redo of the c-group is dirty", dirty(b13), 1)
+  let ok97 = support.check_int_comma("W2: redo of the c-group is dirty", dirty(b13), 1)
   let _u13b = undo_rp(b13)
-  let ok98 = check_int("W2: second undo of the c-group is clean again", dirty(b13), 0)
+  let ok98 = support.check_int_comma("W2: second undo of the c-group is clean again", dirty(b13), 0)
   let _r13b = redo_rp(b13)
-  let ok99 = check_int("W2: second redo of the c-group is dirty again", dirty(b13), 1)
+  let ok99 = support.check_int_comma("W2: second redo of the c-group is dirty again", dirty(b13), 1)
 
   // BLoad resets the save point AND the txn counter (saved = 0, next = 1).
   let b14 = buffer.start()
@@ -641,12 +622,12 @@ fn main() {
   send(b14, buffer.BSave("/tmp/adme-u1-w2e.txt", self()))
   let _sv15 = recv_after(5000)
   send(b14, buffer.BLoad("AB"))
-  let ok100 = check_int("W2: buffer.BLoad lands on the fresh save point (clean)", dirty(b14), 0)
-  let ok101 = check_str("W2: buffer.BLoad drops the undo log (nothing left to undo)", undo_rp(b14), "0/-1")
+  let ok100 = support.check_int_comma("W2: buffer.BLoad lands on the fresh save point (clean)", dirty(b14), 0)
+  let ok101 = support.check_str_diff("W2: buffer.BLoad drops the undo log (nothing left to undo)", undo_rp(b14), "0/-1")
   send(b14, buffer.BInsert(2, "C"))
   send(b14, buffer.BUndoSettle)
-  let ok102 = check_str("W2: buffer.BLoad reset next: the first txn after it is id 1", undo_ids(b14), "1")
-  let ok103 = check_int("W2: the edit after buffer.BLoad is dirty", dirty(b14), 1)
+  let ok102 = support.check_str_diff("W2: buffer.BLoad reset next: the first txn after it is id 1", undo_ids(b14), "1")
+  let ok103 = support.check_int_comma("W2: the edit after buffer.BLoad is dirty", dirty(b14), 1)
 
   // W1: the DELETE path re-enters the loop through edited() exactly like the
   // insert path, so it empties `undone` too (a stale redo must not survive a
@@ -659,8 +640,8 @@ fn main() {
   let _u15 = undo_rp(b15)            // "abcd" -> "ab", redo stack non-empty
   send(b15, buffer.BDelete(1, 1))           // a delete is an edit too -> "a"
   send(b15, buffer.BUndoSettle)
-    let ok104 = check_str("W1: a buffer.BDelete empties `undone` (no redo after it)", redo_rp(b15), "0/-1")
-  let ok105 = check_str("W1: ... and the deleted byte is gone", whole(b15), "a")
+    let ok104 = support.check_str_diff("W1: a buffer.BDelete empties `undone` (no redo after it)", redo_rp(b15), "0/-1")
+  let ok105 = support.check_str_diff("W1: ... and the deleted byte is gone", whole(b15), "a")
 
   // ==== U1-FIX MUST-FIX-1: the nil branch of BRedo must SETTLE the open txn ====
   // `ctrl+r` with an empty redo stack on a buffer that still holds an
@@ -670,25 +651,25 @@ fn main() {
   let b16 = buffer.start()
   send(b16, buffer.BLoad("abc"))
   send(b16, buffer.BInsert(0, "Z"))          // open txn: deliberately never settled
-  let ok106 = check_int("U1-FIX: redo on an open txn with an empty redo stack acks dirty", redo_dirty(b16), 1)
-  let ok107 = check_str("U1-FIX: ... and redoes nothing", redo_rp(b16), "0/-1")
-  let ok108 = check_int("U1-FIX: ... buffer.BDirty agrees with that ack", dirty(b16), 1)
-  let ok109 = check_str("U1-FIX: ... the open txn was SETTLED, not dropped", undo_ids(b16), "1")
-  let ok110 = check_str("U1-FIX: ... so `u` really undoes it", undo_rp(b16), "1/0")
-  let ok111 = check_str("U1-FIX: ... bytes back to the buffer.BLoad state", whole(b16), "abc")
-  let ok112 = check_int("U1-FIX: ... and the buffer is clean again", dirty(b16), 0)
-  let ok113 = check_str("U1-FIX: ... with nothing left to undo", undo_rp(b16), "0/-1")
+  let ok106 = support.check_int_comma("U1-FIX: redo on an open txn with an empty redo stack acks dirty", redo_dirty(b16), 1)
+  let ok107 = support.check_str_diff("U1-FIX: ... and redoes nothing", redo_rp(b16), "0/-1")
+  let ok108 = support.check_int_comma("U1-FIX: ... buffer.BDirty agrees with that ack", dirty(b16), 1)
+  let ok109 = support.check_str_diff("U1-FIX: ... the open txn was SETTLED, not dropped", undo_ids(b16), "1")
+  let ok110 = support.check_str_diff("U1-FIX: ... so `u` really undoes it", undo_rp(b16), "1/0")
+  let ok111 = support.check_str_diff("U1-FIX: ... bytes back to the buffer.BLoad state", whole(b16), "abc")
+  let ok112 = support.check_int_comma("U1-FIX: ... and the buffer is clean again", dirty(b16), 0)
+  let ok113 = support.check_str_diff("U1-FIX: ... with nothing left to undo", undo_rp(b16), "0/-1")
 
   // the other half of the nil branch: no open txn, nothing to redo => a pure
   // no-op (the closed stack must come out exactly as it went in).
   let b17 = buffer.start()
   send(b17, buffer.BInsert(0, "ab"))
   send(b17, buffer.BUndoSettle)
-  let ok114 = check_str("U1-FIX: redo on a settled buffer with an empty redo stack is a no-op", redo_rp(b17), "0/-1")
-  let ok115 = check_int("U1-FIX: ... dirty is unchanged by the no-op", dirty(b17), 1)
-  let ok116 = check_str("U1-FIX: ... the closed txn survived it", undo_ids(b17), "1")
-  let ok117 = check_str("U1-FIX: ... and is still undoable", undo_rp(b17), "1/0")
-  let ok118 = check_str("U1-FIX: ... bytes back to empty", whole(b17), "")
+  let ok114 = support.check_str_diff("U1-FIX: redo on a settled buffer with an empty redo stack is a no-op", redo_rp(b17), "0/-1")
+  let ok115 = support.check_int_comma("U1-FIX: ... dirty is unchanged by the no-op", dirty(b17), 1)
+  let ok116 = support.check_str_diff("U1-FIX: ... the closed txn survived it", undo_ids(b17), "1")
+  let ok117 = support.check_str_diff("U1-FIX: ... and is still undoable", undo_rp(b17), "1/0")
+  let ok118 = support.check_str_diff("U1-FIX: ... bytes back to empty", whole(b17), "")
 
 
 

@@ -79,6 +79,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 import "tinyactor:lib/time"
 import "tinyactor:lib/file"
+import "adme:test/support"
 type SnkCmd {
   SCmdGet(from: Pid)
   SCmdDump(from: Pid)
@@ -225,7 +226,7 @@ fn wait_log(fx1, want, ms) {
 // wait_dump / quiesce: the m1_exec_test.ta helpers, unchanged in behavior.
 fn wait_dump(snk, needle, ms) {
   let d = sdump(snk)
-  if has(d, needle) {
+  if support.contains(d, needle) {
     d
   } else {
     if ms <= 0 {
@@ -249,40 +250,6 @@ fn quiesce(snk, ms) {
 }
 
 // ---- checks (tab_test / m1_exec_test convention) ----
-
-fn check_str(label, got, want) {
-  let ok = str.eq(got, want)
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> got <> ", want " <> want)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_bool(label, ok) {
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn has(txt, sub) { has_at(txt, sub, 0) }
-
-fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
-
-fn has_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
-    }
-  }
-}
 
 // ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
 
@@ -333,9 +300,6 @@ fn mkex(rows, cols, txt) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
-fn p_buf(p) { car(p) }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
 fn p_fx(p) { car(cdr(cdr(cdr(p)))) }
 
 type Mkexx {
@@ -359,8 +323,6 @@ fn mkexx(rows, cols, txt) {
   Mkexx(buf, ed, snk, ex)
 }
 
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-
 // big_str/up_str: 2^n copies of "a" / "A" by doubling (131072 at n=17).
 fn big_str(n) {
   if n == 0 {
@@ -383,162 +345,162 @@ fn up_str(n) {
 fn main() {
   // ---- F1–F3: the exact bytes of the request — cmd and stdin both ----------
   let p1 = mkfx(24, 80, FIXE)
-  let ed1 = p_ed(p1)
-  let _q1 = quiesce(p_snk(p1), 2000)
-  keys(ed1, "V|tr a-z A-Z")
-  let d1 = wait_dump(p_snk(p1), "|tr a-z A-Z", 2000)
-  let f1b = check_bool("F1b while typing, the cmdline echoes the prompt and the command (`|tr a-z A-Z`)",
-    has(d1, "|tr a-z A-Z"))
-  keys(ed1, "\r")
-  let f1a = check_str("F1 `V` `|tr a-z A-Z` ⏎ sends ONE exec.ExecReqIn: cmd without the prompt byte, stdin = the line WITH its \"\\n\"",
+  let ed1 = support.p_ed(p1)
+  let _q1 = quiesce(support.p_snk(p1), 2000)
+  support.keys(ed1, "V|tr a-z A-Z")
+  let d1 = wait_dump(support.p_snk(p1), "|tr a-z A-Z", 2000)
+  let f1b = support.check_bool("F1b while typing, the cmdline echoes the prompt and the command (`|tr a-z A-Z`)",
+    support.contains(d1, "|tr a-z A-Z"))
+  support.keys(ed1, "\r")
+  let f1a = support.check_str_comma("F1 `V` `|tr a-z A-Z` ⏎ sends ONE exec.ExecReqIn: cmd without the prompt byte, stdin = the line WITH its \"\\n\"",
     wait_log(p_fx(p1), "<R|10|tr a-z A-Z|8|echo hi\n>", 3000), "<R|10|tr a-z A-Z|8|echo hi\n>")
 
   let p2 = mkfx(24, 80, FIXE)
-  let _q2 = quiesce(p_snk(p2), 2000)
-  keys(p_ed(p2), "Vj|tr a-z A-Z\r")
-  let f2 = check_str("F2 `V` `j` `|` ⏎ is ONE request for two lines (stdin 20 bytes — per-line would be 2)",
+  let _q2 = quiesce(support.p_snk(p2), 2000)
+  support.keys(support.p_ed(p2), "Vj|tr a-z A-Z\r")
+  let f2 = support.check_str_comma("F2 `V` `j` `|` ⏎ is ONE request for two lines (stdin 20 bytes — per-line would be 2)",
     wait_log(p_fx(p2), "<R|10|tr a-z A-Z|20|echo hi\nfoo bar baz\n>", 3000),
     "<R|10|tr a-z A-Z|20|echo hi\nfoo bar baz\n>")
 
   let p3 = mkfx(24, 80, FIXE)
-  let _q3 = quiesce(p_snk(p3), 2000)
-  keys(p_ed(p3), "vj|cat\r")
-  let f3 = check_str("F3 charwise `v` `j` `|cat` ⏎ stdin is [lo,hi) verbatim — the middle \"\\n\" included (9 bytes)",
+  let _q3 = quiesce(support.p_snk(p3), 2000)
+  support.keys(support.p_ed(p3), "vj|cat\r")
+  let f3 = support.check_str_comma("F3 charwise `v` `j` `|cat` ⏎ stdin is [lo,hi) verbatim — the middle \"\\n\" included (9 bytes)",
     wait_log(p_fx(p3), "<R|3|cat|9|echo hi\nf>", 3000), "<R|3|cat|9|echo hi\nf>")
 
   // ---- F4: the bare cursor is a no-op WITH a notice, and sends nothing -----
   let p4 = mkfx(24, 80, FIXE)
-  let _q4 = quiesce(p_snk(p4), 2000)
-  keys(p_ed(p4), "|")
-  let d4 = wait_dump(p_snk(p4), "pipe: no selection", 2000)
-  let f4a = check_str("F4 a bare `|` sends ZERO requests", wait_log(p_fx(p4), "", 500), "")
-  let f4b = check_bool("F4 ... and says so in one frame (\"pipe: no selection (v or V first)\")",
-    has(d4, "pipe: no selection"))
-  let f4c = check_str("F4 ... and the buffer is byte-identical to before (no implicit line/word)", whole(p_buf(p4)), FIXE)
+  let _q4 = quiesce(support.p_snk(p4), 2000)
+  support.keys(support.p_ed(p4), "|")
+  let d4 = wait_dump(support.p_snk(p4), "pipe: no selection", 2000)
+  let f4a = support.check_str_comma("F4 a bare `|` sends ZERO requests", wait_log(p_fx(p4), "", 500), "")
+  let f4b = support.check_bool("F4 ... and says so in one frame (\"pipe: no selection (v or V first)\")",
+    support.contains(d4, "pipe: no selection"))
+  let f4c = support.check_str_comma("F4 ... and the buffer is byte-identical to before (no implicit line/word)", whole(support.p_buf(p4)), FIXE)
 
   // ---- F5/F6: an empty (or blank) command runs NOTHING --------------------
   let p5 = mkfx(24, 80, FIXE)
-  let _q5 = quiesce(p_snk(p5), 2000)
-  keys(p_ed(p5), "V|\r")
-  let d5 = wait_dump(p_snk(p5), "pipe: empty command", 2000)
-  let f5a = check_str("F5 `V` `|` ⏎ (empty command) sends ZERO requests — never `sh -c \"\"`",
+  let _q5 = quiesce(support.p_snk(p5), 2000)
+  support.keys(support.p_ed(p5), "V|\r")
+  let d5 = wait_dump(support.p_snk(p5), "pipe: empty command", 2000)
+  let f5a = support.check_str_comma("F5 `V` `|` ⏎ (empty command) sends ZERO requests — never `sh -c \"\"`",
     wait_log(p_fx(p5), "", 500), "")
-  let f5b = check_bool("F5 ... and one notice says so", has(d5, "pipe: empty command"))
+  let f5b = support.check_bool("F5 ... and one notice says so", support.contains(d5, "pipe: empty command"))
 
   let p6 = mkfx(24, 80, FIXE)
-  let _q6 = quiesce(p_snk(p6), 2000)
-  keys(p_ed(p6), "V| \r")
-  let _d6 = wait_dump(p_snk(p6), "pipe: empty command", 2000)
-  let f6a = check_str("F6 `V` `|` space ⏎ (blank command) sends ZERO requests too (trimmed to empty)",
+  let _q6 = quiesce(support.p_snk(p6), 2000)
+  support.keys(support.p_ed(p6), "V| \r")
+  let _d6 = wait_dump(support.p_snk(p6), "pipe: empty command", 2000)
+  let f6a = support.check_str_comma("F6 `V` `|` space ⏎ (blank command) sends ZERO requests too (trimmed to empty)",
     wait_log(p_fx(p6), "", 500), "")
-  let f6b = check_bool("F6 ... with the same notice", has(_d6, "pipe: empty command"))
+  let f6b = support.check_bool("F6 ... with the same notice", support.contains(_d6, "pipe: empty command"))
 
   // ---- F7: ESC cancels the cmdline — nothing sent, editor still edits ------
   let p7 = mkfx(24, 80, FIXE)
-  let _q7 = quiesce(p_snk(p7), 2000)
-  keys(p_ed(p7), "V|nosuchcmd\x1b")
+  let _q7 = quiesce(support.p_snk(p7), 2000)
+  support.keys(support.p_ed(p7), "V|nosuchcmd\x1b")
   let _w7 = recv_after(300)
-  let f7a = check_str("F7 `V` `|nosuchcmd` ESC sends ZERO requests (the range is untouched)",
+  let f7a = support.check_str_comma("F7 `V` `|nosuchcmd` ESC sends ZERO requests (the range is untouched)",
     wait_log(p_fx(p7), "", 500), "")
   // NOTE: the ESC must be its OWN Bytes — an ESC followed by more bytes in the
   // same read is a pending-Esc/meta prefix for input.decode, not Key("esc").
-  keys(p_ed(p7), "\x1b")
+  support.keys(support.p_ed(p7), "\x1b")
   let _w7a = recv_after(300)
-  keys(p_ed(p7), "iZ")
+  support.keys(support.p_ed(p7), "iZ")
   let _w7b = recv_after(300)
-  keys(p_ed(p7), "\x1b")
+  support.keys(support.p_ed(p7), "\x1b")
   let _w7c = recv_after(300)
-  let f7b = check_str("F7 ... the cmdline really closed: a normal-mode ESC then `iZ` inserts Z",
-    whole(p_buf(p7)), "Z" <> FIXE)
+  let f7b = support.check_str_comma("F7 ... the cmdline really closed: a normal-mode ESC then `iZ` inserts Z",
+    whole(support.p_buf(p7)), "Z" <> FIXE)
 
   // ---- F8: queued FIFO, and keys work while a child runs ------------------
   let p8 = mkfx(24, 80, FIXE)
-  let _q8 = quiesce(p_snk(p8), 2000)
-  keys(p_ed(p8), "V|cmd one\r")
-  let f8a = check_str("F8 `V` `|cmd one` ⏎ sends its request — the command keeps its inner space verbatim",
+  let _q8 = quiesce(support.p_snk(p8), 2000)
+  support.keys(support.p_ed(p8), "V|cmd one\r")
+  let f8a = support.check_str_comma("F8 `V` `|cmd one` ⏎ sends its request — the command keeps its inner space verbatim",
     wait_log(p_fx(p8), "<R|7|cmd one|8|echo hi\n>", 3000), "<R|7|cmd one|8|echo hi\n>")
-  keys(p_ed(p8), "j")          // extends the (still standing) V-selection: keys live during the child
+  support.keys(support.p_ed(p8), "j")          // extends the (still standing) V-selection: keys live during the child
   let _w8 = recv_after(300)
-  keys(p_ed(p8), "|cmd two\r") // a second `|` while the first child runs: queued
+  support.keys(support.p_ed(p8), "|cmd two\r") // a second `|` while the first child runs: queued
   let _w8b = recv_after(300)
-  let f8b = check_str("F8 a second `|` request while that child runs sends NOTHING yet (queued, not concurrent)",
+  let f8b = support.check_str_comma("F8 a second `|` request while that child runs sends NOTHING yet (queued, not concurrent)",
     fxlog(p_fx(p8)), "<R|7|cmd one|8|echo hi\n>")
   let _f8 = fx_finish_now(p_fx(p8))
-  let f8c = check_str("F8 ... and it goes out after the first exec.ExecExit — its stdin is 20 bytes (`j` was applied while the child ran)",
+  let f8c = support.check_str_comma("F8 ... and it goes out after the first exec.ExecExit — its stdin is 20 bytes (`j` was applied while the child ran)",
     wait_log(p_fx(p8), "<R|7|cmd one|8|echo hi\n><R|7|cmd two|20|echo hi\nfoo bar baz\n>", 3000),
     "<R|7|cmd one|8|echo hi\n><R|7|cmd two|20|echo hi\nfoo bar baz\n>")
 
   // ---- R1–R4: real sh — the replacement, its undo, its dirt ----------------
   let pe = mkex(24, 80, FIXR)
-  let ede = p_ed(pe)
-  let snk_e = p_snk(pe)
+  let ede = support.p_ed(pe)
+  let snk_e = support.p_snk(pe)
     let _qe = quiesce(snk_e, 2000)
   // establish the saved point: the seeding BInsert is itself a transaction,
   // so without `:w` the buffer could never return to "clean" by undoing
-  keys(ede, ":w /tmp/adme-u1-pipe.txt\r") // M3.5 export (no state change)
+  support.keys(ede, ":w /tmp/adme-u1-pipe.txt\r") // M3.5 export (no state change)
   let _qew0 = quiesce(snk_e, 500)
-  keys(ede, ":w\r")                       // the save point needs a bare :w
+  support.keys(ede, ":w\r")                       // the save point needs a bare :w
   let _qew = quiesce(snk_e, 500)
-  keys(ede, "V|tr a-z A-Z\r")
-  let _we1 = wait_whole(p_buf(pe), "ECHO HI\nfoo bar baz\nzzz", 6000)
-  let r1 = check_str("R1 `V` `|tr a-z A-Z` ⏎ (real sh) replaces the line: stdout is now the text",
-    whole(p_buf(pe)), "ECHO HI\nfoo bar baz\nzzz")
+  support.keys(ede, "V|tr a-z A-Z\r")
+  let _we1 = wait_whole(support.p_buf(pe), "ECHO HI\nfoo bar baz\nzzz", 6000)
+  let r1 = support.check_str_comma("R1 `V` `|tr a-z A-Z` ⏎ (real sh) replaces the line: stdout is now the text",
+    whole(support.p_buf(pe)), "ECHO HI\nfoo bar baz\nzzz")
   let d1r = wait_dump(snk_e, "exec: exit 0", 3000)
-  let r2 = check_bool("R1 ... the child's exit code is on the status line (\"exec: exit 0\")",
-    has(d1r, "exec: exit 0"))
-  let r3 = check_bool("R1b ... dot moved to the END of the replacement (cursor 2 0)",
-    has(d1r, "cursor 2 0"))
-  let r4 = check_bool("R1c ... the selection is CLEARED (no inverse run left over)", lacks(d1r, ":dot"))
-  let r5 = check_bool("R2 no `+output` was created: stdout went into the text and stderr was empty",
-    lacks(d1r, "+output"))
-  keys(ede, "u")
+  let r2 = support.check_bool("R1 ... the child's exit code is on the status line (\"exec: exit 0\")",
+    support.contains(d1r, "exec: exit 0"))
+  let r3 = support.check_bool("R1b ... dot moved to the END of the replacement (cursor 2 0)",
+    support.contains(d1r, "cursor 2 0"))
+  let r4 = support.check_bool("R1c ... the selection is CLEARED (no inverse run left over)", support.lacks(d1r, ":dot"))
+  let r5 = support.check_bool("R2 no `+output` was created: stdout went into the text and stderr was empty",
+    support.lacks(d1r, "+output"))
+  support.keys(ede, "u")
   let _we2 = recv_after(500)
-  let r6 = check_str("R3 ONE `u` reverts the whole replacement (two undo transactions would leave a mangled line)",
-    wait_whole(p_buf(pe), FIXR, 3000), FIXR)
-  keys(ede, ":q\r")
+  let r6 = support.check_str_comma("R3 ONE `u` reverts the whole replacement (two undo transactions would leave a mangled line)",
+    wait_whole(support.p_buf(pe), FIXR, 3000), FIXR)
+  support.keys(ede, ":q\r")
   let _qr = recv_after(500)
   // M1.5 U1 G3/G7 (+ U1-FIX1): dirty = newest closed txn id != the id saved
   // at the last `:w`/`:e`. The `u` above walked the log back to the saved
   // txn, so the buffer is CLEAN and `:q` exits (before U1 the dirty bit was a
   // stale flag that ignored undo).
-  let r7 = check_bool("R4 `:q` after the undo is NOT refused (undo-to-saved is clean)",
+  let r7 = support.check_bool("R4 `:q` after the undo is NOT refused (undo-to-saved is clean)",
     sexit(snk_e) == 1)
   let _rmr = file.remove("/tmp/adme-u1-pipe.txt")
 
   // ---- R5: empty stdout deletes the range ---------------------------------
   let pf = mkex(24, 80, FIXR)
-  let snk_f = p_snk(pf)
+  let snk_f = support.p_snk(pf)
   let _qf = quiesce(snk_f, 2000)
-  keys(p_ed(pf), "V|true\r")
-  let r8 = check_str("R5 `V` `|true` ⏎ (empty stdout) DELETES the range — acme's ruling, not a no-op",
-    wait_whole(p_buf(pf), "foo bar baz\nzzz", 6000), "foo bar baz\nzzz")
+  support.keys(support.p_ed(pf), "V|true\r")
+  let r8 = support.check_str_comma("R5 `V` `|true` ⏎ (empty stdout) DELETES the range — acme's ruling, not a no-op",
+    wait_whole(support.p_buf(pf), "foo bar baz\nzzz", 6000), "foo bar baz\nzzz")
 
   // ---- R6: stderr goes to +output, never into the text --------------------
   let pg = mkex(24, 80, FIXR)
-  let snk_g = p_snk(pg)
+  let snk_g = support.p_snk(pg)
   let _qg = quiesce(snk_g, 2000)
-  keys(p_ed(pg), "V|ls /nonexistent-adme-zz\r")
+  support.keys(support.p_ed(pg), "V|ls /nonexistent-adme-zz\r")
   let d6r = wait_dump(snk_g, "+output", 6000)
-  let r9a = check_bool("R6 a failing command's stderr creates `+output`", has(d6r, "+output"))
-  let r9b = check_bool("R6 ... the error text is IN `+output`", has(d6r, "/nonexistent-adme-zz"))
-  let r9c = check_str("R6 ... and the buffer got only the (empty) stdout: the error never landed in the text",
-    wait_whole(p_buf(pg), "foo bar baz\nzzz", 3000), "foo bar baz\nzzz")
+  let r9a = support.check_bool("R6 a failing command's stderr creates `+output`", support.contains(d6r, "+output"))
+  let r9b = support.check_bool("R6 ... the error text is IN `+output`", support.contains(d6r, "/nonexistent-adme-zz"))
+  let r9c = support.check_str_comma("R6 ... and the buffer got only the (empty) stdout: the error never landed in the text",
+    wait_whole(support.p_buf(pg), "foo bar baz\nzzz", 3000), "foo bar baz\nzzz")
 
   // ---- R7: the stdin bytes travel verbatim through a real child -----------
   let ph = mkex(24, 80, "ab cd\nzz")
-  let snk_h = p_snk(ph)
+  let snk_h = support.p_snk(ph)
   let _qh = quiesce(snk_h, 2000)
-  keys(p_ed(ph), "lvl|tr a-z A-Z\r")
-  let r10 = check_str("R7 charwise `l v l` `|tr a-z A-Z` ⏎ replaces exactly \"b \" (space kept) — \"aB cd\" remains",
-    wait_whole(p_buf(ph), "aB cd\nzz", 6000), "aB cd\nzz")
+  support.keys(support.p_ed(ph), "lvl|tr a-z A-Z\r")
+  let r10 = support.check_str_comma("R7 charwise `l v l` `|tr a-z A-Z` ⏎ replaces exactly \"b \" (space kept) — \"aB cd\" remains",
+    wait_whole(support.p_buf(ph), "aB cd\nzz", 6000), "aB cd\nzz")
 
   // ---- R8: stdin is DATA — no shell interpolation -------------------------
   let pi = mkex(24, 80, FIXI)
-  let snk_i = p_snk(pi)
+  let snk_i = support.p_snk(pi)
   let _qi = quiesce(snk_i, 2000)
-  keys(p_ed(pi), "V|cat\r")
-  let r11 = check_str("R8 `V` `|cat` ⏎ on `echo $HOME` returns the line BYTE FOR BYTE ($HOME was stdin data, never shell text)",
-    wait_whole(p_buf(pi), FIXI, 6000), FIXI)
+  support.keys(support.p_ed(pi), "V|cat\r")
+  let r11 = support.check_str_comma("R8 `V` `|cat` ⏎ on `echo $HOME` returns the line BYTE FOR BYTE ($HOME was stdin data, never shell text)",
+    wait_whole(support.p_buf(pi), FIXI, 6000), FIXI)
 
   // ---- R9: the focus leaves the body mid-run — the replace stays PINNED ---
   // The M5 ruling: the replacement goes to the buffer the SELECTION lived in
@@ -548,30 +510,30 @@ fn main() {
   // the focus leaves the body while the child runs. The body must still be
   // replaced; `+output` must not be.
   let pj = mkex(24, 80, "echo hi\nzzz")
-  let edj = p_ed(pj)
-  let snk_j = p_snk(pj)
+  let edj = support.p_ed(pj)
+  let snk_j = support.p_snk(pj)
   let _qj = quiesce(snk_j, 2000)
   // 1) a failing command: empty stdout deletes the selected line, stderr
   //    creates `+output` (and, U2 B, leaves the focus on the body)
-  keys(edj, "V|ls /nonexistent-adme-zz\r")
-  let _wj1 = wait_whole(p_buf(pj), "zzz", 6000)
+  support.keys(edj, "V|ls /nonexistent-adme-zz\r")
+  let _wj1 = wait_whole(support.p_buf(pj), "zzz", 6000)
   // 2) a SLOW pipe over the whole (single) remaining line, still from the body
-  keys(edj, "V|sleep 1; tr a-z A-Z\r")
+  support.keys(edj, "V|sleep 1; tr a-z A-Z\r")
   let _wj3 = recv_after(300)
   // 3) the focus leaves the body WHILE the child runs (one toggle: body ->
   //    `+output`, the only window below)
-  keys(edj, " ww")
+  support.keys(edj, " ww")
   // 5) the replacement still lands in the pinned body buffer ...
-  let r12 = check_str("R9 the focus left the body mid-run: the replace still lands in the PINNED body buffer (zzz -> ZZZ)",
-        wait_whole(p_buf(pj), "ZZZ", 8000), "ZZZ")
+  let r12 = support.check_str_comma("R9 the focus left the body mid-run: the replace still lands in the PINNED body buffer (zzz -> ZZZ)",
+        wait_whole(support.p_buf(pj), "ZZZ", 8000), "ZZZ")
   //    ... and the new focus (+output) is untouched by it: its error line is
   //    still intact on screen (a spec pin against any pollution of the new
   //    focus — note the primary M5 guard is r12 above)
   let d9r = wait_dump(snk_j, "exec: exit 0", 6000)
-  let r13 = check_bool("R9 ... the new focus +output's error line is intact (not overwritten/shifted by the replacement)",
-    has(d9r, "ls:"))
-  let r14 = check_bool("R9 ... the +output error text survived the replace untouched",
-    has(d9r, "/nonexistent-adme-zz"))
+  let r13 = support.check_bool("R9 ... the new focus +output's error line is intact (not overwritten/shifted by the replacement)",
+    support.contains(d9r, "ls:"))
+  let r14 = support.check_bool("R9 ... the +output error text survived the replace untouched",
+    support.contains(d9r, "/nonexistent-adme-zz"))
 
   // ---- R10–R14: interleaved feed/drain (M1-T5a) — 128KB past the 64KB ------
   // pipe buffer, the four deadlock shapes of eval-m1-t4.md SHOULD-FIX 2: a
@@ -584,40 +546,40 @@ fn main() {
   let bigup = up_str(17)
 
   let pk = mkex(24, 80, big)
-  let snk_k = p_snk(pk)
+  let snk_k = support.p_snk(pk)
   let _qk = quiesce(snk_k, 2000)
-  keys(p_ed(pk), "V|tr a-z A-Z\r")
-  let r15 = check_str("R10 `V` `|tr a-z A-Z` on a 128KB line COMPLETES (T4 shape wedged forever)",
-    wait_whole(p_buf(pk), bigup, 15000), bigup)
+  support.keys(support.p_ed(pk), "V|tr a-z A-Z\r")
+  let r15 = support.check_str_comma("R10 `V` `|tr a-z A-Z` on a 128KB line COMPLETES (T4 shape wedged forever)",
+    wait_whole(support.p_buf(pk), bigup, 15000), bigup)
 
   let pl = mkex(24, 80, big)
-  let snk_l = p_snk(pl)
+  let snk_l = support.p_snk(pl)
   let _ql = quiesce(snk_l, 2000)
-  keys(p_ed(pl), "V|cat\r")
-  let r16 = check_str("R11 `V` `|cat` on 128KB is a byte-exact roundtrip (partial writes advance the offset)",
-    wait_whole(p_buf(pl), big, 15000), big)
+  support.keys(support.p_ed(pl), "V|cat\r")
+  let r16 = support.check_str_comma("R11 `V` `|cat` on 128KB is a byte-exact roundtrip (partial writes advance the offset)",
+    wait_whole(support.p_buf(pl), big, 15000), big)
 
   let pm = mkex(24, 80, big)
-  let snk_m = p_snk(pm)
+  let snk_m = support.p_snk(pm)
   let _qm = quiesce(snk_m, 2000)
-  keys(p_ed(pm), "V|seq 1 30000\r")
+  support.keys(support.p_ed(pm), "V|seq 1 30000\r")
   let _wd12 = wait_dump(snk_m, "exec: exit", 15000)
-  let w12 = whole(p_buf(pm))
-  let r17 = check_bool("R12 `V` `|seq 1 30000` (stdin ignored) COMPLETES: the head of the sequence replaced the dot",
-    has(w12, "1\n2\n3\n4\n5\n"))
-  let r18 = check_bool("R12 ... the tail of the sequence is in the buffer too (all ~81KB were drained)",
-    has(w12, "29998\n29999\n30000"))
-  let r19 = check_bool("R12 ... the dot's own bytes never leaked into stdout (no aaaa run)", lacks(w12, "aaaa"))
+  let w12 = whole(support.p_buf(pm))
+  let r17 = support.check_bool("R12 `V` `|seq 1 30000` (stdin ignored) COMPLETES: the head of the sequence replaced the dot",
+    support.contains(w12, "1\n2\n3\n4\n5\n"))
+  let r18 = support.check_bool("R12 ... the tail of the sequence is in the buffer too (all ~81KB were drained)",
+    support.contains(w12, "29998\n29999\n30000"))
+  let r19 = support.check_bool("R12 ... the dot's own bytes never leaked into stdout (no aaaa run)", support.lacks(w12, "aaaa"))
 
   let pn = mkex(24, 80, big)
-  let snk_n = p_snk(pn)
+  let snk_n = support.p_snk(pn)
   let _qn = quiesce(snk_n, 2000)
-  keys(p_ed(pn), "V|head -c 5\r")
-  let r20 = check_str("R13 `V` `|head -c 5` (child leaves early) ends BOUNDED: exactly the 5 bytes replace the dot",
-    wait_whole(p_buf(pn), "aaaaa", 15000), "aaaaa")
-  keys(p_ed(pn), "V|tr a-z A-Z\r")
-  let r21 = check_str("R14 after the bounded failure `V` `|tr a-z A-Z` still COMPLETES (the actor was not poisoned)",
-    wait_whole(p_buf(pn), "AAAAA", 15000), "AAAAA")
+  support.keys(support.p_ed(pn), "V|head -c 5\r")
+  let r20 = support.check_str_comma("R13 `V` `|head -c 5` (child leaves early) ends BOUNDED: exactly the 5 bytes replace the dot",
+    wait_whole(support.p_buf(pn), "aaaaa", 15000), "aaaaa")
+  support.keys(support.p_ed(pn), "V|tr a-z A-Z\r")
+  let r21 = support.check_str_comma("R14 after the bounded failure `V` `|tr a-z A-Z` still COMPLETES (the actor was not poisoned)",
+    wait_whole(support.p_buf(pn), "AAAAA", 15000), "AAAAA")
 
   // ---- R15/R16: the watchdog (M1-T5a acceptance (c)) -----------------------
   // A child that produces nothing and never exits (`|sleep 120`) wedges both
@@ -627,18 +589,18 @@ fn main() {
   let po = mkexx(24, 80, "sentry\n")
   let snk_o = x_snk(po)
   let _qo = quiesce(snk_o, 2000)
-  keys(x_ed(po), "V|sleep 120\r")
+  support.keys(x_ed(po), "V|sleep 120\r")
   let _wt = wait_dump(snk_o, "exec: timeout", 30000)
-  let r22 = check_bool("R15 a wedged child is killed BOUNDED: the status line reports `exec: timeout`",
-    has(_wt, "exec: timeout"))
+  let r22 = support.check_bool("R15 a wedged child is killed BOUNDED: the status line reports `exec: timeout`",
+    support.contains(_wt, "exec: timeout"))
   let d15 = sdump(snk_o)
   // FIX1 semantics: 143 = WE killed the command, so the collected (truncated)
   // stdout is NOT written — the buffer is byte-identical and the V selection
   // survives (still inverse on screen), ready for the next command.
-  let r23 = check_str("R15b the timeout does NOT touch the buffer (143 = our kill: no replacement, FIX1 semantics)",
+  let r23 = support.check_str_comma("R15b the timeout does NOT touch the buffer (143 = our kill: no replacement, FIX1 semantics)",
     wait_whole(x_buf(po), "sentry\n", 4000), "sentry\n")
-  let r23b = check_bool("R15c the selection SURVIVES the timeout (the V range is still inverse on screen)",
-    has(d15, "row \"sentry\" 0:6:dot"))
+  let r23b = support.check_bool("R15c the selection SURVIVES the timeout (the V range is still inverse on screen)",
+    support.contains(d15, "row \"sentry\" 0:6:dot"))
 
   let pq_buf = buffer.start()
   let _sdq = seed(pq_buf, "sentry\n")
@@ -646,13 +608,13 @@ fn main() {
   let edq = editor.start(pq_buf, snk_q, "t4c.txt", 0, 24, 80)
   let _lq = send(edq, editor.EdExecLink(x_ex(po)))
   let _qq = recv_after(800)
-  keys(edq, "V|tr a-z A-Z\r")
-  let r24 = check_str("R16 after the timeout `|` still COMPLETES on the SAME exec actor",
+  support.keys(edq, "V|tr a-z A-Z\r")
+  let r24 = support.check_str_comma("R16 after the timeout `|` still COMPLETES on the SAME exec actor",
     wait_whole(pq_buf, "SENTRY\n", 8000), "SENTRY\n")
-    keys(edq, "kV@")
+    support.keys(edq, "kV@")
   let dto = wait_dump(snk_q, "not found", 8000)
-  let r25 = check_bool("R16b ... and `@` still COMPLETES on the same actor (the script ran, stderr reached `+output`)",
-    has(dto, "not found"))
+  let r25 = support.check_bool("R16b ... and `@` still COMPLETES on the same actor (the script ran, stderr reached `+output`)",
+    support.contains(dto, "not found"))
 
   // ---- R18: the deadline covers the GRANDCHILD shape (M1-T5a-FIX1) --------
   // `|sh -c 'printf …; sleep 300'`: the leaf sleep is a GRANDchild of the
@@ -660,73 +622,73 @@ fn main() {
   // (direct children only) left it alive: no 'eof, actor wedged in drain,
   // `exec: timeout` only at the leaf's NATURAL death (30s version: 30.1s).
   let pr = mkex(24, 80, "abcdefghij\n")
-  let snk_r = p_snk(pr)
+  let snk_r = support.p_snk(pr)
   let _qr = quiesce(snk_r, 2000)
   let t_r18 = time.monotonic_ms()
-  keys(p_ed(pr), "V|sh -c 'printf 0123456789; sleep 300'\r")
+  support.keys(support.p_ed(pr), "V|sh -c 'printf 0123456789; sleep 300'\r")
   // 有界性的预算：watchdog 是 100×sleep 0.1 的逐次 fork 循环，3 vCPU 的 CI
   // runner 上实测膨胀到 ~19s（本地 ~10s）。"10s 死限"的行为断言不变 ——
   // 事件必须在 30s 内到达（watchdog 若死掉，wait_dump 的 30s 先失败），
   // 只把墙钟上界放到与 wait_dump 同一预算（CI 慢机余量）。
   let _wr = wait_dump(snk_r, "exec: timeout", 30000)
   let el_r18 = time.monotonic_ms() - t_r18
-    let r26 = check_bool("R18 a grandchild holding the stdout pipe cannot outrun the deadline within 30s (got " <> str.from_int(el_r18) <> "ms) (`sh -c` + sleep 300)",
-    has(_wr, "exec: timeout") && el_r18 <= 30000)
-  let r27 = check_str("R18b ... and the truncated partial stdout is NOT written into the buffer (143 semantics)",
-    wait_whole(p_buf(pr), "abcdefghij\n", 4000), "abcdefghij\n")
+    let r26 = support.check_bool("R18 a grandchild holding the stdout pipe cannot outrun the deadline within 30s (got " <> str.from_int(el_r18) <> "ms) (`sh -c` + sleep 300)",
+    support.contains(_wr, "exec: timeout") && el_r18 <= 30000)
+  let r27 = support.check_str_comma("R18b ... and the truncated partial stdout is NOT written into the buffer (143 semantics)",
+    wait_whole(support.p_buf(pr), "abcdefghij\n", 4000), "abcdefghij\n")
 
   // ---- quit the real-sh editors that are idle (P12/P13 left them dirty) ---
-  keys(ede, "\x1b")
+  support.keys(ede, "\x1b")
   let _x1 = recv_after(200)
-  keys(ede, ":q!\r")
+  support.keys(ede, ":q!\r")
   let _xe1 = wait_exit2(snk_e, 3000)
-  keys(p_ed(pf), "\x1b")
+  support.keys(support.p_ed(pf), "\x1b")
   let _x2 = recv_after(200)
-  keys(p_ed(pf), ":q!\r")
+  support.keys(support.p_ed(pf), ":q!\r")
   let _xe2 = wait_exit2(snk_f, 3000)
-  keys(p_ed(pg), "\x1b")
+  support.keys(support.p_ed(pg), "\x1b")
   let _x3 = recv_after(200)
-  keys(p_ed(pg), ":q!\r")
+  support.keys(support.p_ed(pg), ":q!\r")
   let _xe3 = wait_exit2(snk_g, 3000)
-  keys(p_ed(ph), "\x1b")
+  support.keys(support.p_ed(ph), "\x1b")
   let _x4 = recv_after(200)
-  keys(p_ed(ph), ":q!\r")
+  support.keys(support.p_ed(ph), ":q!\r")
   let _xe4 = wait_exit2(snk_h, 3000)
-  keys(p_ed(pi), "\x1b")
+  support.keys(support.p_ed(pi), "\x1b")
   let _x5 = recv_after(200)
-  keys(p_ed(pi), ":q!\r")
+  support.keys(support.p_ed(pi), ":q!\r")
   let _xe5 = wait_exit2(snk_i, 3000)
-  keys(edj, "\x1b")
+  support.keys(edj, "\x1b")
   let _x6 = recv_after(200)
-  keys(edj, ":q!\r")
+  support.keys(edj, ":q!\r")
   let _xe6 = wait_exit2(snk_j, 3000)
-  keys(p_ed(pk), "\x1b")
+  support.keys(support.p_ed(pk), "\x1b")
   let _x7 = recv_after(200)
-  keys(p_ed(pk), ":q!\r")
+  support.keys(support.p_ed(pk), ":q!\r")
   let _xe7 = wait_exit2(snk_k, 3000)
-  keys(p_ed(pl), "\x1b")
+  support.keys(support.p_ed(pl), "\x1b")
   let _x8 = recv_after(200)
-  keys(p_ed(pl), ":q!\r")
+  support.keys(support.p_ed(pl), ":q!\r")
   let _xe8 = wait_exit2(snk_l, 3000)
-  keys(p_ed(pm), "\x1b")
+  support.keys(support.p_ed(pm), "\x1b")
   let _x9 = recv_after(200)
-  keys(p_ed(pm), ":q!\r")
+  support.keys(support.p_ed(pm), ":q!\r")
   let _xe9 = wait_exit2(snk_m, 3000)
-  keys(p_ed(pn), "\x1b")
+  support.keys(support.p_ed(pn), "\x1b")
   let _x10 = recv_after(200)
-  keys(p_ed(pn), ":q!\r")
+  support.keys(support.p_ed(pn), ":q!\r")
   let _xe10 = wait_exit2(snk_n, 3000)
-  keys(x_ed(po), "\x1b")
+  support.keys(x_ed(po), "\x1b")
   let _xo1 = recv_after(200)
-  keys(x_ed(po), ":q!\r")
+  support.keys(x_ed(po), ":q!\r")
   let _xe11 = wait_exit2(snk_o, 3000)
-  keys(edq, "\x1b")
+  support.keys(edq, "\x1b")
   let _xo2 = recv_after(200)
-  keys(edq, ":q!\r")
+  support.keys(edq, ":q!\r")
   let _xe12 = wait_exit2(snk_q, 3000)
-  keys(p_ed(pr), "\x1b")
+  support.keys(support.p_ed(pr), "\x1b")
   let _xo3 = recv_after(200)
-  keys(p_ed(pr), ":q!\r")
+  support.keys(support.p_ed(pr), ":q!\r")
   let _xe13 = wait_exit2(snk_r, 3000)
 
   let total = f1a + f1b + f2 + f3 + f4a + f4b + f4c + f5a + f5b + f6a + f6b +

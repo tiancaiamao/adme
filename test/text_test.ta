@@ -17,26 +17,7 @@
 import "adme:lib/text"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
-
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_str(label, got, want) {
-  let pass = str.eq(got, want)
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> " (strings differ)")
-  }
-  if pass { 1 } else { 0 }
-}
+import "adme:test/support"
 
 // Independent reference: number of '\n' bytes in s[0..pos) == line_of(s, pos).
 fn newline_count(s, i, upto, n) {
@@ -124,36 +105,36 @@ fn build_big(s, i, acc) {
 fn main() {
   // ---- new / empty buffer ----
   let h = text.new()
-  let ok1 = check_int("new: length", text.length(h), 0)
-  let ok2 = check_str("new: slice(0,0)", text.slice(h, 0, 0), "")
-  let ok3 = check_int("new: dirty", text.dirty(h), 0)
-  let ok4 = check_int("new: pos_of_line(0)", text.pos_of_line(h, 0), 0)
+  let ok1 = support.check_int_comma("new: length", text.length(h), 0)
+  let ok2 = support.check_str_diff("new: slice(0,0)", text.slice(h, 0, 0), "")
+  let ok3 = support.check_int_comma("new: dirty", text.dirty(h), 0)
+  let ok4 = support.check_int_comma("new: pos_of_line(0)", text.pos_of_line(h, 0), 0)
 
   // ---- insert / slice round trip ----
-  let ok5 = check_int("insert head", text.insert(h, 0, "hello"), 5)
-  let ok6 = check_int("dirty after insert", text.dirty(h), 1)
-  let ok7 = check_int("insert tail", text.insert(h, 5, ", world"), 12)
-  let ok8 = check_str("slice whole", text.slice(h, 0, 12), "hello, world")
+  let ok5 = support.check_int_comma("insert head", text.insert(h, 0, "hello"), 5)
+  let ok6 = support.check_int_comma("dirty after insert", text.dirty(h), 1)
+  let ok7 = support.check_int_comma("insert tail", text.insert(h, 5, ", world"), 12)
+  let ok8 = support.check_str_diff("slice whole", text.slice(h, 0, 12), "hello, world")
 
   // ---- middle insert/delete: delete returns the removed bytes ----
-  let ok9 = check_int("insert middle XY", text.insert(h, 5, "XY"), 14)
-  let ok10 = check_str("delete returns XY", text.delete(h, 5, 2), "XY")
-  let ok11 = check_int("length restored", text.length(h), 12)
-  let ok12 = check_str("slice restored", text.slice(h, 0, 12), "hello, world")
-  let ok13 = check_int("insert head bang", text.insert(h, 0, "!"), 13)
-  let ok14 = check_str("delete returns !", text.delete(h, 0, 1), "!")
-  let ok15 = check_str("slice after head delete", text.slice(h, 0, 12), "hello, world")
-  let ok16 = check_str("delete empty span", text.delete(h, 0, 0), "")
-  let ok17 = check_int("insert empty is no-op", text.insert(h, 0, ""), 12)
+  let ok9 = support.check_int_comma("insert middle XY", text.insert(h, 5, "XY"), 14)
+  let ok10 = support.check_str_diff("delete returns XY", text.delete(h, 5, 2), "XY")
+  let ok11 = support.check_int_comma("length restored", text.length(h), 12)
+  let ok12 = support.check_str_diff("slice restored", text.slice(h, 0, 12), "hello, world")
+  let ok13 = support.check_int_comma("insert head bang", text.insert(h, 0, "!"), 13)
+  let ok14 = support.check_str_diff("delete returns !", text.delete(h, 0, 1), "!")
+  let ok15 = support.check_str_diff("slice after head delete", text.slice(h, 0, 12), "hello, world")
+  let ok16 = support.check_str_diff("delete empty span", text.delete(h, 0, 0), "")
+  let ok17 = support.check_int_comma("insert empty is no-op", text.insert(h, 0, ""), 12)
 
   // ---- set_clean / dirty ----
-  let ok18 = check_int("set_clean returns 0", text.set_clean(h), 0)
-  let ok19 = check_int("clean after set_clean", text.dirty(h), 0)
+  let ok18 = support.check_int_comma("set_clean returns 0", text.set_clean(h), 0)
+  let ok19 = support.check_int_comma("clean after set_clean", text.dirty(h), 0)
   let insZ = text.insert(h, 12, "Z")
-  let ok20 = check_int("insert marks dirty", text.dirty(h), 1)
+  let ok20 = support.check_int_comma("insert marks dirty", text.dirty(h), 1)
   let delZ = text.delete(h, 12, 1)
-  let ok20b = check_int("delete marks dirty", text.dirty(h), 1)
-    let back12 = check_int("Z round trip restored length", insZ + str.length(delZ) + text.length(h), 26)
+  let ok20b = support.check_int_comma("delete marks dirty", text.dirty(h), 1)
+    let back12 = support.check_int_comma("Z round trip restored length", insZ + str.length(delZ) + text.length(h), 26)
 
   // ---- UTF-8 byte fidelity on a second handle (handle isolation) ----
   let h2 = text.new()
@@ -161,86 +142,86 @@ fn main() {
   // NOTE: lowercase \xNN hex escapes only — the bootstrap.tabc shipped with
   // this tinyactor checkout does not decode UPPERCASE hex letters (verified:
   // "\xE4" stays 4 literal chars). See .pge/progress.md.
-  let ok21 = check_int("h2 insert utf8", text.insert(h2, 0, src), 5)
-  let ok22 = check_str("h2 slice round trip", text.slice(h2, 0, 5), src)
-  let ok23 = check_str("delete returns utf8 bytes", text.delete(h2, 1, 3), "\xe4\xb8\xad")
-  let ok24 = check_int("h2 length after delete", text.length(h2), 2)
-  let ok25 = check_str("h2 slice after delete", text.slice(h2, 0, 2), "ab")
-  let ok26 = check_int("h length unaffected", text.length(h), 12)
+  let ok21 = support.check_int_comma("h2 insert utf8", text.insert(h2, 0, src), 5)
+  let ok22 = support.check_str_diff("h2 slice round trip", text.slice(h2, 0, 5), src)
+  let ok23 = support.check_str_diff("delete returns utf8 bytes", text.delete(h2, 1, 3), "\xe4\xb8\xad")
+  let ok24 = support.check_int_comma("h2 length after delete", text.length(h2), 2)
+  let ok25 = support.check_str_diff("h2 slice after delete", text.slice(h2, 0, 2), "ab")
+  let ok26 = support.check_int_comma("h length unaffected", text.length(h), 12)
 
   // ---- line index: corpus "one\ntwo\nthree" ----
   let corpus0 = "one\ntwo\nthree" // 13 bytes, 3 lines
   let h3 = text.new()
-  let ok27 = check_int("h3 insert corpus", text.insert(h3, 0, corpus0), 13)
-  let ok28 = check_int("line_of(0)", text.line_of(h3, 0), 0)
-  let ok29 = check_int("line_of(3) nl belongs to line 0", text.line_of(h3, 3), 0)
-  let ok30 = check_int("line_of(4) first byte of line 1", text.line_of(h3, 4), 1)
-  let ok31 = check_int("line_of(5)", text.line_of(h3, 5), 1)
-  let ok32 = check_int("line_of(7) nl belongs to line 1", text.line_of(h3, 7), 1)
-  let ok33 = check_int("line_of(9)", text.line_of(h3, 9), 2)
-  let ok34 = check_int("line_of(length)", text.line_of(h3, 13), 2)
-  let ok35 = check_int("pos_of_line(0)", text.pos_of_line(h3, 0), 0)
-  let ok36 = check_int("pos_of_line(1)", text.pos_of_line(h3, 1), 4)
-  let ok37 = check_int("pos_of_line(2)", text.pos_of_line(h3, 2), 8)
-  let ok38 = check_int("pos_of_line past end", text.pos_of_line(h3, 3), -1)
-  let ok39 = check_int("pos_of_line negative", text.pos_of_line(h3, -1), -1)
-  let ok40 = check_int("line_of past end", text.line_of(h3, 14), -1)
-  let ok41 = check_int("line_of negative", text.line_of(h3, -1), -1)
+  let ok27 = support.check_int_comma("h3 insert corpus", text.insert(h3, 0, corpus0), 13)
+  let ok28 = support.check_int_comma("line_of(0)", text.line_of(h3, 0), 0)
+  let ok29 = support.check_int_comma("line_of(3) nl belongs to line 0", text.line_of(h3, 3), 0)
+  let ok30 = support.check_int_comma("line_of(4) first byte of line 1", text.line_of(h3, 4), 1)
+  let ok31 = support.check_int_comma("line_of(5)", text.line_of(h3, 5), 1)
+  let ok32 = support.check_int_comma("line_of(7) nl belongs to line 1", text.line_of(h3, 7), 1)
+  let ok33 = support.check_int_comma("line_of(9)", text.line_of(h3, 9), 2)
+  let ok34 = support.check_int_comma("line_of(length)", text.line_of(h3, 13), 2)
+  let ok35 = support.check_int_comma("pos_of_line(0)", text.pos_of_line(h3, 0), 0)
+  let ok36 = support.check_int_comma("pos_of_line(1)", text.pos_of_line(h3, 1), 4)
+  let ok37 = support.check_int_comma("pos_of_line(2)", text.pos_of_line(h3, 2), 8)
+  let ok38 = support.check_int_comma("pos_of_line past end", text.pos_of_line(h3, 3), -1)
+  let ok39 = support.check_int_comma("pos_of_line negative", text.pos_of_line(h3, -1), -1)
+  let ok40 = support.check_int_comma("line_of past end", text.line_of(h3, 14), -1)
+  let ok41 = support.check_int_comma("line_of negative", text.line_of(h3, -1), -1)
 
   // ---- trailing newline adds an empty last line ----
   let corpus1 = corpus0 <> "\n"
-  let ok42 = check_int("insert trailing nl", text.insert(h3, 13, "\n"), 14)
-  let ok43 = check_int("line_of(length) after trailing nl", text.line_of(h3, 14), 3)
-  let ok44 = check_int("pos_of_line(3) == length", text.pos_of_line(h3, 3), 14)
-  let ok45 = check_int("pos_of_line(4) past end", text.pos_of_line(h3, 4), -1)
+  let ok42 = support.check_int_comma("insert trailing nl", text.insert(h3, 13, "\n"), 14)
+  let ok43 = support.check_int_comma("line_of(length) after trailing nl", text.line_of(h3, 14), 3)
+  let ok44 = support.check_int_comma("pos_of_line(3) == length", text.pos_of_line(h3, 3), 14)
+  let ok45 = support.check_int_comma("pos_of_line(4) past end", text.pos_of_line(h3, 4), -1)
 
   // ---- edit invalidates the lazy line index ----
   let corpus2 = "X\n" <> corpus1
-  let ok46 = check_int("insert head X-nl", text.insert(h3, 0, "X\n"), 16)
-  let ok47 = check_int("line_of after head insert", text.line_of(h3, 2), 1)
-  let ok48 = check_int("pos_of_line shifted", text.pos_of_line(h3, 1), 2)
-  let ok49 = check_str("delete returns X-nl", text.delete(h3, 0, 2), "X\n")
-  let ok50 = check_int("length back to 14", text.length(h3), 14)
-  let ok51 = check_int("line_of restored", text.line_of(h3, 4), 1)
+  let ok46 = support.check_int_comma("insert head X-nl", text.insert(h3, 0, "X\n"), 16)
+  let ok47 = support.check_int_comma("line_of after head insert", text.line_of(h3, 2), 1)
+  let ok48 = support.check_int_comma("pos_of_line shifted", text.pos_of_line(h3, 1), 2)
+  let ok49 = support.check_str_diff("delete returns X-nl", text.delete(h3, 0, 2), "X\n")
+  let ok50 = support.check_int_comma("length back to 14", text.length(h3), 14)
+  let ok51 = support.check_int_comma("line_of restored", text.line_of(h3, 4), 1)
 
   // ---- line index consistency: every position + roundtrip (buffer == corpus1) ----
   // The two helpers return PASS SUBTOTALS; normalize each to a 1/0 check so
   // the final total counts them as exactly 3 checks.
   let d1raw = check_all_positions(h3, corpus1, 0, 0)
-  let d1 = check_int("all positions match reference", d1raw, text.length(h3) + 1)
+  let d1 = support.check_int_comma("all positions match reference", d1raw, text.length(h3) + 1)
   let d2raw = check_line_roundtrip(h3, 0, 0)
-  let d2 = check_int("pos_of_line/line_of round trip", d2raw, text.line_of(h3, text.length(h3)) + 1)
+  let d2 = support.check_int_comma("pos_of_line/line_of round trip", d2raw, text.line_of(h3, text.length(h3)) + 1)
 
   // ---- random position consistency on a ~1.5KB buffer ----
   let big = build_big("alpha beta\ngamma\ndelta epsilon\n", 0, "")
   let hb = text.new()
-  let ok52 = check_int("big insert", text.insert(hb, 0, big), str.length(big))
+  let ok52 = support.check_int_comma("big insert", text.insert(hb, 0, big), str.length(big))
   let d3raw = check_random_positions(hb, big, 12345, 0, 0)
-  let d3 = check_int("60 random positions match reference", d3raw, 120)
+  let d3 = support.check_int_comma("60 random positions match reference", d3raw, 120)
 
   // ---- char_width interval-table samples ----
-  let ok53 = check_int("cw ASCII A", text.char_width(65), 1)
-  let ok54 = check_int("cw ASCII dash", text.char_width(45), 1)
-  let ok55 = check_int("cw U+4E2D CJK", text.char_width(20013), 2)
-  let ok56 = check_int("cw U+3001 ideographic comma", text.char_width(12289), 2)
-  let ok57 = check_int("cw U+3000 ideographic space", text.char_width(12288), 2)
-  let ok58 = check_int("cw U+00E9 e-acute", text.char_width(233), 1)
-  let ok59 = check_int("cw U+FF21 fullwidth A", text.char_width(65313), 2)
-  let ok60 = check_int("cw U+0301 combining acute", text.char_width(769), 0)
-  let ok61 = check_int("cw U+200D ZWJ", text.char_width(8205), 0)
-  let ok62 = check_int("cw U+1F600 emoji", text.char_width(128512), 2)
-  let ok63 = check_int("cw U+FFFD default", text.char_width(65533), 1)
-  let ok64 = check_int("cw negative rune", text.char_width(-1), -1)
-    let ok69 = check_int("cw U+2705 checkmark emoji", text.char_width(9989), 2)
-  let ok70 = check_int("cw U+274C cross emoji", text.char_width(10060), 2)
-  let ok71 = check_int("cw U+2600 sun stays narrow", text.char_width(9728), 1)
+  let ok53 = support.check_int_comma("cw ASCII A", text.char_width(65), 1)
+  let ok54 = support.check_int_comma("cw ASCII dash", text.char_width(45), 1)
+  let ok55 = support.check_int_comma("cw U+4E2D CJK", text.char_width(20013), 2)
+  let ok56 = support.check_int_comma("cw U+3001 ideographic comma", text.char_width(12289), 2)
+  let ok57 = support.check_int_comma("cw U+3000 ideographic space", text.char_width(12288), 2)
+  let ok58 = support.check_int_comma("cw U+00E9 e-acute", text.char_width(233), 1)
+  let ok59 = support.check_int_comma("cw U+FF21 fullwidth A", text.char_width(65313), 2)
+  let ok60 = support.check_int_comma("cw U+0301 combining acute", text.char_width(769), 0)
+  let ok61 = support.check_int_comma("cw U+200D ZWJ", text.char_width(8205), 0)
+  let ok62 = support.check_int_comma("cw U+1F600 emoji", text.char_width(128512), 2)
+  let ok63 = support.check_int_comma("cw U+FFFD default", text.char_width(65533), 1)
+  let ok64 = support.check_int_comma("cw negative rune", text.char_width(-1), -1)
+    let ok69 = support.check_int_comma("cw U+2705 checkmark emoji", text.char_width(9989), 2)
+  let ok70 = support.check_int_comma("cw U+274C cross emoji", text.char_width(10060), 2)
+  let ok71 = support.check_int_comma("cw U+2600 sun stays narrow", text.char_width(9728), 1)
 
 
   // ---- free ----
-  let ok65 = check_int("free big", text.free(hb), 1)
-  let ok66 = check_int("free h", text.free(h), 1)
-  let ok67 = check_int("free h3", text.free(h3), 1)
-  let ok68 = check_int("free h2", text.free(h2), 1)
+  let ok65 = support.check_int_comma("free big", text.free(hb), 1)
+  let ok66 = support.check_int_comma("free h", text.free(h), 1)
+  let ok67 = support.check_int_comma("free h3", text.free(h3), 1)
+  let ok68 = support.check_int_comma("free h2", text.free(h2), 1)
 
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
     ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +
