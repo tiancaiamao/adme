@@ -1,0 +1,213 @@
+// app/edfs.ta — the 9p write door (task A18: split out of app/editor.ta).
+//
+// The bridge's single mutation entry point (M3-T3): every request that changes
+// editor state enters here, and each one answers with the state it produced
+// (`FsDone`) — the reply the bridge waits for and the editor state the loop
+// continues from. Read handlers that only build a reply record from the current
+// state (Snapshot/WinRow/BufRow, xdata) stay in app/editor.ta next to the
+// reply types, and so do the ones that reach outside the state (open/focus/
+// display: they load files, spawn buffers and rebind the focus through
+// apply_focus).
+
+import "adme:app/addr"
+import "adme:app/buffer"
+import "adme:app/edstate"
+import "adme:app/fileio"
+import "adme:app/win"
+import "tinyactor:lib/list"
+import "tinyactor:lib/str"
+
+// A helper result pairs the (possibly changed) editor state with the one reply
+// the bridge is waiting for. Keeping them together makes it impossible to
+// answer `FSOk` for a write that the editor refused.
+pub type FsDone {
+  FsDone(st : edstate.Editor, rep : List(String))
+}
+
+// The addr reply is a typed result, not an untyped list: a successful range
+// carries two Ints, a rejected address carries its diagnostic String.
+type AddrReply {
+  AddrRange(lo: Int, hi: Int)
+  AddrErr(msg: String)
+}
+
+pub fn ok_reply() { cons("ok", nil) }
+pub fn err_reply(m) { cons("err", cons(m, nil)) }
+pub fn fs_body(st : edstate.Editor, wid) {
+  if wid == st.wins.focus { cons("body", cons(st.doc.body, nil)) } else {
+    match win.get(st.wins.tree, wid) {
+      cons(win.Win(_, bu, _, _, _, _, _, _, _, _, _, _, _, _), _) -> cons("buf", cons(bu, nil))
+      _ -> err_reply("9p: no such window")
+    }
+  }
+}
+
+pub fn fs_addr_reply(st : edstate.Editor) {
+  match fs_range(st.doc.ae, st.doc.body, dot_of_state(st)) {
+    cons(lo, cons(hi, _)) -> AddrRange(lo, hi)
+    _ -> AddrErr("9p: bad addr")
+  }
+}
+fn dot_of_state(st : edstate.Editor) -> Int {
+  st.doc.dot
+}
+
+pub fn fs_range(expr : String, body : String, d : Int) -> List(Int) {
+  match addr.parse(expr) {
+    addr.AParsed(a) -> match addr.eval(a, body, d) {
+      addr.AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
+      addr.AFailed(_) -> nil
+    }
+    addr.ABadAddr(_) -> nil
+  }
+}
+
+// Replace the focus window's record in the tree without touching any other
+// window. The focus leaf is rebuilt from the SAME doc values the frame uses.
+fn fs_put_focus(tr, fw, bu, ls, d, t, wio, pa, dy, cf, sl, ae) {
+  win.put(tr, fw, edstate.win_refresh(tr, fw, bu, edstate.out_mirror(ls, wio), d, t, wio, pa, dy, cf, sl, ae))
+}
+
+pub fn fs_set_ae(st : edstate.Editor, expr) {
+  edstate.Ed(..st, doc: edstate.Doc(..st.doc, ae: expr),
+    wins: edstate.Wins(..st.wins, tree: fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf,
+      str.split(st.doc.body, "\n"), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty,
+      st.doc.crlf, st.doc.sel, expr)))
+}
+
+pub fn fs_set_dot(st : edstate.Editor, d2 : Int) -> edstate.Editor {
+  edstate.Ed(..st, doc: edstate.Doc(..st.doc, dot: d2),
+    wins: edstate.Wins(..st.wins, tree: fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf,
+      str.split(st.doc.body, "\n"), d2, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty,
+      st.doc.crlf, st.doc.sel, st.doc.ae)))
+}
+
+fn fs_set_body(st : edstate.Editor, b2, d2, dy2, ae2, cg) {
+  let ls2 = str.split(b2, "\n")
+  let tr2 = edstate.sync_twin_tree(fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf, ls2, d2, st.doc.top, st.doc.isout, st.doc.path, dy2, st.doc.crlf, st.doc.sel, ae2), st.doc.buf, ls2, d2, dy2, st.doc.crlf, list.length(ls2))
+  edstate.Ed(..st, doc: edstate.Doc(..st.doc, body: b2, dot: d2, dirty: dy2, anchor: -1, ae: ae2), wins: edstate.Wins(..st.wins, tree: tr2), io: edstate.Io(..st.io, chg: cg))
+}
+
+pub fn fs_addr_set(st : edstate.Editor, wid, expr) {
+  if wid != edstate.focus_of(st) { FsDone(st, err_reply("9p: window not focused")) } else {
+    let r = fs_range(expr, st.doc.body, st.doc.dot)
+    if null?(r) {
+      let why = match addr.parse(expr) {
+        addr.ABadAddr(m) -> m
+        addr.AParsed(a) -> match addr.eval(a, st.doc.body, st.doc.dot) {
+          addr.AFailed(f) -> addr.fail_msg(f)
+          addr.AAt(_, _, _) -> "9p: bad addr"
+        }
+      }
+      FsDone(st, err_reply(why))
+    } else {
+      FsDone(fs_set_ae(st, expr), ok_reply())
+    }
+  }
+}
+
+pub fn fs_dot_addr(st : edstate.Editor) {
+  match fs_range(st.doc.ae, st.doc.body, dot_of_state(st)) {
+    cons(lo, _) -> FsDone(fs_set_dot(st, lo), ok_reply())
+    _ -> FsDone(st, err_reply("9p: bad addr"))
+  }
+}
+
+pub fn fs_data_set(st : edstate.Editor, wid : Int, data : String) -> FsDone {
+  if wid != edstate.focus_of(st) { FsDone(st, err_reply("9p: window not focused")) } else {
+    match fs_range(st.doc.ae, st.doc.body, st.doc.dot) {
+      cons(lo, cons(hi, _)) -> {
+        let old = str.substr(st.doc.body, lo, hi - lo)
+        let d2 = lo + str.length(data)
+        if str.eq(old, data) {
+          // Same bytes: no buffer message, no frame. Dot still lands after
+          // the written bytes (the register is unchanged).
+          FsDone(fs_set_dot(st, d2), ok_reply())
+        } else {
+          let _a = send(st.doc.buf, buffer.BUndoSettle)
+          let _b = send(st.doc.buf, buffer.BReplace(lo, hi - lo, data))
+          let b2 = edstate.ins_at(edstate.del_at(st.doc.body, lo, hi - lo), lo, data)
+          FsDone(fs_set_body(st, b2, d2, 1, st.doc.ae, 1), ok_reply())
+        }
+      }
+      _ -> FsDone(st, err_reply("9p: bad addr"))
+    }
+  }
+}
+
+// tag = path + optional trailing marker. Only the path part is writable;
+// a malformed / multi-path tag is refused as a whole (no half change).
+fn fs_tag_path(tag) {
+  let t = str.trim(tag)
+  let ps = str.split(t, " ")
+  match ps {
+    cons(p, nil) -> if str.length(p) > 0 { p } else { "" }
+    cons(p, cons(mk, nil)) ->
+      if str.length(p) > 0 && (str.eq(mk, "*") || str.eq(mk, "-")) { p } else { "" }
+    _ -> ""
+  }
+}
+
+pub fn fs_tag_set(st, wid, tag) {
+  if wid != edstate.focus_of(st) { FsDone(st, err_reply("9p: window not focused")) } else {
+  let p = fs_tag_path(tag)
+  if str.length(p) == 0 {
+    FsDone(st, err_reply("9p: bad tag"))
+  } else {
+    FsDone({
+      edstate.Ed(..st, doc: edstate.Doc(..st.doc, path: p),
+        wins: edstate.Wins(..st.wins, tree: fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf,
+          str.split(st.doc.body, "\n"), st.doc.dot, st.doc.top, st.doc.isout, p, st.doc.dirty,
+          st.doc.crlf, st.doc.sel, st.doc.ae)))
+    }, ok_reply())
+  }
+  }
+}
+
+// get = the M1 open/reload path (fileio.open_file + BLoad), NOT a new reader.
+// BLoad clears the buffer's undo log and save point; the editor mirrors that
+// with dirty=0, so the :q unsaved gate is neither bypassed nor left stale.
+pub fn fs_get(st : edstate.Editor) -> FsDone {
+  if st.doc.isout == 1 || str.length(st.doc.path) == 0 {
+    FsDone(st, err_reply("9p: get refused"))
+  } else {
+    let fd = fileio.open_file(st.doc.path)
+    let e = fileio.fd_err(fd)
+    if str.length(e) > 0 {
+      FsDone(st, err_reply(e))
+    } else {
+                let txt = fileio.fd_text(fd)
+      let _l = send(st.doc.buf, buffer.BLoad(txt))
+      let d2 = edstate.mi(st.doc.dot, str.length(txt))
+      FsDone(edstate.wins_mt_set(fs_set_cf(fs_set_body(st, txt, d2, 0, st.doc.ae, 1), fileio.fd_crlf(fd)), st.doc.path), ok_reply())
+    }
+  }
+}
+
+// put = the same fileio.save_file + BSave pair the `:w` path uses.
+pub fn fs_put(st : edstate.Editor) {
+  if st.doc.isout == 1 || str.length(st.doc.path) == 0 {
+    FsDone(st, err_reply("9p: put refused"))
+  } else {
+    let e = fileio.save_file(st.doc.path, st.doc.body, st.doc.crlf)
+    if str.length(e) > 0 {
+      FsDone(st, err_reply(e))
+    } else {
+      let _s = send(st.doc.buf, buffer.BSave(st.doc.path, self()))
+      let tr2 = fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf, str.split(st.doc.body, "\n"), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, 0, st.doc.crlf, st.doc.sel, st.doc.ae)
+                FsDone({
+                  edstate.Ed(..st, doc: edstate.Doc(..st.doc, dirty: 0),
+                    wins: edstate.Wins(..st.wins, tree: tr2,
+                      mt: edstate.mt_put(st.wins.mt, st.doc.path, fileio.path_mtime(st.doc.path))),
+                    io: edstate.Io(..st.io, chg: 0))
+                }, ok_reply())
+    }
+  }
+}
+
+fn fs_set_cf(st : edstate.Editor, cf2) {
+  edstate.Ed(..st, doc: edstate.Doc(..st.doc, crlf: cf2),
+    wins: edstate.Wins(..st.wins, tree: fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf,
+      str.split(st.doc.body, "\n"), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty,
+      cf2, st.doc.sel, st.doc.ae)))
+}
