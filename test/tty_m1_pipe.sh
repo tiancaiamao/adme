@@ -31,6 +31,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/driver_image.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -56,6 +57,11 @@ d="/tmp/t4pipe.$$"
 rm -rf "$d"
 mkdir -p "$d" || exit 1
 trap 'rm -rf "$d"' EXIT
+
+# B16: compile the test-only driver ONCE per run and have every pty exec the
+# cached image (tinyactor run <img>.tabc = no compile); tty_driver_image
+# rebuilds it when any app/lib/test .ta is newer than the image.
+drv_img=$(tty_driver_image test/m1_driver.ta) || exit 1
 
 ESC=$(printf '\033')
 RST="${ESC}[0m"
@@ -93,7 +99,7 @@ run_tty() {
         --send 'u' --sleep 0.4 \
         --send ':q\r' --sleep 0.4 \
         --shell "stty rows $ROWS cols $COLS
-            '$TINYACTOR' run '$PWD/test/m1_driver.ta' 2>'$d/t.err'
+            '$TINYACTOR' run '$PWD/$drv_img' 2>'$d/t.err'
             echo M1-RC=\$? > '$d/rc'" 2> "$d/drive.err" || drive_rc=$?
     if [ "$drive_rc" -ne 0 ]; then
         bad "pty session rc=$drive_rc (readiness handshake or session timeout)"
