@@ -318,7 +318,7 @@ fn twin_case() {
   let idx = index(ed)
   let t1 = support.ck_int("T1 both views stay in /index", list.length(str.split(idx, "\n")) - 1, 2)
   let t2 = support.ck("T2 dirty is broadcast to the twin view",
-    has_sub(idx, PF <> " 1 "))
+    support.contains(idx, PF <> " 1 "))
   support.keys(ed, " bc")
   let _q3 = quiesce(snk, 500)
   let t3 = support.ck_str_bracket("T3 the other twin still shows the edited buffer", buffers(ed),
@@ -328,7 +328,6 @@ fn twin_case() {
     whole(ipid(support.nth_head(infos(ed), 1))), "X" <> TEXT)
   t1 + t2 + t3 + t4 + t5
 }
-fn has_sub(txt, sub) { support.contains(txt, sub) }
 
 // The 9p gate accepts only well-formed bids; refusals are errors with zero
 // side effects, and /index keeps its right-to-left window format.

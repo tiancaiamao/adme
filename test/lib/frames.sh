@@ -3,9 +3,9 @@
 #
 # 帧 = 一段以 `ESC[?25h`（恢复光标显示）收尾的字节块。test/lib/pty_drive.py 把整段
 # pty transcript 落盘，用例用 split_frames 按帧切开，之后所有断言都在「第 N 帧」上做。
-# 这些函数原先在 16 个 tty 脚本里各抄一份（split_frames 14、frame_has 13、
+# 这些函数原先在 15 个 tty 脚本里各抄一份（split_frames 14、frame_has 13、
 # frame_lacks 11、frame_caret 7、frame_of 4、first_frame_with 4、cnt 3、
-# frame_differs 3、frame_same 2），同名却有 2-8 个变体。
+# frame_differs 3、check_count 2、frame_same 2），同名却有 2-8 个变体。
 #
 # 统一契约（B18 起）：
 #   * **帧参数是帧文件的路径**，不是帧号：`"$d/f3"`、`"$d/t.f3"`、`"$d/A.f3"`、
@@ -26,7 +26,9 @@
 #   * tty_b3_6.sh 的 split_frames：它容忍「blob 不以帧标记收尾」（把最后一段也算一帧），
 #     与本文件这版「必须以标记收尾，否则 exit 1」相反 —— 合并会放宽它的切帧判定
 #     或收紧别人的，二者都不是持平。
-#   * check_count / count_of / count_str：依赖各自文件里语义不同的计数实现。
+#   * count_of / count_str：依赖各自文件里语义不同的计数实现。e2e/exec 两份
+#     逐字相同的 check_count 已在 B19 收进来（它只调调用方的 count_of）；
+#     tty_m1_sel_ops.sh 那份计数函数和文案都不同，留在原文件。
 #   * run_tty / session：10 份是 10 种不同的 pty 步骤编排，参数化就等于造开关位。
 split_frames() { # $1 = blob, $2 = output prefix; prints the frame count
     python3 -u - "$1" "$2" <<'PY'
@@ -95,7 +97,7 @@ first_frame_with() { # $1 = frame path prefix, $2 = needle, $3 = start frame (de
 }
 
 cnt() { # $1 = frame file, $2 = needle -> occurrences
-    grep -o -F -- "$2" "$1" 2>/dev/null | wc -l | tr -d ' '
+    LC_ALL=C grep -o -F -- "$2" "$1" 2>/dev/null | wc -l | tr -d ' '
 }
 
 frame_same() { # $1 $2 = frame files, $3 = label
@@ -116,5 +118,16 @@ frame_differs() { # $1 $2 = frame files, $3 = label
         bad "$3: frames $_fd1 and $_fd2 are byte-identical (the key changed nothing)"
     else
         ok "$3: frames $_fd1 and $_fd2 differ (the key reached the screen)"
+    fi
+}
+
+# check_count: the needle count of one frame asserted against want（$d 的 f$1
+# 由调用方的 count_of 数 —— e2e/exec 各有各的字节口径，不是本文件的）。
+check_count() { # $1 = frame no, $2 = needle, $3 = want, $4 = label
+    got=$(count_of "$1" "$2")
+    if [ "$got" = "$3" ]; then
+        ok "$4: '$2' appears $got time(s) on screen (f$1)"
+    else
+        bad "$4: '$2' appears $got time(s) on screen (f$1), want $3"
     fi
 }
