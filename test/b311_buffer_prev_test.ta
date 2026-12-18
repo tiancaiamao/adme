@@ -68,7 +68,7 @@ fn body(ed) { let s = support.snap(ed); whole(support.wr_bufs(find_info(support.
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
-    cons(r, t) -> if support.iw(r) == wid { r } else { find_info(t, wid) }
+    cons(r, t) -> if support.wr_wid(r) == wid { r } else { find_info(t, wid) }
   }
 }
 fn whole(pid) {
@@ -84,7 +84,7 @@ fn whole(pid) {
 fn wids(rs) {
   match rs {
     nil -> ""
-    cons(r, t) -> str.from_int(support.iw(r)) <> "," <> wids(t)
+    cons(r, t) -> str.from_int(support.wr_wid(r)) <> "," <> wids(t)
   }
 }
 

@@ -11,15 +11,13 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
 
 if ! reason=$(pty_available); then
   echo "SKIP: $reason"
   exit 77
 fi
 fail=0
-ok() { printf 'PASS %s\n' "$*"; }
-bad() { printf 'FAIL %s\n' "$*"; fail=1; }
-check() { if [ "$1" -eq 0 ]; then ok "$2"; else bad "$2"; fi; }
 
 d=$(mktemp -d /tmp/adme-b3-3.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT

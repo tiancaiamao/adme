@@ -134,10 +134,6 @@ fn mkreal(txt) {
 
 // ---- checks ----
 
-fn check_true(label : String, ok : Bool) -> Int {
-  if ok { print("ok - " <> label) } else { print("FAIL - " <> label) }
-  if ok { 1 } else { 0 }
-}
 
 fn cur_row(dump) {
   cur_walk(str.split(dump, "\n"))
@@ -365,7 +361,7 @@ fn main() {
   let jnbefore = quiesce(sJn, 250)
   support.keys(eJn, "N")
   let jnafter = quiesce(sJn, 250)
-  let j6 = check_true("J6 N without a pattern is absorbed with a message",
+  let j6 = support.check_bool("J6 N without a pattern is absorbed with a message",
     support.contains(sdump(sJn), "No search pattern"))
   let j7 = support.check_int_comma("J6 ... and paints exactly one frame", jnafter - jnbefore, 1)
 
@@ -377,20 +373,20 @@ fn main() {
   support.keys(eK, "V@")
   let dK = wait_dump(sK, "+output", 6000)
 
-  let k1pre = check_true("K1 the run created the +output pane", support.contains(dK, "+output"))
+  let k1pre = support.check_bool("K1 the run created the +output pane", support.contains(dK, "+output"))
   support.keys(eK, " wj")
   let _k1 = wait_dump(sK, "header \"NORMAL +output", 3000)
-  let k1 = check_true("K1 focus moved into the +output pane",
+  let k1 = support.check_bool("K1 focus moved into the +output pane",
     support.contains(sdump(sK), "header \"NORMAL +output"))
   let kbefore = quiesce(sK, 250)
   support.keys(eK, ".")
   let kafter = quiesce(sK, 250)
-  let k2 = check_true("K2 . no longer refuses and leaves the pane alone (BReplace output never records a dot action)",
+  let k2 = support.check_bool("K2 . no longer refuses and leaves the pane alone (BReplace output never records a dot action)",
     and(not(support.contains(sdump(sK), "+output 是只读暂存窗")), support.contains(sdump(sK), "READONLY_OK")))
   let k3 = support.check_int_comma("K2 the (empty) dot repeat paints exactly one frame", kafter - kbefore, 1)
   support.keys(eK, "N")
   let _k2 = quiesce(sK, 250)
-  let k4 = check_true("K3 N is still live in +output (search-mode message, not a refusal)",
+  let k4 = support.check_bool("K3 N is still live in +output (search-mode message, not a refusal)",
     support.contains(sdump(sK), "No search pattern"))
 
   // ---- L: @ never becomes a dot action ----

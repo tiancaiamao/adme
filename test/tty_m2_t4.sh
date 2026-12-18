@@ -26,6 +26,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -35,9 +37,6 @@ fi
 ROWS=24
 COLS=80
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m2t4.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -53,44 +52,6 @@ n_leave=$(wc -c < "$d/leave.seq" | tr -d ' ')
 
 # fixture: three lines; line 3 carries $(id -u) for the argv-literalism check
 printf 'aba\naba\n$(id -u)\n' > "$d/f.txt" || exit 1
-
-split_frames() { # $1 = blob, $2 = output prefix; prints the frame count
-    python3 - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-frame_of() { # $1 = needle -> 1-based index of the FIRST frame holding it ("" if none)
-    n=1
-    while [ -f "$d/t.f$n" ]; do
-        if grep -qF -- "$1" "$d/t.f$n"; then printf '%s' "$n"; return 0; fi
-        n=$((n + 1))
-    done
-    printf ''
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/t.f$1"; then
-        ok "$3: '$2' on screen (frame $1)"
-    else
-        bad "$3: '$2' missing from frame $1"
-        LC_ALL=C tail -c 200 "$d/t.f$1" 2>/dev/null | od -c | head -4
-    fi
-}
-
-cnt() { # $1 = frame no, $2 = needle -> occurrences
-    grep -o -F -- "$2" "$d/t.f$1" 2>/dev/null | wc -l | tr -d ' '
-}
 
 say "== tty_m2_t4 (M2-T4 sigils at a real pty ${ROWS}x${COLS})"
 
@@ -166,10 +127,10 @@ else
 fi
 
 # ---- 1. `|` = argv: `:1,3|tr a-z A-Z` (multi-word command) ----------------
-f1=$(frame_of 'exec: exit 0')
+f1=$(frame_of "$d/t.f" 'exec: exit 0')
 if [ -n "$f1" ]; then
     ok "PIPE: the exit line reached the message row (frame $f1)"
-    nz=$(cnt "$f1" 'aba aba')
+    nz=$(cnt "$d/t.f$f1" 'aba aba')
     if [ "$nz" -ge 1 ]; then
         ok "PIPE: aba-aba drawn — the selection rode as ARGV (stdin-fed echo prints nothing)"
     else
@@ -180,9 +141,9 @@ else
 fi
 
 # ---- 2. `<` = insert at the range's start, range kept ---------------------
-f2=$(frame_of 'XY')
+f2=$(frame_of "$d/t.f" 'XY')
 if [ -n "$f2" ]; then
-    nz2=$(cnt "$f2" 'XY')
+    nz2=$(cnt "$d/t.f$f2" 'XY')
     if [ "$nz2" -ge 1 ]; then
         ok "LT: 'XY' drawn (frame $f2) — stdout inserted at the range's start, range text kept"
     else
@@ -193,7 +154,7 @@ else
 fi
 
 # ---- 3. `>` = stdout discarded, body untouched ---------------------------
-f3=$(frame_of '$(id -u)')
+f3=$(frame_of "$d/t.f" '$(id -u)')
 if [ -n "$f3" ]; then
     ok "GT: after false the body is intact (dollar-line still drawn, frame $f3)"
 else
@@ -220,7 +181,7 @@ fi
 # the bracket prefix: the body rows are bare "aba", the typed cmdline holds
 # '[%s', so '[aba' can only come from the +output pane — and it is a prefix,
 # immune to the frame-split debt).
-f9=$(frame_of '[aba')
+f9=$(frame_of "$d/t.f" '[aba')
 if [ -n "$f9" ]; then
     ok "B9: v-selection + bare :| — the selection rode as argv (frame $f9)"
 else

@@ -16,11 +16,9 @@
 #   6. adme-copy: empty selection -> clear error, clipboard untouched
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/report.sh
 
 fail=0
-ok() { printf 'PASS %s\n' "$*"; }
-bad() { printf 'FAIL %s\n' "$*"; fail=1; }
-check() { if [ "$1" -eq 0 ]; then ok "$2"; else bad "$2"; fi; }
 
 bash -n contrib/adme-ai-send && ok 'bash -n contrib/adme-ai-send' || bad 'bash -n contrib/adme-ai-send'
 bash -n contrib/adme-copy && ok 'bash -n contrib/adme-copy' || bad 'bash -n contrib/adme-copy'

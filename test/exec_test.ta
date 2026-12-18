@@ -102,19 +102,6 @@ fn n_lines_from(s, i, n) {
   }
 }
 
-// has_sub: plain substring test (same helper b4_keys_test uses).
-fn has_sub(txt, sub) { has_sub_at(txt, sub, 0) }
-
-fn has_sub_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_sub_at(txt, sub, i + 1) }
-    }
-  }
-}
-
 fn main() {
   // start() returns the ExecLink (pid + this VM's kill-flag path, M1.1-FIX1);
   // these tests talk to the actor directly, so they need the pid half.
@@ -140,7 +127,7 @@ fn main() {
   let d = slurp(ex, "printf NEVER", exec.XReplace)
   let t7 = support.check_int_comma("E4 XReplace answers an error instead of running the child", slurp_code(d), -2)
   let t8 = support.check_bool("E4 ... and the error names M1-T4 (the task that implements it)",
-    has_sub(slurp_text(d), "M1-T4"))
+    support.contains(slurp_text(d), "M1-T4"))
   // The child is never started: the answer is ONE error note and then silence.
   // A "starts anyway" implementation would have streamed the child's output
   // (note 1 would be ExecOut("NEVER"), which is why the code check above and
@@ -149,7 +136,7 @@ fn main() {
   let x1 = wait_note(2000)
   let x2 = wait_note(400)
   let t9 = support.check_bool("E4 ... one error note, then silence (nothing was started, nothing streamed)",
-    has_sub(x1, "err:") && str.eq(x2, "<timeout>"))
+    support.contains(x1, "err:") && str.eq(x2, "<timeout>"))
 
   // ---- E5: stderr is merged by the CHILD (§4.7.2, append row) ----
   let e = slurp(ex, "printf O1; printf E1 1>&2; printf O2", exec.XAppend)

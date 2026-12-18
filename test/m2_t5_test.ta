@@ -278,15 +278,6 @@ fn dcol_after(r, needle) {
 
 // ---- check helpers (pure; the verdict sums the results) ----
 
-fn check_true(label, v) {
-  if v {
-    print("ok - " <> label)
-    1
-  } else {
-    print("FAIL - " <> label)
-    0
-  }
-}
 
 fn main() {
   // ================= S. split =================
@@ -402,10 +393,10 @@ fn main() {
   support.keys(e4, " ws")
   quiesce(s4, 250)
   let s4a = support.check_str_sp("S4 mixed split: focus keeps top-left ([1/3])", hdr(s4), "NORMAL f.txt [1/3]")
-  let s4b = check_true("S4 ... the left column's separator row is at body row 4", starts_with(vrow(s4, 4), "--- [win"))
+  let s4b = support.check_bool("S4 ... the left column's separator row is at body row 4", starts_with(vrow(s4, 4), "--- [win"))
   let s4c = support.check_int_comma("S4 ... the gutter is at column 27 (0-based 26) on that very row: per-leaf 2:1 share",
     idxt(vrow(s4, 4), "|"), 26)
-  let s4d = check_true("S4 ... the right pane's viewport is untouched on that row (f04)",
+  let s4d = support.check_bool("S4 ... the right pane's viewport is untouched on that row (f04)",
     support.contains(vrow(s4, 4), "|f04"))
 
   // S4 (T5b-FIX1 b/c): the NESTED separator must mark the tag text itself at
@@ -490,11 +481,11 @@ fn main() {
   // focus never moved — the right (unfocused) twin pane must already show the
   // edited buffer in this frame (pane_list syncs twins from the doc; without
   // it the right pane would still render the pre-edit mirror).
-  let s7b = check_true("S7 the UNFOCUSED twin pane is synced in the same frame (row = `00|00`)",
+  let s7b = support.check_bool("S7 the UNFOCUSED twin pane is synced in the same frame (row = `00|00`)",
     support.contains(vrow(s7, 0), "|00"))
   support.keys(e7, " wl")
   quiesce(s7, 250)
-  let s7a = check_true("S7 a twin view shows the edit (row = `00|00`, right pane synced)",
+  let s7a = support.check_bool("S7 a twin view shows the edit (row = `00|00`, right pane synced)",
     support.contains(vrow(s7, 0), "|00"))
 
   // S8: a split never dirties: no star, and `:q` quits directly.

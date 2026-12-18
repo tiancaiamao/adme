@@ -6,9 +6,9 @@
 # stop conditions).
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/report.sh
 
 fail=0
-say() { printf '%s\n' "$*"; }
 
 d=$(mktemp -d /tmp/adme-bench10.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT

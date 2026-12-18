@@ -9,15 +9,14 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
+. test/lib/tmo.sh
 
 if ! reason=$(pty_available); then
   echo "SKIP: $reason"
   exit 77
 fi
 fail=0
-ok() { printf 'PASS %s\n' "$*"; }
-bad() { printf 'FAIL %s\n' "$*"; fail=1; }
-check() { if [ "$1" -eq 0 ]; then ok "$2"; else bad "$2"; fi; }
 d=$(mktemp -d /tmp/adme-m3t5.XXXXXX) || exit 1
 trap "rm -rf \"$d/home\"; echo KEEP_DIR=$d" EXIT
 tty_home_init "$d"
@@ -85,12 +84,6 @@ grep -q 'ECHO M3RULE PING' "$l8d/pty.log" && ok 'L8: built-in | really replaced 
 # ---- L1/L2/L5/L6: CLI path, stdout, failures ------------------------------
 # TMO: 便携超时（macOS 无 timeout；brew coreutils 叫 gtimeout；perl alarm 兜底 ——
 # alarm 跨 exec 保留，POSIX 行为）。
-TMO() {
-    if command -v timeout >/dev/null 2>&1; then timeout "$@"
-    elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
-    else perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$@"
-    fi
-}
 
 run_cli() {
   name=$1; shift
@@ -130,7 +123,6 @@ printf ':q\n' | TMO 30 env -u ADME_9P_PATH TMPDIR="$p5" sh ./scripts/adme --virt
 [ -z "$(ls -A "$p5")" ] && ok 'A7: bare run creates no socket in private TMPDIR' || bad 'A7: bare run creates no socket in private TMPDIR'
 printf ':q\n' | TMO 30 env -u ADME_9P_PATH sh ./scripts/adme --virtual -9p="$d/off.sock" "$fixture" > "$d/stdout.on" 2> "$d/stdout.on.err"
 cmp -s "$d/stdout.off" "$d/stdout.on" && ok 'L2 stdout byte-identical with -9p on/off' || bad 'L2 stdout byte-identical with -9p on/off'
-
 
 # Explicit combination rejection.
 run_cli combo sh ./scripts/adme --virtual --replay test/replay/m1-pipe.jsonl -9p="$d/combo.sock"

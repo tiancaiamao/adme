@@ -53,6 +53,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -64,9 +66,6 @@ COLS=80
 BODY=21                 # screen.body_h(24) — header row + 21 body rows + status
 NKEY=12                 # key batches after readiness (they become f2..f13)
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-b4pan.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -149,49 +148,6 @@ run_tty() {
 # and print N. python3 is already a hard dependency of the pty driver
 # (pty_available above) and splitting on the 6-byte frame terminator ESC[?25h
 # is not something POSIX sh can do byte-exactly.
-split_frames() { # $1 = blob, $2 = output prefix
-    python3 - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-frame_caret() { # $1 = frame no, $2 = expected CUP, $3 = label
-    printf '%s\x1b[?25h' "$2" > "$d/want.cup"
-    n=$(wc -c < "$d/want.cup" | tr -d ' ')
-    tail -c "$n" "$d/f$1" > "$d/got.cup"
-    if cmp -s "$d/got.cup" "$d/want.cup"; then
-        ok "$3: caret CUP $2"
-    else
-        bad "$3: caret CUP != $2 — got $(LC_ALL=C od -c "$d/got.cup" | head -1)"
-    fi
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        ok "$3: row '$2' on screen"
-    else
-        bad "$3: row '$2' missing"
-        LC_ALL=C tail -c 120 "$d/f$1" | od -c | head -3
-    fi
-}
-
-frame_lacks() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        bad "$3: row '$2' still on screen"
-    else
-        ok "$3: row '$2' scrolled off"
-    fi
-}
 
 say "== tty_b4_pan: §5.1 viewport family on a real pty (pty $ROWS x $COLS, h=$BODY)"
 
@@ -208,68 +164,68 @@ if run_tty; then
         fi
 
         # f1: the first draw — line 1 column 0, the top of the file
-        frame_caret 1 "${ESC}[2;4H" "f1 first draw"
-        frame_has 1 "l01" "f1 first draw"
-        frame_lacks 1 "l22" "f1 first draw"
+        frame_caret "$d/f1" "${ESC}[2;4H" "f1 first draw"
+        frame_has "$d/f1" "l01" "f1 first draw"
+        frame_lacks "$d/f1" "l22" "f1 first draw"
 
         # f2: col 0 -> 3 (`lll`), no scroll
-        frame_caret 2 "${ESC}[2;7H" "f2 3x l (caret col 3)"
-        frame_has 2 "l01" "f2 3x l (no scroll)"
+        frame_caret "$d/f2" "${ESC}[2;7H" "f2 3x l (caret col 3)"
+        frame_has "$d/f2" "l01" "f2 3x l (no scroll)"
 
         # f3: ctrl+f — top 0 -> 21, caret pulled to the new top edge (line 22)
-        frame_caret 3 "${ESC}[2;7H" "f3 ctrl+f (caret at the new top edge)"
-        frame_has 3 "l22" "f3 ctrl+f"
-        frame_has 3 "l42" "f3 ctrl+f (last body row = top+h-1)"
-        frame_lacks 3 "l21" "f3 ctrl+f"
-        frame_lacks 3 "l43" "f3 ctrl+f"
+        frame_caret "$d/f3" "${ESC}[2;7H" "f3 ctrl+f (caret at the new top edge)"
+        frame_has "$d/f3" "l22" "f3 ctrl+f"
+        frame_has "$d/f3" "l42" "f3 ctrl+f (last body row = top+h-1)"
+        frame_lacks "$d/f3" "l21" "f3 ctrl+f"
+        frame_lacks "$d/f3" "l43" "f3 ctrl+f"
 
         # f4: ctrl+b — exact inverse; caret pulled to the new BOTTOM edge (line 21)
-        frame_caret 4 "${ESC}[22;7H" "f4 ctrl+b (caret at the new bottom edge)"
-        frame_has 4 "l01" "f4 ctrl+b"
-        frame_has 4 "l21" "f4 ctrl+b"
-        frame_lacks 4 "l22" "f4 ctrl+b"
+        frame_caret "$d/f4" "${ESC}[22;7H" "f4 ctrl+b (caret at the new bottom edge)"
+        frame_has "$d/f4" "l01" "f4 ctrl+b"
+        frame_has "$d/f4" "l21" "f4 ctrl+b"
+        frame_lacks "$d/f4" "l22" "f4 ctrl+b"
 
         # f5: ctrl+e — ONE line scroll; the caret line is already visible
-        frame_caret 5 "${ESC}[21;7H" "f5 ctrl+e (caret line kept, one row up)"
-        frame_has 5 "l02" "f5 ctrl+e"
-        frame_has 5 "l22" "f5 ctrl+e"
-        frame_lacks 5 "l01" "f5 ctrl+e"
+        frame_caret "$d/f5" "${ESC}[21;7H" "f5 ctrl+e (caret line kept, one row up)"
+        frame_has "$d/f5" "l02" "f5 ctrl+e"
+        frame_has "$d/f5" "l22" "f5 ctrl+e"
+        frame_lacks "$d/f5" "l01" "f5 ctrl+e"
 
         # f6: ctrl+y — back; caret line still kept
-        frame_caret 6 "${ESC}[22;7H" "f6 ctrl+y (back to the bottom edge)"
-        frame_has 6 "l01" "f6 ctrl+y"
-        frame_lacks 6 "l22" "f6 ctrl+y"
+        frame_caret "$d/f6" "${ESC}[22;7H" "f6 ctrl+y (back to the bottom edge)"
+        frame_has "$d/f6" "l01" "f6 ctrl+y"
+        frame_lacks "$d/f6" "l22" "f6 ctrl+y"
 
         # f7: ctrl+d — half a body (ceil(21/2) = 11 lines)
-        frame_caret 7 "${ESC}[11;7H" "f7 ctrl+d (caret line kept, 11 rows up)"
-        frame_has 7 "l12" "f7 ctrl+d (top was 0, now 11)"
-        frame_has 7 "l32" "f7 ctrl+d (last body row)"
-        frame_lacks 7 "l11" "f7 ctrl+d"
-        frame_lacks 7 "l33" "f7 ctrl+d"
+        frame_caret "$d/f7" "${ESC}[11;7H" "f7 ctrl+d (caret line kept, 11 rows up)"
+        frame_has "$d/f7" "l12" "f7 ctrl+d (top was 0, now 11)"
+        frame_has "$d/f7" "l32" "f7 ctrl+d (last body row)"
+        frame_lacks "$d/f7" "l11" "f7 ctrl+d"
+        frame_lacks "$d/f7" "l33" "f7 ctrl+d"
 
         # f8: ctrl+u — back to the top, caret line kept
-        frame_caret 8 "${ESC}[22;7H" "f8 ctrl+u (back to the bottom edge)"
-        frame_has 8 "l01" "f8 ctrl+u"
-        frame_lacks 8 "l32" "f8 ctrl+u"
+        frame_caret "$d/f8" "${ESC}[22;7H" "f8 ctrl+u (back to the bottom edge)"
+        frame_has "$d/f8" "l01" "f8 ctrl+u"
+        frame_lacks "$d/f8" "l32" "f8 ctrl+u"
 
         # f9: 80 x j — the view sits at the very bottom, caret on the last row
-        frame_caret 9 "${ESC}[22;4H" "f9 80x j (caret on the last body row)"
-        frame_has 9 "l60" "f9 80x j (last fixture line)"
-        frame_has 9 "l41" "f9 80x j (top = nlines-h = 40)"
-        frame_lacks 9 "l40" "f9 80x j"
-        frame_lacks 9 "l01" "f9 80x j"
+        frame_caret "$d/f9" "${ESC}[22;4H" "f9 80x j (caret on the last body row)"
+        frame_has "$d/f9" "l60" "f9 80x j (last fixture line)"
+        frame_has "$d/f9" "l41" "f9 80x j (top = nlines-h = 40)"
+        frame_lacks "$d/f9" "l40" "f9 80x j"
+        frame_lacks "$d/f9" "l01" "f9 80x j"
 
         # f10: k — one line up, same window
-        frame_caret 10 "${ESC}[21;4H" "f10 k (caret one row up)"
-        frame_has 10 "l41" "f10 k (window unchanged)"
-        frame_lacks 10 "l40" "f10 k"
+        frame_caret "$d/f10" "${ESC}[21;4H" "f10 k (caret one row up)"
+        frame_has "$d/f10" "l41" "f10 k (window unchanged)"
+        frame_lacks "$d/f10" "l40" "f10 k"
 
         # f11: l l l — col 0 -> 3
-        frame_caret 11 "${ESC}[21;7H" "f11 3x l (caret col 3)"
+        frame_caret "$d/f11" "${ESC}[21;7H" "f11 3x l (caret col 3)"
 
         # f12: ctrl+f at the bottom — no-op (both clamps already maximal) BUT
         # the key still draws exactly one frame, byte-identical to f11.
-        frame_caret 12 "${ESC}[21;7H" "f12 ctrl+f at the bottom (no-op)"
+        frame_caret "$d/f12" "${ESC}[21;7H" "f12 ctrl+f at the bottom (no-op)"
         if cmp -s "$d/f11" "$d/f12"; then
             ok "f12 ctrl+f at the bottom = one frame, byte-identical to the one before"
         else
@@ -278,11 +234,11 @@ if run_tty; then
         fi
 
         # f13: ctrl+b — top clamped up, caret pulled to the new bottom edge
-        frame_caret 13 "${ESC}[22;7H" "f13 ctrl+b (caret at the new bottom edge)"
-        frame_has 13 "l20" "f13 ctrl+b (top 40 -> 19)"
-        frame_has 13 "l40" "f13 ctrl+b (last body row = top+h-1 = 39)"
-        frame_lacks 13 "l19" "f13 ctrl+b"
-        frame_lacks 13 "l41" "f13 ctrl+b"
+        frame_caret "$d/f13" "${ESC}[22;7H" "f13 ctrl+b (caret at the new bottom edge)"
+        frame_has "$d/f13" "l20" "f13 ctrl+b (top 40 -> 19)"
+        frame_has "$d/f13" "l40" "f13 ctrl+b (last body row = top+h-1 = 39)"
+        frame_lacks "$d/f13" "l19" "f13 ctrl+b"
+        frame_lacks "$d/f13" "l41" "f13 ctrl+b"
 
         # every PAN frame (f3..f8, f12, f13) ends at CUP column 7: the family
         # must not touch the caret column. f9/f10 are the `j`/`k` frames, whose

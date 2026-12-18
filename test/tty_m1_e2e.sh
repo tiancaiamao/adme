@@ -27,6 +27,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/driver_image.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -44,9 +46,6 @@ fi
 ROWS=24
 COLS=80
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d="/tmp/t5e2e.$$"
 rm -rf "$d"
@@ -125,49 +124,6 @@ run_tty() {
     return 0
 }
 
-split_frames() { # $1 = blob, $2 = output prefix
-    python3 -u - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-first_frame_with() { # $1 = needle, $2 = start frame (default 1) -> number or empty
-    i=${2:-1}
-    while [ "$i" -le "$nf" ]; do
-        if grep -qF -- "$1" "$d/f$i"; then printf '%s\n' "$i"; return 0; fi
-        i=$((i + 1))
-    done
-    return 1
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        ok "$3: '$2' on screen (f$1)"
-    else
-        bad "$3: '$2' missing from f$1"
-        LC_ALL=C tail -c 200 "$d/f$1" | od -c | head -6
-    fi
-}
-
-frame_lacks() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        bad "$3: '$2' is on screen (f$1) but must not be"
-        LC_ALL=C tail -c 200 "$d/f$1" | od -c | head -6
-    else
-        ok "$3: no '$2' on screen (f$1)"
-    fi
-}
-
 count_of() { # $1 = frame no, $2 = needle -> byte occurrences
     grep -aoF -- "$2" "$d/f$1" | wc -l | tr -d ' '
 }
@@ -178,14 +134,6 @@ check_count() { # $1 = frame no, $2 = needle, $3 = want, $4 = label
         ok "$4: '$2' appears $got time(s) on screen (f$1)"
     else
         bad "$4: '$2' appears $got time(s) on screen (f$1), want $3"
-    fi
-}
-
-frame_differs() { # $1 $2 = frame nos, $3 = label
-    if cmp -s "$d/f$1" "$d/f$2"; then
-        bad "$3: frames f$1 and f$2 are byte-identical (the key changed nothing)"
-    else
-        ok "$3: frames f$1 and f$2 differ (the key reached the screen)"
     fi
 }
 
@@ -205,29 +153,29 @@ if run_tty; then
 
         # --- step 1-3: open, INSERT the script, Esc -------------------------
         f1=1
-        frame_has "$f1" "NORMAL $d/e.txt" "e2e-1 first draw names the (empty) file"
-        frame_lacks "$f1" "+output" "e2e-2 no +output before anything runs (lazy)"
-        if s=$(first_frame_with "INSERT $d/e.txt"); then
+        frame_has "$d/f$f1" "NORMAL $d/e.txt" "e2e-1 first draw names the (empty) file"
+        frame_lacks "$d/f$f1" "+output" "e2e-2 no +output before anything runs (lazy)"
+        if s=$(first_frame_with "$d/f" "INSERT $d/e.txt"); then
             ok "e2e-3 'i' entered INSERT (f$s)"
         else
             bad "no INSERT frame: typing the script never happened"
         fi
-        if s=$(first_frame_with "sleep 1; echo hi; sleep 1; echo ok"); then
+        if s=$(first_frame_with "$d/f" "sleep 1; echo hi; sleep 1; echo ok"); then
             ok "e2e-4 the typed script text is on screen verbatim (f$s)"
         else
             bad "the typed script text never reached the screen"
         fi
 
         # --- step 4-5: V selects, @ runs, +output STREAMS -------------------
-        if s=$(first_frame_with "${DOT}sleep"); then
+        if s=$(first_frame_with "$d/f" "${DOT}sleep"); then
             ok "e2e-5 the V before @ dotted the line (f$s)"
         else
             bad "no frame with an dot run: V did not select the script line"
         fi
-        m=$(first_frame_with '+output')
+        m=$(first_frame_with "$d/f" '+output')
         if [ -n "$m" ]; then
             ok "e2e-6 the child's first chunk created +output (f$m)"
-            frame_has "$m" "NORMAL $d/e.txt [1/2]" "e2e-7 ... below the file window, and the FILE keeps the focus (U2 B)"
+            frame_has "$d/f$m" "NORMAL $d/e.txt [1/2]" "e2e-7 ... below the file window, and the FILE keeps the focus (U2 B)"
             check_count "$m" 'hi' 2 "e2e-8 STREAMED: mid frame has 'hi' twice (text + output row)"
             check_count "$m" 'ok' 1 "e2e-9 ... and 'ok' once: the 2nd chunk has NOT arrived"
         else
@@ -235,15 +183,15 @@ if run_tty; then
         fi
 
         # --- step 6: a key typed mid-run is served --------------------------
-        if k=$(first_frame_with "+output [2/2]" $(( ${m:-1} + 1 ))); then
+        if k=$(first_frame_with "$d/f" "+output [2/2]" $(( ${m:-1} + 1 ))); then
             ok "e2e-10 a key typed DURING the run was served ('SPC w j' -> output window, f$k)"
-            frame_lacks "$k" "exec: exit 0" "e2e-11 ... and the child was still alive (no exit code yet)"
+            frame_lacks "$d/f$k" "exec: exit 0" "e2e-11 ... and the child was still alive (no exit code yet)"
         else
             bad "no mid-run focus frame: the editor blocked on the child"
         fi
 
         # --- step 7: the exit frame has BOTH chunks -------------------------
-        if e=$(first_frame_with 'exec: exit 0'); then
+        if e=$(first_frame_with "$d/f" 'exec: exit 0'); then
             ok "e2e-12 the exit code reached the status line (f$e)"
             check_count "$e" 'ok' 2 "e2e-13 the exit frame has the 2nd chunk ('ok' twice): nothing lost"
         else
@@ -255,28 +203,28 @@ if run_tty; then
         # builtin path COLLAPSES the selection when it dispatches, so the
         # pipe needs a fresh V — a V here now OPENS a selection (there is
         # nothing left to toggle off).
-        r=$(first_frame_with 'SLEEP 1; ECHO HI; SLEEP 1; ECHO OK')
+        r=$(first_frame_with "$d/f" 'SLEEP 1; ECHO HI; SLEEP 1; ECHO OK')
         if [ -n "$r" ]; then
             ok "e2e-14 '|tr a-z A-Z' replaced the line IN PLACE (f$r)"
         else
                         bad "e2e-14 no frame with 'SLEEP 1; ECHO HI; ...': the pipe replace never landed"
             r=$nf      # fail-through: 15/16/17 still report on the last frame
         fi
-        frame_has "$r" "$d/e.txt [1/2]" "e2e-15 ... in the FILE window (the mid-run 'SPC w k' focus)"
+        frame_has "$d/f$r" "$d/e.txt [1/2]" "e2e-15 ... in the FILE window (the mid-run 'SPC w k' focus)"
         check_count "$r" 'sleep 1; echo hi' 0 "e2e-16 ... the lowercase line is GONE (replaced, not appended)"
-        frame_has "$r" '+output' "e2e-17 the run's +output is still on screen (stderr/stdout destination untouched)"
+        frame_has "$d/f$r" '+output' "e2e-17 the run's +output is still on screen (stderr/stdout destination untouched)"
 
                 # --- step 10: SPC w w back to +output, re-run a line of the OUTPUT --
-        if o=$(first_frame_with '+output [2/2]' $(( r + 1 ))); then
+        if o=$(first_frame_with "$d/f" '+output [2/2]' $(( r + 1 ))); then
             ok "e2e-18 'SPC w w' focused +output again (f$o)"
         else
             bad "no frame after the pipe shows +output focused: 'SPC w w' did nothing"
         fi
-        c=$(first_frame_with 'command not found')
+        c=$(first_frame_with "$d/f" 'command not found')
         if [ -n "$c" ]; then
             ok "e2e-19 re-running the OUTPUT line ('V@' on 'hi') closed the G1 loop (f$c)"
-            frame_has "$c" "/bin/sh: hi: command not found" "e2e-20 the child's stderr is new +output content"
-            if x=$(first_frame_with 'exec: exit 127' "$c"); then
+            frame_has "$d/f$c" "/bin/sh: hi: command not found" "e2e-20 the child's stderr is new +output content"
+            if x=$(first_frame_with "$d/f" 'exec: exit 127' "$c"); then
                 ok "e2e-21 ... with its exit code on the status line (f$x)"
             else
                 bad "no 'exec: exit 127' frame after the re-run (f$c)"

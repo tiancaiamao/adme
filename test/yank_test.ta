@@ -108,10 +108,6 @@ fn cur_walk(ls) {
       }
   }
 }
-fn check_true(label, pass) {
-  if pass { print("ok - " <> label) } else { print("FAIL - " <> label) }
-  if pass { 1 } else { 0 }
-}
 
 fn main() {
   // 1-4: yw — register "one ", document / undo / dot unchanged, p pastes it.
@@ -201,7 +197,7 @@ fn main() {
   support.keys(e7, "yq")
   let q72 = quiesce(s7, 250)
   let ok16 = support.check_str_multi("7: invalid y motion leaves the document", whole(b7), "bc\n")
-  let ok17 = check_true("7: invalid y motion did not enter INSERT", support.contains(sdump(s7), "NORMAL"))
+  let ok17 = support.check_bool("7: invalid y motion did not enter INSERT", support.contains(sdump(s7), "NORMAL"))
   support.keys(e7, "p")
   let q73 = quiesce(s7, 250)
   let ok18 = support.check_str_multi("7: invalid y motion keeps the old register", whole(b7), "abc\n")

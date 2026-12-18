@@ -290,10 +290,6 @@ pub fn has(txt : String, sub : String) -> Int { if contains(txt, sub) { 1 } else
 
 pub fn lacks(txt : String, sub : String) -> Bool { if contains(txt, sub) { false } else { true } }
 
-// the walker the 17 local `has_at` copies wrote out — same body as
-// contains_at above, which `contains` uses.
-pub fn has_at(txt, sub, i) { contains_at(txt, sub, i) }
-
 // ---- editor snapshots / window rows / probe-pair accessors (self-contained) ----
 
 pub fn keys(ed, s) { send(ed, editor.Bytes(s)) }
@@ -313,10 +309,6 @@ pub fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
 pub fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
 
 pub fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-
-pub fn iw(r) { wr_wid(r) }
-
-pub fn io_of(r) { wr_isout(r) }
 
 pub fn press(p, s) { send(p_ed(p), editor.Bytes(s)) }
 

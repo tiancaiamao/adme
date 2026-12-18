@@ -29,6 +29,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/driver_image.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -44,9 +46,6 @@ fi
 ROWS=24
 COLS=80
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m2t5c.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -101,21 +100,6 @@ run_tty() { # $1=log tag, $2=cols, rest = pty_drive steps
     return 0
 }
 
-split_frames() { # $1 = blob, $2 = output prefix
-    python3 - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-for n, p in enumerate(parts[:-1], 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(parts) - 1)
-PY
-}
-
 frame_grid() { # $1 = frame file, $2 = 1-based screen row
     python3 - "$1" "$2" <<'PY'
 import re, sys, unicodedata
@@ -148,7 +132,6 @@ while i < n:
         ps = [int(x) if x else 1 for x in params.split(';')] if params.strip() else [1, 1]
         row = ps[0]
         col = (ps[1] if len(ps) > 1 else 1) - 1
-
 
     elif final == 'K':
         mode = int(params) if params.strip().isdigit() else 0
