@@ -38,6 +38,7 @@ import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type SnkCmd {
   SCmdDump(from: Pid)
   SCmdCount(from: Pid)
@@ -78,48 +79,6 @@ fn quiesce(snk, ms) {
 }
 
 // ---- checks ----
-fn check_str(label, got, want) {
-  let ok = str.eq(got, want)
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> got <> ", want " <> want)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_bool(label, ok) {
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_int(label, got, want) {
-  let ok = got == want
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn has(txt, sub) { has_at(txt, sub, 0) }
-fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
-fn has_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
-    }
-  }
-}
 
 fn count_str(txt, sub) { count_from(txt, sub, 0, 0) }
 fn count_from(txt, sub, from, acc) {
@@ -132,7 +91,7 @@ fn count_from(txt, sub, from, acc) {
 
 fn wait_has(snk, needle, ms) {
   let d = sdump(snk)
-  if has(d, needle) {
+  if support.contains(d, needle) {
     d
   } else {
     if ms <= 0 { d } else { let _t = recv_after(50) wait_has(snk, needle, ms - 50) }
@@ -168,23 +127,17 @@ fn mkex(rows, cols, txt, pth) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
-fn p_buf(p) { car(p) }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
-
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-
 fn main() {
   let _rm = file.remove(PATH)
   let pm = mkex(24, 80, FIXM, PATH)
-  let edm = p_ed(pm)
-  let snkm = p_snk(pm)
+  let edm = support.p_ed(pm)
+  let snkm = support.p_snk(pm)
   let _q = quiesce(snkm, 3000)
 
   // ---- setup: a failing `@` on line 2 ("beta" is not a command) spawns
   // `+output` below the focus; the FILE buffer is untouched and the focus
   // stays on it (M1.5 U2 B) — the toggle rhythm below starts here. ----
-  keys(edm, "jV@")
+  support.keys(edm, "jV@")
   let _w0 = wait_has(snkm, "nonexistent", 8000)
   let _wb = wait_has(snkm, "beta", 3000)
   let _w1 = recv_after(400)
@@ -193,38 +146,38 @@ fn main() {
   // (2026-11-24: the @ collapse leaves NO stale selection, so the old "the
   // first V only toggles it off" workaround is gone — a single V now OPENS a
   // selection, and the plain `x` below edits at the bare cursor.)
-  let g1 = check_str("G1 the failing-@ setup left the FILE buffer byte-identical",
-    whole(p_buf(pm)), FIXM)
+  let g1 = support.check_str_comma("G1 the failing-@ setup left the FILE buffer byte-identical",
+    whole(support.p_buf(pm)), FIXM)
   // an unsaved edit: `x` deletes the char at the file cursor (line 2, col 0)
-  keys(edm, "x")
+  support.keys(edm, "x")
   let _w2 = recv_after(400)
-  let g2 = check_str("G2 the `x` edit landed in the FILE buffer (beta -> eta)",
-    wait_whole(p_buf(pm), "echo hi\neta\n", 4000), "echo hi\neta\n")
+  let g2 = support.check_str_comma("G2 the `x` edit landed in the FILE buffer (beta -> eta)",
+    wait_whole(support.p_buf(pm), "echo hi\neta\n", 4000), "echo hi\neta\n")
   let dm = sdump(snkm)
-  let g2b = check_bool("G2b the file window shows the dirty marker (*) in its header",
-    has(dm, "[1/2] *"))
-  let g2c = check_bool("G2c the `+output` window is on screen with the child's error",
-    has(dm, "nonexistent") || has(dm, "not found"))
+  let g2b = support.check_bool("G2b the file window shows the dirty marker (*) in its header",
+    support.contains(dm, "[1/2] *"))
+  let g2c = support.check_bool("G2c the `+output` window is on screen with the child's error",
+    support.contains(dm, "nonexistent") || support.contains(dm, "not found"))
 
   // ---- @ phase: three appends from the FILE window, focus never moves ----
   // 2026-11-24: every @ clears its own selection on dispatch, so each run is
   // a plain "kV (fresh range) @" — no toggle workarounds anymore.
-  keys(edm, "kV@")
+  support.keys(edm, "kV@")
   let _w3 = recv_after(900)
-  keys(edm, "kV@")
+  support.keys(edm, "kV@")
   let _w4 = recv_after(900)
-  keys(edm, "kV@")
+  support.keys(edm, "kV@")
   let _w5 = recv_after(900)
-  let g3 = check_str("G3 three `V@` later the FILE buffer is still `echo hi\\neta\\n`",
-    whole(p_buf(pm)), "echo hi\neta\n")
-  keys(edm, " ww")
+  let g3 = support.check_str_comma("G3 three `V@` later the FILE buffer is still `echo hi\\neta\\n`",
+    whole(support.p_buf(pm)), "echo hi\neta\n")
+  support.keys(edm, " ww")
   let _w6 = recv_after(400)
   let dout3 = wait_has(snkm, "row \"hi\"", 5000)
-  let g4 = check_int("G4 three @ appends -> exactly three `hi` rows in `+output`",
+  let g4 = support.check_int_comma("G4 three @ appends -> exactly three `hi` rows in `+output`",
     count_str(dout3, "row \"hi\""), 3)
 
   // ---- | phase: the replace touches the file buffer only ----
-  keys(edm, " ww")
+  support.keys(edm, " ww")
   let _w7 = recv_after(400)
       // FIX1 (multi-side guard): the pipe writes BOTH stderr and stdout while the
   // two windows coexist — the stderr must land in `+output` and the stdout
@@ -234,106 +187,106 @@ fn main() {
   // steal the focus either, so this phase keeps the toggle rhythm unchanged.)
   // 2026-11-24: after the third @ the selection is already collapsed and the
   // cursor sits on line 1, so a single V (fresh range) is enough before the |.
-  keys(edm, "V|sh -c 'echo boom >&2; tr a-z A-Z'\r")
-  let _w8 = wait_whole(p_buf(pm), "ECHO HI\neta\n", 8000)
-  let g6 = check_str("G6 `|` with stderr+stdout: the replace lands in the file buffer, the stderr in `+output`",
-    whole(p_buf(pm)), "ECHO HI\neta\n")
-  keys(edm, " ww")
+  support.keys(edm, "V|sh -c 'echo boom >&2; tr a-z A-Z'\r")
+  let _w8 = wait_whole(support.p_buf(pm), "ECHO HI\neta\n", 8000)
+  let g6 = support.check_str_comma("G6 `|` with stderr+stdout: the replace lands in the file buffer, the stderr in `+output`",
+    whole(support.p_buf(pm)), "ECHO HI\neta\n")
+  support.keys(edm, " ww")
   let _w9 = recv_after(400)
   let dout4 = wait_has(snkm, "boom", 8000)
   // the dump is a SPLIT view: the file window's own `row "ECHO HI"` sits above
   // the separator, so judge `+output` only by the rows after it
-  let g7 = check_bool("G6b the stderr reached `+output` (boom) and no ECHO row ever landed there",
-    has(dout4, "boom") && lacks(str.substr(dout4, str.index_of(dout4, "--- [win"), str.length(dout4) - str.index_of(dout4, "--- [win")),
+  let g7 = support.check_bool("G6b the stderr reached `+output` (boom) and no ECHO row ever landed there",
+    support.contains(dout4, "boom") && support.lacks(str.substr(dout4, str.index_of(dout4, "--- [win"), str.length(dout4) - str.index_of(dout4, "--- [win")),
       "row \"ECHO HI\""))
-  let g8 = check_int("G6c the three `hi` rows survive the replace untouched",
+  let g8 = support.check_int_comma("G6c the three `hi` rows survive the replace untouched",
     count_str(dout4, "row \"hi\""), 3)
-  keys(edm, ":w\r")
+  support.keys(edm, ":w\r")
   let _w10 = recv_after(400)
   let dw = sdump(snkm)
-  let g9 = check_bool("G7 `:w` on `+output` is refused on the message row", has(dw, ":w refused"))
+  let g9 = support.check_bool("G7 `:w` on `+output` is refused on the message row", support.contains(dw, ":w refused"))
 
   // ---- undo/save phase ----
-  keys(edm, " ww")
+  support.keys(edm, " ww")
   let _w11 = recv_after(400)
-  keys(edm, "u")
-  let g10 = check_str("G8 ONE `u` on the file window reverts the replace",
-    wait_whole(p_buf(pm), "echo hi\neta\n", 8000), "echo hi\neta\n")
-  keys(edm, " ww")
+  support.keys(edm, "u")
+  let g10 = support.check_str_comma("G8 ONE `u` on the file window reverts the replace",
+    wait_whole(support.p_buf(pm), "echo hi\neta\n", 8000), "echo hi\neta\n")
+  support.keys(edm, " ww")
   let _w12 = recv_after(400)
   let dout5 = sdump(snkm)
-  let g11 = check_int("G8b the undo did NOT revert `+output`'s appends",
+  let g11 = support.check_int_comma("G8b the undo did NOT revert `+output`'s appends",
     count_str(dout5, "row \"hi\""), 3)
 
-  keys(edm, " ww")
+  support.keys(edm, " ww")
   let _w13 = recv_after(400)
-  keys(edm, ":w\r")
+  support.keys(edm, ":w\r")
   let _w14 = recv_after(900)
   let disk = file.read(PATH)
-  let g12 = check_str("G9 `:w` on the file window wrote exactly that buffer's bytes",
+  let g12 = support.check_str_comma("G9 `:w` on the file window wrote exactly that buffer's bytes",
     if str.eq(disk, nil) { "<no file>" } else { disk }, "echo hi\neta\n")
-  keys(edm, " ww")
+  support.keys(edm, " ww")
   let _w15 = recv_after(400)
   let dout6 = sdump(snkm)
-  let g13 = check_int("G9b `:w` never touched `+output`",
+  let g13 = support.check_int_comma("G9b `:w` never touched `+output`",
     count_str(dout6, "row \"hi\""), 3)
 
   // ---- cursor retention: file window, round trip, then `lllx` at col 3 ----
   // dot after G8's undo = the replace range's start = line 1, col 0; `k` is a
   // no-op there and keeps us on line 1 across the round trip.
-  keys(edm, " ww")
+  support.keys(edm, " ww")
   let _w16 = recv_after(400)
-  keys(edm, "k")
+  support.keys(edm, "k")
   let _w17 = recv_after(200)
-  keys(edm, " ww")
+  support.keys(edm, " ww")
   let _w18 = recv_after(400)
-  keys(edm, " ww")
+  support.keys(edm, " ww")
   let _w19 = recv_after(400)
-  keys(edm, "lllx")
+  support.keys(edm, "lllx")
   let _w20 = recv_after(500)
-  let g14 = check_str("G11 after the round trip the file window kept ITS cursor (`lllx` deletes col 3 of `echo hi`)",
-    wait_whole(p_buf(pm), "ech hi\neta\n", 4000), "ech hi\neta\n")
-  keys(edm, "u")
+  let g14 = support.check_str_comma("G11 after the round trip the file window kept ITS cursor (`lllx` deletes col 3 of `echo hi`)",
+    wait_whole(support.p_buf(pm), "ech hi\neta\n", 4000), "ech hi\neta\n")
+  support.keys(edm, "u")
   let _w21 = recv_after(400)
 
   // ---- selection retention: V, round trip, pipe still has the range ----
   // `tr a-z A-Z` on the lowercase buffer yields a DISTINCT result, so a lost
   // selection (pipe becomes a no-op) can never pass this check silently.
-  keys(edm, "kV")
-  keys(edm, " ww")
+  support.keys(edm, "kV")
+  support.keys(edm, " ww")
   let _w22 = recv_after(400)
-  keys(edm, " ww")
+  support.keys(edm, " ww")
   let _w23 = recv_after(400)
-  keys(edm, "|tr a-z A-Z\r")
-  let g15 = check_str("G12 the file window kept ITS selection: the pipe still replaces after the round trip",
-    wait_whole(p_buf(pm), "ECHO HI\neta\n", 8000), "ECHO HI\neta\n")
+  support.keys(edm, "|tr a-z A-Z\r")
+  let g15 = support.check_str_comma("G12 the file window kept ITS selection: the pipe still replaces after the round trip",
+    wait_whole(support.p_buf(pm), "ECHO HI\neta\n", 8000), "ECHO HI\neta\n")
 
   // ---- V d / u on the file window, +output a bystander ----
   // after the pipe-undo the dot sits where the pipe left it (line 2), so `k`
   // first puts it on line 1 for a deterministic `V` `d` (M1.1 §4.7.4: line
   // deletion is `V` `d`; the retired `dd` means "two characters" now)
-  keys(edm, "u")
+  support.keys(edm, "u")
   let _w24 = recv_after(400)
-  keys(edm, "k")
+  support.keys(edm, "k")
   let _wk = recv_after(300)
-  keys(edm, "Vd")
+  support.keys(edm, "Vd")
   let _w25 = recv_after(500)
-  let g16 = check_str("G13 `V d` on the file window empties it",
-    wait_whole(p_buf(pm), "eta\n", 4000), "eta\n")
-  keys(edm, "u")
+  let g16 = support.check_str_comma("G13 `V d` on the file window empties it",
+    wait_whole(support.p_buf(pm), "eta\n", 4000), "eta\n")
+  support.keys(edm, "u")
   let _w26 = recv_after(500)
-  let g17 = check_str("G13b ... and `u` restores it",
-    wait_whole(p_buf(pm), "echo hi\neta\n", 4000), "echo hi\neta\n")
-  keys(edm, " ww")
+  let g17 = support.check_str_comma("G13b ... and `u` restores it",
+    wait_whole(support.p_buf(pm), "echo hi\neta\n", 4000), "echo hi\neta\n")
+  support.keys(edm, " ww")
   let _w27 = recv_after(400)
   let dout7 = sdump(snkm)
-  let g18 = check_int("G13c `V d`/`u` never touched `+output`",
+  let g18 = support.check_int_comma("G13c `V d`/`u` never touched `+output`",
     count_str(dout7, "row \"hi\""), 3)
 
   // ---- cleanup ----
-  keys(edm, "\x1b")
+  support.keys(edm, "\x1b")
   let _x1 = recv_after(200)
-  keys(edm, ":q!\r")
+  support.keys(edm, ":q!\r")
   let _rm2 = file.remove(PATH)
 
   let total = g1 + g2 + g2b + g2c + g3 + g4 + g6 + g7 + g8 + g9 + g10 + g11 +

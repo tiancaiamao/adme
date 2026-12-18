@@ -51,6 +51,7 @@ import "adme:app/screen"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type SnkCmd {
   SCmdGet(from: Pid)
   SCmdDump(from: Pid)
@@ -133,7 +134,7 @@ fn quiesce(snk, ms) {
 // wait_has: poll the dump until `sub` shows up (or the budget runs out) — the
 // only timing-dependent group is K/W (real children).
 fn wait_has(snk, sub, ms) {
-  if has(sdump(snk), sub) {
+  if support.contains(sdump(snk), sub) {
     1
   } else {
     if ms <= 0 {
@@ -147,7 +148,7 @@ fn wait_has(snk, sub, ms) {
 
 // wait_gone: the mirror image — used for "B must NEVER appear".
 fn wait_gone(snk, sub, ms) {
-  if has(sdump(snk), sub) {
+  if support.contains(sdump(snk), sub) {
     0
   } else {
     if ms <= 0 {
@@ -186,20 +187,6 @@ fn wait_file(p, want, ms) {
 }
 
 // ---- dump access ----
-
-fn has(txt, sub) { has_at(txt, sub, 0) }
-
-fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
-
-fn has_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
-    }
-  }
-}
 
 // the header line of the dump: "header \"NORMAL f.txt\" -" -> NORMAL f.txt
 fn hdr(snk) { hdr_walk(str.split(sdump(snk), "\n")) }
@@ -287,14 +274,7 @@ fn txn_count(pid) {
   send(pid, buffer.BUndoLog(self()))
   match recv_after(5000) {
     nil -> -1
-    txs -> cnt_txns(txs)
-  }
-}
-
-fn cnt_txns(txs) {
-  match txs {
-    nil -> 0
-    cons(_, t) -> 1 + cnt_txns(t)
+    txs -> support.cnt_txns(txs)
   }
 }
 
@@ -336,15 +316,9 @@ fn mkex_path(txt, path) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
-fn p_buf(p) { car(p) }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
-
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-
 // esc + the 40ms Alt window (input.ta): the next byte must not be eaten
 fn esc(ed) {
-  keys(ed, "\x1b")
+  support.keys(ed, "\x1b")
   recv_after(250)
 }
 
@@ -352,50 +326,19 @@ fn esc(ed) {
 // then `s` as ONE batch (§4.4: one frame per batch), returning that frame
 fn at(ed, snk, s) {
   esc(ed)
-  keys(ed, "gg" <> s)
+  support.keys(ed, "gg" <> s)
   recv_after(350)
   sdump(snk)
 }
 
 // type: INSERT text, then Esc back to NORMAL
 fn type_esc(ed, s) {
-  keys(ed, s)
+  support.keys(ed, s)
   recv_after(250)
   esc(ed)
 }
 
 // ---- checks ----
-
-fn check_str(label, got, want) {
-  let ok = str.eq(got, want)
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> got <> ", want " <> want)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_int(label, got, want) {
-  let ok = got == want
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_bool(label, ok) {
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if ok { 1 } else { 0 }
-}
 
 // the "+output" fixture: the internal append interface of §2.6 (no key, no `:`)
 fn inj(ed, txt) { send(ed, editor.EdOutput(txt)) }
@@ -403,373 +346,373 @@ fn inj(ed, txt) { send(ed, editor.EdOutput(txt)) }
 fn main() {
   // ============ A: empty selection = the one-character selection ============
   let pA = mk(FIX)
-  let bA = p_buf(pA)
-  let eA = p_ed(pA)
-  let sA = p_snk(pA)
+  let bA = support.p_buf(pA)
+  let eA = support.p_ed(pA)
+  let sA = support.p_snk(pA)
 
   let dA0 = at(eA, sA, "l")
-  keys(eA, "d")
+  support.keys(eA, "d")
   let _a1 = recv_after(350)
-  let ok1 = check_str("A1 `d` on an empty selection deletes ONE char (the one under the cursor)",
+  let ok1 = support.check_str_comma("A1 `d` on an empty selection deletes ONE char (the one under the cursor)",
     whole(bA), "acdef\nghijkl\nmnopqr\nlast")
-  keys(eA, "u")
+  support.keys(eA, "u")
   let _a2 = recv_after(350)
-  let ok2 = check_str("A2 ... and one `u` takes it back", whole(bA), FIX)
+  let ok2 = support.check_str_comma("A2 ... and one `u` takes it back", whole(bA), FIX)
 
   let _a3 = at(eA, sA, "l")
-  keys(eA, "x")
+  support.keys(eA, "x")
   let _a4 = recv_after(350)
-  let ok3 = check_str("A3 `x` is the same action (`l` `x` deletes the same char)",
+  let ok3 = support.check_str_comma("A3 `x` is the same action (`l` `x` deletes the same char)",
     whole(bA), "acdef\nghijkl\nmnopqr\nlast")
-  keys(eA, "u")
+  support.keys(eA, "u")
   let _a5 = recv_after(350)
 
   // "no char under the cursor": end of line
   let txA = txn_count(bA)
-  keys(eA, "$")
+  support.keys(eA, "$")
   let _a6 = recv_after(250)
   let cA0 = quiesce(sA, 500)
-  keys(eA, "d")
+  support.keys(eA, "d")
   let _a7 = recv_after(350)
   let cA1 = quiesce(sA, 500)
-  let ok4 = check_str("A4 `d` past the last char is a no-op (text)", whole(bA), FIX)
-  let ok5 = check_int("A5 ... it pushes no undo entry", txn_count(bA), txA)
-  let ok6 = check_int("A6 ... and still draws exactly one frame", cA1, cA0 + 1)
+  let ok4 = support.check_str_comma("A4 `d` past the last char is a no-op (text)", whole(bA), FIX)
+  let ok5 = support.check_int_comma("A5 ... it pushes no undo entry", txn_count(bA), txA)
+  let ok6 = support.check_int_comma("A6 ... and still draws exactly one frame", cA1, cA0 + 1)
 
   // "no char" on the implicit trailing empty line (a file that ENDS with "\n")
   let pA2 = mk("abcd\nwxyz\n")
-  let bA2 = p_buf(pA2)
-  let eA2 = p_ed(pA2)
-  let sA2 = p_snk(pA2)
+  let bA2 = support.p_buf(pA2)
+  let eA2 = support.p_ed(pA2)
+  let sA2 = support.p_snk(pA2)
   let _gA = at(eA2, sA2, "G")
-  keys(eA2, "ddx")
+  support.keys(eA2, "ddx")
   let _a8 = recv_after(400)
-  let ok7 = check_str("A7 `d`/`x` on the implicit trailing empty line delete nothing",
+  let ok7 = support.check_str_comma("A7 `d`/`x` on the implicit trailing empty line delete nothing",
     whole(bA2), "abcd\nwxyz\n")
-  let ok8 = check_int("A8 ... the editor is still alive", sexit(sA2), 0)
+  let ok8 = support.check_int_comma("A8 ... the editor is still alive", sexit(sA2), 0)
 
   // ============ D: `d` on a charwise selection ============
   let pD = mk(FIX)
-  let bD = p_buf(pD)
-  let eD = p_ed(pD)
-  let sD = p_snk(pD)
+  let bD = support.p_buf(pD)
+  let eD = support.p_ed(pD)
+  let sD = support.p_snk(pD)
 
   let dD1 = at(eD, sD, "vll")
   let nD0 = quiesce(sD, 500)
   let txD = txn_count(bD)
-  keys(eD, "d")
+  support.keys(eD, "d")
   let _d1 = recv_after(350)
   let dD2 = sdump(sD)
-  let ok9 = check_str("D1 `v l l` `d` removes exactly the 3 selected chars",
+  let ok9 = support.check_str_comma("D1 `v l l` `d` removes exactly the 3 selected chars",
     whole(bD), "def\nghijkl\nmnopqr\nlast")
-  let ok10 = check_int("D2 ... it is ONE undo transaction", txn_count(bD), txD + 1)
-  let ok11 = check_bool("D3 ... the inverse run is gone from the frame", lacks(dD2, "dot"))
-  let ok12 = check_bool("D4 ... the cursor lands on the deletion start (row 1, col 0)",
-    has(dD2, "cursor 1 0"))
-  keys(eD, "u")
+  let ok10 = support.check_int_comma("D2 ... it is ONE undo transaction", txn_count(bD), txD + 1)
+  let ok11 = support.check_bool("D3 ... the inverse run is gone from the frame", support.lacks(dD2, "dot"))
+  let ok12 = support.check_bool("D4 ... the cursor lands on the deletion start (row 1, col 0)",
+    support.contains(dD2, "cursor 1 0"))
+  support.keys(eD, "u")
   let _d2 = recv_after(350)
-  let ok13 = check_str("D5 ... one `u` restores the range byte for byte", whole(bD), FIX)
+  let ok13 = support.check_str_comma("D5 ... one `u` restores the range byte for byte", whole(bD), FIX)
 
   // the register keeps the granularity: charwise `p` puts the bytes AT the cursor
-  keys(eD, "vll")
+  support.keys(eD, "vll")
   let _d3 = recv_after(250)
-  keys(eD, "d")
+  support.keys(eD, "d")
   let _d4 = recv_after(350)
-  keys(eD, "p")
+  support.keys(eD, "p")
   let _d5 = recv_after(350)
-  let ok14 = check_str("D6 the charwise register round-trips (`v l l` `d` `p`)", whole(bD), FIX)
+  let ok14 = support.check_str_comma("D6 the charwise register round-trips (`v l l` `d` `p`)", whole(bD), FIX)
 
   // ============ V: `d` on a linewise selection (the retired `dd`) ============
   let pV = mk(FIX)
-  let bV = p_buf(pV)
-  let eV = p_ed(pV)
-  let sV = p_snk(pV)
+  let bV = support.p_buf(pV)
+  let eV = support.p_ed(pV)
+  let sV = support.p_snk(pV)
 
   let _v0 = at(eV, sV, "")
   let txV = txn_count(bV)
-  keys(eV, "Vd")
+  support.keys(eV, "Vd")
   let _v1 = recv_after(350)
-  let ok15 = check_str("V1 `V` `d` on the FIRST line removes exactly that line",
+  let ok15 = support.check_str_comma("V1 `V` `d` on the FIRST line removes exactly that line",
     whole(bV), "ghijkl\nmnopqr\nlast")
-  let ok16 = check_int("V2 ... one undo transaction", txn_count(bV), txV + 1)
-  keys(eV, "p")
+  let ok16 = support.check_int_comma("V2 ... one undo transaction", txn_count(bV), txV + 1)
+  support.keys(eV, "p")
   let _v2 = recv_after(350)
-  let ok17 = check_str("V3 ... `p` pastes it BELOW the cursor line (linewise register)",
+  let ok17 = support.check_str_comma("V3 ... `p` pastes it BELOW the cursor line (linewise register)",
     whole(bV), "ghijkl\nabcdef\nmnopqr\nlast")
-  keys(eV, "u")
+  support.keys(eV, "u")
   let _v3 = recv_after(350)
-  keys(eV, "u")
+  support.keys(eV, "u")
   let _v4 = recv_after(350)
-  let ok18 = check_str("V4 ... two `u` (the paste, then the line) are back at the start",
+  let ok18 = support.check_str_comma("V4 ... two `u` (the paste, then the line) are back at the start",
     whole(bV), FIX)
 
   // a middle BLOCK: two lines at once
-  keys(eV, "j")
+  support.keys(eV, "j")
   let _v5 = recv_after(250)
-  keys(eV, "Vjd")
+  support.keys(eV, "Vjd")
   let _v6 = recv_after(400)
-  let ok19 = check_str("V5 `V` `j` `d` removes both selected lines",
+  let ok19 = support.check_str_comma("V5 `V` `j` `d` removes both selected lines",
     whole(bV), "abcdef\nlast")
-  keys(eV, "u")
+  support.keys(eV, "u")
   let _v7 = recv_after(350)
-  let ok20 = check_str("V6 ... one `u` puts the block back", whole(bV), FIX)
+  let ok20 = support.check_str_comma("V6 ... one `u` puts the block back", whole(bV), FIX)
 
   // the LAST line, with no trailing "\n": no invented newline, `p` round-trips
   let pV2 = mk(FIX)
-  let bV2 = p_buf(pV2)
-  let eV2 = p_ed(pV2)
-  let sV2 = p_snk(pV2)
+  let bV2 = support.p_buf(pV2)
+  let eV2 = support.p_ed(pV2)
+  let sV2 = support.p_snk(pV2)
   let _v8 = at(eV2, sV2, "G")
-  keys(eV2, "Vd")
+  support.keys(eV2, "Vd")
   let _v9 = recv_after(350)
-  let ok21 = check_str("V7 `V` `d` on a last line without \"\\n\" invents nothing",
+  let ok21 = support.check_str_comma("V7 `V` `d` on a last line without \"\\n\" invents nothing",
     whole(bV2), "abcdef\nghijkl\nmnopqr\n")
-  keys(eV2, "p")
+  support.keys(eV2, "p")
   let _v10 = recv_after(350)
-  let ok22 = check_str("V8 ... and `p` round-trips it byte for byte", whole(bV2), FIX)
+  let ok22 = support.check_str_comma("V8 ... and `p` round-trips it byte for byte", whole(bV2), FIX)
 
   // the implicit trailing empty line owns no bytes: no-op
   let pV3 = mk("abcd\nwxyz\n")
-  let bV3 = p_buf(pV3)
-  let eV3 = p_ed(pV3)
-  let sV3 = p_snk(pV3)
+  let bV3 = support.p_buf(pV3)
+  let eV3 = support.p_ed(pV3)
+  let sV3 = support.p_snk(pV3)
   let _v11 = at(eV3, sV3, "G")
   let txV3 = txn_count(bV3)
   let cV3 = quiesce(sV3, 500)
-  keys(eV3, "Vd")
+  support.keys(eV3, "Vd")
   let _v12 = recv_after(400)
   let cV4 = quiesce(sV3, 500)
-  let ok23 = check_str("V9 `V` `d` on the implicit trailing empty line is a no-op",
+  let ok23 = support.check_str_comma("V9 `V` `d` on the implicit trailing empty line is a no-op",
     whole(bV3), "abcd\nwxyz\n")
-  let ok24 = check_int("V10 ... and no undo entry", txn_count(bV3), txV3)
-  let ok66 = check_int("V10b ... it still draws exactly one frame", cV4 - cV3, 1)
+  let ok24 = support.check_int_comma("V10 ... and no undo entry", txn_count(bV3), txV3)
+  let ok66 = support.check_int_comma("V10b ... it still draws exactly one frame", cV4 - cV3, 1)
 
   // ============ DD: `d` `d` is two characters ============
   let pDD = mk(FIX)
-  let bDD = p_buf(pDD)
-  let eDD = p_ed(pDD)
-  let sDD = p_snk(pDD)
+  let bDD = support.p_buf(pDD)
+  let eDD = support.p_ed(pDD)
+  let sDD = support.p_snk(pDD)
   let _dd0 = at(eDD, sDD, "")
-  keys(eDD, "dd")
+  support.keys(eDD, "dd")
   let _dd1 = recv_after(400)
-  let ok25 = check_str("DD1 `d` `d` deletes two characters", whole(bDD), "cdef\nghijkl\nmnopqr\nlast")
-  let ok26 = check_int("DD2 ... the line count is unchanged (it is NOT a line delete)",
+  let ok25 = support.check_str_comma("DD1 `d` `d` deletes two characters", whole(bDD), "cdef\nghijkl\nmnopqr\nlast")
+  let ok26 = support.check_int_comma("DD2 ... the line count is unchanged (it is NOT a line delete)",
     nlines(whole(bDD)), nlines(FIX))
 
   // ============ C: `c` (change) ============
   let pC = mk(FIX)
-  let bC = p_buf(pC)
-  let eC = p_ed(pC)
-  let sC = p_snk(pC)
+  let bC = support.p_buf(pC)
+  let eC = support.p_ed(pC)
+  let sC = support.p_snk(pC)
 
   let _c0 = at(eC, sC, "vll")
   let txC = txn_count(bC)
-  keys(eC, "c")
+  support.keys(eC, "c")
   let _c1 = recv_after(300)
   type_esc(eC, "XY")
-  let ok27 = check_str("C1 `v l l` `c` + typed text replaces the selection",
+  let ok27 = support.check_str_comma("C1 `v l l` `c` + typed text replaces the selection",
     whole(bC), "XYdef\nghijkl\nmnopqr\nlast")
-  let ok28 = check_int("C2 ... delete + typed bytes are ONE transaction", txn_count(bC), txC + 1)
-  keys(eC, "u")
+  let ok28 = support.check_int_comma("C2 ... delete + typed bytes are ONE transaction", txn_count(bC), txC + 1)
+  support.keys(eC, "u")
   let _c2 = recv_after(400)
-  let ok29 = check_str("C3 ... ONE `u` brings the whole selection back", whole(bC), FIX)
+  let ok29 = support.check_str_comma("C3 ... ONE `u` brings the whole selection back", whole(bC), FIX)
 
   // M1.5 U1 G1 nail: the group holds on the REDO side too. Undo walked back
   // over exactly one txn, so ONE BRedo replays the delete AND the typed
   // bytes, and the redo stack is then empty (no half-step hiding behind the
   // group — the pre-M1.1 bug would leave the insert replayable separately).
   let _c2r = redo_rp(bC)
-  let ok29b = check_str("C3b ONE buffer.BRedo replays the whole grouped `c` (G1 nail)",
+  let ok29b = support.check_str_comma("C3b ONE buffer.BRedo replays the whole grouped `c` (G1 nail)",
     whole(bC), "XYdef\nghijkl\nmnopqr\nlast")
-    let ok29c = check_str("C3c ... and the redo stack is empty afterwards", redo_rp(bC), "0/-1")
-  keys(eC, "u")
+    let ok29c = support.check_str_comma("C3c ... and the redo stack is empty afterwards", redo_rp(bC), "0/-1")
+  support.keys(eC, "u")
   let _c2s = recv_after(400)
 
   // linewise `c`: the whole line is replaced by what you type
   let _c3 = at(eC, sC, "V")
-  keys(eC, "c")
+  support.keys(eC, "c")
   let _c4 = recv_after(300)
   type_esc(eC, "new")
-  let ok30 = check_str("C4 `V` `c` deletes the line with its \"\\n\" (as `V d` does), then inserts",
+  let ok30 = support.check_str_comma("C4 `V` `c` deletes the line with its \"\\n\" (as `V d` does), then inserts",
     whole(bC), "newghijkl\nmnopqr\nlast")
-  keys(eC, "u")
+  support.keys(eC, "u")
   let _c5 = recv_after(400)
-  let ok31 = check_str("C5 ... one `u` restores it", whole(bC), FIX)
+  let ok31 = support.check_str_comma("C5 ... one `u` restores it", whole(bC), FIX)
 
   // the group must NOT swallow the PREVIOUS action: `o` + text, then `V c` +
   // text, then u (line back, o-line still there), then u (o-line gone)
   let _c6 = at(eC, sC, "")
-  keys(eC, "o")
+  support.keys(eC, "o")
   let _c7 = recv_after(300)
   type_esc(eC, "Z")
-  let ok32 = check_str("C6 the setup: `o` + \"Z\" opened a line BELOW line 1",
+  let ok32 = support.check_str_comma("C6 the setup: `o` + \"Z\" opened a line BELOW line 1",
     whole(bC), "abcdef\nZ\nghijkl\nmnopqr\nlast")
   let _c8 = at(eC, sC, "vll")
-  keys(eC, "c")
+  support.keys(eC, "c")
   let _c8b = recv_after(300)
   type_esc(eC, "Q")
-  let ok33 = check_str("C7 `v l l` `c` + \"Q\" changed line 1",
+  let ok33 = support.check_str_comma("C7 `v l l` `c` + \"Q\" changed line 1",
     whole(bC), "Qdef\nZ\nghijkl\nmnopqr\nlast")
-  keys(eC, "u")
+  support.keys(eC, "u")
   let _c9 = recv_after(400)
-  let ok34 = check_str("C8 ONE `u` = the line is back AND the `o` line is untouched",
+  let ok34 = support.check_str_comma("C8 ONE `u` = the line is back AND the `o` line is untouched",
     whole(bC), "abcdef\nZ\nghijkl\nmnopqr\nlast")
-  keys(eC, "u")
+  support.keys(eC, "u")
   let _c10 = recv_after(400)
-  let ok35 = check_str("C9 ... a second `u` = the PREVIOUS action (`o` + \"Z\") is undone",
+  let ok35 = support.check_str_comma("C9 ... a second `u` = the PREVIOUS action (`o` + \"Z\") is undone",
     whole(bC), FIX)
 
   // the empty selection = vim's `s`: ONE char replaced
   let _c11 = at(eC, sC, "")
-  keys(eC, "c")
+  support.keys(eC, "c")
   let _c12 = recv_after(300)
   type_esc(eC, "X")
-  let ok36 = check_str("C10 `c` on an empty selection replaces ONE char (vim `s`)",
+  let ok36 = support.check_str_comma("C10 `c` on an empty selection replaces ONE char (vim `s`)",
     whole(bC), "Xbcdef\nghijkl\nmnopqr\nlast")
-  keys(eC, "u")
+  support.keys(eC, "u")
   let _c13 = recv_after(400)
-  let ok37 = check_str("C11 ... one `u` takes the replace back", whole(bC), FIX)
+  let ok37 = support.check_str_comma("C11 ... one `u` takes the replace back", whole(bC), FIX)
 
   // "no char under the cursor": insert only, still ONE entry
   let _c14 = at(eC, sC, "$")
-  keys(eC, "c")
+  support.keys(eC, "c")
   let _c15 = recv_after(300)
   type_esc(eC, "Z")
-  let ok38 = check_str("C12 `c` past the last char inserts, nothing is deleted",
+  let ok38 = support.check_str_comma("C12 `c` past the last char inserts, nothing is deleted",
     whole(bC), "abcdefZ\nghijkl\nmnopqr\nlast")
-  keys(eC, "u")
+  support.keys(eC, "u")
   let _c16 = recv_after(400)
-  let ok39 = check_str("C13 ... one `u` removes just the typed byte", whole(bC), FIX)
+  let ok39 = support.check_str_comma("C13 ... one `u` removes just the typed byte", whole(bC), FIX)
 
   // a backspace INSIDE the group stays in it (the direction heuristic is off)
   let _c17 = at(eC, sC, "vll")
-  keys(eC, "c")
+  support.keys(eC, "c")
   let _c18 = recv_after(300)
-  keys(eC, "X")
+  support.keys(eC, "X")
   let _c19 = recv_after(250)
-  keys(eC, "\x7f")
+  support.keys(eC, "\x7f")
   let _c20 = recv_after(250)
   type_esc(eC, "Y")
-  let ok40 = check_str("C14 `c` + type + backspace + type", whole(bC), "Ydef\nghijkl\nmnopqr\nlast")
-  keys(eC, "u")
+  let ok40 = support.check_str_comma("C14 `c` + type + backspace + type", whole(bC), "Ydef\nghijkl\nmnopqr\nlast")
+  support.keys(eC, "u")
   let _c21 = recv_after(400)
-  let ok41 = check_str("C15 ... the backspace stayed inside the ONE transaction",
+  let ok41 = support.check_str_comma("C15 ... the backspace stayed inside the ONE transaction",
     whole(bC), FIX)
 
   // the guard: `d` + `i` is still TWO transactions (the group is `c`'s only)
   let _c22 = at(eC, sC, "")
-  keys(eC, "d")
+  support.keys(eC, "d")
   let _c23 = recv_after(300)
-  keys(eC, "i")
+  support.keys(eC, "i")
   let _c24 = recv_after(300)
   type_esc(eC, "Z")
-  let ok42 = check_str("C16 `d` then `i` + \"Z\"", whole(bC), "Zbcdef\nghijkl\nmnopqr\nlast")
-  keys(eC, "u")
+  let ok42 = support.check_str_comma("C16 `d` then `i` + \"Z\"", whole(bC), "Zbcdef\nghijkl\nmnopqr\nlast")
+  support.keys(eC, "u")
   let _c25 = recv_after(400)
-  let ok43 = check_str("C17 ... first `u` removes only the typed byte (NOT merged into the delete)",
+  let ok43 = support.check_str_comma("C17 ... first `u` removes only the typed byte (NOT merged into the delete)",
     whole(bC), "bcdef\nghijkl\nmnopqr\nlast")
-  keys(eC, "u")
+  support.keys(eC, "u")
   let _c26 = recv_after(400)
-  let ok44 = check_str("C18 ... second `u` undoes the `d`", whole(bC), FIX)
+  let ok44 = support.check_str_comma("C18 ... second `u` undoes the `d`", whole(bC), FIX)
 
   // ============ K: `:kill` ============
   // (1) nothing running, and no exec actor: both are NO-OPS with a notice
   let pK = mkex(FIX)
-  let bK = p_buf(pK)
-  let eK = p_ed(pK)
-  let sK = p_snk(pK)
+  let bK = support.p_buf(pK)
+  let eK = support.p_ed(pK)
+  let sK = support.p_snk(pK)
   let _k0 = at(eK, sK, "")
-  keys(eK, ":kill\r")
+  support.keys(eK, ":kill\r")
   let _k1 = recv_after(400)
-  let ok45 = check_str("K1 `:kill` with nothing running is a no-op with a notice",
+  let ok45 = support.check_str_comma("K1 `:kill` with nothing running is a no-op with a notice",
     msg(sK), "exec: nothing running")
-  let ok46 = check_str("K2 ... the buffer is untouched", whole(bK), FIX)
-  let ok47 = check_int("K3 ... the editor is alive", sexit(sK), 0)
+  let ok46 = support.check_str_comma("K2 ... the buffer is untouched", whole(bK), FIX)
+  let ok47 = support.check_int_comma("K3 ... the editor is alive", sexit(sK), 0)
 
   let pK0 = mk(FIX)
-  let eK0 = p_ed(pK0)
-  let sK0 = p_snk(pK0)
+  let eK0 = support.p_ed(pK0)
+  let sK0 = support.p_snk(pK0)
   let _k2 = at(eK0, sK0, "")
-  keys(eK0, ":kill\r")
+  support.keys(eK0, ":kill\r")
   let _k3 = recv_after(400)
-  let ok48 = check_str("K4 an unlinked editor says so instead of dropping the request",
+  let ok48 = support.check_str_comma("K4 an unlinked editor says so instead of dropping the request",
     msg(sK0), "exec: no exec actor linked")
 
   // (2) a real child: `@` it, kill it, its output and window survive
   let pK1 = mkex(OUTL <> "\n")
-  let bK1 = p_buf(pK1)
-  let eK1 = p_ed(pK1)
-  let sK1 = p_snk(pK1)
+  let bK1 = support.p_buf(pK1)
+  let eK1 = support.p_ed(pK1)
+  let sK1 = support.p_snk(pK1)
   let _k4 = at(eK1, sK1, "V@")
-  let ok49 = check_int("K5 `@` started the child and its first chunk reached `+output`",
+  let ok49 = support.check_int_comma("K5 `@` started the child and its first chunk reached `+output`",
     wait_has(sK1, "row \"A\"", 4000), 1)
-  keys(eK1, ":kill\r")
+  support.keys(eK1, ":kill\r")
   let _k5 = recv_after(400)
-  let ok50 = check_str("K6 `:kill` reports `exec: killed` at once", msg(sK1), "exec: killed")
-  let ok51 = check_int("K7 ... the child's exit keeps 143 (`exec: killed`, not `timeout`/`exit 0`)",
+  let ok50 = support.check_str_comma("K6 `:kill` reports `exec: killed` at once", msg(sK1), "exec: killed")
+  let ok51 = support.check_int_comma("K7 ... the child's exit keeps 143 (`exec: killed`, not `timeout`/`exit 0`)",
     wait_has(sK1, "exec: killed", 4000), 1)
-  let ok52 = check_int("K8 ... the rest of the script NEVER ran (the tree was TERMed)",
+  let ok52 = support.check_int_comma("K8 ... the rest of the script NEVER ran (the tree was TERMed)",
     wait_gone(sK1, "row \"AB\"", 4000), 1)
-  let ok53 = check_bool("K9 ... the `+output` window is still there",
-    has(sdump(sK1), "--- [win 2/2] +output"))
-  keys(eK1, ":kill\r")
+  let ok53 = support.check_bool("K9 ... the `+output` window is still there",
+    support.contains(sdump(sK1), "--- [win 2/2] +output"))
+  support.keys(eK1, ":kill\r")
   let _k6 = recv_after(400)
-  let ok54 = check_str("K10 ... and a second `:kill` finds nothing running", msg(sK1), "exec: nothing running")
+  let ok54 = support.check_str_comma("K10 ... and a second `:kill` finds nothing running", msg(sK1), "exec: nothing running")
 
   // ============ W: `SPC w c` ============
   // (1) one window: no-op + notice, geometry untouched
   let pW = mk(FIX)
-  let bW = p_buf(pW)
-  let eW = p_ed(pW)
-  let sW = p_snk(pW)
+  let bW = support.p_buf(pW)
+  let eW = support.p_ed(pW)
+  let sW = support.p_snk(pW)
   let _w0 = at(eW, sW, "")
   let nb0 = nbody(sW)
   let cW0 = quiesce(sW, 500)
-  keys(eW, " wc")
+  support.keys(eW, " wc")
   let _w1 = recv_after(400)
   let cW1 = quiesce(sW, 500)
-  let ok55 = check_str("W1 `SPC w c` with one window refuses with a notice", msg(sW), "Only one window")
+  let ok55 = support.check_str_comma("W1 `SPC w c` with one window refuses with a notice", msg(sW), "Only one window")
 
   // (2) two windows: close the focus, the survivor takes the whole body again
   // (the frame count assertion of W1 and the survival one ride along here so the
   // total stays honest.)
-  let ok56 = check_int("W2 ... the body is untouched (still one pane)", nbody(sW), nb0)
-  let ok57 = check_int("W3 ... and it drew one frame", cW1, cW0 + 1)
+  let ok56 = support.check_int_comma("W2 ... the body is untouched (still one pane)", nbody(sW), nb0)
+  let ok57 = support.check_int_comma("W3 ... and it drew one frame", cW1, cW0 + 1)
 
   inj(eW, "o1\no2")
   let _w2 = recv_after(400)
   // M1.5 U2 B: the append creates `+output` below WITHOUT taking the focus, so
   // the close below needs the explicit move into it first.
-  let ok58 = check_bool("W4 the append created `+output` below the focus (which did not move)",
+  let ok58 = support.check_bool("W4 the append created `+output` below the focus (which did not move)",
     str.eq(hdr(sW), "NORMAL f.txt [1/2]"))
-  keys(eW, " wj")
+  support.keys(eW, " wj")
   let _w2b = recv_after(300)
-  let ok58b = check_bool("W4 ... and `SPC w j` puts the focus there",
+  let ok58b = support.check_bool("W4 ... and `SPC w j` puts the focus there",
     str.eq(hdr(sW), "NORMAL +output [2/2]"))
-  keys(eW, " wc")
+  support.keys(eW, " wc")
   let _w3 = recv_after(400)
-  let ok59 = check_str("W5 `SPC w c` closes it: the file window has the focus again", hdr(sW), "NORMAL f.txt")
-  let ok60 = check_int("W6 ... and it is back to the FULL body height", nbody(sW), nb0)
-  let ok61 = check_bool("W7 ... the closed text is off screen", lacks(sdump(sW), "row \"o1\""))
+  let ok59 = support.check_str_comma("W5 `SPC w c` closes it: the file window has the focus again", hdr(sW), "NORMAL f.txt")
+  let ok60 = support.check_int_comma("W6 ... and it is back to the FULL body height", nbody(sW), nb0)
+  let ok61 = support.check_bool("W7 ... the closed text is off screen", support.lacks(sdump(sW), "row \"o1\""))
 
   inj(eW, "\nz9")
   let _w4 = recv_after(400)
-  let ok62 = check_bool("W8 the next append re-shows the SAME `+output` window (focus still on the file)",
+  let ok62 = support.check_bool("W8 the next append re-shows the SAME `+output` window (focus still on the file)",
     str.eq(hdr(sW), "NORMAL f.txt [1/2]"))
-  let ok63 = check_bool("W9 ... with the OLD content still there (closing only hid it)",
-    has(sdump(sW), "row \"o1\""))
+  let ok63 = support.check_bool("W9 ... with the OLD content still there (closing only hid it)",
+    support.contains(sdump(sW), "row \"o1\""))
 
   // (3) closing while a child runs does not kill it: its later chunk still lands
   let pW2 = mkex("printf A; sleep 1; printf B\n")
-  let eW2 = p_ed(pW2)
-  let sW2 = p_snk(pW2)
+  let eW2 = support.p_ed(pW2)
+  let sW2 = support.p_snk(pW2)
   let _w5 = at(eW2, sW2, "V@")
-  let ok64 = check_int("W10 the child's first chunk created `+output`", wait_has(sW2, "row \"A\"", 4000), 1)
-  keys(eW2, " wj")
+  let ok64 = support.check_int_comma("W10 the child's first chunk created `+output`", wait_has(sW2, "row \"A\"", 4000), 1)
+  support.keys(eW2, " wj")
   let _w5b = recv_after(300)
-  keys(eW2, " wc")
+  support.keys(eW2, " wc")
   let _w6 = recv_after(300)
-  let ok65 = check_int("W11 closing the window does NOT kill the child (its 2nd chunk still arrives)",
+  let ok65 = support.check_int_comma("W11 closing the window does NOT kill the child (its 2nd chunk still arrives)",
     wait_has(sW2, "row \"AB\"", 6000), 1)
 
   // (3b) M1.5 U2 B: the focus no longer follows the output, so the `settle_outs`
@@ -779,76 +722,76 @@ fn main() {
   //      would stay open and the NEXT run would merge into it — one `u` would
   //      take back both runs' output instead of one.
   let pW4 = mkex("printf A; sleep 1")
-  let eW4 = p_ed(pW4)
-  let sW4 = p_snk(pW4)
+  let eW4 = support.p_ed(pW4)
+  let sW4 = support.p_snk(pW4)
   let _w18 = at(eW4, sW4, "V@")
-  let ok65b = check_int("W23 the child's chunk created `+output`",
+  let ok65b = support.check_int_comma("W23 the child's chunk created `+output`",
     wait_has(sW4, "row \"A\"", 4000), 1)
-  keys(eW4, " wj")
+  support.keys(eW4, " wj")
   let _w19 = recv_after(300)
-  keys(eW4, " wc")               // park it while the child is still running
+  support.keys(eW4, " wc")               // park it while the child is still running
   let _w20 = recv_after(300)
-  let ok65c = check_int("W24 ... parked at the exit (the run ends while the pane is closed)",
+  let ok65c = support.check_int_comma("W24 ... parked at the exit (the run ends while the pane is closed)",
     wait_has(sW4, "exec: exit 0", 6000), 1)
   let _w21 = at(eW4, sW4, "V@")  // the SAME line runs again: the append un-parks the pane
-  let ok65d = check_int("W25 the second run's chunk un-parks the pane (both runs' output is there)",
+  let ok65d = support.check_int_comma("W25 the second run's chunk un-parks the pane (both runs' output is there)",
     wait_has(sW4, "row \"AA\"", 6000), 1)
-  keys(eW4, " wj")
+  support.keys(eW4, " wj")
   let _w22 = recv_after(300)
-  keys(eW4, "u")
+  support.keys(eW4, "u")
   let _w23 = recv_after(700)
-  let ok65e = check_int("W26 one `u` takes back ONLY the second run (the first was settled while parked)",
+  let ok65e = support.check_int_comma("W26 one `u` takes back ONLY the second run (the first was settled while parked)",
     wait_has(sW4, "row \"A\"", 3000), 1)
 
   // (4) M1.1-FIX1 (ruling §4.7.4 / eval F1): the LAST FILE window is never
   //     parked. Dirty file window + `+output` is exactly the state the old code
   //     could reach — and `:q` then dropped the edits with no way back.
   let pW3 = mkex_path(FIX, "/tmp/adme-m11-a1w.txt")
-  let bW3 = p_buf(pW3)
-  let eW3 = p_ed(pW3)
-  let sW3 = p_snk(pW3)
+  let bW3 = support.p_buf(pW3)
+  let eW3 = support.p_ed(pW3)
+  let sW3 = support.p_snk(pW3)
   let _w7 = at(eW3, sW3, "")
   let nb3 = nbody(sW3)
-  keys(eW3, "x")                 // the file window is DIRTY
+  support.keys(eW3, "x")                 // the file window is DIRTY
   let _w8 = recv_after(300)
   inj(eW3, "o1")                 // ... and `+output` sits beside it (focus stays on the file)
   let _w9 = recv_after(300)
   let nb3b = nbody(sW3)          // the two-pane layout, before the refusal
   let cW3 = quiesce(sW3, 500)
-  keys(eW3, " wc")               // closing the last FILE window: refused
+  support.keys(eW3, " wc")               // closing the last FILE window: refused
   let _w11 = recv_after(500)
   let cW4 = quiesce(sW3, 500)
-  let ok67 = check_str("W12 `SPC w c` on the LAST file window refuses with a notice",
+  let ok67 = support.check_str_comma("W12 `SPC w c` on the LAST file window refuses with a notice",
     msg(sW3), "Last file window (:q to quit)")
-  let ok68 = check_str("W13 ... the dirty file window is untouched and still the focus",
+  let ok68 = support.check_str_comma("W13 ... the dirty file window is untouched and still the focus",
     hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt [1/2] *")
-  let ok69 = check_int("W14 ... the window count is unchanged (both panes are still laid out)",
+  let ok69 = support.check_int_comma("W14 ... the window count is unchanged (both panes are still laid out)",
     nbody(sW3), nb3b)
-  let ok70 = check_int("W15 ... and the refusal drew exactly one frame", cW4, cW3 + 1)
-  keys(eW3, " ww")               // to `+output`
+  let ok70 = support.check_int_comma("W15 ... and the refusal drew exactly one frame", cW4, cW3 + 1)
+  support.keys(eW3, " ww")               // to `+output`
   let _w12 = recv_after(300)
-  keys(eW3, " ww")               // and round again
+  support.keys(eW3, " ww")               // and round again
   let _w13 = recv_after(300)
-  let ok71 = check_str("W16 ... and BOTH windows are still reachable (`park` holds no file window)",
+  let ok71 = support.check_str_comma("W16 ... and BOTH windows are still reachable (`park` holds no file window)",
     hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt [1/2] *")
-  keys(eW3, ":q\r")
+  support.keys(eW3, ":q\r")
   let _w14 = recv_after(500)
-  let ok72 = check_str("W17 ... so `:q` still refuses: the dirty buffer is still guarded",
+  let ok72 = support.check_str_comma("W17 ... so `:q` still refuses: the dirty buffer is still guarded",
     msg(sW3), "No write since last change (:q!)")
-  let ok73 = check_int("W18 ... the editor is still alive", sexit(sW3), 0)
-  keys(eW3, ":w\r")
+  let ok73 = support.check_int_comma("W18 ... the editor is still alive", sexit(sW3), 0)
+  support.keys(eW3, ":w\r")
   let _w15 = recv_after(500)
-  let ok74 = check_str("W19 ... and bare `:w` still saves it (the dirty mark is gone)",
+  let ok74 = support.check_str_comma("W19 ... and bare `:w` still saves it (the dirty mark is gone)",
     hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt [1/2]")
-  let ok75 = check_str("W20 ... with the edited bytes on disk",
+  let ok75 = support.check_str_comma("W20 ... with the edited bytes on disk",
     file.read("/tmp/adme-m11-a1w.txt"), "bcdef\nghijkl\nmnopqr\nlast")
-  keys(eW3, " ww")               // focus `+output`
+  support.keys(eW3, " ww")               // focus `+output`
   let _w16 = recv_after(300)
-  keys(eW3, " wc")               // `+output` is no file window: closing it works
+  support.keys(eW3, " wc")               // `+output` is no file window: closing it works
   let _w17 = recv_after(400)
-  let ok76 = check_str("W21 `SPC w c` on `+output` still closes it (focus back on the file)",
+  let ok76 = support.check_str_comma("W21 `SPC w c` on `+output` still closes it (focus back on the file)",
     hdr(sW3), "NORMAL /tmp/adme-m11-a1w.txt")
-  let ok77 = check_int("W22 ... at the FULL body height again", nbody(sW3), nb3)
+  let ok77 = support.check_int_comma("W22 ... at the FULL body height again", nbody(sW3), nb3)
 
   // ============ P: `|` + `:kill` (M1.1-FIX1, eval N7) ============
   // A killed `|` must never write its truncated stdout back: the bytes
@@ -858,22 +801,22 @@ fn main() {
   // (which must never land) and "RR" one second later.
   let _k7 = file.remove("/tmp/adme-m11-kstart")
   let pK2 = mkex(FIX)
-  let bK2 = p_buf(pK2)
-  let eK2 = p_ed(pK2)
-  let sK2 = p_snk(pK2)
+  let bK2 = support.p_buf(pK2)
+  let eK2 = support.p_ed(pK2)
+  let sK2 = support.p_snk(pK2)
   let _k8 = at(eK2, sK2, "")
-  keys(eK2, "V|" <> PIPE_KILL <> "\r")
-  let ok78 = check_int("K11 a `|` job is running (the child reported in)",
+  support.keys(eK2, "V|" <> PIPE_KILL <> "\r")
+  let ok78 = support.check_int_comma("K11 a `|` job is running (the child reported in)",
     wait_file("/tmp/adme-m11-kstart", "x", 4000), 1)
-  keys(eK2, ":kill\r")
+  support.keys(eK2, ":kill\r")
   let _k9 = recv_after(600)
-  let ok79 = check_str("K12 `:kill` reports `exec: killed` for the `|` job", msg(sK2), "exec: killed")
-  let ok80 = check_str("K13 ... the truncated stdout is NOT written back (the buffer is untouched)",
+  let ok79 = support.check_str_comma("K12 `:kill` reports `exec: killed` for the `|` job", msg(sK2), "exec: killed")
+  let ok80 = support.check_str_comma("K13 ... the truncated stdout is NOT written back (the buffer is untouched)",
     whole(bK2), FIX)
-  let ok81 = check_int("K14 ... and it is still absent after the child's remaining second",
+  let ok81 = support.check_int_comma("K14 ... and it is still absent after the child's remaining second",
     wait_gone(sK2, "row \"QQ\"", 3000), 1)
-  let ok82 = check_bool("K15 no `@` kill frame ever claims `exec: exit 0` (a TERMed child is never faked green)",
-    lacks(sdump(sK1), "exec: exit 0"))
+  let ok82 = support.check_bool("K15 no `@` kill frame ever claims `exec: exit 0` (a TERMed child is never faked green)",
+    support.lacks(sdump(sK1), "exec: exit 0"))
   // K16 is the DURABLE half of K13: right after `:kill` the buffer is untouched
   // either way (the child is still asleep), so only waiting past the child's
   // own completion can tell "the signal was sent" from "the status line was
@@ -881,7 +824,7 @@ fn main() {
   // and `|` replaces the buffer with its output — this is the assertion that
   // catches that (mutation `exec.kill_now(...)` -> `0`).
   let _k10 = recv_after(2500)
-  let ok83 = check_str("K16 ... the buffer is STILL untouched 2.5s later (the killed job never wrote back)",
+  let ok83 = support.check_str_comma("K16 ... the buffer is STILL untouched 2.5s later (the killed job never wrote back)",
     whole(bK2), FIX)
 
   // A3 (eval F3, design §4.7.2): the OUTER wrapper shell's own job notice
@@ -890,20 +833,20 @@ fn main() {
   // would be appended to / kept in that buffer forever. The wrapper's stderr is
   // /dev/null; the child-side merge happens inside the CHILD's own shell.
   let dK1 = sdump(sK1)
-  let ok84 = check_bool("K17 `+output` carries no shell job notice after the kill (no `Terminated`)",
-    lacks(dK1, "Terminated"))
-  let ok85 = check_bool("K18 ... and no `/bin/sh:` diagnostic either (`A` is the whole pane)",
-    lacks(dK1, "/bin/sh:"))
+  let ok84 = support.check_bool("K17 `+output` carries no shell job notice after the kill (no `Terminated`)",
+    support.lacks(dK1, "Terminated"))
+  let ok85 = support.check_bool("K18 ... and no `/bin/sh:` diagnostic either (`A` is the whole pane)",
+    support.lacks(dK1, "/bin/sh:"))
 
   // A3 POSITIVE control (eval F3's other half): `exec 2>&1` was MOVED into the
   // child's own shell, not removed. The child's own stderr still lands in
   // `+output`, so the two negative checks above cannot be satisfied by
   // silencing the child too.
   let pK3 = mkex("ls /adme-no-such-dir\n")
-  let eK3 = p_ed(pK3)
-  let sK3 = p_snk(pK3)
+  let eK3 = support.p_ed(pK3)
+  let sK3 = support.p_snk(pK3)
   let _k11 = at(eK3, sK3, "V@")
-  let ok86 = check_int("K19 the child's OWN stderr still reaches `+output` (A3 moved `2>&1` inside, it did not remove it)",
+  let ok86 = support.check_int_comma("K19 the child's OWN stderr still reaches `+output` (A3 moved `2>&1` inside, it did not remove it)",
     wait_has(sK3, "No such file", 6000), 1)
 
   // ============ total ============

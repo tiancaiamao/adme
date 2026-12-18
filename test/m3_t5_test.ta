@@ -13,19 +13,9 @@ import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "adme:lib/unixsock"
+import "adme:test/support"
 
 const NCHECKS = 9
-
-fn b2i(b) { if b { 1 } else { 0 } }
-
-fn check_int(label, got, want) {
-  let ok = got == want
-  if ok { print("ok - " <> label) } else {
-    print("FAIL - " <> label <> ": got "
-      <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if ok { 1 } else { 0 }
-}
 
 fn sink(n) {
   match recv() {
@@ -41,22 +31,17 @@ fn no_reply(r) { if str.length(out_of(r)) == 0 { 1 } else { 0 } }
 
 fn names_acc(p, i, acc) {
   if i >= str.length(p) { acc } else {
-    let e = name_end(p, i)
+    let e = support.name_end(p, i)
     names_acc(p, e + 1, list.append(acc, cons(str.substr(p, i, e - i), nil)))
   }
-}
-fn name_end(p, i) {
-  if i >= str.length(p) { str.length(p) }
-  else if str.char_at(p, i) == 47 { i }
-  else { name_end(p, i + 1) }
 }
 fn main() {
   let pid = unixsock.pid()
   let uid = unixsock.uid()
-  let c1 = check_int("pid() is a positive process id", b2i(pid > 0), 1)
-  let c2 = check_int("uid() is non-negative", b2i(uid >= 0), 1)
-  let c3 = check_int("pid() is stable", if pid == unixsock.pid() { 1 } else { 0 }, 1)
-  let c4 = check_int("uid() is stable", if uid == unixsock.uid() { 1 } else { 0 }, 1)
+  let c1 = support.check_int_comma("pid() is a positive process id", support.b2i(pid > 0), 1)
+  let c2 = support.check_int_comma("uid() is non-negative", support.b2i(uid >= 0), 1)
+  let c3 = support.check_int_comma("pid() is stable", if pid == unixsock.pid() { 1 } else { 0 }, 1)
+  let c4 = support.check_int_comma("uid() is stable", if uid == unixsock.uid() { 1 } else { 0 }, 1)
 
   let snk = spawn(fn { sink(0) })
   let ed = editor.start(buffer.start(), snk, "", 0, 24, 80)
@@ -65,16 +50,16 @@ fn main() {
   let w = step(ed, st_of(a), fs9p.request(3, fs9p.walk_req(1, 8, cons("0", cons("event", nil)))))
   let o = step(ed, st_of(w), fs9p.request(4, fs9p.open_req(8, 0)))
   let rd = step(ed, st_of(o), fs9p.request(5, fs9p.read_req(8, 0, 8192)))
-  let c5 = check_int("suspended event read exists before drop", fs9p.pend_count(st_of(rd), "0"), 1)
-  let c6 = check_int("suspended read has no reply", no_reply(rd), 1)
+  let c5 = support.check_int_comma("suspended event read exists before drop", fs9p.pend_count(st_of(rd), "0"), 1)
+  let c6 = support.check_int_comma("suspended read has no reply", no_reply(rd), 1)
 
   let dropped = fs9pedge.disconnect(ed, st_of(rd))
-  let c7 = check_int("drop_client clears every pend on the wid", fs9p.pend_count(dropped, "0"), 0)
+  let c7 = support.check_int_comma("drop_client clears every pend on the wid", fs9p.pend_count(dropped, "0"), 0)
 
   let payload = "execute scratch 0 0 2\nhi\n"
   let late = fs9pedge.push_event(ed, dropped, "0", payload)
-  let c8a = check_int("no byte is written to the dead connection", no_reply(late), 1)
-  let c8b = check_int("a later event cannot resurrect the pend", fs9p.pend_count(st_of(late), "0"), 0)
+  let c8a = support.check_int_comma("no byte is written to the dead connection", no_reply(late), 1)
+  let c8b = support.check_int_comma("a later event cannot resurrect the pend", fs9p.pend_count(st_of(late), "0"), 0)
 
   // 9 checks but NCHECKS counts grouped failures below; keep the gate strict.
   let total = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8a + c8b

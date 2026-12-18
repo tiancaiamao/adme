@@ -21,6 +21,7 @@
 //   contains(txt, sub)        substring test (private contains_at walker)
 //   nth_head / nth_or_none / nth_or_empty   — 4 list lookups, 3 empty answers
 
+import "adme:app/editor"
 import "tinyactor:lib/str"
 
 pub fn ck(name, ok) {
@@ -106,3 +107,254 @@ pub fn nth_or_empty(xs, i) {
     cons(h, t) -> if i <= 0 { h } else { nth_or_empty(t, i - 1) }
   }
 }
+// ---- B17: the `check_*` family, the substring trio, and the editor/tuple ----
+// These return 1 on pass and 0 on fail — the inverse of `ck_*` above —
+// because their callers sum the answer (`let ok7 = check_int(...)`).
+// One name per distinct *failure text*: copies that differed only in line
+// wrapping, whitespace or type annotations folded into one name; copies that
+// printed something else kept their own name, so no test's output changes.
+
+pub fn check_bool(label : String, ok : Bool) -> Int {
+  if ok {
+    print("ok - " <> label)
+  } else {
+    print("FAIL - " <> label)
+  }
+  if ok { 1 } else { 0 }
+}
+
+pub fn check_int_comma(label : String, got : Int, want : Int) -> Int {
+  if got == want {
+    print("ok - " <> label)
+    1
+  } else {
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> ", want " <> str.from_int(want))
+    0
+  }
+}
+
+// ": got N want M" — no comma (m3_t1)
+pub fn check_int_sp(label : String, got : Int, want : Int) -> Int {
+  if got == want {
+    print("ok - " <> label)
+    1
+  } else {
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> " want " <> str.from_int(want))
+    0
+  }
+}
+
+// " got N want M" — no colon, no comma (m3_wire)
+pub fn check_int_nocolon(label : String, got : Int, want : Int) -> Int {
+  if got == want {
+    print("ok - " <> label)
+    1
+  } else {
+    print("FAIL - " <> label <> " got " <> str.from_int(got) <> " want " <> str.from_int(want))
+    0
+  }
+}
+
+// multi-line got/want (yank)
+pub fn check_int_multi(label : String, got : Int, want : Int) -> Int {
+  let pass = got == want
+  if pass { print("ok - " <> label) } else {
+    print("FAIL - " <> label)
+    print("  got:  " <> str.from_int(got))
+    print("  want: " <> str.from_int(want))
+  }
+  if pass { 1 } else { 0 }
+}
+
+pub fn check_str_comma(label : String, got : String, want : String) -> Int {
+  let ok = str.eq(got, want)
+  if ok {
+    print("ok - " <> label)
+  } else {
+    print("FAIL - " <> label <> ": got "
+      <> got <> ", want " <> want)
+  }
+  if ok { 1 } else { 0 }
+}
+
+// quoted got/want: ": got 'G', want 'W'"
+pub fn check_str_q(label : String, got : String, want : String) -> Int {
+  let ok = str.eq(got, want)
+  if ok {
+    print("ok - " <> label)
+  } else {
+    print("FAIL - " <> label <> ": got '"
+      <> got <> "', want '" <> want <> "'")
+  }
+  if ok { 1 } else { 0 }
+}
+
+// one line only, no values
+pub fn check_str_diff(label : String, got : String, want : String) -> Int {
+  let pass = str.eq(got, want)
+  if pass {
+    print("ok - " <> label)
+  } else {
+    print("FAIL - " <> label <> " (strings differ)")
+  }
+  if pass { 1 } else { 0 }
+}
+
+// one line + the two strings dumped under banners
+pub fn check_str_dump(label : String, got : String, want : String) -> Int {
+  let pass = str.eq(got, want)
+  if pass {
+    print("ok - " <> label)
+  } else {
+    print("FAIL - " <> label <> " (strings differ)")
+    print("---- got ----")
+    print(got)
+    print("---- want ----")
+    print(want)
+  }
+  if pass { 1 } else { 0 }
+}
+
+// ": got G | want W"
+pub fn check_str_bar(label : String, got : String, want : String) -> Int {
+  let pass = str.eq(got, want)
+  if pass {
+    print("ok - " <> label)
+  } else {
+    print("FAIL - " <> label <> ": got " <> got <> " | want " <> want)
+  }
+  if pass { 1 } else { 0 }
+}
+
+// ": got G want W" — no comma (m2_t5)
+pub fn check_str_sp(label : String, got : String, want : String) -> Int {
+  if str.eq(got, want) {
+    print("ok - " <> label)
+    1
+  } else {
+    print("FAIL - " <> label <> ": got " <> got <> " want " <> want)
+    0
+  }
+}
+
+// ": got [G] want [W]" (m3_editor_fs, m3_event, paste)
+pub fn check_str_br(label : String, got : String, want : String) -> Int {
+  if str.eq(got, want) {
+    print("ok - " <> label)
+    1
+  } else {
+    print("FAIL - " <> label <> ": got [" <> got <> "] want [" <> want <> "]")
+    0
+  }
+}
+
+// ": got 'G' want 'W'" (m3_t1)
+pub fn check_str_qsp(label : String, got : String, want : String) -> Int {
+  if str.eq(got, want) {
+    print("ok - " <> label)
+    1
+  } else {
+    print("FAIL - " <> label <> ": got '"
+      <> got <> "' want '" <> want <> "'")
+    0
+  }
+}
+
+// " got 'G' want 'W'" — no colon (m3_wire)
+pub fn check_str_qsp_nocolon(label : String, got : String, want : String) -> Int {
+  if str.eq(got, want) {
+    print("ok - " <> label)
+    1
+  } else {
+    print("FAIL - " <> label <> " got '" <> got <> "' want '" <> want <> "'")
+    0
+  }
+}
+
+// multi-line got/want (yank)
+pub fn check_str_multi(label : String, got : String, want : String) -> Int {
+  let pass = str.eq(got, want)
+  if pass { print("ok - " <> label) } else {
+    print("FAIL - " <> label)
+    print("  got:  [" <> got)
+    print("  want: [" <> want)
+  }
+  if pass { 1 } else { 0 }
+}
+
+// contains(txt, sub) answers the truth of it (B15); has answers 1/0 for the
+// `check_int(..., has(txt, sub), 1)` call sites; lacks is its negation.
+pub fn has(txt : String, sub : String) -> Int { if contains(txt, sub) { 1 } else { 0 } }
+
+pub fn lacks(txt : String, sub : String) -> Bool { if contains(txt, sub) { false } else { true } }
+
+// the walker the 17 local `has_at` copies wrote out — same body as
+// contains_at above, which `contains` uses.
+pub fn has_at(txt, sub, i) { contains_at(txt, sub, i) }
+
+// ---- editor snapshots / window rows / probe-pair accessors (self-contained) ----
+
+pub fn keys(ed, s) { send(ed, editor.Bytes(s)) }
+
+pub fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
+
+pub fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
+
+pub fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
+
+pub fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
+
+pub fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
+
+pub fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
+
+pub fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
+
+pub fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
+
+pub fn iw(r) { wr_wid(r) }
+
+pub fn io_of(r) { wr_isout(r) }
+
+pub fn press(p, s) { send(p_ed(p), editor.Bytes(s)) }
+
+pub fn p_ed(p) { car(cdr(p)) }
+
+pub fn p_snk(p) { car(cdr(cdr(p))) }
+
+pub fn p_buf(p) { car(p) }
+
+pub fn cnt_txns(txs) {
+  match txs {
+    nil -> 0
+    cons(_, t) -> 1 + cnt_txns(t)
+  }
+}
+
+pub fn ctrl(c) { str.chr(c) }
+
+pub fn u16(n) { str.chr(n % 256) <> str.chr((n / 256) % 256) }
+
+pub fn u32(n) {
+  str.chr(n % 256) <> str.chr((n / 256) % 256)
+    <> str.chr((n / 65536) % 256) <> str.chr((n / 16777216) % 256)
+}
+
+pub fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
+
+pub fn b01(b) { if b { "1" } else { "0" } }
+
+pub fn u32_at(s, i) {
+  str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536
+    + str.char_at(s, i + 3) * 16777216
+}
+
+pub fn name_end(p, i) {
+  if i >= str.length(p) { str.length(p) }
+  else if str.char_at(p, i) == 47 { i }
+  else { name_end(p, i + 1) }
+}
+
+pub fn b2i(b) { if b { 1 } else { 0 } }

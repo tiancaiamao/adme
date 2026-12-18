@@ -48,11 +48,6 @@ fn seed(pid, txt) {
   0
 }
 fn layout(ed) { send(ed, editor.EdLayout(self())); recv_after(5000) }
-fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
-fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
 fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
 fn lines(s) { str.split(s, "\n") }
 fn field(s, key) {
@@ -63,7 +58,7 @@ fn field(s, key) {
     str.to_int(if j < 0 { rest } else { str.substr(rest, 0, j) })
   }
 }
-fn snap_rows(s) { sn_wins(s) }
+fn snap_rows(s) { support.sn_wins(s) }
 
 // The pty path draws Disp's gutter-aware caret (screen.dump_disp), not just
 // the editor's dot/top fields. Read the caret back from the recorded frame so
@@ -83,16 +78,16 @@ fn cur_row(s) { field(cursor_line(s), "cursor ") }
 fn cur_col(s) { str.to_int(after_space(after_space(cursor_line(s)))) }
 fn scr_rows(s) { field(s, "screen ") }
 fn out_row(ed) {
-  find_out(snap_rows(snap(ed)))
+  find_out(snap_rows(support.snap(ed)))
 }
 fn find_out(rs) {
   match rs {
     nil -> nil
-    cons(r, t) -> if str.eq(wr_path(r), "+output") { r } else { find_out(t) }
+    cons(r, t) -> if str.eq(support.wr_path(r), "+output") { r } else { find_out(t) }
   }
 }
-fn out_wid(ed) { wr_wid(out_row(ed)) }
-fn out_dot(ed) { wr_dot(out_row(ed)) }
+fn out_wid(ed) { support.wr_wid(out_row(ed)) }
+fn out_dot(ed) { support.wr_dot(out_row(ed)) }
 fn out_lines(ed) { list.length(wr_lines(out_row(ed))) }
 fn dot_line(ed) { dot_line_walk(wr_lines(out_row(ed)), out_dot(ed), 0) }
 fn dot_line_walk(ls, off, i) {

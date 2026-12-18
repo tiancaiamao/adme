@@ -39,30 +39,7 @@ import "adme:app/renderer"
 import "tinyactor:lib/str"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
-
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_str(label, got, want) {
-  let pass = str.eq(got, want)
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> " (strings differ)")
-    print("---- got ----")
-    print(got)
-    print("---- want ----")
-    print(want)
-  }
-  if pass { 1 } else { 0 }
-}
+import "adme:test/support"
 
 // Golden compare. On missing file or mismatch the GOT text is printed in
 // full so a red run always shows the actual Screen/ANSI serialization.
@@ -139,10 +116,6 @@ fn count_at(s, sub, i, n, m) {
 
 fn count_sub(s, sub) {
   count_at(s, sub, 0, str.length(s), str.length(sub))
-}
-
-fn has(s, sub) {
-  if count_sub(s, sub) > 0 { 1 } else { 0 }
 }
 
 // s with every occurrence of `sub` (byte-exact) removed — proves two frames
@@ -505,48 +478,48 @@ fn sameshape(mode) {
 
 fn main() {
   // ================= view.ta units =================
-  let ok1 = check_int("clamp hi", view.clamp(5, 0, 3), 3)
-  let ok2 = check_int("clamp lo", view.clamp(-2, 0, 3), 0)
-  let ok3 = check_int("clamp mid", view.clamp(2, 0, 3), 2)
-  let ok4 = check_int("scroll down minimal", view.scroll_top(0, 10, 100, 5), 6)
-  let ok5 = check_int("scroll up minimal", view.scroll_top(5, 2, 100, 5), 2)
-  let ok6 = check_int("scroll visible no move", view.scroll_top(0, 2, 100, 5), 0)
-  let ok7 = check_int("scroll end clamp", view.scroll_top(0, 99, 100, 5), 95)
-  let ok8 = check_int("scroll above start clamps 0", view.scroll_top(0, -1, 10, 4), 0)
-  let ok9 = check_int("scroll height<=0", view.scroll_top(3, 3, 10, 0), 0)
-  let ok10 = check_int("count lines", view.count(mklines(5)), 5)
-  let ok11 = check_str("visible slice", join_nl(view.visible(mklines(5), 2, 2)), "l2\nl3")
-  let ok12 = check_str("visible tail", join_nl(view.visible(mklines(5), 4, 5)), "l4")
-  let ok13 = check_str("visible past end", join_nl(view.visible(mklines(5), 9, 2)), "")
-  let ok14 = check_str("visible height 0", join_nl(view.visible(mklines(5), 0, 0)), "")
+  let ok1 = support.check_int_comma("clamp hi", view.clamp(5, 0, 3), 3)
+  let ok2 = support.check_int_comma("clamp lo", view.clamp(-2, 0, 3), 0)
+  let ok3 = support.check_int_comma("clamp mid", view.clamp(2, 0, 3), 2)
+  let ok4 = support.check_int_comma("scroll down minimal", view.scroll_top(0, 10, 100, 5), 6)
+  let ok5 = support.check_int_comma("scroll up minimal", view.scroll_top(5, 2, 100, 5), 2)
+  let ok6 = support.check_int_comma("scroll visible no move", view.scroll_top(0, 2, 100, 5), 0)
+  let ok7 = support.check_int_comma("scroll end clamp", view.scroll_top(0, 99, 100, 5), 95)
+  let ok8 = support.check_int_comma("scroll above start clamps 0", view.scroll_top(0, -1, 10, 4), 0)
+  let ok9 = support.check_int_comma("scroll height<=0", view.scroll_top(3, 3, 10, 0), 0)
+  let ok10 = support.check_int_comma("count lines", view.count(mklines(5)), 5)
+  let ok11 = support.check_str_dump("visible slice", join_nl(view.visible(mklines(5), 2, 2)), "l2\nl3")
+  let ok12 = support.check_str_dump("visible tail", join_nl(view.visible(mklines(5), 4, 5)), "l4")
+  let ok13 = support.check_str_dump("visible past end", join_nl(view.visible(mklines(5), 9, 2)), "")
+  let ok14 = support.check_str_dump("visible height 0", join_nl(view.visible(mklines(5), 0, 0)), "")
 
   let wide = "\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad"
-  let ok15 = check_int("width ascii", view.width("abc"), 3)
-  let ok16 = check_int("width CJK x3 = 6", view.width(wide), 6)
-  let ok17 = check_int("width mixed", view.width("a\xe4\xb8\xadb"), 4)
-  let ok18 = check_int("width invalid byte -> FFFD=1", view.width("\xff"), 1)
-  let ok19 = check_int("col byte 0", view.col_of_byte(wide, 0), 0)
-  let ok20 = check_int("col byte 3 = char2 start", view.col_of_byte(wide, 3), 2)
-  let ok21 = check_int("col byte 6 = char3 start", view.col_of_byte(wide, 6), 4)
-  let ok22 = check_int("col byte 9 = line end", view.col_of_byte(wide, 9), 6)
-  let ok23 = check_int("col past end", view.col_of_byte(wide, 99), 6)
-  let ok24 = check_int("col ascii past end", view.col_of_byte("abc", 99), 3)
-  let ok25 = check_str("truncate 5", screen.truncate("abcdefghijk", 5), "abcde")
-  let ok26 = check_str("truncate CJK at 5 (no split)", screen.truncate(wide, 5), "\xe4\xb8\xad\xe4\xb8\xad")
-  let ok27 = check_str("truncate wide at 1 -> empty", screen.truncate(wide, 1), "")
-  let ok28 = check_str("truncate cols 0", screen.truncate("ab", 0), "")
+  let ok15 = support.check_int_comma("width ascii", view.width("abc"), 3)
+  let ok16 = support.check_int_comma("width CJK x3 = 6", view.width(wide), 6)
+  let ok17 = support.check_int_comma("width mixed", view.width("a\xe4\xb8\xadb"), 4)
+  let ok18 = support.check_int_comma("width invalid byte -> FFFD=1", view.width("\xff"), 1)
+  let ok19 = support.check_int_comma("col byte 0", view.col_of_byte(wide, 0), 0)
+  let ok20 = support.check_int_comma("col byte 3 = char2 start", view.col_of_byte(wide, 3), 2)
+  let ok21 = support.check_int_comma("col byte 6 = char3 start", view.col_of_byte(wide, 6), 4)
+  let ok22 = support.check_int_comma("col byte 9 = line end", view.col_of_byte(wide, 9), 6)
+  let ok23 = support.check_int_comma("col past end", view.col_of_byte(wide, 99), 6)
+  let ok24 = support.check_int_comma("col ascii past end", view.col_of_byte("abc", 99), 3)
+  let ok25 = support.check_str_dump("truncate 5", screen.truncate("abcdefghijk", 5), "abcde")
+  let ok26 = support.check_str_dump("truncate CJK at 5 (no split)", screen.truncate(wide, 5), "\xe4\xb8\xad\xe4\xb8\xad")
+  let ok27 = support.check_str_dump("truncate wide at 1 -> empty", screen.truncate(wide, 1), "")
+  let ok28 = support.check_str_dump("truncate cols 0", screen.truncate("ab", 0), "")
 
   // ================= geometry =================
-  let ok29 = check_int("body_h 6", screen.body_h(6), 3)
-  let ok30 = check_int("body_h 3", screen.body_h(3), 0)
-  let ok31 = check_int("body_h 1", screen.body_h(1), 0)
-  let ok32 = check_int("cmdline_row 6", screen.cmdline_row(6), 4)
-  let ok33 = check_int("cmdline_row 2", screen.cmdline_row(2), 1)
-  let ok34 = check_int("cmdline_row 1", screen.cmdline_row(1), 0)
-  let ok35 = check_int("cmdline_row 0", screen.cmdline_row(0), -1)
-  let ok36 = check_int("message_row 6", screen.message_row(6), 5)
-  let ok37 = check_int("message_row 2 absent", screen.message_row(2), -1)
-  let ok38 = check_int("header_row 1 absent", screen.header_row(1), -1)
+  let ok29 = support.check_int_comma("body_h 6", screen.body_h(6), 3)
+  let ok30 = support.check_int_comma("body_h 3", screen.body_h(3), 0)
+  let ok31 = support.check_int_comma("body_h 1", screen.body_h(1), 0)
+  let ok32 = support.check_int_comma("cmdline_row 6", screen.cmdline_row(6), 4)
+  let ok33 = support.check_int_comma("cmdline_row 2", screen.cmdline_row(2), 1)
+  let ok34 = support.check_int_comma("cmdline_row 1", screen.cmdline_row(1), 0)
+  let ok35 = support.check_int_comma("cmdline_row 0", screen.cmdline_row(0), -1)
+  let ok36 = support.check_int_comma("message_row 6", screen.message_row(6), 5)
+  let ok37 = support.check_int_comma("message_row 2 absent", screen.message_row(2), -1)
+  let ok38 = support.check_int_comma("header_row 1 absent", screen.header_row(1), -1)
 
   // ================= Screen structure goldens =================
   let ok39 = check_golden("golden empty buffer", screen.dump(g1()), "test/golden/empty.txt")
@@ -561,47 +534,47 @@ fn main() {
 
   // wide-char cursor: dump says col 4 (byte 6 = before 3rd char = 2*(3-1))
   let g4s = g4()
-  let ok48 = check_int("wide cursor col = 2*(n-1)", cur_col(g4s), 4)
-  let ok49 = check_int("wide cursor row", cur_row(g4s), 1)
+  let ok48 = support.check_int_comma("wide cursor col = 2*(n-1)", cur_col(g4s), 4)
+  let ok49 = support.check_int_comma("wide cursor row", cur_row(g4s), 1)
 
   // ================= renderer: purity + whitelist =================
   let s2 = g2()
   let r2a = renderer.render(s2)
   let r2b = renderer.render(s2)
-  let ok50 = check_int("render idempotent (same Screen, byte-identical)", if str.eq(r2a, r2b) { 1 } else { 0 }, 1)
+  let ok50 = support.check_int_comma("render idempotent (same Screen, byte-identical)", if str.eq(r2a, r2b) { 1 } else { 0 }, 1)
   let sc = combo()
-  let ok51 = check_int("render idempotent combo",
+  let ok51 = support.check_int_comma("render idempotent combo",
     if str.eq(renderer.render(sc), renderer.render(sc)) { 1 } else { 0 }, 1)
   let st1 = g7()
-  let ok52 = check_int("render idempotent tiny",
+  let ok52 = support.check_int_comma("render idempotent tiny",
     if str.eq(renderer.render(st1), renderer.render(st1)) { 1 } else { 0 }, 1)
 
-  let ok53 = check_str("frame starts with cursor hide", str.substr(r2a, 0, 6), "\x1b[?25l")
-  let ok54 = check_str("frame ends with caret-CUP then cursor show",
+  let ok53 = support.check_str_dump("frame starts with cursor hide", str.substr(r2a, 0, 6), "\x1b[?25l")
+  let ok54 = support.check_str_dump("frame ends with caret-CUP then cursor show",
     suffix(r2a, 12), "\x1b[3;6H\x1b[?25h")
 
-  let ok55 = check_str("whitelist plain frame", bad_seq(r2a), "")
-  let ok56 = check_str("whitelist empty-buffer frame", bad_seq(renderer.render(g1())), "")
-  let ok57 = check_str("whitelist wide frame", bad_seq(renderer.render(g4())), "")
-  let ok58 = check_str("whitelist search frame", bad_seq(renderer.render(g6())), "")
-  let ok59 = check_str("whitelist combo frame", bad_seq(renderer.render(sc)), "")
-  let ok60 = check_str("whitelist tiny1 frame", bad_seq(renderer.render(g7())), "")
-  let ok61 = check_str("whitelist tiny2 frame", bad_seq(renderer.render(g8())), "")
-  let ok62 = check_str("whitelist cols=1 frame", bad_seq(renderer.render(tiny_cols1())), "")
+  let ok55 = support.check_str_dump("whitelist plain frame", bad_seq(r2a), "")
+  let ok56 = support.check_str_dump("whitelist empty-buffer frame", bad_seq(renderer.render(g1())), "")
+  let ok57 = support.check_str_dump("whitelist wide frame", bad_seq(renderer.render(g4())), "")
+  let ok58 = support.check_str_dump("whitelist search frame", bad_seq(renderer.render(g6())), "")
+  let ok59 = support.check_str_dump("whitelist combo frame", bad_seq(renderer.render(sc)), "")
+  let ok60 = support.check_str_dump("whitelist tiny1 frame", bad_seq(renderer.render(g7())), "")
+  let ok61 = support.check_str_dump("whitelist tiny2 frame", bad_seq(renderer.render(g8())), "")
+  let ok62 = support.check_str_dump("whitelist cols=1 frame", bad_seq(renderer.render(tiny_cols1())), "")
 
   // full redraw: every screen row erased, even ones with no content
-  let ok63 = check_int("2K per screen row (full frame, no diff)",
+  let ok63 = support.check_int_comma("2K per screen row (full frame, no diff)",
     count_sub(renderer.render(g1()), "\x1b[2K"), 6)
 
   // visible text after stripping sequences
-  let ok64 = check_str("stripped plain frame", strip(r2a),
+  let ok64 = support.check_str_dump("stripped plain frame", strip(r2a),
     "NORMAL a.txthello worldsecondthird")
-  let ok65 = check_str("stripped rows=1 (header dropped, cmd caret draws nothing)", strip(renderer.render(g7())), ":q")
-  let ok66 = check_str("stripped rows=2 (body+message dropped)", strip(renderer.render(g8())), "NORM")
-  let ok67 = check_str("stripped cols=1 (header truncated to 1 col)", strip(renderer.render(tiny_cols1())), "N")
+  let ok65 = support.check_str_dump("stripped rows=1 (header dropped, cmd caret draws nothing)", strip(renderer.render(g7())), ":q")
+  let ok66 = support.check_str_dump("stripped rows=2 (body+message dropped)", strip(renderer.render(g8())), "NORM")
+  let ok67 = support.check_str_dump("stripped cols=1 (header truncated to 1 col)", strip(renderer.render(tiny_cols1())), "N")
 
   // wide cursor lands at CUP row2 col5 (1-based) in the ANSI output too
-  let ok68 = check_str("wide frame caret CUP", suffix(renderer.render(g4()), 12), "\x1b[2;5H\x1b[?25h")
+  let ok68 = support.check_str_dump("wide frame caret CUP", suffix(renderer.render(g4()), 12), "\x1b[2;5H\x1b[?25h")
 
   // ANSI snapshots (few representative, design §4.5)
   let ok69 = check_golden("ansi snapshot plain", r2a, "test/golden/ansi_plain.txt")
@@ -611,52 +584,52 @@ fn main() {
   // Acceptance — on-screen mode indicator that follows the mode. It is the
   // header tag (screen.mode_label), so every dump golden carries it too —
   // terminals that ignore DECSCUSR still show which mode is active.
-  let ok71 = check_str("mode label normal", screen.mode_label("normal"), "NORMAL")
-  let ok72 = check_str("mode label insert", screen.mode_label("insert"), "INSERT")
-  let ok73 = check_str("mode label cmd", screen.mode_label("cmd"), "CMD")
-  let ok74 = check_str("mode label non-editing -> NORMAL", screen.mode_label("quit"), "NORMAL")
-  let ok75 = check_int("dump mode indicator NORMAL", has(screen.dump(mframe("normal")), "header \"NORMAL a.txt\""), 1)
-  let ok76 = check_int("dump mode indicator INSERT", has(screen.dump(mframe("insert")), "header \"INSERT a.txt\""), 1)
-  let ok77 = check_int("dump mode indicator CMD", has(screen.dump(mframe("cmd")), "header \"CMD a.txt\""), 1)
-  let ok78 = check_int("indicator follows the mode (same buffer, dumps differ)",
+  let ok71 = support.check_str_dump("mode label normal", screen.mode_label("normal"), "NORMAL")
+  let ok72 = support.check_str_dump("mode label insert", screen.mode_label("insert"), "INSERT")
+  let ok73 = support.check_str_dump("mode label cmd", screen.mode_label("cmd"), "CMD")
+  let ok74 = support.check_str_dump("mode label non-editing -> NORMAL", screen.mode_label("quit"), "NORMAL")
+  let ok75 = support.check_int_comma("dump mode indicator NORMAL", support.has(screen.dump(mframe("normal")), "header \"NORMAL a.txt\""), 1)
+  let ok76 = support.check_int_comma("dump mode indicator INSERT", support.has(screen.dump(mframe("insert")), "header \"INSERT a.txt\""), 1)
+  let ok77 = support.check_int_comma("dump mode indicator CMD", support.has(screen.dump(mframe("cmd")), "header \"CMD a.txt\""), 1)
+  let ok78 = support.check_int_comma("indicator follows the mode (same buffer, dumps differ)",
     if str.eq(screen.dump(mframe("normal")), screen.dump(mframe("insert"))) { 0 } else { 1 }, 1)
   let ok79 = check_golden("golden insert-mode indicator", screen.dump(mframe("insert")), "test/golden/insert.txt")
 
   // ============ A1-R1': native cursor + DECSCUSR + mode indicator ============
   // Acceptance — DECSCUSR parameter per mode (2 block / 6 bar) and the frame's
   // own shape sequence really differ for the SAME buffer.
-  let ok80 = check_int("cursor shape normal = DECSCUSR 2 (block)", screen.mode_cursor("normal"), 2)
-  let ok81 = check_int("cursor shape insert = DECSCUSR 6 (bar)", screen.mode_cursor("insert"), 6)
-  let ok82 = check_int("cursor shape cmd = DECSCUSR 6 (bar)", screen.mode_cursor("cmd"), 6)
-  let ok83 = check_int("cursor shape non-editing = DECSCUSR 2 (block)", screen.mode_cursor("quit"), 2)
+  let ok80 = support.check_int_comma("cursor shape normal = DECSCUSR 2 (block)", screen.mode_cursor("normal"), 2)
+  let ok81 = support.check_int_comma("cursor shape insert = DECSCUSR 6 (bar)", screen.mode_cursor("insert"), 6)
+  let ok82 = support.check_int_comma("cursor shape cmd = DECSCUSR 6 (bar)", screen.mode_cursor("cmd"), 6)
+  let ok83 = support.check_int_comma("cursor shape non-editing = DECSCUSR 2 (block)", screen.mode_cursor("quit"), 2)
   let rs_n = renderer.render(sfram("normal"))
   let rs_i = renderer.render(sfram("insert"))
   let rs_c = renderer.render(sfram("cmd"))
-  let ok84 = check_int("NORMAL frame sets the block shape (ESC[2 q)", has(rs_n, "\x1b[2 q"), 1)
-  let ok85 = check_int("INSERT frame sets the bar shape (ESC[6 q)", has(rs_i, "\x1b[6 q"), 1)
-  let ok86 = check_int("CMD frame sets the bar shape (ESC[6 q)", has(rs_c, "\x1b[6 q"), 1)
-  let ok87 = check_int("INSERT frame sets no block shape", has(rs_i, "\x1b[2 q"), 0)
-  let ok88 = check_int("same buffer, frames differ by mode",
+  let ok84 = support.check_int_comma("NORMAL frame sets the block shape (ESC[2 q)", support.has(rs_n, "\x1b[2 q"), 1)
+  let ok85 = support.check_int_comma("INSERT frame sets the bar shape (ESC[6 q)", support.has(rs_i, "\x1b[6 q"), 1)
+  let ok86 = support.check_int_comma("CMD frame sets the bar shape (ESC[6 q)", support.has(rs_c, "\x1b[6 q"), 1)
+  let ok87 = support.check_int_comma("INSERT frame sets no block shape", support.has(rs_i, "\x1b[2 q"), 0)
+  let ok88 = support.check_int_comma("same buffer, frames differ by mode",
     if str.eq(rs_n, rs_i) { 0 } else { 1 }, 1)
-  let ok89 = check_int("insert frame still pure/idempotent",
+  let ok89 = support.check_int_comma("insert frame still pure/idempotent",
     if str.eq(rs_i, renderer.render(sfram("insert"))) { 1 } else { 0 }, 1)
-  let ok90 = check_str("whitelist insert frame", bad_seq(rs_i), "")
-  let ok91 = check_str("whitelist cmd frame", bad_seq(rs_c), "")
+  let ok90 = support.check_str_dump("whitelist insert frame", bad_seq(rs_i), "")
+  let ok91 = support.check_str_dump("whitelist cmd frame", bad_seq(rs_c), "")
 
   // Acceptance 2 (本轮核心) — NO self-drawn caret glyph: P2-T1's software
   // cursor (NORMAL = inverse block ESC[7m + cell char, INSERT/CMD = thin
   // yellow bar ESC[33m|) must hit 0 times in ANY mode's frame, and the
   // stripped text is the row text verbatim — the caret cell covers no
   // character (P2-T1's bar turned "s.txthello" into "s.txt|ello").
-  let ok92 = check_int("no drawn block caret in NORMAL frame", has(rs_n, "\x1b[7m"), 0)
-  let ok93 = check_int("no drawn bar caret in INSERT frame", has(rs_i, "\x1b[33m|"), 0)
-  let ok94 = check_int("no drawn bar caret in CMD frame", has(rs_c, "\x1b[33m|"), 0)
-  let ok95 = check_int("no drawn caret in the empty-buffer first frame",
-    has(renderer.render(g1()), "\x1b[7m") + has(renderer.render(g1()), "\x1b[33m|"), 0)
-  let ok96 = check_str("INSERT frame covers no character (row text intact)",
+  let ok92 = support.check_int_comma("no drawn block caret in NORMAL frame", support.has(rs_n, "\x1b[7m"), 0)
+  let ok93 = support.check_int_comma("no drawn bar caret in INSERT frame", support.has(rs_i, "\x1b[33m|"), 0)
+  let ok94 = support.check_int_comma("no drawn bar caret in CMD frame", support.has(rs_c, "\x1b[33m|"), 0)
+  let ok95 = support.check_int_comma("no drawn caret in the empty-buffer first frame",
+    support.has(renderer.render(g1()), "\x1b[7m") + support.has(renderer.render(g1()), "\x1b[33m|"), 0)
+  let ok96 = support.check_str_dump("INSERT frame covers no character (row text intact)",
     strip(rs_i), "INSERT s.txthello")
-  let ok97 = check_str("NORMAL frame row text intact", strip(rs_n), "NORMAL s.txthello")
-  let ok98 = check_str("CJK frame keeps all 3 wide chars (caret draws nothing)",
+  let ok97 = support.check_str_dump("NORMAL frame row text intact", strip(rs_n), "NORMAL s.txthello")
+  let ok98 = support.check_str_dump("CJK frame keeps all 3 wide chars (caret draws nothing)",
     strip(renderer.render(wfram("normal"))), "NORMAL w\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad")
   let ok99 = check_golden("ansi snapshot insert caret", rs_i, "test/golden/ansi_insert.txt")
 
@@ -666,48 +639,48 @@ fn main() {
   // exactly once per frame, after that CUP.
   let rpn = renderer.render(sameshape("normal"))
   let rpi = renderer.render(sameshape("insert"))
-  let ok100 = check_int("plain frame shows the native cursor exactly once",
+  let ok100 = support.check_int_comma("plain frame shows the native cursor exactly once",
     count_sub(r2a, "\x1b[?25h"), 1)
-  let ok101 = check_int("empty-buffer frame shows the native cursor once",
+  let ok101 = support.check_int_comma("empty-buffer frame shows the native cursor once",
     count_sub(renderer.render(g1()), "\x1b[?25h"), 1)
-  let ok102 = check_int("wide frame shows the native cursor once",
+  let ok102 = support.check_int_comma("wide frame shows the native cursor once",
     count_sub(renderer.render(g4()), "\x1b[?25h"), 1)
-  let ok103 = check_int("NORMAL/INSERT/CMD frames each show it once",
+  let ok103 = support.check_int_comma("NORMAL/INSERT/CMD frames each show it once",
     count_sub(rs_n, "\x1b[?25h") + count_sub(rs_i, "\x1b[?25h") + count_sub(rs_c, "\x1b[?25h"), 3)
-  let ok104 = check_str("?25h sits right after the trailing caret CUP (INSERT)",
+  let ok104 = support.check_str_dump("?25h sits right after the trailing caret CUP (INSERT)",
     suffix(rs_i, 12), "\x1b[2;1H\x1b[?25h")
-  let ok105 = check_str("frame head = hide + NORMAL block shape",
+  let ok105 = support.check_str_dump("frame head = hide + NORMAL block shape",
     str.substr(rpn, 0, 11), "\x1b[?25l\x1b[2 q")
-  let ok106 = check_str("frame head = hide + INSERT bar shape",
+  let ok106 = support.check_str_dump("frame head = hide + INSERT bar shape",
     str.substr(rpi, 0, 11), "\x1b[?25l\x1b[6 q")
-  let ok107 = check_int("native cursor hidden exactly once per frame",
+  let ok107 = support.check_int_comma("native cursor hidden exactly once per frame",
     count_sub(rpi, "\x1b[?25l"), 1)
-  let ok108 = check_int("each frame carries exactly one DECSCUSR, its own shape",
+  let ok108 = support.check_int_comma("each frame carries exactly one DECSCUSR, its own shape",
     count_sub(rpn, "\x1b[2 q") + count_sub(rpn, "\x1b[6 q") +
       count_sub(rpi, "\x1b[6 q") + count_sub(rpi, "\x1b[2 q"), 2)
-  let ok109 = check_int("same header/buffer: difference is only the DECSCUSR bytes",
+  let ok109 = support.check_int_comma("same header/buffer: difference is only the DECSCUSR bytes",
     if str.eq(drop_sub(rpn, "\x1b[2 q"), drop_sub(rpi, "\x1b[6 q")) { 1 } else { 0 }, 1)
-  let ok110 = check_int("both shape frames end the header at X before row 2 CUP",
-    has(rpn, "X\x1b[0m\x1b[2;1H") + has(rpi, "X\x1b[0m\x1b[2;1H"), 2)
+  let ok110 = support.check_int_comma("both shape frames end the header at X before row 2 CUP",
+    support.has(rpn, "X\x1b[0m\x1b[2;1H") + support.has(rpi, "X\x1b[0m\x1b[2;1H"), 2)
 
   // ===== C1 color layer: acquisition mines =====
   let rc = renderer.render(sc)
   let c1_frames = r2a <> renderer.render(g6()) <> rc
-  let ok111 = check_int("no inverse SGR 7m anywhere", has(c1_frames, "\x1b[7m"), 0)
-  let ok112 = check_int("no indexed fg 38;5;", has(c1_frames, "38;5;"), 0)
-  let ok113 = check_int("no indexed bg 48;5;", has(c1_frames, "48;5;"), 0)
-  let ok114 = check_int("BCE: every 2K is immediately preceded by an SGR",
+  let ok111 = support.check_int_comma("no inverse SGR 7m anywhere", support.has(c1_frames, "\x1b[7m"), 0)
+  let ok112 = support.check_int_comma("no indexed fg 38;5;", support.has(c1_frames, "38;5;"), 0)
+  let ok113 = support.check_int_comma("no indexed bg 48;5;", support.has(c1_frames, "48;5;"), 0)
+  let ok114 = support.check_int_comma("BCE: every 2K is immediately preceded by an SGR",
     if bce_ok(r2a) && bce_ok(rc) && bce_ok(rs_i) { 1 } else { 0 }, 1)
-  let ok115 = check_int("body row paints default bg #1B1720", has(r2a, "48;2;27;23;32m"), 1)
-  let ok116 = check_int("header paints bar bg #4E415C", has(r2a, "48;2;78;65;92m"), 1)
-  let ok117 = check_str("ansi_insert strip == its dump text (color-only change)",
+  let ok115 = support.check_int_comma("body row paints default bg #1B1720", support.has(r2a, "48;2;27;23;32m"), 1)
+  let ok116 = support.check_int_comma("header paints bar bg #4E415C", support.has(r2a, "48;2;78;65;92m"), 1)
+  let ok117 = support.check_str_dump("ansi_insert strip == its dump text (color-only change)",
     strip(rs_i), dtext(screen.dump(sfram("insert"))))
   let pgold = file.read("test/golden/plain.txt")
-  let ok118 = check_int("ansi_plain strip == plain dump golden + same fixture",
+  let ok118 = support.check_int_comma("ansi_plain strip == plain dump golden + same fixture",
     if null?(pgold) { 0 } else {
       if str.eq(strip(r2a), dtext(pgold)) && str.eq(strip(r2a), dtext(screen.dump(g2()))) { 1 } else { 0 }
     }, 1)
-  let ok119 = check_str("ansi_styles strip == combo dump text (color-only change)",
+  let ok119 = support.check_str_dump("ansi_styles strip == combo dump text (color-only change)",
     strip(rc), dtext(screen.dump(combo())))
 
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +

@@ -51,26 +51,6 @@ fn cap_code(r) { match r { Capture(c, _) -> c } }
 fn cap_out(r) { match r { Capture(_, o) -> o } }
 
 
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_bool(label, b) {
-  let pass = if b { 1 } else { 0 }
-  if pass == 1 {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  pass
-}
-
 fn skipn(label, n) {
   print("SKIP - " <> label)
   n
@@ -268,20 +248,20 @@ fn probe_checks() {
           }
           let out = read_all(fd, "")
           let code = process.wait(p)
-          let c1 = check_int("probe child exit 0", code, 0)
-          let c2 = check_bool("probe: enable ?1049h collected", support.contains(out, "\x1b[?1049h"))
-          let c3 = check_bool("probe: enable ?25l collected", support.contains(out, "\x1b[?25l"))
-          let c4 = check_bool("probe: enable ?2004h collected", support.contains(out, "\x1b[?2004h"))
-          let c5 = check_bool("probe: write marker collected", support.contains(out, "-ADME-PROBE-MARKER-"))
-          let c6 = check_bool("probe: term.read surfaced 'eof", support.contains(out, "-PROBE-READ-EOF-"))
-          let c7 = check_bool("probe: restore ?2004l collected", support.contains(out, "\x1b[?2004l"))
-          let c8 = check_bool("probe: restore ?25h collected", support.contains(out, "\x1b[?25h"))
-          let c9 = check_bool("probe: restore ?1049l collected", support.contains(out, "\x1b[?1049l"))
+          let c1 = support.check_int_comma("probe child exit 0", code, 0)
+          let c2 = support.check_bool("probe: enable ?1049h collected", support.contains(out, "\x1b[?1049h"))
+          let c3 = support.check_bool("probe: enable ?25l collected", support.contains(out, "\x1b[?25l"))
+          let c4 = support.check_bool("probe: enable ?2004h collected", support.contains(out, "\x1b[?2004h"))
+          let c5 = support.check_bool("probe: write marker collected", support.contains(out, "-ADME-PROBE-MARKER-"))
+          let c6 = support.check_bool("probe: term.read surfaced 'eof", support.contains(out, "-PROBE-READ-EOF-"))
+          let c7 = support.check_bool("probe: restore ?2004l collected", support.contains(out, "\x1b[?2004l"))
+          let c8 = support.check_bool("probe: restore ?25h collected", support.contains(out, "\x1b[?25h"))
+          let c9 = support.check_bool("probe: restore ?1049l collected", support.contains(out, "\x1b[?1049l"))
           let o1 = str.index_of(out, "\x1b[?1049h")
           let o2 = str.index_of(out, "-ADME-PROBE-MARKER-")
           let o3 = str.index_of(out, "\x1b[?1049l")
-          let c10 = check_bool("probe: order enable < marker", o1 >= 0 && o1 < o2)
-          let c11 = check_bool("probe: order marker < restore", o2 >= 0 && o2 < o3)
+          let c10 = support.check_bool("probe: order enable < marker", o1 >= 0 && o1 < o2)
+          let c11 = support.check_bool("probe: order marker < restore", o2 >= 0 && o2 < o3)
           c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11
         }
       }
@@ -295,14 +275,14 @@ fn parent() {
   let pok = proc_ok()
 
   // ---- wait_resize before init: must return -1 WITHOUT blocking ----
-  let ok0 = check_int("wait_resize before init returns -1", term.wait_resize(), -1)
+  let ok0 = support.check_int_comma("wait_resize before init returns -1", term.wait_resize(), -1)
 
   // ---- init idempotency ----
-  let ok1 = check_int("init", term.init(), 1)
-  let ok2 = check_int("init idempotent", term.init(), 1)
+  let ok1 = support.check_int_comma("init", term.init(), 1)
+  let ok2 = support.check_int_comma("init idempotent", term.init(), 1)
 
   let tty = term.isatty()
-  let ok3 = check_int("isatty returns 0 or 1", if tty == 0 || tty == 1 { 1 } else { 0 }, 1)
+  let ok3 = support.check_int_comma("isatty returns 0 or 1", if tty == 0 || tty == 1 { 1 } else { 0 }, 1)
 
   // ---- stty baseline (tty AND working process module) ----
   let g0 = if pok == 1 { stty_g() } else { "" }
@@ -314,26 +294,26 @@ fn parent() {
   }
 
   // ---- enter / double-enter ----
-  let ok4 = check_int("enter", term.enter(), 1)
-  let ok5 = check_int("enter twice rejected", term.enter(), -1)
+  let ok4 = support.check_int_comma("enter", term.enter(), 1)
+  let ok5 = support.check_int_comma("enter twice rejected", term.enter(), -1)
 
   // ---- write: return value is the byte count ----
-  let ok6 = check_int("write bytes written", term.write("abc"), 3)
-  let ok7 = check_int("write empty string", term.write(""), 0)
+  let ok6 = support.check_int_comma("write bytes written", term.write("abc"), 3)
+  let ok7 = support.check_int_comma("write empty string", term.write(""), 0)
 
   // ---- size: (rows . cols) pair on a tty, -1 elsewhere ----
   let ok8 = if has_tty == 1 {
     let sz = term.size()
-    check_bool("size pair positive (rows, cols)", car(sz) > 0 && cdr(sz) > 0)
+    support.check_bool("size pair positive (rows, cols)", car(sz) > 0 && cdr(sz) > 0)
   } else {
     let sz = term.size()
-    check_int("size without tty is -1", if sz == -1 { 1 } else { 0 }, 1)
+    support.check_int_comma("size without tty is -1", if sz == -1 { 1 } else { 0 }, 1)
   }
 
   // ---- raw mode visible via stty (tty + process module) ----
   let ok9 = if has_tty == 1 {
     let g1 = stty_g()
-    check_bool("stty state changed while raw", if str.eq(g1, g0) || str.eq(g1, "") { false } else { true })
+    support.check_bool("stty state changed while raw", if str.eq(g1, g0) || str.eq(g1, "") { false } else { true })
   } else {
     skipn(tty_reason <> " — raw-mode stty diff skipped", 1)
   }
@@ -357,9 +337,9 @@ fn parent() {
           let r = term.wait_resize()
           let t1 = term.stamp_t1()
           let want_r = if has_tty == 1 { 1 } else { -1 }
-          let w1 = check_int("wait_resize result", r, want_r)
-          let w2 = check_bool("wait_resize suspended >=200ms until SIGWINCH", t1 - t0 >= 200)
-          let w3 = check_int("winch killer exit 0", process.wait(k), 0)
+          let w1 = support.check_int_comma("wait_resize result", r, want_r)
+          let w2 = support.check_bool("wait_resize suspended >=200ms until SIGWINCH", t1 - t0 >= 200)
+          let w3 = support.check_int_comma("winch killer exit 0", process.wait(k), 0)
           w1 + w2 + w3
         }
       }
@@ -368,12 +348,12 @@ fn parent() {
   }
 
   // ---- leave / double-leave ----
-  let ok10 = check_int("leave", term.leave(), 1)
-  let ok11 = check_int("leave idempotent", term.leave(), 0)
+  let ok10 = support.check_int_comma("leave", term.leave(), 1)
+  let ok11 = support.check_int_comma("leave idempotent", term.leave(), 0)
 
   // ---- restore verified via stty (tty + process module) ----
   let ok12 = if has_tty == 1 {
-    check_bool("stty state restored after leave", str.eq(stty_g(), g0))
+    support.check_bool("stty state restored after leave", str.eq(stty_g(), g0))
   } else {
     skipn(tty_reason <> " — stty restore comparison skipped", 1)
   }
@@ -381,13 +361,13 @@ fn parent() {
   // ---- stamps: monotonic always; elapsed needs time.sleep ----
   let sA = term.stamp_t0()
   let sB = term.stamp_t1()
-  let ok13 = check_bool("stamp_t1 >= stamp_t0 (monotonic)", sB >= sA)
+  let ok13 = support.check_bool("stamp_t1 >= stamp_t0 (monotonic)", sB >= sA)
   let sl = time.sleep(3)
   let sC = term.stamp_t1()
   let ok14 = if null?(sl) {
     skipn("time dylib unavailable (upstream #203) — >=2ms elapsed check skipped (monotonicity checked above)", 1)
   } else {
-    check_bool("stamp_t1 - stamp_t0 >= 2ms after time.sleep(3)", sC - sA >= 2)
+    support.check_bool("stamp_t1 - stamp_t0 >= 2ms after time.sleep(3)", sC - sA >= 2)
   }
 
   // ---- probe child: collected write output + 'eof read ----

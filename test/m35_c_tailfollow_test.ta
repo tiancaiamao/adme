@@ -56,10 +56,6 @@ fn fx() {
 
 // ---- read-only editor observations --------------------------------------
 fn layout(ed) { send(ed, editor.EdLayout(self())); recv_after(5000) }
-fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
 
 fn pad3(i) {
   if i < 10 { "00" <> str.from_int(i) } else {
@@ -94,19 +90,19 @@ fn tok(s) {
 }
 fn field(s, key) { str.to_int(tok(after(s, key))) }
 
-fn snap_rows(s) { sn_wins(s) }
+fn snap_rows(s) { support.sn_wins(s) }
 fn find_row(wid, rs) {
   match rs {
     nil -> nil
-    cons(r, t) -> if wr_wid(r) == wid { r } else { find_row(wid, t) }
+    cons(r, t) -> if support.wr_wid(r) == wid { r } else { find_row(wid, t) }
   }
 }
 // fs_info = (wid, name, dirty, buf, addr, dot, lines, isout, crlf)
-fn row_dot(r) { wr_dot(r) }
+fn row_dot(r) { support.wr_dot(r) }
 
 fn out_top(ed) { field(leaf_line(1, lines(layout(ed))), "top=") }
 fn out_h(ed) { field(leaf_line(1, lines(layout(ed))), "h=") }
-fn out_dot(ed) { row_dot(find_row(1, snap_rows(snap(ed)))) }
+fn out_dot(ed) { row_dot(find_row(1, snap_rows(support.snap(ed)))) }
 
 fn main() {
   let b = buffer.start()

@@ -21,16 +21,7 @@
 import "adme:app/cmd"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
-
-fn check_str(label, got, want) {
-  let pass = str.eq(got, want)
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got '" <> got <> "', want '" <> want <> "'")
-  }
-  if pass { 1 } else { 0 }
-}
+import "adme:test/support"
 
 // Render a Cmd as a stable string — ADT == is pointer identity, so this
 // is the comparison vehicle (same pattern as T5's Style key).
@@ -52,56 +43,56 @@ fn pline(line) {
 
 fn main() {
   // ============ core commands ============
-  let ok1 = check_str("w alone", pline("w"), "Write()")
-  let ok2 = check_str(":w alone", pline(":w"), "Write()")
-  let ok3 = check_str("w with path", pline("w foo.txt"), "Write(foo.txt)")
-  let ok4 = check_str(":w with path", pline(":w foo.txt"), "Write(foo.txt)")
-  let ok5 = check_str("q", pline("q"), "Quit(0)")
-  let ok6 = check_str(":q", pline(":q"), "Quit(0)")
-  let ok7 = check_str("q!", pline("q!"), "Quit(1)")
-  let ok8 = check_str(":q!", pline(":q!"), "Quit(1)")
-  let ok9 = check_str("wq", pline("wq"), "WriteQuit")
-  let ok10 = check_str(":wq", pline(":wq"), "WriteQuit")
+  let ok1 = support.check_str_q("w alone", pline("w"), "Write()")
+  let ok2 = support.check_str_q(":w alone", pline(":w"), "Write()")
+  let ok3 = support.check_str_q("w with path", pline("w foo.txt"), "Write(foo.txt)")
+  let ok4 = support.check_str_q(":w with path", pline(":w foo.txt"), "Write(foo.txt)")
+  let ok5 = support.check_str_q("q", pline("q"), "Quit(0)")
+  let ok6 = support.check_str_q(":q", pline(":q"), "Quit(0)")
+  let ok7 = support.check_str_q("q!", pline("q!"), "Quit(1)")
+  let ok8 = support.check_str_q(":q!", pline(":q!"), "Quit(1)")
+  let ok9 = support.check_str_q("wq", pline("wq"), "WriteQuit")
+  let ok10 = support.check_str_q(":wq", pline(":wq"), "WriteQuit")
 
   // ============ whitespace variants ============
-  let ok11 = check_str("leading spaces", pline("   w"), "Write()")
-  let ok12 = check_str("trailing spaces", pline("w   "), "Write()")
-  let ok13 = check_str("inner space run before path", pline("w    foo.txt  "), "Write(foo.txt)")
-  let ok14 = check_str("colon + spaces + command", pline(":   wq  "), "WriteQuit")
-  let ok15 = check_str("q ! split by space", pline(": q !"), "Quit(1)")
-  let ok16 = check_str("path keeps inner spaces", pline("w my file.txt"), "Write(my file.txt)")
+  let ok11 = support.check_str_q("leading spaces", pline("   w"), "Write()")
+  let ok12 = support.check_str_q("trailing spaces", pline("w   "), "Write()")
+  let ok13 = support.check_str_q("inner space run before path", pline("w    foo.txt  "), "Write(foo.txt)")
+  let ok14 = support.check_str_q("colon + spaces + command", pline(":   wq  "), "WriteQuit")
+  let ok15 = support.check_str_q("q ! split by space", pline(": q !"), "Quit(1)")
+  let ok16 = support.check_str_q("path keeps inner spaces", pline("w my file.txt"), "Write(my file.txt)")
 
   // ============ unknown commands ============
-  let ok17 = check_str("unknown word", pline(":xyz"), "Unknown(xyz)")
-  let ok18 = check_str("unknown with args", pline(":e! foo"), "Unknown(e!)")
-  let ok19 = check_str("empty cmdline", pline(":"), "Unknown()")
-  let ok20 = check_str("empty string", pline(""), "Unknown()")
+  let ok17 = support.check_str_q("unknown word", pline(":xyz"), "Unknown(xyz)")
+  let ok18 = support.check_str_q("unknown with args", pline(":e! foo"), "Unknown(e!)")
+  let ok19 = support.check_str_q("empty cmdline", pline(":"), "Unknown()")
+  let ok20 = support.check_str_q("empty string", pline(""), "Unknown()")
 
   // ============ / search ============
-  let ok21 = check_str("plain search", pline("/abc"), "Search(abc)")
-  let ok22 = check_str("search pattern with slash", pline("/a/b/c"), "Search(a/b/c)")
-  let ok23 = check_str("search pattern spanning newline", pline("/a\nb"), "Search(a\nb)")
-  let ok24 = check_str("search empty pattern", pline("/"), "Search()")
+  let ok21 = support.check_str_q("plain search", pline("/abc"), "Search(abc)")
+  let ok22 = support.check_str_q("search pattern with slash", pline("/a/b/c"), "Search(a/b/c)")
+  let ok23 = support.check_str_q("search pattern spanning newline", pline("/a\nb"), "Search(a\nb)")
+  let ok24 = support.check_str_q("search empty pattern", pline("/"), "Search()")
 
   // ============ :w without path vs current filename ============
-  let ok25 = check_str("resolve :w with current file", cmd_repr(cmd.resolve_write(cmd.parse(":w"), "bar.txt")), "Write(bar.txt)")
-  let ok26 = check_str("resolve :w explicit path wins", cmd_repr(cmd.resolve_write(cmd.parse(":w other.txt"), "bar.txt")), "Write(other.txt)")
-  let ok27 = check_str("resolve :w no file name", cmd_repr(cmd.resolve_write(cmd.parse(":w"), "")), "Unknown(No file name)")
-    let ok28 = check_str("resolve passes Quit through", cmd_repr(cmd.resolve_write(cmd.parse(":q"), "")), "Quit(0)")
+  let ok25 = support.check_str_q("resolve :w with current file", cmd_repr(cmd.resolve_write(cmd.parse(":w"), "bar.txt")), "Write(bar.txt)")
+  let ok26 = support.check_str_q("resolve :w explicit path wins", cmd_repr(cmd.resolve_write(cmd.parse(":w other.txt"), "bar.txt")), "Write(other.txt)")
+  let ok27 = support.check_str_q("resolve :w no file name", cmd_repr(cmd.resolve_write(cmd.parse(":w"), "")), "Unknown(No file name)")
+    let ok28 = support.check_str_q("resolve passes Quit through", cmd_repr(cmd.resolve_write(cmd.parse(":q"), "")), "Quit(0)")
 
   // ============ M1.1: :kill (design §4.7.4) ============
   // The command carries NO argument: everything about "which child" is decided
   // by the editor's own queue, so `:kill stuff` must not parse as Kill.
-  let ok29 = check_str("kill", pline("kill"), "Kill")
-  let ok30 = check_str(":kill", pline(":kill"), "Kill")
-  let ok31 = check_str(":  kill  (lexing rules same as the rest)", pline(":  kill  "), "Kill")
-    let ok32 = check_str("kill with an argument is not Kill", pline(":kill now"), "Unknown(kill)")
+  let ok29 = support.check_str_q("kill", pline("kill"), "Kill")
+  let ok30 = support.check_str_q(":kill", pline(":kill"), "Kill")
+  let ok31 = support.check_str_q(":  kill  (lexing rules same as the rest)", pline(":  kill  "), "Kill")
+    let ok32 = support.check_str_q("kill with an argument is not Kill", pline(":kill now"), "Unknown(kill)")
 
   // ============ B3-9a: :w! ============
-  let ok33 = check_str("w!", pline("w!"), "ForceWrite()")
-  let ok34 = check_str(":w!", pline(":w!"), "ForceWrite()")
-  let ok35 = check_str("w! with an argument is Unknown", pline(":w! other.txt"), "Unknown(w!)")
-  let ok36 = check_str("resolve :w! with current file", cmd_repr(cmd.resolve_write(cmd.parse(":w!"), "bar.txt")), "ForceWrite(bar.txt)")
+  let ok33 = support.check_str_q("w!", pline("w!"), "ForceWrite()")
+  let ok34 = support.check_str_q(":w!", pline(":w!"), "ForceWrite()")
+  let ok35 = support.check_str_q("w! with an argument is Unknown", pline(":w! other.txt"), "Unknown(w!)")
+  let ok36 = support.check_str_q("resolve :w! with current file", cmd_repr(cmd.resolve_write(cmd.parse(":w!"), "bar.txt")), "ForceWrite(bar.txt)")
 
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 +
     ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 +

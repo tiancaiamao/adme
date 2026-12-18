@@ -43,6 +43,7 @@ import "adme:app/exec"
 import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type SnkCmd {
   SCmdDump(from: Pid)
   SCmdCount(from: Pid)
@@ -110,7 +111,7 @@ fn wait_exit(snk, ms) {
 // assert on what was on screen even when the needle never appears).
 fn wait_dump(snk, needle, ms) {
   let d = sdump(snk)
-  if has(d, needle) {
+  if support.contains(d, needle) {
     d
   } else {
     if ms <= 0 {
@@ -156,41 +157,8 @@ fn wait_frames(snk, want, ms) {
 
 // ---- checks (tab_test / m1_win_test convention) ----
 
-fn check_str(label, got, want) {
-  let ok = str.eq(got, want)
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> got <> ", want " <> want)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_bool(label, ok) {
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn has(txt, sub) { has_at(txt, sub, 0) }
-
 // lacks: the repo's .ta has no `!` operator (parse error, verified), so a
 // negation is a function like this one.
-fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
-
-fn has_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
-    }
-  }
-}
 
 // ---- buffer access (BufMsg; the mailbox is FIFO so the barrier is exact) ----
 
@@ -220,62 +188,57 @@ fn mk(rows, cols) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
-fn p_buf(p) { car(p) }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
-
 fn inj(ed, txt) { send(ed, editor.EdExec(txt)) }
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn main() {
   // ---- C1: an unlinked editor refuses, loudly and without a window ----
   let q = mk(24, 80)
-  inj(p_ed(q), "printf NL1")
-  let d1 = wait_dump(p_snk(q), "exec: no exec actor linked", 2000)
-  let c1a = check_bool("C1 an unlinked editor answers editor.EdExec with a status line",
-    has(d1, "exec: no exec actor linked"))
-  let c1b = check_bool("C1 ... and creates no +output window (nothing ran)",
-    lacks(d1, "--- [win"))
-  keys(p_ed(q), ":q!\r")
-  wait_exit(p_snk(q), 3000)
+  inj(support.p_ed(q), "printf NL1")
+  let d1 = wait_dump(support.p_snk(q), "exec: no exec actor linked", 2000)
+  let c1a = support.check_bool("C1 an unlinked editor answers editor.EdExec with a status line",
+    support.contains(d1, "exec: no exec actor linked"))
+  let c1b = support.check_bool("C1 ... and creates no +output window (nothing ran)",
+    support.lacks(d1, "--- [win"))
+  support.keys(support.p_ed(q), ":q!\r")
+  wait_exit(support.p_snk(q), 3000)
 
   // ---- C2/C3/C4: the linked editor ----
   let p = mk(24, 80)
-  let ed = p_ed(p)
-  let snk = p_snk(p)
-  let buf = p_buf(p)
+  let ed = support.p_ed(p)
+  let snk = support.p_snk(p)
+  let buf = support.p_buf(p)
   let before = quiesce(snk, 2000)
   let ex = exec.start()
   send(ed, editor.EdExecLink(ex))
   let after = wait_frames(snk, before + 1, 200)
-  let c2 = check_bool("C2 editor.EdExecLink is silent: adopting the exec actor draws no frame",
+  let c2 = support.check_bool("C2 editor.EdExecLink is silent: adopting the exec actor draws no frame",
     after == before)
 
   inj(ed, "printf HX1")
   let d3 = wait_dump(snk, "HX1", 3000)
-  let c3a = check_bool("C3 the child's output is appended into +output (the window appears)",
-    has(d3, "HX1") && has(d3, "--- [win"))
-  let c3b = check_bool("C3 ... the +output window is named +output",
-    has(d3, "+output"))
-  let c3c = check_str("C3 ... and the file's own buffer is untouched", whole(buf), FIXTURE)
+  let c3a = support.check_bool("C3 the child's output is appended into +output (the window appears)",
+    support.contains(d3, "HX1") && support.contains(d3, "--- [win"))
+  let c3b = support.check_bool("C3 ... the +output window is named +output",
+    support.contains(d3, "+output"))
+  let c3c = support.check_str_comma("C3 ... and the file's own buffer is untouched", whole(buf), FIXTURE)
 
   let d4 = wait_dump(snk, "exec: exit 0", 3000)
-  let c4a = check_bool("C4 a successful child's code is visible in the frame (exec: exit 0)",
-    has(d4, "exec: exit 0"))
+  let c4a = support.check_bool("C4 a successful child's code is visible in the frame (exec: exit 0)",
+    support.contains(d4, "exec: exit 0"))
   inj(ed, "printf FX3; exit 3")
   let d4b = wait_dump(snk, "exec: exit 3", 3000)
-  let c4b = check_bool("C4 a failing child's code is visible too (exec: exit 3)",
-    has(d4b, "exec: exit 3"))
-  let c4c = check_bool("C4 ... and its output is there as well", has(d4b, "FX3"))
+  let c4b = support.check_bool("C4 a failing child's code is visible too (exec: exit 3)",
+    support.contains(d4b, "exec: exit 3"))
+  let c4c = support.check_bool("C4 ... and its output is there as well", support.contains(d4b, "FX3"))
 
   // ---- C5: streaming, at the frame level (acceptance 2) ----
   inj(ed, "printf AX1; sleep 1.5; printf BX2")
   let d5a = wait_dump(snk, "AX1", 3000)
-  let c5a = check_bool("C5 a frame shows the FIRST chunk (AX1) while the child is alive", has(d5a, "AX1"))
-  let c5b = check_bool("C5 ... and that frame does NOT show the second (BX2): the output STREAMED",
-    lacks(d5a, "BX2"))
+  let c5a = support.check_bool("C5 a frame shows the FIRST chunk (AX1) while the child is alive", support.contains(d5a, "AX1"))
+  let c5b = support.check_bool("C5 ... and that frame does NOT show the second (BX2): the output STREAMED",
+    support.lacks(d5a, "BX2"))
   let d5c = wait_dump(snk, "BX2", 4000)
-  let c5c = check_bool("C5 ... a later frame has both, i.e. the rest arrived after", has(d5c, "BX2"))
+  let c5c = support.check_bool("C5 ... a later frame has both, i.e. the rest arrived after", support.contains(d5c, "BX2"))
 
   // ---- C7: the second request is queued (acceptance 1, editor side) ----
   // The first child is deliberately slow (2.5s): the "PC3 is nowhere yet"
@@ -284,11 +247,11 @@ fn main() {
   inj(ed, "printf PA1; sleep 2.5; printf PB2")
   inj(ed, "printf PC3")
   let d7a = wait_dump(snk, "PA1", 3000)
-  let c7a = check_bool("C7 while the first child runs, the queued script's output is nowhere (PC3 absent)",
-    lacks(d7a, "PC3"))
+  let c7a = support.check_bool("C7 while the first child runs, the queued script's output is nowhere (PC3 absent)",
+    support.lacks(d7a, "PC3"))
   let d7b = wait_dump(snk, "PA1PB2PC3", 8000)
-  let c7b = check_bool("C7 ... and the final text is PA1PB2PC3: in order, never interleaved",
-    has(d7b, "PA1PB2PC3"))
+  let c7b = support.check_bool("C7 ... and the final text is PA1PB2PC3: in order, never interleaved",
+    support.contains(d7b, "PA1PB2PC3"))
 
   // ---- C9: ~200KB, head and tail both reach the pane ----
   // The pane shows the FIRST lines of a window, so the tail is pinned by
@@ -300,16 +263,16 @@ fn main() {
   // E8 at the actor level.
   inj(ed, "awk 'BEGIN{for(i=0;i<4000;i++){if(i==3999)print \"ZZLAST\"; else print \"0123456789012345678901234567890123456789\"}}'")
   let d9 = wait_dump(snk, PAT, 10000)
-  let c9b = check_bool("C9 a ~200KB child's bulk is in +output, with its exit code",
-    has(d9, PAT) && has(d9, "exec: exit 0"))
+  let c9b = support.check_bool("C9 a ~200KB child's bulk is in +output, with its exit code",
+    support.contains(d9, PAT) && support.contains(d9, "exec: exit 0"))
   // M1.5 U2 B: the run left the focus on the FILE window, so the scroll needs
   // the explicit move into `+output` first (`SPC w j`: it is the pane below).
-  keys(ed, " wj")
+  support.keys(ed, " wj")
   let _w9 = recv_after(300)
-  keys(ed, "G")
+  support.keys(ed, "G")
   let d9b = wait_dump(snk, "ZZLAST", 3000)
-  let c9a = check_bool("C9 ... and its LAST line comes back on screen (nothing was truncated)",
-    has(d9b, "ZZLAST"))
+  let c9a = support.check_bool("C9 ... and its LAST line comes back on screen (nothing was truncated)",
+    support.contains(d9b, "ZZLAST"))
 
   // ---- C6: no freeze while a child runs (acceptance 3) ----
   // C9's `SPC w j` left the focus in `+output`, so the frame the key below draws
@@ -317,26 +280,26 @@ fn main() {
   // it is the one that proves the loop is not blocked on the child.
   inj(ed, "printf GX1; sleep 1.5; printf GX2")
   let d6a = wait_dump(snk, "GX1", 3000)
-  keys(ed, " wk")
+  support.keys(ed, " wk")
   let _fp = recv_after(200)
   let c0 = scount(snk)
-  keys(ed, "iQ")
+  support.keys(ed, "iQ")
   let c1 = wait_frames(snk, c0 + 1, 500)
   let d6b = sdump(snk)
-  let c6a = check_bool("C6 a real key draws a frame within ~500ms while the child still runs",
+  let c6a = support.check_bool("C6 a real key draws a frame within ~500ms while the child still runs",
     c1 >= c0 + 1)
-  let c6b = check_bool("C6 ... and that frame cannot be a post-exit frame: GX2 is not on it",
-    lacks(d6b, "GX2"))
-  let c6c = check_bool("C6 ... the key's EDIT reached the buffer (the editor was not frozen)",
-    has(whole(buf), "Ql00"))
+  let c6b = support.check_bool("C6 ... and that frame cannot be a post-exit frame: GX2 is not on it",
+    support.lacks(d6b, "GX2"))
+  let c6c = support.check_bool("C6 ... the key's EDIT reached the buffer (the editor was not frozen)",
+    support.contains(whole(buf), "Ql00"))
 
   // ---- C8: the editor still quits ----
-  let d6ok = check_bool("C6 ... (the child's tail arrived after all of that)", has(wait_dump(snk, "GX2", 4000), "GX2"))
-  keys(ed, "\x1b")
+  let d6ok = support.check_bool("C6 ... (the child's tail arrived after all of that)", support.contains(wait_dump(snk, "GX2", 4000), "GX2"))
+  support.keys(ed, "\x1b")
   let _see = recv_after(200)
-  keys(ed, ":q!\r")
+  support.keys(ed, ":q!\r")
   let xe = wait_exit(snk, 3000)
-  let c8 = check_str("C8 :q! still quits after all of that", str.from_int(xe), "1")
+  let c8 = support.check_str_comma("C8 :q! still quits after all of that", str.from_int(xe), "1")
 
   let total = c1a + c1b + c2 + c3a + c3b + c3c + c4a + c4b + c4c +
     c5a + c5b + c5c + c6a + c6b + c6c + c7a + c7b + c8 + c9a + c9b + d6ok

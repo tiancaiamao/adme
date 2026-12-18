@@ -76,14 +76,6 @@ fn qtxt(h, from) { str.substr(h, from + 1, lastq(h, str.length(h) - 1) - from - 
 fn msg(snk) { field(sdump(snk), "message ") }
 fn cmd(snk) { field(sdump(snk), "cmdline ") }
 fn hdr(snk) { field(sdump(snk), "header ") }
-fn has(txt, sub) { has_at(txt, sub, 0) }
-fn has_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else { if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) } }
-  }
-}
 
 // ---- editor / snapshot helpers ----
 fn load(pid, txt) { send(pid, buffer.BLoad(txt)); send(pid, buffer.BSlice(0, 0, self())); recv_after(5000) }
@@ -93,23 +85,13 @@ fn mkpair(txt, path) {
   let snk = spawn(fn { sink("", 0) })
   cons(b, cons(editor.start(b, snk, path, 0, 24, 80), cons(snk, nil)))
 }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
-fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
-fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
-fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn infos(s) { sn_wins(s) }
-fn focus(s) { sn_focus(s) }
-fn fwid(ed) { focus(snap(ed)) }
-fn info_wid(r) { wr_wid(r) }
-fn info_nm(r) { wr_path(r) }
-fn info_io(r) { wr_isout(r) }
-fn info_dot(r) { wr_dot(r) }
+fn infos(s) { support.sn_wins(s) }
+fn focus(s) { support.sn_focus(s) }
+fn fwid(ed) { focus(support.snap(ed)) }
+fn info_wid(r) { support.wr_wid(r) }
+fn info_nm(r) { support.wr_path(r) }
+fn info_io(r) { support.wr_isout(r) }
+fn info_dot(r) { support.wr_dot(r) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
@@ -122,7 +104,7 @@ fn find_named(rs, nm) {
     cons(r, t) -> if str.eq(info_nm(r), nm) { r } else { find_named(t, nm) }
   }
 }
-fn focus_info(ed) { find_info(infos(snap(ed)), fwid(ed)) }
+fn focus_info(ed) { find_info(infos(support.snap(ed)), fwid(ed)) }
 fn dot(ed) { info_dot(focus_info(ed)) }
 fn ctl_open(ed, path) {
   send(ed, editor.EdCtl("open " <> path, self()))
@@ -133,11 +115,11 @@ fn wait_esc() { let _t = recv_after(90); 0 }
 
 // ---- checks ----
 fn ck_has(name, txt, sub) {
-  if has(txt, sub) { print("ok - " <> name); 0 }
+  if support.contains(txt, sub) { print("ok - " <> name); 0 }
   else { print("FAIL - " <> name <> ": missing " <> sub <> " in " <> txt); 1 }
 }
 fn ck_lacks(name, txt, sub) {
-  if has(txt, sub) {
+  if support.contains(txt, sub) {
     print("FAIL - " <> name <> ": unexpected " <> sub)
     1
   } else { print("ok - " <> name); 0 }
@@ -145,79 +127,79 @@ fn ck_lacks(name, txt, sub) {
 
 fn search_case() {
   let p = mkpair(TXT, PA)
-  let ed = p_ed(p)
-  let snk = p_snk(p)
+  let ed = support.p_ed(p)
+  let snk = support.p_snk(p)
   let _q = quiesce(snk, 500)
   let fails = 0
 
-  keys(ed, "n")
+  support.keys(ed, "n")
   let _s1 = quiesce(snk, 500)
   let f1 = ck_has("S1 n before any search: No search pattern", msg(snk), "No search pattern")
-  keys(ed, "N")
+  support.keys(ed, "N")
   let _s2 = quiesce(snk, 500)
   let f2 = ck_has("S2 N before any search: No search pattern", msg(snk), "No search pattern")
-  keys(ed, "?")
+  support.keys(ed, "?")
   let _s3 = settle(snk)
   let f3 = support.ck_str_comma("S3 ? echoes its prompt", cmd(snk), "?")
-  keys(ed, "\x1b")
+  support.keys(ed, "\x1b")
   let _w3 = wait_esc()
   let _s4 = settle(snk)
   let f4 = support.ck_str_comma("S4 Esc cancels the ? prompt", cmd(snk), "")
 
-  keys(ed, "/b\r")
+  support.keys(ed, "/b\r")
   let _s5 = quiesce(snk, 500)
   let f5 = support.ck_int("S5 /b lands on the first match", dot(ed), 2)
-  keys(ed, "n")
+  support.keys(ed, "n")
   let _s6 = quiesce(snk, 500)
   let f6 = support.ck_int("S6 n forward after /", dot(ed), 6)
-  keys(ed, "n")
+  support.keys(ed, "n")
   let _s7 = quiesce(snk, 500)
   let f7 = support.ck_int("S7 n wraps after /", dot(ed), 2)
-  keys(ed, "N")
+  support.keys(ed, "N")
   let _s8 = quiesce(snk, 500)
   let f8 = support.ck_int("S8 N reverses a forward search", dot(ed), 6)
-  keys(ed, "N")
+  support.keys(ed, "N")
   let _s9 = quiesce(snk, 500)
   let f9 = support.ck_int("S9 counted-free N wraps forward-search direction", dot(ed), 2)
 
     // Direction needs >=3 matches: with only two, a backward step and a
   // wrapped forward step land on the SAME dot, so `N` cannot be tested.
   let dirp = mkpair(DIRTXT, PD)
-  let dired = p_ed(dirp)
-  let dirsnk = p_snk(dirp)
+  let dired = support.p_ed(dirp)
+  let dirsnk = support.p_snk(dirp)
   let _dq = quiesce(dirsnk, 500)
 
-  keys(dired, "?x\r")
+  support.keys(dired, "?x\r")
   let _s10 = quiesce(dirsnk, 500)
   let f10 = support.ck_int("S10 ?x lands on the last match", dot(dired), 12)
-  keys(dired, "n")
+  support.keys(dired, "n")
   let _s11 = quiesce(dirsnk, 500)
   let f11 = support.ck_int("S11 n follows the reverse direction", dot(dired), 8)
-  keys(dired, "gg")
+  support.keys(dired, "gg")
   let _s12 = quiesce(dirsnk, 500)
   let f12 = support.ck_int("S12 gg resets the dot before the mirrored N", dot(dired), 0)
   // Re-arm `?x` from dot 0 (lands on 12); S13 must see a FORWARD step.
-  keys(dired, "?x\r")
+  support.keys(dired, "?x\r")
   let _s12b = quiesce(dirsnk, 500)
-  keys(dired, "N")
+  support.keys(dired, "N")
   let _s13 = quiesce(dirsnk, 500)
   let f13 = support.ck_int("S13 N reverses a reverse search (forward)", dot(dired), 0)
-  keys(dired, "n")
+  support.keys(dired, "n")
   let _s14 = quiesce(dirsnk, 500)
   let f14 = support.ck_int("S14 n after mirrored N wraps backwards", dot(dired), 12)
-  keys(dired, "N")
+  support.keys(dired, "N")
   let _s15 = quiesce(dirsnk, 500)
   let f15 = support.ck_int("S15 N after that alternates forward and wraps", dot(dired), 0)
 
   // Keep the failure/prompt checks on the original `/b` buffer (dot 2).
-  keys(ed, "?zzz\r")
+  support.keys(ed, "?zzz\r")
   let _s16 = quiesce(snk, 500)
   let f16 = support.ck_int("S16 ? with no hit does not move the dot", dot(ed), 2)
   let f17 = ck_has("S17 ? no hit reports Pattern not found", msg(snk), "Pattern not found")
-  keys(ed, "n")
+  support.keys(ed, "n")
   let _s18 = quiesce(snk, 500)
   let f18 = ck_has("S18 n keeps the failed reverse pattern", msg(snk), "Pattern not found")
-  keys(ed, "?\r")
+  support.keys(ed, "?\r")
   let _s19 = quiesce(snk, 500)
   let f19 = ck_has("S19 empty ? reports No search pattern", msg(snk), "No search pattern")
 
@@ -229,14 +211,14 @@ fn menu_case() {
   let _w1 = file.write(PA, "aaa\n")
   let _w2 = file.write(PB, "bbb\n")
   let p = mkpair("aaa\n", PA)
-  let ed = p_ed(p)
-  let snk = p_snk(p)
+  let ed = support.p_ed(p)
+  let snk = support.p_snk(p)
   let _q = quiesce(snk, 500)
   let ok1 = ctl_open(ed, PB)
   let _q2 = quiesce(snk, 500)
   let fails = support.ck_int("M1 open uses the existing 9p door", if str.eq(ok1, "ok") { 1 } else { 0 }, 1)
 
-  let s0 = snap(ed)
+  let s0 = support.snap(ed)
   let rows0 = infos(s0)
   let id1 = info_wid(car(rows0))
   let id2 = focus(s0)
@@ -244,39 +226,39 @@ fn menu_case() {
   let f3 = support.ck("M3 path open focuses the new window", id2 != id1)
   let f4 = ck_has("M4 the focused buffer is the opened file", info_nm(find_info(rows0, id2)), "b39b-b")
 
-  keys(ed, " ")
+  support.keys(ed, " ")
   let _s1 = settle(snk)
   let f5 = ck_has("M5 root which-key hint lists f/o/w/b", msg(snk), "f o w b")
   let f6 = ck_has("M6 root leader still drawn in the header", hdr(snk), "[SPC]")
-  keys(ed, "w")
+  support.keys(ed, "w")
   let _s2 = settle(snk)
   let f7 = ck_has("M7 subgroup which-key hint lists window keys", msg(snk), "w k j")
-  keys(ed, "x")
+  support.keys(ed, "x")
   let _s3 = settle(snk)
   let f8 = ck_lacks("M8 next key clears the which-key hint", msg(snk), "keys:")
 
-  keys(ed, " b")
+  support.keys(ed, " b")
   let _s4 = settle(snk)
   let menu1 = msg(snk)
   let f9 = ck_has("M9 SPC b lists buffer 1 by creation order", menu1, "1 " <> PA)
   let f10 = ck_has("M10 SPC b lists buffer 2 by creation order", menu1, "2 " <> PB)
   let f11 = ck_has("M11 buffer menu names the first buffer", menu1, "b39b-a")
   let f12 = ck_has("M12 buffer menu names the second buffer", menu1, "b39b-b")
-  keys(ed, "1")
+  support.keys(ed, "1")
   let _s5 = settle(snk)
   let f13 = support.ck_str_comma("M13 SPC b 1 displays the first buffer", info_nm(focus_info(ed)), PA)
   let f13b = support.ck("M13b SPC b 1 did not move the focus", fwid(ed) == id2)
-  let f14 = support.ck_int("M14 switching buffers creates/closes no window", list.length(infos(snap(ed))), 2)
+  let f14 = support.ck_int("M14 switching buffers creates/closes no window", list.length(infos(support.snap(ed))), 2)
   let f15 = ck_lacks("M15 the menu list is cleared after the key", msg(snk), "1 ")
 
-  keys(ed, " b2")
+  support.keys(ed, " b2")
   let _s6 = settle(snk)
   let f16 = support.ck_str_comma("M16 SPC b 2 displays the second buffer", info_nm(focus_info(ed)), PB)
   let f16b = support.ck("M16b SPC b 2 did not move the focus", fwid(ed) == id2)
-  keys(ed, " b3")
+  support.keys(ed, " b3")
   let _s7 = settle(snk)
   let f17 = support.ck_str_comma("M17 an out-of-range menu key is absorbed", info_nm(focus_info(ed)), PB)
-  keys(ed, " b\x1b")
+  support.keys(ed, " b\x1b")
   let _w = wait_esc()
   let _s8 = settle(snk)
   let f18 = support.ck_str_comma("M18 Esc clears the menu", cmd(snk), "")
@@ -287,27 +269,27 @@ fn menu_case() {
   // window without stealing the output window's focus.
   send(ed, editor.EdOutput("hi\n"))
   let _s9 = quiesce(snk, 500)
-  let so = snap(ed)
+  let so = support.snap(ed)
   let out = find_named(infos(so), "+output")
   let ido = info_wid(out)
   let f20 = support.ck_int("M20 +output got a third window", list.length(infos(so)), 3)
   let f21 = support.ck_int("M21 +output is a buffer in the menu order", info_io(out), 1)
-  keys(ed, " b")
+  support.keys(ed, " b")
   let _s9b = settle(snk)
   let f21b = ck_has("M21b the menu indexes +output third", msg(snk), "3 +output")
-  keys(ed, "3")
+  support.keys(ed, "3")
   let _s10 = settle(snk)
   let f22 = support.ck("M22 SPC b 3 displays +output without moving focus",
     str.eq(info_nm(focus_info(ed)), "+output") && fwid(ed) == id2)
     let body_before = info_dot(focus_info(ed))
-  keys(ed, "i")
+  support.keys(ed, "i")
   let _s11 = quiesce(snk, 500)
   let f23 = ck_has("M23 +output accepts INSERT (editable since 2026-11-24)", sdump(snk), "INSERT +output")
   let f24 = support.ck_int("M24 entering INSERT left the output dot alone", info_dot(focus_info(ed)), body_before)
-  keys(ed, "\x1b")
+  support.keys(ed, "\x1b")
   let _s12 = wait_esc()
   let _s13 = settle(snk)
-  let f25 = support.ck_int("M25 no window was created by the menu", list.length(infos(snap(ed))), 3)
+  let f25 = support.ck_int("M25 no window was created by the menu", list.length(infos(support.snap(ed))), 3)
 
   fails + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f13b + f14 + f15 + f16 + f16b + f17 + f18 + f19 + f20 + f21 + f21b + f22 + f23 + f24 + f25
 }
