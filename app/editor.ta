@@ -64,11 +64,20 @@
 // DOT: absolute byte offset into the buffer content (position model — no
 // vim-style Esc back-shift; $ is the line end; x at eol is a no-op).
 
+// SPLIT (A18/A20/A21): this file keeps the receive loop, the §4.4 frame machine,
+// the §5.1 key dispatch and the mode handlers. Moved out: the motion primitives
+// (app/edmove.ta), the render-input/output wiring (app/edout.ta), the buffer-edit
+// operators — selection d/x/c, p/o/O/I/A, INSERT typing, `y` yank (app/edops.ta),
+// the 9p bridge door with its window/open helpers and the /event watch mirror
+// (app/ed9p.ta), the state ADT (app/edstate.ta), the 9p write door (app/edfs.ta).
+
 import "adme:app/addr"
 import "adme:app/buffer"
 import "adme:app/cmd"
+import "adme:app/ed9p"
 import "adme:app/edfs"
 import "adme:app/edmove"
+import "adme:app/edops"
 import "adme:app/edout"
 import "adme:app/edstate"
 import "adme:app/exec"
@@ -82,11 +91,7 @@ import "adme:app/screen"
 import "adme:app/syntax"
 import "adme:app/view"
 import "adme:app/win"
-import "tinyactor:lib/os"
-import "tinyactor:lib/path"
 import "tinyactor:lib/list"
-import "adme:lib/outq"
-import "tinyactor:lib/option"
 import "tinyactor:lib/timer"
 
 // Esc 消歧计时器信标（c92a4f8 迁移）：timer.send_after(self(), ESC_TIMEOUT_MS,
@@ -289,13 +294,13 @@ fn ed_step(syn, st, esc_arm) {
     EdAddrSet(wid, expr, from) -> fs_answered(syn, from, edfs.fs_addr_set(st, wid, expr))
     EdDataSet(wid, data, from) -> fs_answered_settle(syn, from, edfs.fs_data_set(st, wid, data))
     EdTagSet(wid, tag, from) -> fs_answered(syn, from, edfs.fs_tag_set(st, wid, tag))
-    EdCtl(cmd, from) -> fs_answered_settle(syn, from, fs_ctl(st, cmd))
-    EdXData(wid, from) -> fs_answer(syn, from, cons("xdata", cons(fs_xdata(st, wid), nil)), st)
+    EdCtl(cmd, from) -> fs_answered_settle(syn, from, ed9p.fs_ctl(st, cmd))
+    EdXData(wid, from) -> fs_answer(syn, from, cons("xdata", cons(ed9p.fs_xdata(st, wid), nil)), st)
 
     // M3-T4: watch mirror is state-only — no frame, no dispatch-event feed,
     // no buffer mutation. It lands before the next key from the same sender.
     EdEventListen(wid, from, count) -> {
-      let st2 = edstate.Ed(..st, io: edstate.Io(..st.io, ws: watch_update(st.io.ws, wid, from, count)))
+      let st2 = edstate.Ed(..st, io: edstate.Io(..st.io, ws: ed9p.watch_update(st.io.ws, wid, from, count)))
       ed_loop(syn, st2)
     }
     EdWatchSync(from) -> fs_answer(syn, from, 1, st)
@@ -442,7 +447,7 @@ fn handle_key(st, ev) {
     }
   } else {
     if str.eq(edstate.mode_of(st), "insert") {
-      insert_ev(st, ev)
+      edops.insert_ev(st, ev)
     } else {
       if str.eq(edstate.mode_of(st), "cmd") {
         cmdline_ev(st, ev)
@@ -522,7 +527,7 @@ fn view_ok(syn, st : edstate.Editor, lines, ep2) {
     // from the dot VALUE actually being rendered (dot2 = the pending-dot
     // clamped cursor) — so the caret and the inverse run can never disagree.
     let spans = edmove.sel_spans(body2, edmove.dot_of(dot2, st.doc.sel))
-    let scr = screen.build_panes_sel_syn(st.wins.rows, st.wins.cols, header_of(st), panes_of(st_lf, lines, t2, nl2),
+    let scr = screen.build_panes_sel_syn(st.wins.rows, st.wins.cols, ed9p.header_of(st), ed9p.panes_of(st_lf, lines, t2, nl2),
       tr2, st.wins.focus, l2, cb2, cmdline, ms2, st.msg.merr, nil, st.cmd.mode, spans, syn_runs)
     send(st.io.snk, scr)
     // st_lf IS the settled state (identical record, built once above).
@@ -597,11 +602,11 @@ fn normal_ev0(st : edstate.Editor, ev) {
   // B3-8: `y` is an operator prefix. It takes precedence over both the
   // count state (its own digits are carried in `ci`) and the find/g
   // prefixes (whose last find record is parked inside `pd`).
-  if is_y_pending(st.cmd.pend) {
-    if y_find_pending(st.cmd.pend) { y_find_next(st, ev) }
-    else { if y_g_pending(st.cmd.pend) { y_g_next(st, ev) } else { y_next(st, ev) } }
+  if edops.is_y_pending(st.cmd.pend) {
+    if edops.y_find_pending(st.cmd.pend) { edops.y_find_next(st, ev) }
+    else { if edops.y_g_pending(st.cmd.pend) { edops.y_g_next(st, ev) } else { edops.y_next(st, ev) } }
   } else if edmove.is_find_pending(st.cmd.pend) {
-    find_next(st, ev)
+    edops.find_next(st, ev)
   } else if edmove.is_g_pending(st.cmd.pend) {
     // The last find record is parked in the `g` prefix so `f,gg,` keeps
     // something to repeat after the two-key motion.
@@ -755,11 +760,11 @@ fn normal_ch(st : edstate.Editor, ch, n) {
       // x: the ALIAS of `d` (M1.1, design §4.7.4): the selection when
       // there is one, else the char under the cursor — byte for byte what
       // `d` does, so the two can never drift apart.
-      sel_del(st, k)
+      edops.sel_del(st, k)
     }
     11 -> {
       // i: insert before the cursor — same INSERT entry as a/I/A.
-      enter_insert_at(st, st.doc.dot)
+      edops.enter_insert_at(st, st.doc.dot)
     }
     12 -> {
       // a: insert after the cursor (eol == append at end)
@@ -767,7 +772,7 @@ fn normal_ch(st : edstate.Editor, ch, n) {
       let cb = car(cdr(lb))
       let ln = edstate.line_at(st.doc.body, car(lb))
       let dd = if cb >= str.length(ln) { st.doc.dot } else { st.doc.dot + edstate.step_w(ln, cb) }
-      enter_insert_at(st, dd)
+      edops.enter_insert_at(st, dd)
     }
     13 -> {
       // u: undo — close nothing, ask the buffer, render when it acks
@@ -793,15 +798,15 @@ fn normal_ch(st : edstate.Editor, ch, n) {
     18 -> {
       // d: delete the selection; with NO selection, the N characters
       // under the cursor (count clamped at eol, never across lines).
-      sel_del(st, k)
+      edops.sel_del(st, k)
     }
     19 -> {
       // p: paste the delete register below / at the cursor, n times
-      do_p(st, k)
+      edops.do_p(st, k)
     }
     20 -> {
       // o: open a line below and enter INSERT
-      do_o(st)
+      edops.do_o(st)
     }
     21 -> {
       // ^: first non-blank byte of the line (§5.1 B4)
@@ -833,26 +838,26 @@ fn normal_ch(st : edstate.Editor, ch, n) {
       // c: change — delete the selection (an empty selection is the char
       // under the cursor, i.e. vim's `s`), then INSERT over the hole.
       // Delete + typed bytes = ONE undo transaction (§4.7.4, BUndoGroup).
-      sel_change(st, k)
+      edops.sel_change(st, k)
     }
     28 -> {
       // I: first non-blank of this line + INSERT (B1; same entry as i/a).
-      do_I(st)
+      edops.do_I(st)
     }
     29 -> {
       // A: after the last non-blank byte of this line + INSERT (B1).
-      do_A(st)
+      edops.do_A(st)
     }
     30 -> {
       // O: open a line ABOVE + INSERT (B1; the mirror of o).
-      do_O(st)
+      edops.do_O(st)
     }
-    40 -> find_begin(st, ch)
-    41 -> find_begin(st, ch)
-    42 -> find_begin(st, ch)
-    43 -> find_begin(st, ch)
-    44 -> find_repeat(st, ch, k)
-    45 -> find_repeat(st, ch, k)
+    40 -> edops.find_begin(st, ch)
+    41 -> edops.find_begin(st, ch)
+    42 -> edops.find_begin(st, ch)
+    43 -> edops.find_begin(st, ch)
+    44 -> edops.find_repeat(st, ch, k)
+    45 -> edops.find_repeat(st, ch, k)
     46 -> edmove.do_percent(st, k)
     47 -> edmove.do_para(st, 0, k)
     48 -> edmove.do_para(st, 1, k)
@@ -860,7 +865,7 @@ fn normal_ch(st : edstate.Editor, ch, n) {
     // N: the same walk, mirrored through the same function.
     50 -> do_next_match(st, 1 - pat_back(st.cmd.pat), k)
     51 -> do_plumb(st)
-    52 -> y_begin(st)
+    52 -> edops.y_begin(st)
     53 -> {
       // ?: reverse-search prompt. `pd = rev` tags the prompt so Enter on
       // this line searches backwards; `:?foo` stays a `:` command.
@@ -942,7 +947,7 @@ fn do_plumb(st) {
     let bufdir = if dirview == 1 { pa } else { edout.path_dir_of(st) }
         let act = plumber.choose(pc, payload, cwd, bufdir)
     match act {
-      plumber.ActOpen(p) -> fs_state(fs_open(st, p))
+      plumber.ActOpen(p) -> fs_state(ed9p.fs_open(st, p))
       plumber.ActOpenLine(p, line) -> plumb_open_line(st, p, line)
             plumber.ActExec(script) -> edout.x_request(st, script)
       plumber.NoRule -> edout.ed_msg(st, plumber.no_rule_msg(payload))
@@ -953,16 +958,16 @@ fn do_plumb(st) {
 fn plumb_payload(st : edstate.Editor) {
   let raw = match st.doc.sel {
     win.SelNone -> match edmove.expand_sel(st.doc.body, st.doc.dot, fileio.is_dir(st.doc.path)) {
-      edmove.Exp(a, e) -> xdata_of(st.doc.body, e, win.SelChar(a))
+      edmove.Exp(a, e) -> ed9p.xdata_of(st.doc.body, e, win.SelChar(a))
       edmove.ExpNone -> ""
     }
-    _ -> xdata_of(st.doc.body, st.doc.dot, st.doc.sel)
+    _ -> ed9p.xdata_of(st.doc.body, st.doc.dot, st.doc.sel)
   }
   str.trim(raw)
 }
 
 fn plumb_open_line(st, path, line) {
-  let st1 = fs_state(fs_open(st, path))
+  let st1 = fs_state(ed9p.fs_open(st, path))
   match edfs.fs_range(line, st1.doc.body, st1.doc.dot) {
     cons(lo, cons(_hi, _)) -> edfs.fs_set_dot(edfs.fs_set_ae(st1, line), lo)
     _ -> edout.ed_msg(st1, "plumb: bad line: " <> line)
@@ -1014,298 +1019,6 @@ fn dot_ack(st : edstate.Editor, pos, ops) {
     edstate.ed_chg(edstate.ed_dot(st, pos))
   } else {
     edstate.ed_body(st, dot_mirror(st.doc.body, ops), pos)
-  }
-}
-
-// ---- §5.1 R3 + M1.1 §4.7.4: d / x / c on a selection, then p / o -------
-//
-// `d` and `c` take the same range and differ only in what follows (§4.7.4's
-// table). The EMPTY selection is not a separate table row — it IS the
-// one-character selection under the cursor — so one body covers every shape:
-//
-//   selection (charwise/linewise) -> [sel_lo, sel_hi)
-//   no selection                  -> [dot, dot + display width of the char)
-//   nothing there (end of line, an empty line, the implicit trailing line
-//   after the last "\n", an empty buffer) -> the EMPTY range: `d` is a no-op,
-//   `c` only enters INSERT — still exactly one transaction, never a crash and
-//   never a second code path.
-//
-// ONE ACTION = ONE UNDO TRANSACTION (§4.2):
-//   - `d`/`x` settle first, then BDelete — the register gets the range's
-//     granularity ('V' -> RegLine, so `p` pastes a whole line), dot lands on
-//     the deletion start;
-//   - `c` declares an explicit buffer GROUP (BUndoGroup) before the deletion,
-//     so the delete and every byte typed afterwards are ONE `u` (the merge
-//     heuristics alone would not join them — they only chain same-direction
-//     ops). The group closes with the INSERT-exit settle, exactly like a typed
-//     run, so a later `d` + `i` stays two undo steps as vim's does.
-fn sel_del(st : edstate.Editor, n) {
-  match st.doc.sel {
-    win.SelNone -> del_chars(st, n)
-    _ -> {
-      let dt = edmove.dot_of(st.doc.dot, st.doc.sel)
-      del_sel(st, edmove.sel_lo(st.doc.body, dt), edmove.sel_hi(st.doc.body, dt), is_linewise(st.doc.sel))
-    }
-  }
-}
-
-// del_chars: the no-selection case — the pre-M1.1 `x` body generalised to a
-// count (B2). One BDelete, one transaction, never past the line end. The
-// §4.2 SETTLE is what keeps `x x` two undo steps (ruling M1.1-B).
-fn del_chars(st : edstate.Editor, n) {
-  let cnt = edmove.ch_width_n(st.doc.body, st.doc.dot, n)
-  if cnt == 0 {
-    // no char under the cursor: nothing to delete, no undo entry
-    edstate.ed_cmd(st, st.cmd.mode, st.cmd.cmdin, "")
-  } else {
-    send(st.doc.buf, buffer.BUndoSettle)
-    send(st.doc.buf, buffer.BDelete(st.doc.dot, cnt))
-    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: ""),
-      doc: edstate.Doc(..st.doc, body: edstate.del_at(st.doc.body, st.doc.dot, cnt), dirty: 1, sel: win.SelNone),
-      msg: edstate.Msg(..st.msg, reg: edstate.RegChar(str.substr(st.doc.body, st.doc.dot, cnt))),
-      io: edstate.Io(..st.io, chg: 1))
-  }
-}
-
-// del_sel: delete [lo, hi) as one transaction. `hi <= lo` is the empty range:
-// no BufMsg, no undo entry, no register write — only the selection drops.
-fn del_sel(st : edstate.Editor, lo, hi, lw) {
-  if hi <= lo {
-    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: ""), doc: edstate.Doc(..st.doc, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
-  } else {
-    let txt = str.substr(st.doc.body, lo, hi - lo)
-    send(st.doc.buf, buffer.BUndoSettle)
-    send(st.doc.buf, buffer.BDelete(lo, hi - lo))
-    let b2 = edstate.del_at(st.doc.body, lo, hi - lo)
-    let d2 = if lw == 1 { line_dot(st.doc.body, b2, lo) } else { edstate.mi(lo, str.length(b2)) }
-    let rg2 = if lw == 1 { edstate.RegLine(txt) } else { edstate.RegChar(txt) }
-    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: ""), doc: edstate.Doc(..st.doc, body: b2, dot: d2, dirty: 1, sel: win.SelNone), msg: edstate.Msg(..st.msg, reg: rg2), io: edstate.Io(..st.io, chg: 1))
-  }
-}
-
-// line_dot: where the cursor lands after a LINEWISE deletion — the first
-// column of the line ABOVE the deleted block, clamped. That is the position
-// from which `p` ("below the current line") pastes the block back exactly
-// where it was: the §5.1 R3 round-trip, unchanged from the retired `dd`.
-// The first line has nothing above it, so the cursor stays on the line that
-// took its place.
-fn line_dot(b, b2, lo) {
-  let l = car(edstate.lb_of(b, lo))
-  let nl2 = edstate.nlines(b2)
-  let l2 = if l > 0 { l - 1 } else { 0 }
-  let l3 = if l2 >= nl2 { nl2 - 1 } else { l2 }
-  edstate.abs_of(b2, l3, 0)
-}
-
-fn is_linewise(sl) {
-  match sl {
-    win.SelLine(_) -> 1
-    _ -> 0
-  }
-}
-
-// sel_change: the same deletion, then INSERT at the deletion start. With
-// nothing to delete the cursor stays put and only INSERT opens — the typed
-// bytes still form that one transaction, because the group is declared either
-// way. The delete register is left alone: §4.7.4's register row is `d`'s.
-fn sel_change(st : edstate.Editor, n) {
-  match st.doc.sel {
-    win.SelNone -> chg_at(st, st.doc.dot, edmove.ch_width_n(st.doc.body, st.doc.dot, n))
-    _ -> {
-      let dt = edmove.dot_of(st.doc.dot, st.doc.sel)
-      let lo = edmove.sel_lo(st.doc.body, dt)
-      chg_at(st, lo, edmove.sel_hi(st.doc.body, dt) - lo)
-    }
-  }
-}
-
-// chg_at: open the group, drop [lo, lo+n) (n == 0: nothing), enter INSERT at
-// `lo`. BReplace is one transaction whose head is the empty UndoIns at `lo`,
-// and the group keeps every following op in it until the INSERT-exit settle.
-fn chg_at(st : edstate.Editor, lo, n) {
-  send(st.doc.buf, buffer.BUndoGroup)
-  let b2 = if n > 0 {
-    send(st.doc.buf, buffer.BReplace(lo, n, ""))
-    edstate.del_at(st.doc.body, lo, n)
-  } else {
-    st.doc.body
-  }
-  let dy2 = if n > 0 { 1 } else { st.doc.dirty }
-  edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, mode: "insert", pend: ""), doc: edstate.Doc(..st.doc, body: b2, dot: lo, dirty: dy2, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
-}
-
-// p — paste the delete register. Linewise (from dd): the text becomes a new
-// line directly BELOW the current line (cursor to its first column); when
-// the current line is the last one and the buffer does not end with "\n",
-// the separating "\n" is added by the paste itself. Charwise (from x): the
-// bytes are inserted at the cursor, which then sits on the first pasted
-// byte. Empty or absent register: no-op (no BInsert, no undo entry, one
-// frame). The register is NOT consumed — `p` repeats.
-fn do_p(st : edstate.Editor, n) {
-  // nil/empty register -> "" -> pure no-op below; otherwise the text plus
-  // the linewise flag that decides the insertion point.
-  let txt = match st.msg.reg {
-    edstate.RegNone -> ""
-    edstate.RegLine(s) -> s
-    edstate.RegChar(s) -> s
-  }
-  let lw = match st.msg.reg {
-    edstate.RegNone -> 0
-    edstate.RegLine(_) -> 1
-    edstate.RegChar(_) -> 0
-  }
-  if str.length(txt) == 0 {
-    edstate.ed_cmd(st, st.cmd.mode, st.cmd.cmdin, "")
-  } else {
-    let nn = edstate.nlines(st.doc.body)
-    let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
-    let pos = if lw == 0 {
-                edstate.mi(st.doc.dot, str.length(st.doc.body))
-              } else {
-                if l + 1 < nn { edstate.abs_of(st.doc.body, l + 1, 0) } else { str.length(st.doc.body) }
-              }
-    let pre = if lw == 1 && pos == str.length(st.doc.body) && pos > 0 && str.char_at(st.doc.body, pos - 1) != 10 { "\n" } else { "" }
-    let ins = pre <> edmove.paste_text(txt, lw, n)
-    send(st.doc.buf, buffer.BUndoSettle)
-    send(st.doc.buf, buffer.BInsert(pos, ins))
-    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: ""), doc: edstate.Doc(..st.doc, body: edstate.ins_at(st.doc.body, pos, ins), dot: pos + str.length(pre), dirty: 1, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
-  }
-}
-
-// ONE INSERT entry for i/a/I/A: only the landing byte differs. No second
-// insertion-point representation, no extra undo settle: the first typed byte
-// opens the transaction, exactly as before.
-fn enter_insert_at(st : edstate.Editor, dd) {
-  edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, mode: "insert"), doc: edstate.Doc(..st.doc, dot: dd, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
-}
-
-// I shares `fns` (the ^ "first non-blank" scan) but is atomic: an all-blank
-// or empty line lands at column 0, while ^ keeps its own line-end behaviour.
-// No BUndoSettle here — i/a never settle on entry either.
-fn do_I(st : edstate.Editor) {
-  let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
-  let ln = edstate.line_at(st.doc.body, l)
-  let p = edmove.fns(ln, 0)
-  let cb = if p >= str.length(ln) { 0 } else { p }
-  enter_insert_at(st, edstate.abs_of(st.doc.body, l, cb))
-}
-
-// A lands after the line's last non-blank byte; an all-blank or empty line
-// lands at column 0 (vim: A on a blank line starts at column 0).
-fn do_A(st : edstate.Editor) {
-  let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
-  let ln = edstate.line_at(st.doc.body, l)
-  let p = edmove.fns(ln, 0)
-  let cb = if p >= str.length(ln) { 0 } else { str.length(ln) }
-  enter_insert_at(st, edstate.abs_of(st.doc.body, l, cb))
-}
-
-// o — open an empty line BELOW the current line and enter INSERT; the cursor
-// lands on the new line's first column. The "\n" insert and every byte typed
-// afterwards are adjacent same-direction inserts, so §4.2 merges them into
-// ONE transaction: a single `u` takes back the opened line and everything
-// typed on it (INSERT exit settles the transaction). O is the same path with
-// the insertion point at the line START (cursor stays before the new "\n").
-fn do_o(st) { open_line(st, 0) }
-fn do_O(st) { open_line(st, 1) }
-
-fn open_line(st : edstate.Editor, above) {
-  let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
-  let ln = edstate.line_at(st.doc.body, l)
-  let pos = if above == 1 { edstate.abs_of(st.doc.body, l, 0) } else { edstate.abs_of(st.doc.body, l, str.length(ln)) }
-  let nd = if above == 1 { pos } else { pos + 1 }
-  send(st.doc.buf, buffer.BUndoSettle)
-  // O types BEFORE the just-inserted "\n" (the new line is above it),
-  // so the heuristic "p == last_pos + last_len" cannot merge them.
-  // Open the buffer's EXISTING explicit group — the same one `c` uses —
-  // so BUndoSettle on INSERT exit closes one transaction, as with `o`.
-  if above == 1 { send(st.doc.buf, buffer.BUndoGroup) }
-  send(st.doc.buf, buffer.BInsert(pos, "\n"))
-  edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, mode: "insert", pend: ""), doc: edstate.Doc(..st.doc, body: edstate.ins_at(st.doc.body, pos, "\n"), dot: nd, dirty: 1, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
-}
-
-// ---- INSERT mode (chars / Enter / Backspace / Esc / Tab) -------------------
-
-fn insert_ev(st, ev) {
-  // M1.5 U2 C 的只读门已拆（2026-11-24 用户裁决：+output 可编辑）——
-  // INSERT 直接走通用路径，undo/dirty 由 buffer actor 与既有的 dy 账目管。
-  insert_apply(st, ev)
-}
-
-// M1.5 U2 A: leave INSERT. ONE function for both exits — Esc and `^C` — so the
-// undo settle (T4) and the mode string can never drift apart.
-fn insert_exit(st : edstate.Editor) {
-  send(st.doc.buf, buffer.BUndoSettle)
-  edstate.ed_cmd(st, "normal", st.cmd.cmdin, st.cmd.pend)
-}
-
-fn insert_apply(st : edstate.Editor, ev) {
-  match ev {
-    // M1.5 U2 A: `^C` in INSERT leaves INSERT, byte-for-byte the Esc path
-    // (no abbrevs, no InsertLeave: there is nothing else it could mean).
-    // It settles the open insert transaction exactly like Esc — otherwise
-    // `^C` would be a second way out with different undo grouping. NORMAL
-    // keeps its old rule (an unlisted control byte is ignored => no frame);
-    // cmdline has its own handler and is untouched.
-    input.Ctrl(code) -> if code == 3 { insert_exit(st) } else { st }
-    input.KeyCh(ch) -> {
-      send(st.doc.buf, buffer.BInsert(st.doc.dot, ch))
-      edstate.ed_body(st, edstate.ins_at(st.doc.body, st.doc.dot, ch), st.doc.dot + str.length(ch))
-    }
-    input.Key(nm) -> {
-      if str.eq(nm, "esc") {
-        // insert-exit settle (T4): close the open insert txn — the same
-        // single exit `^C` uses (insert_exit)
-        insert_exit(st)
-      } else {
-        if str.eq(nm, "enter") {
-          send(st.doc.buf, buffer.BInsert(st.doc.dot, "\n"))
-          let b2 = edstate.ins_at(st.doc.body, st.doc.dot, "\n")
-          let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-          let l = car(lb)
-          edstate.ed_body(st, b2, edstate.abs_of(b2, l + 1, 0))
-        } else {
-          if str.eq(nm, "bspace") {
-            let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-            let l = car(lb)
-            let cb = car(cdr(lb))
-            if cb == 0 {
-              if l == 0 {
-                edstate.ed_chg(st)
-              } else {
-                // join with the previous line: delete the "\n" that
-                // ends line l-1 (the byte at d-1, length 1). Mirror,
-                // buffer op and cursor all refer to that single byte —
-                // a len(prev)+1 delete starting at d desyncs the mirror
-                // and writes a removed=-1 undo op (fix round 2, P1).
-                send(st.doc.buf, buffer.BDelete(st.doc.dot - 1, 1))
-                let b2 = edstate.del_at(st.doc.body, st.doc.dot - 1, 1)
-                edstate.ed_body(st, b2, st.doc.dot - 1)
-              }
-            } else {
-              let nb = edstate.back_char(edstate.line_at(st.doc.body, l), cb)
-              let n = cb - nb
-              send(st.doc.buf, buffer.BDelete(st.doc.dot - n, n))
-              edstate.ed_body(st, edstate.del_at(st.doc.body, st.doc.dot - n, n), st.doc.dot - n)
-            }
-          } else {
-            if str.eq(nm, "tab") {
-              // §5.1 B4: INSERT Tab inserts ONE `\t` byte — no
-              // expandtab, no 8-space folding, no auto-indent (M0 has no
-              // config §7). Same insert path (and therefore the same undo
-              // transaction) as a printable char: the display layer
-              // expands it at the tab stops (§4.4/B2) and `:w` writes the
-              // raw byte back (§4.8).
-              send(st.doc.buf, buffer.BInsert(st.doc.dot, "\t"))
-              edstate.ed_body(st, edstate.ins_at(st.doc.body, st.doc.dot, "\t"), st.doc.dot + 1)
-            } else {
-              st
-            }
-          }
-        }
-      }
-    }
-    _ -> st
   }
 }
 
@@ -2065,8 +1778,8 @@ fn leader_handlers() {
     LHandler("win_grow_w", fn(st) { win_resize(st, 1, 1, 0) }),
     LHandler("win_shrink_w", fn(st) { win_resize(st, 1, -1, 0) }),
     LHandler("win_equalize", fn(st) { win_resize(st, -1, 0, 1) }),
-    LHandler("win_close", fn(st) { win_close(st) }),
-    LHandler("buf_create", fn(st) { fs_state(fs_open_new(st, "", "", 0)) }),
+    LHandler("win_close", fn(st) { ed9p.win_close(st) }),
+    LHandler("buf_create", fn(st) { fs_state(ed9p.fs_open_new(st, "", "", 0)) }),
     LHandler("buf_next", fn(st) { buf_step(st, 1) }),
     LHandler("buf_prev", fn(st) { buf_step(st, -1) }),
     LHandler("buf_delete", fn(st) { buf_delete(st) }),
@@ -2081,33 +1794,15 @@ fn buf_handlers(i) {
 // B3-12a: SPC b N displays the N-th CREATED buffer in the focused window.
 // The window tree and the focus wid never move; out-of-range N is a no-op.
 fn buf_select(st, idx) {
-  match win.buf_nth(regs_of(st), idx) {
-    cons(e, _) -> buf_show_entry(st, e)
+  match win.buf_nth(edops.regs_of(st), idx) {
+    cons(e, _) -> ed9p.buf_show_entry(st, e)
     _ -> st
   }
 }
 
-fn regs_of(st : edstate.Editor) {
-  st.wins.br
-}
-
-// The one buffer-display take point: save the old focus' viewport into the
-// registry, replace the focus LEAF with the target buffer's saved view, then
-// go through apply_focus (the same undo-settle / dirty-max path as every
-// other view switch). No split, no new wid, no park.
-fn buf_show_entry(st : edstate.Editor, e : win.BufEnt) {
-  if e.pid == st.doc.buf { st } else {
-    let br1 = win.buf_put_view(st.wins.br, st.doc.buf, st.doc.path, st.doc.isout, st.doc.dirty,
-      edstate.out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, win.tree_lft(st.wins.tree, st.wins.focus), st.doc.sel, st.doc.ae, st.doc.crlf)
-    let nw = win.win_new(st.wins.focus, e.pid, edstate.out_mirror(e.lines, e.isout), e.dot, e.top, e.lft,
-      e.isout, e.path, e.dirty, e.cf, e.sel, e.ae)
-    apply_focus(edstate.Ed(..st, wins: edstate.Wins(..st.wins, tree: win.put(st.wins.tree, st.wins.focus, nw), br: br1)), win.put(st.wins.tree, st.wins.focus, nw), st.wins.focus)
-  }
-}
-
 fn buf_show_bid(st, bid) {
-  match win.by_bid(regs_of(st), bid) {
-    cons(e, _) -> buf_show_entry(st, e)
+  match win.by_bid(edops.regs_of(st), bid) {
+    cons(e, _) -> ed9p.buf_show_entry(st, e)
     _ -> st
   }
 }
@@ -2203,7 +1898,7 @@ fn buf_delete_apply(st : edstate.Editor, old, re : win.BufEnt, br0) {
   let tr2 = buf_view_replace(st.wins.tree, old, rp, wv.lines, wv.dot, wv.top, wv.lft, wv.isout, wv.wname, wv.dirty, wv.cf, wv.sel, wv.ae)
   // Doc already names the replacement, so apply_focus settles the
   // surviving actor, never the one we are retiring.
-  let st2 = apply_focus(edstate.Ed(..st, doc: edstate.Doc(..st.doc, buf: rp), wins: edstate.Wins(..st.wins, br: br2), msg: edstate.Msg(..st.msg, msg: "Buffer deleted", merr: 1)), tr2, st.wins.focus)
+  let st2 = ed9p.apply_focus(edstate.Ed(..st, doc: edstate.Doc(..st.doc, buf: rp), wins: edstate.Wins(..st.wins, br: br2), msg: edstate.Msg(..st.msg, msg: "Buffer deleted", merr: 1)), tr2, st.wins.focus)
   send(old, buffer.BQuit)
   st2
 }
@@ -2237,7 +1932,7 @@ fn buf_step(st : edstate.Editor, dir) {
 }
 
 fn buf_menu(st) {
-  str.join(list.map(buf_menu_row, regs_of(st)), " | ")
+  str.join(list.map(buf_menu_row, edops.regs_of(st)), " | ")
 }
 
 fn buf_menu_row(e : win.BufEnt) {
@@ -2315,17 +2010,6 @@ fn send_bindings(st, seq) {
   }
 }
 
-// 9p `open <path>` hands us a path typed relative to the caller's directory;
-// fileio resolves relative paths
-// against the VM's cwd = repo root, so join it with ADME_CWD first.
-// (SPC f f no longer relies on this: its popup resolves its own input to an
-// absolute path before writing /ctl, see builtin_open_file.)
-fn caller_path(p) {
-  if str.length(p) == 0 { p }
-  else if str.char_at(p, 0) == 47 { p }
-  else { path.join(edout.caller_dir(), p) }
-}
-
 // SPC f f: tmux popup, bash reads a path with completion, and the ONLY
 // writeback is 9p ctl `open-here` through the same CLI the editor inherited.
 fn builtin_open_file(st) {
@@ -2372,7 +2056,7 @@ fn builtin_sel_to_term(st) {
 }
 
 fn selection_text(st : edstate.Editor) {
-  xdata_of(st.doc.body, st.doc.dot, st.doc.sel)
+  ed9p.xdata_of(st.doc.body, st.doc.dot, st.doc.sel)
 }
 
 type LHandler {
@@ -2460,7 +2144,7 @@ fn leader_set(st : edstate.Editor, wld2) {
 fn win_move(st : edstate.Editor, which) {
   let cw = edstate.win_refresh(st.wins.tree, st.wins.focus, st.doc.buf, edstate.out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty, st.doc.crlf, st.doc.sel, st.doc.ae)
   let tr2 = win.put(st.wins.tree, st.wins.focus, cw)
-  apply_focus(st, tr2, win_pick(tr2, st.wins.focus, st.wins.rows, st.wins.cols, which))
+  ed9p.apply_focus(st, tr2, win_pick(tr2, st.wins.focus, st.wins.rows, st.wins.cols, which))
 }
 
 fn win_pick(tr, fw, rw, cc, which) {
@@ -2476,59 +2160,6 @@ fn win_pick(tr, fw, rw, cc, which) {
       win.neighbor(win.flatten(tr), screen.geo(rw, cc, tr), fw, dir)
     }
   }
-}
-
-// THE TAKE POINT (spec §2.4): the single place where "the focus window"
-// changes, and therefore the single place where "current window => current
-// buffer and viewport" is resolved. Every key handler keeps working on the
-// state's head fields and stays window-agnostic.
-//
-// `tr2` carries the OLD focus' fresh record already (win_move put it back;
-// the focus leaf holds the last snapshot, §4.7.8) and `fw2` names the window
-// taking over. After the swap the head fields ARE the new focus' fields —
-// body, dot, top, path, crlf, dirty (the header star follows the window),
-// crlf and isout (the `:w` refusal follows the window).
-//
-//   * `pd` (a pending `g`) and `lead` are cleared: a prefix sequence does
-//     not travel into another window;
-//   * anchor := -1 and BUndoSettle closes the buffer we are leaving — the same
-//     discipline every cursor-moving key follows (§4.4); the buffer side owns
-//     the real transaction state, so no undo grouping leaks across the switch;
-//   * cg := 1: exactly one frame is requested next, and its BView goes to the
-//     NEW focus' buffer, which is what refreshes `body` from a snapshot after
-//     a switch (a window that was never focused has only its kept mirror).
-//     The epoch is deliberately untouched: this runs only with no frame in
-//     flight (dispatch1 parks every event, EdOutput included), so no reply
-//     can be mis-attributed to the new focus.
-//
-// M2-T5 脏位纪律 (§4.7.8): the leaf's `dy` is a snapshot, the buffer actor is
-// the truth. Between acks the freshest bit a same-buffer view last carried is
-// the max over the loaded record and its twin leaves (the acks broadcast —
-// dy_sync below — so the leaves only disagree in the window between an edit
-// and the next switch, and then the editing side carries the truth).
-fn apply_focus(st : edstate.Editor, tr2, fw2) {
-  send(st.doc.buf, buffer.BUndoSettle)
-  match win.get(tr2, fw2) {
-    cons(wv, _) ->
-      // M1-T2: the whole dot VALUE (cursor + selection) comes back with the
-      // window — `wv.sel` is the pair the window record kept, so a selection
-      // survives a `SPC w w` and is not shared between windows.
-      {
-        edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: "", lead: nil),
-          doc: edstate.Doc(..st.doc, body: str.join(edstate.out_mirror(wv.lines, wv.isout), "\n"), dot: wv.dot, top: wv.top, path: wv.wname,
-            crlf: wv.cf, dirty: max_int(wv.dirty, win.max_dirty_buf(tr2, wv.bufs, wv.wid)), isout: wv.isout, buf: wv.bufs,
-            anchor: -1, sel: wv.sel),
-          wins: edstate.Wins(..st.wins, tree: tr2, focus: fw2), io: edstate.Io(..st.io, chg: 1))
-      }
-    // fw2 always names a leaf of tr2 (win.neighbor/next_focus/close_at all
-    // answer a wid from this very tree) — this arm only satisfies the
-    // match checker.
-    nil -> st
-  }
-}
-
-fn max_int(a, b) {
-  if a > b { a } else { b }
 }
 
 // `SPC w s` / `SPC w v` (§4.7.8): split the focus leaf — dir 0 puts the new
@@ -2611,53 +2242,6 @@ fn fits_range(gs, i, start, left, axis) {
   }
 }
 
-// `SPC w c` (M1.1, design §4.7.4; M2-T5 §4.7.8): close the focus window; the
-// SIBLING takes the parent's place and the focus lands on its DFS-first leaf
-// (win.close_at), through the same TAKE POINT every focus change uses.
-//
-// Closing HIDES, it does not destroy: the closed window's Win record goes to
-// `Wins.park`, so its buffer actor and its last mirror stay alive. That is
-// what makes "关 `+output` 只影响可见性" true — the next `@` re-shows the SAME
-// buffer (output_unpark) with everything it already collected. No process is
-// killed here: closing a window and `:kill` are independent (§4.7.4).
-//
-// With one window left there is nothing to close (`win.close_at` answers
-// nil): the status line says so and the state is otherwise untouched — one
-// frame, no crash, no exit (`:q` is the way out).
-//
-// A FILE WINDOW IS NEVER PARKED when it is the LAST one (M1.1-FIX1, ruling
-// §4.7.4 / F1): `nfile_of` counts every file view (two views of one buffer
-// count twice, §4.7.8), so with `+output` beside it a file window still
-// closes — that is what W5–W11 and "close hides, the next `@` re-shows"
-// need. With splits, closing one of TWO views of the same buffer is fine:
-// the other view keeps the buffer on screen, and `any_file_dirty` still sees
-// it (park keeps the record's dirty bit as the belt to that braces).
-fn win_close(st : edstate.Editor) {
-  if st.doc.isout == 0 && nfile_of(st) == 1 {
-    edout.ed_msg(st, close_last_file_msg(st))
-  } else {
-            let cw = edstate.win_refresh(st.wins.tree, st.wins.focus, st.doc.buf, edstate.out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty, st.doc.crlf, st.doc.sel, st.doc.ae)
-    // B3-12a: closing a WINDOW hides its buffer but must not lose that
-    // window's viewport — the registry keeps it for a later display.
-    let br1 = win.buf_put_view(st.wins.br, st.doc.buf, st.doc.path, st.doc.isout, st.doc.dirty,
-      edstate.out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, win.tree_lft(st.wins.tree, st.wins.focus), st.doc.sel, st.doc.ae, st.doc.crlf)
-    match win.close_at(st.wins.tree, st.wins.focus) {
-      option.None ->
-        edout.ed_msg(st, "Only one window")
-      option.Some(win.CloseRes(tr2, fw2)) -> {
-        apply_focus(edstate.Ed(..st, wins: edstate.Wins(..st.wins, park: cons(cw, st.wins.park), br: br1)), tr2, fw2)
-      }
-    }
-  }
-}
-
-// close_last_file_msg: the sentence the last file window gets. With ONE window
-// `Only one window` is the literal truth (and the W1 wording); with `+output`
-// beside it the count is not what is being protected, so say what is.
-fn close_last_file_msg(st) {
-  if edstate.nwin_of(st) == 1 { "Only one window" } else { "Last file window (:q to quit)" }
-}
-
 // ---- M3-T3: 9p bridge support (single editor door) ------------------------
 
 // The addr register is a SYMBOLIC expression stored with the window (`Win.ae`
@@ -2675,254 +2259,11 @@ fn fs_snapshot(st : edstate.Editor) {
 // Row layout: <bid> <path> <dirty> <isout> <pid>. fs9pedge publishes only the
 // first four; the pid lets it count how many windows SHOW this buffer.
 fn fs_buf_row(st, e : win.BufEnt) {
-  BufRow(e.bid, e.path, max_int(win.ent_dirty(e), win_dirty_of(edout.pane_list0(st), e.pid)), e.isout, e.pid)
-}
-
-fn win_dirty_of(ws : List(win.Win), pid) {
-  match ws {
-    nil -> 0
-    cons(wn, tl) ->
-      max_int(if wn.bufs == pid { wn.dirty } else { 0 }, win_dirty_of(tl, pid))
-  }
+  BufRow(e.bid, e.path, ed9p.max_int(win.ent_dirty(e), ed9p.win_dirty_of(edout.pane_list0(st), e.pid)), e.isout, e.pid)
 }
 
 fn fs_info(wn : win.Win) {
   WinRow(wn.wid, wn.wname, wn.dirty, wn.bufs, wn.ae, wn.dot, edstate.out_mirror(wn.lines, wn.isout), wn.isout, wn.cf)
-}
-
-// B3-1: /<win>/xdata = the raw dot selection, never the addr range. SelNone
-// (a bare cursor) has no selection, so it answers empty bytes, not one char.
-fn fs_xdata(st : edstate.Editor, wid) {
-  if wid == st.wins.focus {
-    xdata_of(st.doc.body, st.doc.dot, sel_of_state(st))
-  } else {
-    match win.get(st.wins.tree, wid) {
-      cons(wn, _) -> xdata_of(str.join(edstate.out_mirror(wn.lines, wn.isout), "\n"), wn.dot, wn.sel)
-      _ -> ""
-    }
-  }
-}
-
-fn sel_of_state(st : edstate.Editor) {
-  st.doc.sel
-}
-
-fn xdata_of(b, d, sl) {
-  match edmove.sel_extent(b, edmove.dot_of(d, sl)) {
-    nil -> ""
-    cons(lo, cons(hi, _)) -> str.substr(b, lo, hi - lo)
-  }
-}
-
-// B3-1: open/new/echo join the existing five verbs on the SAME EdCtl door.
-// `open` is deliberately NOT routed through the ':' command parser: that
-// parser is reserved for sam text commands (design §计划 1).
-fn fs_ctl(st, cmd) {
-  let c = str.trim(cmd)
-  if str.eq(c, "dot=addr") { edfs.fs_dot_addr(st) }
-  else if str.eq(c, "get") { edfs.fs_get(st) }
-  else if str.eq(c, "put") { edfs.fs_put(st) }
-  else if str.eq(c, "del") { edfs.FsDone(win_close(st), edfs.ok_reply()) }
-    else if str.eq(c, "new") { fs_open_new(st, "", "", 0) }
-  else if str.eq(c, "focus") || plumber.starts_with(c, "focus ") { fs_focus(st, after_first_word(c)) }
-  else if str.eq(c, "display") || plumber.starts_with(c, "display ") { fs_display(st, after_first_word(c)) }
-  else if str.eq(c, "echo") || plumber.starts_with(c, "echo ") { edfs.FsDone(edout.ed_msg(st, after_first_word(c)), edfs.ok_reply()) }
-  else if str.eq(c, "open") || plumber.starts_with(c, "open ") { fs_open(st, after_first_word(c)) }
-  else if str.eq(c, "open-here") || plumber.starts_with(c, "open-here ") { fs_open_here(st, after_first_word(c)) }
-  else {
-    match str.split(c, "=") {
-      cons("addr", cons(expr, _)) -> edfs.fs_addr_set(st, edstate.focus_of(st), expr)
-      _ -> edfs.FsDone(st, edfs.err_reply("9p: unsupported: " <> first_word(c)))
-    }
-  }
-}
-
-// B3-10: `focus <wid>` selects an already open window by the id in /index.
-// It shares the one EdCtl door with open/new/echo; for a real key press the
-// same move is `buf_next`. A bad id changes neither focus nor content.
-fn fs_focus(st : edstate.Editor, raw) {
-  if dec_wid(raw) {
-    let wid = str.to_int(raw)
-    if win.has_wid(st.wins.tree, wid) { edfs.FsDone(focus_window(st, wid), edfs.ok_reply()) }
-    else { edfs.FsDone(st, edfs.err_reply("9p: focus: no such window")) }
-  } else { edfs.FsDone(st, edfs.err_reply("9p: focus: bad wid")) }
-}
-
-// B3-12a: `display <bid>` is the 9p mechanism behind a user-side buffer
-// picker (and behind SPC b N). It displays a registry entry in the FOCUSED
-// window — never a new window, never a focus move. A bad bid changes nothing.
-fn fs_display(st, raw) {
-  if dec_wid(raw) {
-    let bid = str.to_int(raw)
-    match win.by_bid(regs_of(st), bid) {
-      cons(e, _) -> edfs.FsDone(buf_show_entry(st, e), edfs.ok_reply())
-      _ -> edfs.FsDone(st, edfs.err_reply("9p: display: no such buffer"))
-    }
-  } else { edfs.FsDone(st, edfs.err_reply("9p: display: bad bid")) }
-}
-
-fn dec_wid(s) {
-  if str.length(s) == 0 { false } else { dec_wid_at(s, 0) }
-}
-
-fn dec_wid_at(s, i) {
-  if i >= str.length(s) { true } else {
-    let c = str.char_at(s, i)
-    if c >= 48 && c <= 57 { dec_wid_at(s, i + 1) } else { false }
-  }
-}
-
-fn after_first_word(s) {
-  let i = str.index_of(s, " ")
-  if i < 0 { "" } else { str.trim(str.substr(s, i + 1, str.length(s) - i - 1)) }
-}
-
-fn expand_home(p) {
-  if str.eq(p, "~") { home_dir("") }
-  else if str.length(p) > 1 && str.char_at(p, 0) == 126 && str.char_at(p, 1) == 47 {
-    home_dir(str.substr(p, 1, str.length(p) - 1))
-  } else { p }
-}
-
-fn home_dir(rest) {
-  match os.getenv("HOME") {
-    option.Some(h) -> home_prefix(h) <> rest
-    option.None -> "~" <> rest
-  }
-}
-
-fn home_prefix(h) {
-  if str.eq(h, "/") { "" }
-  else if str.length(h) > 0 && str.char_at(h, str.length(h) - 1) == 47 {
-    str.substr(h, 0, str.length(h) - 1)
-  } else { h }
-}
-
-fn find_path_win(ws : List(win.Win), path) {
-  match ws {
-    nil -> -1
-    cons(w, t) -> if str.eq(w.wname, path) { w.wid } else { find_path_win(t, path) }
-  }
-}
-
-// Focus an already displayed window without building a second view. The old
-// focus is written to its leaf first — the same discipline as SPC w w.
-fn focus_window(st : edstate.Editor, wid) {
-  if wid == st.wins.focus { st } else {
-    let cw = edstate.win_refresh(st.wins.tree, st.wins.focus, st.doc.buf, edstate.out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty, st.doc.crlf, st.doc.sel, st.doc.ae)
-    apply_focus(st, win.put(st.wins.tree, st.wins.focus, cw), wid)
-  }
-}
-
-fn fs_open(st, raw) {
-  let path = caller_path(expand_home(raw))
-  if str.length(path) == 0 {
-    edfs.FsDone(st, edfs.err_reply("9p: open: missing path"))
-  } else {
-    match find_path_win(edout.pane_list0(st), path) {
-      wid -> if wid >= 0 { edfs.FsDone(focus_window(st, wid), edfs.ok_reply()) }
-        else {
-          let fd = fileio.open_file(path)
-          let e = fileio.fd_err(fd)
-          if str.length(e) > 0 { edfs.FsDone(st, edfs.err_reply(e)) }
-          else { fs_open_window(st, path, fileio.fd_text(fd), fileio.fd_crlf(fd)) }
-        }
-    }
-  }
-}
-
-// `open-here <path>` is SPC f f's in-place window open: load the file or
-// directory into a NEW buffer actor displayed in the FOCUSED window. The
-// currently displayed buffer is written back to the registry, so its edits
-// stay alive and reachable (SPC b / ctl display). No split, no new wid, no
-// focus move — unlike ctl `open`, which keeps its "focus an existing window
-// or create a new one below" contract for other clients and plumb. A failed
-// open changes nothing.
-fn fs_open_here(st, raw) {
-  let path = caller_path(expand_home(raw))
-  if str.length(path) == 0 {
-    edfs.FsDone(st, edfs.err_reply("9p: open-here: missing path"))
-  } else {
-    let fd = fileio.open_file(path)
-    let e = fileio.fd_err(fd)
-    if str.length(e) > 0 {
-      edfs.FsDone(st, edfs.err_reply(e))
-    } else {
-      fs_open_new(st, path, fileio.fd_text(fd), fileio.fd_crlf(fd))
-    }
-  }
-}
-
-// Path-opening (`ctl open`, plumb K / SPC p) keeps its B3-1/B3-10 contract:
-// a new file gets a NEW window below the focus and that window is focused.
-// The new buffer is registered too, so it is also reachable as a buffer.
-fn fs_open_window(st : edstate.Editor, path, txt, cf) {
-  let nb = buffer.start()
-  let _l = send(nb, buffer.BLoad(txt))
-  let br1 = win.buf_add(st.wins.br, nb, path, 0, cf)
-  let br2 = win.buf_put_view(br1, st.doc.buf, st.doc.path, st.doc.isout, st.doc.dirty,
-    edstate.out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, win.tree_lft(st.wins.tree, st.wins.focus), st.doc.sel, st.doc.ae, st.doc.crlf)
-  let nw = win.win_new(st.wins.next, nb, str.split(txt, "\n"), 0, 0, 0, 0, path, 0, cf, win.SelNone, "1,$")
-  let cw = edstate.win_refresh(st.wins.tree, st.wins.focus, st.doc.buf, edstate.out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty, st.doc.crlf, st.doc.sel, st.doc.ae)
-  let tr2 = win.split_at(win.put(st.wins.tree, st.wins.focus, cw), st.wins.focus, 0, nw)
-  edfs.FsDone(edstate.wins_mt_set(apply_focus(edstate.Ed(..st, wins: edstate.Wins(..st.wins, tree: tr2, next: st.wins.next + 1, br: br2)), tr2, st.wins.next), path), edfs.ok_reply())
-}
-
-// One new BUFFER displayed IN the focused window (`buf-create` / `ctl new`).
-// This is deliberately NOT the path-opening path: no split, no new wid, no
-// focus move. The old buffer is written back to the registry with its view.
-// BLoad is a load (not an edit), so the new buffer's undo log starts empty.
-fn fs_open_new(st : edstate.Editor, path, txt, cf) {
-  let nb = buffer.start()
-  let _l = send(nb, buffer.BLoad(txt))
-  let br1 = win.buf_add(st.wins.br, nb, path, 0, cf)
-  let br2 = win.buf_put_view(br1, st.doc.buf, st.doc.path, st.doc.isout, st.doc.dirty,
-    edstate.out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, win.tree_lft(st.wins.tree, st.wins.focus), st.doc.sel, st.doc.ae, st.doc.crlf)
-  let nw = win.win_new(st.wins.focus, nb, str.split(txt, "\n"), 0, 0, 0, 0, path, 0, cf, win.SelNone, "1,$")
-  edfs.FsDone(edstate.wins_mt_set(apply_focus(
-    edstate.Ed(..st, wins: edstate.Wins(..st.wins, tree: win.put(st.wins.tree, st.wins.focus, nw), br: br2)),
-    win.put(st.wins.tree, st.wins.focus, nw), st.wins.focus), path), edfs.ok_reply())
-}
-
-fn first_word(s) {
-  match str.split(s, " ") { cons(w, _) -> w; _ -> s }
-}
-// The panes in layout order: the FRESH `flines` snapshot and the just-scrolled
-// `ftop` for the focus window (the reply being rendered), and every other
-// window's own kept mirror. No geometry is computed here — screen.build_panes
-// derives every height from `rows` (spec §2.3(4)).
-fn panes_of(st, flines, ftop, ntot) {
-  list.map(pane_of, edout.pane_list(st, flines, ftop, ntot))
-}
-
-fn pane_of(wn : win.Win) {
-  screen.Pane(edstate.out_mirror(wn.lines, wn.isout), wn.top, wn.wname, edstate.file_dy(wn.isout, wn.dirty), wn.lft, wn.ntot)
-}
-
-// Header = focus window name [+ " [k/n]" once the body holds more than one
-// window (its position in the layout — the focus pane is also marked by the
-// inverted separator row, spec §2.3(6))] + the file-dirty star + the leader
-// pending indicator. With one window and no pending sequence this is exactly the
-// pre-M1 header, byte for byte.
-fn header_of(st) {
-  let n = edstate.nwin_of(st)
-  let base = if n > 1 {
-    edstate.pa_of(st) <> " [" <> str.from_int(edstate.idx_of(st) + 1) <> "/" <> str.from_int(n) <> "]"
-  } else {
-    edstate.pa_of(st)
-  }
-  base <> dmark(st) <> pend_mark(st)
-}
-
-fn dmark(st) {
-  if edstate.isout_of(st) == 0 && edstate.dy_of(st) == 1 { " *" } else { "" }
-}
-
-fn pend_mark(st) {
-  match edstate.lead_of(st) {
-    nil -> ""
-    cons(p, _) -> " [" <> leader.prompt(p) <> "]"
-  }
 }
 
 // Is there any FILE window with unsaved changes? Used by `:q` — a `+output`
@@ -2952,28 +2293,8 @@ fn is_dirty_file(wn : win.Win) {
   if wn.isout == 0 && wn.dirty == 1 { 1 } else { 0 }
 }
 
-// nfile_of: how many FILE windows the state holds, focus included — two views
-// of one buffer count twice (§4.7.8): the guard protects the last VIEW, not
-// the last buffer. pane_list0 already carries the focus leaf (live values),
-// so no separate focus term. `win_close` uses it to refuse parking the last
-// one.
-fn nfile_of(st) {
-  file_wins(edout.pane_list0(st))
-}
-
-fn file_wins(ws) {
-  match ws {
-    nil -> 0
-    cons(h, t) -> is_file_win(h) + file_wins(t)
-  }
-}
-
-fn is_file_win(wn : win.Win) {
-  if wn.isout == 0 { 1 } else { 0 }
-}
-
 fn prefix_echo(ci, pd) {
-  if is_y_pending(pd) { ci <> y_echo(pd) }
+  if edops.is_y_pending(pd) { ci <> edops.y_echo(pd) }
   else { if edmove.is_find_pending(pd) { ci <> edmove.pend_head(pd) }
   else { if edmove.count_active(ci) { ci } else { "" } } }
 }
@@ -2986,333 +2307,11 @@ fn echo_of(m, ci, pd) {
   }
 }
 
-// ---- B3-8: `y` (yank) — fill the `p` register, never touch the buffer -----
-//
-// pd encodings (the same one prefix slot B4 uses, with a leading `y`):
-//   "y" / "y@f:x"       waiting for the motion; the optional @-record keeps
-//                       the last find for `;` / `,` after the operator
-//   "yg@f:x"            after `y`, waiting for gg / ge
-//   "yf@f:x"            after `y`, waiting for the f/F/t/T target byte
-// `ci` keeps any count digits across the operator (count_next exempts `y`).
-fn is_y_pending(pd) { str.eq(edmove.pend_head(pd), "y") }
-fn y_stage(pd) { if str.length(pd) > 1 { str.substr(pd, 1, 1) } else { "" } }
-fn y_find_pending(pd) { is_y_pending(pd) && edmove.is_find_key(y_stage(pd)) }
-fn y_g_pending(pd) { is_y_pending(pd) && str.eq(y_stage(pd), "g") }
-fn y_echo(pd) { if str.length(pd) > 1 { str.substr(pd, 0, 2) } else { "y" } }
-
-// The find record is the first '@' anywhere in pd (it may be the whole prefix
-// before `y`, or a suffix after a stage character).
-fn y_rec(pd) { y_rec_at(pd, 0) }
-fn y_rec_at(pd, i) {
-  if i >= str.length(pd) { "" } else {
-    if str.char_at(pd, i) == 64 { str.substr(pd, i, str.length(pd) - i) } else { y_rec_at(pd, i + 1) }
-  }
-}
-
-fn y_begin(st : edstate.Editor) {
-  match st.doc.sel {
-    // An active selection makes `y` a one-key operator: the selection IS
-    // the yank text, exactly like `d` in the same state.
-    win.SelNone -> edstate.ed_cmd(st, st.cmd.mode, st.cmd.cmdin, "y" <> y_rec(st.cmd.pend))
-    _ -> yank_visual(st)
-  }
-}
-
-// Cancel an operator: no register change, no buffer message, one repaint.
-fn y_cancel(st : edstate.Editor) {
-  edstate.ed_cmd(st, st.cmd.mode, "", y_rec(st.cmd.pend))
-}
-
-// The one place that writes the register. `[lo, hi)` is already byte-range
-// rounded by the caller; an empty range keeps the previous register (vim does
-// not clear it on a failed/empty yank). Dot/body/selection are left alone
-// except that a visual selection ends, exactly as after `d`.
-fn yank_abs(st : edstate.Editor, lo, hi, lw) {
-  let txt = if lo < 0 || hi <= lo { "" } else { str.substr(st.doc.body, lo, hi - lo) }
-  let rg2 = if str.length(txt) == 0 { st.msg.reg } else {
-    if lw == 1 { edstate.RegLine(txt) } else { edstate.RegChar(txt) }
-  }
-  edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, cmdin: "", pend: y_rec(st.cmd.pend)), doc: edstate.Doc(..st.doc, sel: win.SelNone), msg: edstate.Msg(..st.msg, reg: rg2), io: edstate.Io(..st.io, chg: 1))
-}
-
-// Convert two dot offsets into the SAME inclusive/linewise range `d` uses.
-fn yank_dots(st : edstate.Editor, a, c, lw) {
-  let dt = edmove.Range(a, c, lw)
-  yank_abs(st, edmove.sel_lo(st.doc.body, dt), edmove.sel_hi(st.doc.body, dt), lw)
-}
-
-// Yank to a target the motion already computed: charwise [min, max+1) clamped
-// to the buffer. A search that found nothing (-1) cancels and keeps the register.
-fn y_to(st, b, d, nd) {
-  if nd < 0 { y_cancel(st) } else { yank_abs(st, edstate.mi(d, nd), edstate.mi(edmove.ma(d, nd) + 1, str.length(b)), 0) }
-}
-
-fn yank_visual(st : edstate.Editor) {
-  // sel_lo/sel_hi speak `Dot`; the doc keeps the pair as (dot, Sel).
-  let dt = edmove.dot_of(st.doc.dot, st.doc.sel)
-  yank_abs(st, edmove.sel_lo(st.doc.body, dt), edmove.sel_hi(st.doc.body, dt), match st.doc.sel { win.SelLine(_) -> 1; _ -> 0 })
-}
-
-// A visual selection is yanked directly (the register text is the selection,
-// not the char under the cursor). With a bare cursor the second key is a
-// motion; the supported set mirrors the existing normal motions.
-fn y_next(st, ev) {
-  match ev {
-    input.Key(_) -> y_cancel(st)
-    input.KeyCh(ch) -> {
-      // `0` counts only once the count has begun (is_count_digit covers
-      // 1-9), otherwise it is the line motion.
-      if edmove.is_count_digit(ch) || (str.eq(ch, "0") && str.length(st.cmd.cmdin) > 0) {
-        edstate.ed_prefix(st, st.cmd.cmdin <> ch, st.cmd.pend)
-      } else {
-        if str.eq(ch, "y") {
-          // yy: yank this whole line; 2yy: this line and the next.
-          let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-          let l = car(lb)
-          let dest = edstate.mi(l + edmove.count_value(st.cmd.cmdin) - 1, edstate.nlines(st.doc.body) - 1)
-          yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, dest, 0), 1)
-        } else {
-          if edmove.is_find_key(ch) {
-            edstate.ed_prefix(st, st.cmd.cmdin, "y" <> ch <> y_rec(st.cmd.pend))
-          } else {
-            if str.eq(ch, "g") {
-              edstate.ed_prefix(st, st.cmd.cmdin, "yg" <> y_rec(st.cmd.pend))
-            } else {
-              y_motion(st, ch, st.cmd.cmdin)
-            }
-          }
-        }
-      }
-    }
-    _ -> y_cancel(st)
-  }
-}
-
-// The motion half of the operator. Every branch either yanks a byte range
-// (charwise: inclusive both ends) or a line range (linewise), or cancels.
-// No branch sends a BufMsg; dot is never moved by `y`.
-fn y_motion(st : edstate.Editor, ch, ci) {
-  let k = edmove.count_value(ci)
-  let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-  let l = car(lb)
-  let cb = car(cdr(lb))
-  let ln = edstate.line_at(st.doc.body, l)
-  match edmove.key_id(ch) {
-    1 -> yank_span(st, edstate.abs_of(st.doc.body, l, edmove.back_n(ln, cb, k)), st.doc.dot)
-    4 -> yank_span(st, st.doc.dot, edstate.abs_of(st.doc.body, l, edmove.fwd_n(ln, cb, k)))
-    5 -> yank_span(st, st.doc.dot, edmove.wpos_n(st.doc.body, st.doc.dot, k))
-    6 -> yank_span(st, edmove.bpos_n(st.doc.body, st.doc.dot, k), st.doc.dot)
-    7 -> yank_span(st, edstate.abs_of(st.doc.body, l, 0), st.doc.dot)
-    8 -> yank_span(st, st.doc.dot, edstate.abs_of(st.doc.body, l, str.length(ln)))
-    21 -> yank_span(st, edstate.abs_of(st.doc.body, l, edmove.fns(ln, 0)), st.doc.dot)
-    2 -> yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, edstate.mi(l + k, edstate.nlines(st.doc.body) - 1), 0), 1)
-    3 -> yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, edmove.ma(0, l - k), 0), 1)
-    15 -> {
-      let dest = if str.length(ci) > 0 { edstate.mi(k - 1, edstate.nlines(st.doc.body) - 1) } else { edstate.nlines(st.doc.body) - 1 }
-      yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, dest, 0), 1)
-    }
-    46 -> y_to(st, st.doc.body, st.doc.dot, edmove.percent_n(st.doc.body, l, cb, k))
-    47 -> y_to(st, st.doc.body, st.doc.dot, edmove.para_n(st.doc.body, st.doc.dot, 0, k))
-    48 -> y_to(st, st.doc.body, st.doc.dot, edmove.para_n(st.doc.body, st.doc.dot, 1, k))
-    44 -> y_find_repeat(st, ch, k)
-    45 -> y_find_repeat(st, ch, k)
-    _ -> y_cancel(st)
-  }
-}
-
-// charwise yank of [a, b): a motion that did not move (`b <= a`) cancels
-// instead, so a no-op motion never touches the register.
-fn yank_span(st : edstate.Editor, a, b) {
-  if b > a { yank_abs(st, a, b, 0) } else { y_cancel(st) }
-}
-
-fn y_find_repeat(st : edstate.Editor, ch, k) {
-  let rec = y_rec(st.cmd.pend)
-  if str.length(rec) == 0 { y_cancel(st) } else {
-    let kind = if str.eq(ch, ";") { edmove.rec_kind(rec) } else { edmove.reverse_kind(edmove.rec_kind(rec)) }
-    let nd = find_hit(st, kind, edmove.rec_target(rec), k)
-    if nd < 0 { y_cancel(st) } else { yank_abs(st, edstate.mi(st.doc.dot, nd), edmove.ma(st.doc.dot, nd) + 1, 0) }
-  }
-}
-
-// yf/F/t/T take the target byte as the next key; `;` and `,` repeat the
-// parked find record. On a miss nothing is yanked and the register survives.
-fn y_find_next(st : edstate.Editor, ev) {
-  match ev {
-    input.KeyCh(ch) ->
-      {
-        let kind = y_stage(st.cmd.pend)
-        let hit = find_hit(st, kind, ch, edmove.count_value(st.cmd.cmdin))
-        if hit < 0 { y_cancel(st) } else {
-          yank_abs(st, edstate.mi(st.doc.dot, hit), edmove.ma(st.doc.dot, hit) + 1, 0)
-        }
-      }
-    _ -> y_cancel(st)
-  }
-}
-
-// The ONE find-motion resolver, shared by the `f`/`F`/`t`/`T` jumps and the
-// `yf`/`yF`/`yt`/`yT` yank find: kind byte -> direction (f/t search forward
-// from cb+1, F/T backward from cb-1), and on a hit the landing byte (`t`
-// lands ON the byte before the match, `T` one after). -1 = miss.
-fn find_hit(st : edstate.Editor, kind, target, k) {
-  let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-  let l = car(lb)
-  let cb = car(cdr(lb))
-  let ln = edstate.line_at(st.doc.body, l)
-  let tc = str.char_at(target, 0)
-  let kc = str.char_at(kind, 0)
-  let col = if kc == 102 || kc == 116 {
-    find_fwd(ln, cb + 1, str.length(ln), tc, k)
-  } else {
-    find_back(ln, cb - 1, tc, k)
-  }
-  if col < 0 { -1 } else {
-    let land = if kc == 116 { edstate.back_char(ln, col) } else {
-      if kc == 84 { edstate.mi(col + edstate.step_w(ln, col), str.length(ln)) } else { col }
-    }
-    edstate.abs_of(st.doc.body, l, land)
-  }
-}
-
-fn y_g_next(st : edstate.Editor, ev) {
-  match ev {
-    input.KeyCh(ch) ->
-      if str.eq(ch, "g") {
-        let n = edmove.count_value(st.cmd.cmdin)
-        let ln = edstate.mi(n - 1, edstate.nlines(st.doc.body) - 1)
-        yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, ln, 0), 1)
-      } else {
-        if str.eq(ch, "e") {
-          yank_abs(st, edstate.mi(st.doc.dot, edmove.gepos_n(st.doc.body, st.doc.dot, edmove.count_value(st.cmd.cmdin))), edmove.ma(st.doc.dot, edmove.gepos_n(st.doc.body, st.doc.dot, edmove.count_value(st.cmd.cmdin))) + 1, 0)
-        } else { y_cancel(st) }
-      }
-    _ -> y_cancel(st)
-  }
-}
-
-fn find_begin(st : edstate.Editor, ch) {
-  edstate.ed_cmd(st, st.cmd.mode, st.cmd.cmdin, ch <> edmove.find_rec(st.cmd.pend))
-}
-
-// The single char-wait entry for f/F/t/T. A digit typed here IS the target
-// byte, not another count digit; Esc/absorbing keys restore the old record.
-fn find_next(st : edstate.Editor, ev) {
-  let rec = edmove.find_rec(st.cmd.pend)
-  let kind = edmove.pend_head(st.cmd.pend)
-  match ev {
-    input.KeyCh(ch) -> find_jump(st, kind, ch, edmove.count_value(st.cmd.cmdin), rec, 1)
-    _ -> cancel_find(st, rec)
-  }
-}
-
-fn cancel_find(st : edstate.Editor, rec) {
-  edstate.ed_cmd(st, st.cmd.mode, "", rec)
-}
-
-fn find_fwd(ln, i, n, tc, left) {
-  if i >= n { -1 } else {
-    if str.char_at(ln, i) == tc {
-      if left <= 1 { i } else { find_fwd(ln, i + 1, n, tc, left - 1) }
-        } else { find_fwd(ln, i + 1, n, tc, left) }
-  }
-}
-
-fn find_back(ln, i, tc, left) {
-  if i < 0 { -1 } else {
-    if str.char_at(ln, i) == tc {
-      if left <= 1 { i } else { find_back(ln, i - 1, tc, left - 1) }
-    } else { find_back(ln, i - 1, tc, left) }
-  }
-}
-
-// `save` = 1 for the initial f/F/t/T (record the new target), 0 for ;/, (keep
-// the recorded one). Either way a miss leaves both dot and record untouched.
-fn find_jump(st : edstate.Editor, kind, target, k, rec, save) {
-  let hit = find_hit(st, kind, target, k)
-  if hit < 0 {
-    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, cmdin: "", pend: rec), msg: edstate.Msg(..st.msg, msg: "Pattern not found: " <> target, merr: 1), io: edstate.Io(..st.io, chg: 1))
-  } else {
-    send(st.doc.buf, buffer.BUndoSettle)
-    let rec2 = if save == 1 { edmove.make_find_rec(kind, target) } else { rec }
-    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, cmdin: "", pend: rec2), doc: edstate.Doc(..st.doc, dot: hit), io: edstate.Io(..st.io, chg: 1))
-  }
-}
-
-fn find_repeat(st : edstate.Editor, ch, k) {
-  let rec = edmove.find_rec(st.cmd.pend)
-  if str.length(rec) == 0 { edstate.ed_chg(st) } else {
-    let kind0 = edmove.rec_kind(rec)
-    let kind = if str.eq(ch, ";") { kind0 } else { edmove.reverse_kind(kind0) }
-    find_jump(st, kind, edmove.rec_target(rec), k, rec, 0)
-  }
-}
-
-// ---- M1-T3: `@` ExecuteDot (design §5.1 `@`, §4.7.1, §4.7.3) --------------
-//
-// THE ONE KEY THIS TASK ADDS. `@` runs dot's selected content:
-//
-//   dot = Range -> [sel_lo, sel_hi) is ONE `sh -c` script, byte for byte — no
-//     trim, no appended "\n", no status text mixed in. sel_lo/sel_hi already
-//     round both ends to CHARACTER boundaries (M1-T2's contract, above), so a
-//     multibyte selection can never be cut in half; `ch_lo`/`ch_hi` are the
-//     only rounding, and it happens there, not here.
-//   dot = Cur   -> no-op + a status line. NOT an implicit line or word
-//     expansion: design §4.7.3's ruling, and `V` is the explicit "this line"
-//     key. A bare `@` therefore sends NO request at all (a test can tell that
-//     apart from "ran, printed nothing").
-//
-// The request goes out through x_request — the same path EdExec uses. The
-// editor never spawns a child itself (app/exec.ta owns the only actor), and a
-// second `@` while a child is running is queued there (one request
-// outstanding), which is why `@` returns immediately: it only posts a message.
-//
-// On success `@` draws NO frame of its own beyond the one the selection
-// collapse needs: the frames the user sees are the selection's inverse video
-// going away (发车即收起，见 do_at) plus the ones the child's output triggers
-// (the `+output` window appears with the first non-empty chunk, T1a's lazy
-// path) plus `exec: exit N` from x_exit.
-// ---- M3-T4: event watch mirror + external execute ----------------------
-//
-// The fs bridge tells us which windows have a suspended /event Tread. We keep
-// that mirror in Io.ws and consult it ONLY at the @/| decision point. No frame,
-// no mode, no status line: with no watcher the old builtin path runs unchanged.
-// The bridge sends the pend count after every step/delivery. Count > 0 is
-// the only "someone is listening" test; 0 removes the mirror immediately.
-fn watch_update(xs, wid, from, count) {
-  match xs {
-    nil -> if count > 0 { cons(edstate.EvWatch(wid, from), nil) } else { nil }
-    cons(edstate.EvWatch(w, pid), t) ->
-      if w == wid {
-        if count > 0 { cons(edstate.EvWatch(wid, from), watch_update(t, wid, from, count)) }
-        else { watch_update(t, wid, from, count) }
-      } else { cons(edstate.EvWatch(w, pid), watch_update(t, wid, from, count)) }
-  }
-}
-
-fn watch_pid(xs, wid) {
-  match xs {
-    nil -> nil
-    cons(edstate.EvWatch(w, pid), t) -> if w == wid { cons(pid, nil) } else { watch_pid(t, wid) }
-  }
-}
-
-// +output is a lazily created non-file window; when it does not exist yet the
-// external @ has no valid destwin, so the caller keeps the builtin path.
-fn out_wid_of(ws : List(win.Win)) {
-  match ws {
-    nil -> -1
-    cons(wn, t) -> if wn.isout == 1 { wn.wid } else { out_wid_of(t) }
-  }
-}
-
-fn out_wid(st) { out_wid_of(edout.pane_list0(st)) }
-
 // A6 payload: `execute <kind> <srcwin> <destwin> <len>\n<data>\n`.
 // len is a BYTE count (str.length), so CJK is not miscounted as characters.
 // 1 = handed to a listener (no take-over ever); 0 = caller must fall back.
 fn event_push(st : edstate.Editor, kind, destwin, data) {
-  match watch_pid(st.io.ws, st.wins.focus) {
+  match ed9p.watch_pid(st.io.ws, st.wins.focus) {
     nil -> 0
     cons(pid, _) -> {
       let src = str.from_int(st.wins.focus)
@@ -3331,7 +2330,7 @@ fn do_at(st : edstate.Editor) {
     nil -> edout.ed_msg(st, "at: no selection (v or V first)")
     cons(lo, cons(hi, _)) -> {
       let data = str.substr(st.doc.body, lo, hi - lo)
-      let ow = out_wid(st)
+      let ow = ed9p.out_wid(st)
       // 有人听就不兜底：结果归客户端，编辑器不改 buffer、不画自己的帧，
       // 选区也保留 —— 客户端要按 A6 写回来替换这一段（E8 的契约）。
       if ow >= 0 && event_push(st, "scratch", ow, data) == 1 { st }

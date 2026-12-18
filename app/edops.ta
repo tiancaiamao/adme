@@ -1,0 +1,575 @@
+// app/edops.ta — the editor's buffer-edit operators: the selection operators
+// `d`/`x`/`c` (§5.1 R3 + §4.7.4, one action = one undo transaction), the
+// paste/open entry points `p` / `o` / `O` / `I` / `A`, INSERT-mode typing
+// (chars / Enter / Backspace / Esc / Tab / ^C), and the `y` yank family that
+// fills the `p` register (B3-8) (task A21: split out of app/editor.ta).
+//
+// NOT here: the receive loop, the EdMsg match, the frame machine and the key
+// dispatchers (app/editor.ta), the dot/selection values and motion primitives
+// (app/edmove.ta), the ex-command layer (`:w`/`:q`/verbs/`<cmd` — still in
+// app/editor.ta), the 9p bridge (app/ed9p.ta).
+
+import "adme:app/buffer"
+import "adme:app/edmove"
+import "adme:app/edstate"
+import "adme:app/input"
+import "adme:app/win"
+import "tinyactor:lib/str"
+
+// ---- §5.1 R3 + M1.1 §4.7.4: d / x / c on a selection, then p / o -------
+//
+// `d` and `c` take the same range and differ only in what follows (§4.7.4's
+// table). The EMPTY selection is not a separate table row — it IS the
+// one-character selection under the cursor — so one body covers every shape:
+//
+//   selection (charwise/linewise) -> [sel_lo, sel_hi)
+//   no selection                  -> [dot, dot + display width of the char)
+//   nothing there (end of line, an empty line, the implicit trailing line
+//   after the last "\n", an empty buffer) -> the EMPTY range: `d` is a no-op,
+//   `c` only enters INSERT — still exactly one transaction, never a crash and
+//   never a second code path.
+//
+// ONE ACTION = ONE UNDO TRANSACTION (§4.2):
+//   - `d`/`x` settle first, then BDelete — the register gets the range's
+//     granularity ('V' -> RegLine, so `p` pastes a whole line), dot lands on
+//     the deletion start;
+//   - `c` declares an explicit buffer GROUP (BUndoGroup) before the deletion,
+//     so the delete and every byte typed afterwards are ONE `u` (the merge
+//     heuristics alone would not join them — they only chain same-direction
+//     ops). The group closes with the INSERT-exit settle, exactly like a typed
+//     run, so a later `d` + `i` stays two undo steps as vim's does.
+pub fn sel_del(st : edstate.Editor, n) {
+  match st.doc.sel {
+    win.SelNone -> del_chars(st, n)
+    _ -> {
+      let dt = edmove.dot_of(st.doc.dot, st.doc.sel)
+      del_sel(st, edmove.sel_lo(st.doc.body, dt), edmove.sel_hi(st.doc.body, dt), is_linewise(st.doc.sel))
+    }
+  }
+}
+
+// del_chars: the no-selection case — the pre-M1.1 `x` body generalised to a
+// count (B2). One BDelete, one transaction, never past the line end. The
+// §4.2 SETTLE is what keeps `x x` two undo steps (ruling M1.1-B).
+fn del_chars(st : edstate.Editor, n) {
+  let cnt = edmove.ch_width_n(st.doc.body, st.doc.dot, n)
+  if cnt == 0 {
+    // no char under the cursor: nothing to delete, no undo entry
+    edstate.ed_cmd(st, st.cmd.mode, st.cmd.cmdin, "")
+  } else {
+    send(st.doc.buf, buffer.BUndoSettle)
+    send(st.doc.buf, buffer.BDelete(st.doc.dot, cnt))
+    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: ""),
+      doc: edstate.Doc(..st.doc, body: edstate.del_at(st.doc.body, st.doc.dot, cnt), dirty: 1, sel: win.SelNone),
+      msg: edstate.Msg(..st.msg, reg: edstate.RegChar(str.substr(st.doc.body, st.doc.dot, cnt))),
+      io: edstate.Io(..st.io, chg: 1))
+  }
+}
+
+// del_sel: delete [lo, hi) as one transaction. `hi <= lo` is the empty range:
+// no BufMsg, no undo entry, no register write — only the selection drops.
+fn del_sel(st : edstate.Editor, lo, hi, lw) {
+  if hi <= lo {
+    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: ""), doc: edstate.Doc(..st.doc, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
+  } else {
+    let txt = str.substr(st.doc.body, lo, hi - lo)
+    send(st.doc.buf, buffer.BUndoSettle)
+    send(st.doc.buf, buffer.BDelete(lo, hi - lo))
+    let b2 = edstate.del_at(st.doc.body, lo, hi - lo)
+    let d2 = if lw == 1 { line_dot(st.doc.body, b2, lo) } else { edstate.mi(lo, str.length(b2)) }
+    let rg2 = if lw == 1 { edstate.RegLine(txt) } else { edstate.RegChar(txt) }
+    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: ""), doc: edstate.Doc(..st.doc, body: b2, dot: d2, dirty: 1, sel: win.SelNone), msg: edstate.Msg(..st.msg, reg: rg2), io: edstate.Io(..st.io, chg: 1))
+  }
+}
+
+// line_dot: where the cursor lands after a LINEWISE deletion — the first
+// column of the line ABOVE the deleted block, clamped. That is the position
+// from which `p` ("below the current line") pastes the block back exactly
+// where it was: the §5.1 R3 round-trip, unchanged from the retired `dd`.
+// The first line has nothing above it, so the cursor stays on the line that
+// took its place.
+fn line_dot(b, b2, lo) {
+  let l = car(edstate.lb_of(b, lo))
+  let nl2 = edstate.nlines(b2)
+  let l2 = if l > 0 { l - 1 } else { 0 }
+  let l3 = if l2 >= nl2 { nl2 - 1 } else { l2 }
+  edstate.abs_of(b2, l3, 0)
+}
+
+fn is_linewise(sl) {
+  match sl {
+    win.SelLine(_) -> 1
+    _ -> 0
+  }
+}
+
+// sel_change: the same deletion, then INSERT at the deletion start. With
+// nothing to delete the cursor stays put and only INSERT opens — the typed
+// bytes still form that one transaction, because the group is declared either
+// way. The delete register is left alone: §4.7.4's register row is `d`'s.
+pub fn sel_change(st : edstate.Editor, n) {
+  match st.doc.sel {
+    win.SelNone -> chg_at(st, st.doc.dot, edmove.ch_width_n(st.doc.body, st.doc.dot, n))
+    _ -> {
+      let dt = edmove.dot_of(st.doc.dot, st.doc.sel)
+      let lo = edmove.sel_lo(st.doc.body, dt)
+      chg_at(st, lo, edmove.sel_hi(st.doc.body, dt) - lo)
+    }
+  }
+}
+
+// chg_at: open the group, drop [lo, lo+n) (n == 0: nothing), enter INSERT at
+// `lo`. BReplace is one transaction whose head is the empty UndoIns at `lo`,
+// and the group keeps every following op in it until the INSERT-exit settle.
+fn chg_at(st : edstate.Editor, lo, n) {
+  send(st.doc.buf, buffer.BUndoGroup)
+  let b2 = if n > 0 {
+    send(st.doc.buf, buffer.BReplace(lo, n, ""))
+    edstate.del_at(st.doc.body, lo, n)
+  } else {
+    st.doc.body
+  }
+  let dy2 = if n > 0 { 1 } else { st.doc.dirty }
+  edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, mode: "insert", pend: ""), doc: edstate.Doc(..st.doc, body: b2, dot: lo, dirty: dy2, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
+}
+
+// p — paste the delete register. Linewise (from dd): the text becomes a new
+// line directly BELOW the current line (cursor to its first column); when
+// the current line is the last one and the buffer does not end with "\n",
+// the separating "\n" is added by the paste itself. Charwise (from x): the
+// bytes are inserted at the cursor, which then sits on the first pasted
+// byte. Empty or absent register: no-op (no BInsert, no undo entry, one
+// frame). The register is NOT consumed — `p` repeats.
+pub fn do_p(st : edstate.Editor, n) {
+  // nil/empty register -> "" -> pure no-op below; otherwise the text plus
+  // the linewise flag that decides the insertion point.
+  let txt = match st.msg.reg {
+    edstate.RegNone -> ""
+    edstate.RegLine(s) -> s
+    edstate.RegChar(s) -> s
+  }
+  let lw = match st.msg.reg {
+    edstate.RegNone -> 0
+    edstate.RegLine(_) -> 1
+    edstate.RegChar(_) -> 0
+  }
+  if str.length(txt) == 0 {
+    edstate.ed_cmd(st, st.cmd.mode, st.cmd.cmdin, "")
+  } else {
+    let nn = edstate.nlines(st.doc.body)
+    let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
+    let pos = if lw == 0 {
+                edstate.mi(st.doc.dot, str.length(st.doc.body))
+              } else {
+                if l + 1 < nn { edstate.abs_of(st.doc.body, l + 1, 0) } else { str.length(st.doc.body) }
+              }
+    let pre = if lw == 1 && pos == str.length(st.doc.body) && pos > 0 && str.char_at(st.doc.body, pos - 1) != 10 { "\n" } else { "" }
+    let ins = pre <> edmove.paste_text(txt, lw, n)
+    send(st.doc.buf, buffer.BUndoSettle)
+    send(st.doc.buf, buffer.BInsert(pos, ins))
+    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, pend: ""), doc: edstate.Doc(..st.doc, body: edstate.ins_at(st.doc.body, pos, ins), dot: pos + str.length(pre), dirty: 1, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
+  }
+}
+
+// ONE INSERT entry for i/a/I/A: only the landing byte differs. No second
+// insertion-point representation, no extra undo settle: the first typed byte
+// opens the transaction, exactly as before.
+pub fn enter_insert_at(st : edstate.Editor, dd) {
+  edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, mode: "insert"), doc: edstate.Doc(..st.doc, dot: dd, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
+}
+
+// I shares `fns` (the ^ "first non-blank" scan) but is atomic: an all-blank
+// or empty line lands at column 0, while ^ keeps its own line-end behaviour.
+// No BUndoSettle here — i/a never settle on entry either.
+pub fn do_I(st : edstate.Editor) {
+  let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
+  let ln = edstate.line_at(st.doc.body, l)
+  let p = edmove.fns(ln, 0)
+  let cb = if p >= str.length(ln) { 0 } else { p }
+  enter_insert_at(st, edstate.abs_of(st.doc.body, l, cb))
+}
+
+// A lands after the line's last non-blank byte; an all-blank or empty line
+// lands at column 0 (vim: A on a blank line starts at column 0).
+pub fn do_A(st : edstate.Editor) {
+  let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
+  let ln = edstate.line_at(st.doc.body, l)
+  let p = edmove.fns(ln, 0)
+  let cb = if p >= str.length(ln) { 0 } else { str.length(ln) }
+  enter_insert_at(st, edstate.abs_of(st.doc.body, l, cb))
+}
+
+// o — open an empty line BELOW the current line and enter INSERT; the cursor
+// lands on the new line's first column. The "\n" insert and every byte typed
+// afterwards are adjacent same-direction inserts, so §4.2 merges them into
+// ONE transaction: a single `u` takes back the opened line and everything
+// typed on it (INSERT exit settles the transaction). O is the same path with
+// the insertion point at the line START (cursor stays before the new "\n").
+pub fn do_o(st) { open_line(st, 0) }
+pub fn do_O(st) { open_line(st, 1) }
+
+fn open_line(st : edstate.Editor, above) {
+  let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
+  let ln = edstate.line_at(st.doc.body, l)
+  let pos = if above == 1 { edstate.abs_of(st.doc.body, l, 0) } else { edstate.abs_of(st.doc.body, l, str.length(ln)) }
+  let nd = if above == 1 { pos } else { pos + 1 }
+  send(st.doc.buf, buffer.BUndoSettle)
+  // O types BEFORE the just-inserted "\n" (the new line is above it),
+  // so the heuristic "p == last_pos + last_len" cannot merge them.
+  // Open the buffer's EXISTING explicit group — the same one `c` uses —
+  // so BUndoSettle on INSERT exit closes one transaction, as with `o`.
+  if above == 1 { send(st.doc.buf, buffer.BUndoGroup) }
+  send(st.doc.buf, buffer.BInsert(pos, "\n"))
+  edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, mode: "insert", pend: ""), doc: edstate.Doc(..st.doc, body: edstate.ins_at(st.doc.body, pos, "\n"), dot: nd, dirty: 1, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1))
+}
+
+// ---- INSERT mode (chars / Enter / Backspace / Esc / Tab) -------------------
+
+pub fn insert_ev(st, ev) {
+  // M1.5 U2 C 的只读门已拆（2026-11-24 用户裁决：+output 可编辑）——
+  // INSERT 直接走通用路径，undo/dirty 由 buffer actor 与既有的 dy 账目管。
+  insert_apply(st, ev)
+}
+
+// M1.5 U2 A: leave INSERT. ONE function for both exits — Esc and `^C` — so the
+// undo settle (T4) and the mode string can never drift apart.
+fn insert_exit(st : edstate.Editor) {
+  send(st.doc.buf, buffer.BUndoSettle)
+  edstate.ed_cmd(st, "normal", st.cmd.cmdin, st.cmd.pend)
+}
+
+fn insert_apply(st : edstate.Editor, ev) {
+  match ev {
+    // M1.5 U2 A: `^C` in INSERT leaves INSERT, byte-for-byte the Esc path
+    // (no abbrevs, no InsertLeave: there is nothing else it could mean).
+    // It settles the open insert transaction exactly like Esc — otherwise
+    // `^C` would be a second way out with different undo grouping. NORMAL
+    // keeps its old rule (an unlisted control byte is ignored => no frame);
+    // cmdline has its own handler and is untouched.
+    input.Ctrl(code) -> if code == 3 { insert_exit(st) } else { st }
+    input.KeyCh(ch) -> {
+      send(st.doc.buf, buffer.BInsert(st.doc.dot, ch))
+      edstate.ed_body(st, edstate.ins_at(st.doc.body, st.doc.dot, ch), st.doc.dot + str.length(ch))
+    }
+    input.Key(nm) -> {
+      if str.eq(nm, "esc") {
+        // insert-exit settle (T4): close the open insert txn — the same
+        // single exit `^C` uses (insert_exit)
+        insert_exit(st)
+      } else {
+        if str.eq(nm, "enter") {
+          send(st.doc.buf, buffer.BInsert(st.doc.dot, "\n"))
+          let b2 = edstate.ins_at(st.doc.body, st.doc.dot, "\n")
+          let lb = edstate.lb_of(st.doc.body, st.doc.dot)
+          let l = car(lb)
+          edstate.ed_body(st, b2, edstate.abs_of(b2, l + 1, 0))
+        } else {
+          if str.eq(nm, "bspace") {
+            let lb = edstate.lb_of(st.doc.body, st.doc.dot)
+            let l = car(lb)
+            let cb = car(cdr(lb))
+            if cb == 0 {
+              if l == 0 {
+                edstate.ed_chg(st)
+              } else {
+                // join with the previous line: delete the "\n" that
+                // ends line l-1 (the byte at d-1, length 1). Mirror,
+                // buffer op and cursor all refer to that single byte —
+                // a len(prev)+1 delete starting at d desyncs the mirror
+                // and writes a removed=-1 undo op (fix round 2, P1).
+                send(st.doc.buf, buffer.BDelete(st.doc.dot - 1, 1))
+                let b2 = edstate.del_at(st.doc.body, st.doc.dot - 1, 1)
+                edstate.ed_body(st, b2, st.doc.dot - 1)
+              }
+            } else {
+              let nb = edstate.back_char(edstate.line_at(st.doc.body, l), cb)
+              let n = cb - nb
+              send(st.doc.buf, buffer.BDelete(st.doc.dot - n, n))
+              edstate.ed_body(st, edstate.del_at(st.doc.body, st.doc.dot - n, n), st.doc.dot - n)
+            }
+          } else {
+            if str.eq(nm, "tab") {
+              // §5.1 B4: INSERT Tab inserts ONE `\t` byte — no
+              // expandtab, no 8-space folding, no auto-indent (M0 has no
+              // config §7). Same insert path (and therefore the same undo
+              // transaction) as a printable char: the display layer
+              // expands it at the tab stops (§4.4/B2) and `:w` writes the
+              // raw byte back (§4.8).
+              send(st.doc.buf, buffer.BInsert(st.doc.dot, "\t"))
+              edstate.ed_body(st, edstate.ins_at(st.doc.body, st.doc.dot, "\t"), st.doc.dot + 1)
+            } else {
+              st
+            }
+          }
+        }
+      }
+    }
+    _ -> st
+  }
+}
+
+pub fn regs_of(st : edstate.Editor) {
+  st.wins.br
+}
+
+// ---- B3-8: `y` (yank) — fill the `p` register, never touch the buffer -----
+//
+// pd encodings (the same one prefix slot B4 uses, with a leading `y`):
+//   "y" / "y@f:x"       waiting for the motion; the optional @-record keeps
+//                       the last find for `;` / `,` after the operator
+//   "yg@f:x"            after `y`, waiting for gg / ge
+//   "yf@f:x"            after `y`, waiting for the f/F/t/T target byte
+// `ci` keeps any count digits across the operator (count_next exempts `y`).
+pub fn is_y_pending(pd) { str.eq(edmove.pend_head(pd), "y") }
+fn y_stage(pd) { if str.length(pd) > 1 { str.substr(pd, 1, 1) } else { "" } }
+pub fn y_find_pending(pd) { is_y_pending(pd) && edmove.is_find_key(y_stage(pd)) }
+pub fn y_g_pending(pd) { is_y_pending(pd) && str.eq(y_stage(pd), "g") }
+pub fn y_echo(pd) { if str.length(pd) > 1 { str.substr(pd, 0, 2) } else { "y" } }
+
+// The find record is the first '@' anywhere in pd (it may be the whole prefix
+// before `y`, or a suffix after a stage character).
+fn y_rec(pd) { y_rec_at(pd, 0) }
+fn y_rec_at(pd, i) {
+  if i >= str.length(pd) { "" } else {
+    if str.char_at(pd, i) == 64 { str.substr(pd, i, str.length(pd) - i) } else { y_rec_at(pd, i + 1) }
+  }
+}
+
+pub fn y_begin(st : edstate.Editor) {
+  match st.doc.sel {
+    // An active selection makes `y` a one-key operator: the selection IS
+    // the yank text, exactly like `d` in the same state.
+    win.SelNone -> edstate.ed_cmd(st, st.cmd.mode, st.cmd.cmdin, "y" <> y_rec(st.cmd.pend))
+    _ -> yank_visual(st)
+  }
+}
+
+// Cancel an operator: no register change, no buffer message, one repaint.
+fn y_cancel(st : edstate.Editor) {
+  edstate.ed_cmd(st, st.cmd.mode, "", y_rec(st.cmd.pend))
+}
+
+// The one place that writes the register. `[lo, hi)` is already byte-range
+// rounded by the caller; an empty range keeps the previous register (vim does
+// not clear it on a failed/empty yank). Dot/body/selection are left alone
+// except that a visual selection ends, exactly as after `d`.
+fn yank_abs(st : edstate.Editor, lo, hi, lw) {
+  let txt = if lo < 0 || hi <= lo { "" } else { str.substr(st.doc.body, lo, hi - lo) }
+  let rg2 = if str.length(txt) == 0 { st.msg.reg } else {
+    if lw == 1 { edstate.RegLine(txt) } else { edstate.RegChar(txt) }
+  }
+  edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, cmdin: "", pend: y_rec(st.cmd.pend)), doc: edstate.Doc(..st.doc, sel: win.SelNone), msg: edstate.Msg(..st.msg, reg: rg2), io: edstate.Io(..st.io, chg: 1))
+}
+
+// Convert two dot offsets into the SAME inclusive/linewise range `d` uses.
+fn yank_dots(st : edstate.Editor, a, c, lw) {
+  let dt = edmove.Range(a, c, lw)
+  yank_abs(st, edmove.sel_lo(st.doc.body, dt), edmove.sel_hi(st.doc.body, dt), lw)
+}
+
+// Yank to a target the motion already computed: charwise [min, max+1) clamped
+// to the buffer. A search that found nothing (-1) cancels and keeps the register.
+fn y_to(st, b, d, nd) {
+  if nd < 0 { y_cancel(st) } else { yank_abs(st, edstate.mi(d, nd), edstate.mi(edmove.ma(d, nd) + 1, str.length(b)), 0) }
+}
+
+fn yank_visual(st : edstate.Editor) {
+  // sel_lo/sel_hi speak `Dot`; the doc keeps the pair as (dot, Sel).
+  let dt = edmove.dot_of(st.doc.dot, st.doc.sel)
+  yank_abs(st, edmove.sel_lo(st.doc.body, dt), edmove.sel_hi(st.doc.body, dt), match st.doc.sel { win.SelLine(_) -> 1; _ -> 0 })
+}
+
+// A visual selection is yanked directly (the register text is the selection,
+// not the char under the cursor). With a bare cursor the second key is a
+// motion; the supported set mirrors the existing normal motions.
+pub fn y_next(st, ev) {
+  match ev {
+    input.Key(_) -> y_cancel(st)
+    input.KeyCh(ch) -> {
+      // `0` counts only once the count has begun (is_count_digit covers
+      // 1-9), otherwise it is the line motion.
+      if edmove.is_count_digit(ch) || (str.eq(ch, "0") && str.length(st.cmd.cmdin) > 0) {
+        edstate.ed_prefix(st, st.cmd.cmdin <> ch, st.cmd.pend)
+      } else {
+        if str.eq(ch, "y") {
+          // yy: yank this whole line; 2yy: this line and the next.
+          let lb = edstate.lb_of(st.doc.body, st.doc.dot)
+          let l = car(lb)
+          let dest = edstate.mi(l + edmove.count_value(st.cmd.cmdin) - 1, edstate.nlines(st.doc.body) - 1)
+          yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, dest, 0), 1)
+        } else {
+          if edmove.is_find_key(ch) {
+            edstate.ed_prefix(st, st.cmd.cmdin, "y" <> ch <> y_rec(st.cmd.pend))
+          } else {
+            if str.eq(ch, "g") {
+              edstate.ed_prefix(st, st.cmd.cmdin, "yg" <> y_rec(st.cmd.pend))
+            } else {
+              y_motion(st, ch, st.cmd.cmdin)
+            }
+          }
+        }
+      }
+    }
+    _ -> y_cancel(st)
+  }
+}
+
+// The motion half of the operator. Every branch either yanks a byte range
+// (charwise: inclusive both ends) or a line range (linewise), or cancels.
+// No branch sends a BufMsg; dot is never moved by `y`.
+fn y_motion(st : edstate.Editor, ch, ci) {
+  let k = edmove.count_value(ci)
+  let lb = edstate.lb_of(st.doc.body, st.doc.dot)
+  let l = car(lb)
+  let cb = car(cdr(lb))
+  let ln = edstate.line_at(st.doc.body, l)
+  match edmove.key_id(ch) {
+    1 -> yank_span(st, edstate.abs_of(st.doc.body, l, edmove.back_n(ln, cb, k)), st.doc.dot)
+    4 -> yank_span(st, st.doc.dot, edstate.abs_of(st.doc.body, l, edmove.fwd_n(ln, cb, k)))
+    5 -> yank_span(st, st.doc.dot, edmove.wpos_n(st.doc.body, st.doc.dot, k))
+    6 -> yank_span(st, edmove.bpos_n(st.doc.body, st.doc.dot, k), st.doc.dot)
+    7 -> yank_span(st, edstate.abs_of(st.doc.body, l, 0), st.doc.dot)
+    8 -> yank_span(st, st.doc.dot, edstate.abs_of(st.doc.body, l, str.length(ln)))
+    21 -> yank_span(st, edstate.abs_of(st.doc.body, l, edmove.fns(ln, 0)), st.doc.dot)
+    2 -> yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, edstate.mi(l + k, edstate.nlines(st.doc.body) - 1), 0), 1)
+    3 -> yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, edmove.ma(0, l - k), 0), 1)
+    15 -> {
+      let dest = if str.length(ci) > 0 { edstate.mi(k - 1, edstate.nlines(st.doc.body) - 1) } else { edstate.nlines(st.doc.body) - 1 }
+      yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, dest, 0), 1)
+    }
+    46 -> y_to(st, st.doc.body, st.doc.dot, edmove.percent_n(st.doc.body, l, cb, k))
+    47 -> y_to(st, st.doc.body, st.doc.dot, edmove.para_n(st.doc.body, st.doc.dot, 0, k))
+    48 -> y_to(st, st.doc.body, st.doc.dot, edmove.para_n(st.doc.body, st.doc.dot, 1, k))
+    44 -> y_find_repeat(st, ch, k)
+    45 -> y_find_repeat(st, ch, k)
+    _ -> y_cancel(st)
+  }
+}
+
+// charwise yank of [a, b): a motion that did not move (`b <= a`) cancels
+// instead, so a no-op motion never touches the register.
+fn yank_span(st : edstate.Editor, a, b) {
+  if b > a { yank_abs(st, a, b, 0) } else { y_cancel(st) }
+}
+
+fn y_find_repeat(st : edstate.Editor, ch, k) {
+  let rec = y_rec(st.cmd.pend)
+  if str.length(rec) == 0 { y_cancel(st) } else {
+    let kind = if str.eq(ch, ";") { edmove.rec_kind(rec) } else { edmove.reverse_kind(edmove.rec_kind(rec)) }
+    let nd = find_hit(st, kind, edmove.rec_target(rec), k)
+    if nd < 0 { y_cancel(st) } else { yank_abs(st, edstate.mi(st.doc.dot, nd), edmove.ma(st.doc.dot, nd) + 1, 0) }
+  }
+}
+
+// yf/F/t/T take the target byte as the next key; `;` and `,` repeat the
+// parked find record. On a miss nothing is yanked and the register survives.
+pub fn y_find_next(st : edstate.Editor, ev) {
+  match ev {
+    input.KeyCh(ch) ->
+      {
+        let kind = y_stage(st.cmd.pend)
+        let hit = find_hit(st, kind, ch, edmove.count_value(st.cmd.cmdin))
+        if hit < 0 { y_cancel(st) } else {
+          yank_abs(st, edstate.mi(st.doc.dot, hit), edmove.ma(st.doc.dot, hit) + 1, 0)
+        }
+      }
+    _ -> y_cancel(st)
+  }
+}
+
+// The ONE find-motion resolver, shared by the `f`/`F`/`t`/`T` jumps and the
+// `yf`/`yF`/`yt`/`yT` yank find: kind byte -> direction (f/t search forward
+// from cb+1, F/T backward from cb-1), and on a hit the landing byte (`t`
+// lands ON the byte before the match, `T` one after). -1 = miss.
+fn find_hit(st : edstate.Editor, kind, target, k) {
+  let lb = edstate.lb_of(st.doc.body, st.doc.dot)
+  let l = car(lb)
+  let cb = car(cdr(lb))
+  let ln = edstate.line_at(st.doc.body, l)
+  let tc = str.char_at(target, 0)
+  let kc = str.char_at(kind, 0)
+  let col = if kc == 102 || kc == 116 {
+    find_fwd(ln, cb + 1, str.length(ln), tc, k)
+  } else {
+    find_back(ln, cb - 1, tc, k)
+  }
+  if col < 0 { -1 } else {
+    let land = if kc == 116 { edstate.back_char(ln, col) } else {
+      if kc == 84 { edstate.mi(col + edstate.step_w(ln, col), str.length(ln)) } else { col }
+    }
+    edstate.abs_of(st.doc.body, l, land)
+  }
+}
+
+pub fn y_g_next(st : edstate.Editor, ev) {
+  match ev {
+    input.KeyCh(ch) ->
+      if str.eq(ch, "g") {
+        let n = edmove.count_value(st.cmd.cmdin)
+        let ln = edstate.mi(n - 1, edstate.nlines(st.doc.body) - 1)
+        yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, ln, 0), 1)
+      } else {
+        if str.eq(ch, "e") {
+          yank_abs(st, edstate.mi(st.doc.dot, edmove.gepos_n(st.doc.body, st.doc.dot, edmove.count_value(st.cmd.cmdin))), edmove.ma(st.doc.dot, edmove.gepos_n(st.doc.body, st.doc.dot, edmove.count_value(st.cmd.cmdin))) + 1, 0)
+        } else { y_cancel(st) }
+      }
+    _ -> y_cancel(st)
+  }
+}
+
+pub fn find_begin(st : edstate.Editor, ch) {
+  edstate.ed_cmd(st, st.cmd.mode, st.cmd.cmdin, ch <> edmove.find_rec(st.cmd.pend))
+}
+
+// The single char-wait entry for f/F/t/T. A digit typed here IS the target
+// byte, not another count digit; Esc/absorbing keys restore the old record.
+pub fn find_next(st : edstate.Editor, ev) {
+  let rec = edmove.find_rec(st.cmd.pend)
+  let kind = edmove.pend_head(st.cmd.pend)
+  match ev {
+    input.KeyCh(ch) -> find_jump(st, kind, ch, edmove.count_value(st.cmd.cmdin), rec, 1)
+    _ -> cancel_find(st, rec)
+  }
+}
+
+fn cancel_find(st : edstate.Editor, rec) {
+  edstate.ed_cmd(st, st.cmd.mode, "", rec)
+}
+
+fn find_fwd(ln, i, n, tc, left) {
+  if i >= n { -1 } else {
+    if str.char_at(ln, i) == tc {
+      if left <= 1 { i } else { find_fwd(ln, i + 1, n, tc, left - 1) }
+        } else { find_fwd(ln, i + 1, n, tc, left) }
+  }
+}
+
+fn find_back(ln, i, tc, left) {
+  if i < 0 { -1 } else {
+    if str.char_at(ln, i) == tc {
+      if left <= 1 { i } else { find_back(ln, i - 1, tc, left - 1) }
+    } else { find_back(ln, i - 1, tc, left) }
+  }
+}
+
+// `save` = 1 for the initial f/F/t/T (record the new target), 0 for ;/, (keep
+// the recorded one). Either way a miss leaves both dot and record untouched.
+fn find_jump(st : edstate.Editor, kind, target, k, rec, save) {
+  let hit = find_hit(st, kind, target, k)
+  if hit < 0 {
+    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, cmdin: "", pend: rec), msg: edstate.Msg(..st.msg, msg: "Pattern not found: " <> target, merr: 1), io: edstate.Io(..st.io, chg: 1))
+  } else {
+    send(st.doc.buf, buffer.BUndoSettle)
+    let rec2 = if save == 1 { edmove.make_find_rec(kind, target) } else { rec }
+    edstate.Ed(..st, cmd: edstate.Cmd(..st.cmd, cmdin: "", pend: rec2), doc: edstate.Doc(..st.doc, dot: hit), io: edstate.Io(..st.io, chg: 1))
+  }
+}
+
+pub fn find_repeat(st : edstate.Editor, ch, k) {
+  let rec = edmove.find_rec(st.cmd.pend)
+  if str.length(rec) == 0 { edstate.ed_chg(st) } else {
+    let kind0 = edmove.rec_kind(rec)
+    let kind = if str.eq(ch, ";") { kind0 } else { edmove.reverse_kind(kind0) }
+    find_jump(st, kind, edmove.rec_target(rec), k, rec, 0)
+  }
+}
