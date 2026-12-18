@@ -1,0 +1,943 @@
+// app/edmove.ta — the editor's motion primitives: key ids, counts, pending
+// records, dot values and selections, and the viewport/scroll arithmetic
+// (task A20: split out of app/editor.ta).
+//
+// Everything here is a pure function of the state passed in: the only sends
+// are the two the undo-group settle owns (`BUndoSettle` / `BRedo`), and the
+// only writes go through `edstate.ed_cmd` / `ed_move` / `ed_chg` / `Ed(..st)`.
+// Key ids (§5.1 closed list) sit here so `key_id` stays the single authority:
+// a new key is added to the list FIRST, then here.
+//
+// The viewport group is the scroll arithmetic the render and the resize path
+// share: `win_tops` / `clamp_tops` (per-leaf solved tops), `tail_follow_top`
+// (M3.5-C's one tail-follow criterion) and `snap_output_top` / `snap_key`
+// (when a `+output` motion counts as "the user scrolled away").
+//
+// NOT here: the loop/handlers (app/editor.ta), the register-filling yank
+// family (`y_*` fills `reg`, app/editor.ta), the `+output` actor protocol,
+// exec wiring and the render-input pane scan (app/edout.ta), and the 9p write
+// door (app/edfs.ta).
+
+import "adme:app/buffer"
+import "adme:app/edstate"
+import "adme:app/fileio"
+import "adme:app/input"
+import "adme:app/screen"
+import "adme:app/view"
+import "adme:app/win"
+import "tinyactor:lib/list"
+import "tinyactor:lib/str"
+
+pub fn win_tops(ps : List(win.Win)) {
+  match ps {
+    nil -> nil
+    cons(w, rest) -> cons(w.top, win_tops(rest))
+  }
+}
+// clamp every leaf in DFS order against the newly solved rectangle height —
+// including non-focused twins. The panes list is the single scan point; this
+// only writes `top` back through win.put. `ntot` is RECOUNTED from the leaf's
+// own `lines` (never shadowed by the new top): a stale/incorrect count here
+// would silently change gutter_width for leaves that pane_list does not
+// rewrite every frame (e.g. a second buffer such as `+output`).
+pub fn clamp_tops(t : win.LTree, panes : List(win.Win), gs) {
+  match panes {
+    nil -> t
+    cons(wtop, rest) ->
+      match gs {
+        nil -> t
+        cons(win.Geo(_, _, h, _), gr) -> {
+          let lb = edstate.lb_of(str.join(edstate.out_mirror(wtop.lines, wtop.isout), "\n"), wtop.dot)
+          let ntot = if wtop.isout == 1 { wtop.ntot } else { list.length(wtop.lines) }
+          let ntop = view.scroll_top(wtop.top, car(lb), ntot, h)
+          let w2 = win.Win(..wtop, top: ntop, ntot: ntot)
+          clamp_tops(win.put(t, wtop.wid, w2), rest, gr)
+        }
+      }
+  }
+}
+
+// M3.5-C: the ONE tail-follow criterion. `top + h >= ntot0` means the last
+// line was already visible before this append (ntot0 == 0 is a brand-new
+// window, which has no tail state yet). Only line counts / height / old top
+// are consulted — no buffer scan, no dot/selection write. When it fires the
+// new top is the last legal top for ntot1; otherwise the user's own scroll
+// position is preserved verbatim.
+pub fn tail_follow_top(top, ntot0, ntot1, h) {
+  if ntot0 <= 0 {
+    top
+  } else {
+    if top + h >= ntot0 {
+      if ntot1 > h { ntot1 - h } else { 0 }
+    } else {
+      top
+    }
+  }
+}
+pub fn snap_output_top(st : edstate.Editor, ev) {
+  if st.doc.isout == 1 && st.io.chg == 1 && snap_key(ev) {
+    let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
+    let nt = match win.get(st.wins.tree, st.wins.focus) {
+      cons(w, _) -> win.ntot_of(w)
+      nil -> edstate.nlines(st.doc.body)
+    }
+    let h = screen.leaf_h(st.wins.rows, st.wins.cols, st.wins.tree, st.wins.focus)
+    let tdot = view.scroll_top(st.doc.top, l, nt, h)
+    // `G` is the explicit "re-attach to tail" key: leave top on the dot.
+    // Any other motion is a user scroll — park top strictly ABOVE the
+    // follow window (`top + h >= ntot0`) so the next append cannot snap it
+    // back to the tail and clamp the caret off-screen again (S2).
+    let reattach = match ev {
+      input.KeyCh(ch) -> str.eq(ch, "G")
+      _ -> false
+    }
+    // First user motion centers the caret line (not glued to the pane's
+    // top edge) and parks top strictly below the follow window. Later
+    // motions keep that top while dot stays inside the viewport, so j/k
+    // visibly move the caret row; only an off-screen dot re-centers.
+    let tcenter = ma(0, l - h / 2)
+    let already = st.doc.top + h < nt && st.doc.top <= l && l < st.doc.top + h
+    let tbase = if already { st.doc.top } else { tcenter }
+    let t2 = if reattach || h <= 0 || nt <= h { tdot } else { edstate.mi(tbase, nt - h - 1) }
+    edstate.Ed(..st, doc: edstate.Doc(..st.doc, top: t2))
+  } else {
+    st
+  }
+}
+
+// Only caret/viewport keys are "user scrolled away". Leader prefixes, mode
+// switches and menu keys also pass through normal_ev while `+output` is
+// focused; they must not detach the tail (a focus switch back to the file
+// would then hide every later append from the output pane).
+fn snap_key(ev) {
+  match ev {
+    // B4 added the find keys (f/F/t/T) and `;`/`,`/`%`/`{`/`}` to the motion
+    // set: a `+output` tail-follow viewport must re-anchor for them too. The
+    // set is a list, not a chain of comparisons.
+    input.KeyCh(ch) ->
+      list.member(ch, ["h", "j", "k", "l", "w", "e", "b", "0", "$", "^", "g", "G",
+                       "f", "F", "t", "T", ";", ",", "%", "{", "}"])
+    _ -> false
+  }
+}
+
+// ---- §5.1 B4: viewport translation (ctrl+e/y/d/u/f/b) ---------------------
+//
+// Vertical scrolling has exactly ONE state: the viewport top line `top`
+// (M0 has no horizontal scroll). The six keys are "translate `top` by N
+// lines, then let the cursor follow the new window": two clamped steps.
+//   ① top' = clamp(top + N, 0, max(0, nlines - h))   — the SAME clamp as
+//      view.scroll_top, so a file shorter than one screen keeps top == 0
+//      and all six keys are no-ops;
+//   ② cur' = clamp(cur, top', top' + h - 1)          — the cursor is only
+//      pushed when the translation would leave it outside the window;
+//      otherwise it does not move (a mid-screen ctrl+e keeps the cursor).
+// `h` is the body height from screen.body_h(rows) — the SAME source the
+// renderer uses; no "page" constant is introduced. Column is kept (clamped
+// to the target line, exactly like j/k, so the offset is always in range).
+//
+// The render path recomputes top via view.scroll_top every frame; step ② is
+// what keeps that recomputation a fixed point (cur is inside [top', top'+h-1]),
+// so the translation the key asked for is the one that is drawn.
+//
+// Like every other motion key these do not touch the text but still close the
+// open undo transaction first (§4.2/§4.4). At the top/bottom the state is
+// unchanged and one frame is still requested (a defined no-op, never an
+// error, never a wrap-around).
+//
+// Control codes (input.Ctrl): C-e=5, C-y=25, C-d=4, C-u=21, C-f=6, C-b=2.
+// M1.5 U1: C-r=18 = redo (G2; see do_redo — decoded-code namespace, not
+// key_id). Anything else (ctrl+g, ctrl+a, ...) is off the §5.1 list => ignored.
+
+pub fn normal_ctrl(st, code, n) {
+  if code == 5 {
+    do_pan(st, n)
+  } else {
+    if code == 25 {
+      do_pan(st, 0 - n)
+    } else {
+      if code == 4 {
+        do_pan(st, n * half_body(st, 1))
+      } else {
+        if code == 21 {
+          do_pan(st, 0 - (n * half_body(st, 1)))
+        } else {
+          if code == 6 {
+            do_pan(st, n * body_h_of(st))
+          } else {
+            if code == 2 {
+              do_pan(st, 0 - (n * body_h_of(st)))
+            } else {
+                            if code == 18 {
+                do_redo(st)
+              } else {
+                st
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ctrl+r (code 18) = redo (M1.5 U1 G2; user ruling O3 — the blueprint's `Z`
+// proposal is NOT taken). Control bytes are dispatched on the DECODED CODE,
+// never through key_id (see normal_ctrl's header: a control byte has no
+// printable channel), so this cannot collide with key_id 18 = `d` — the two
+// live in different namespaces. Mirrors the `u` handler (key 13): send
+// BRedo, anchor := -1, render on the BRedoned ack. ops == 0 answers
+// "Already at newest change" on the message row, same style as `u`.
+fn do_redo(st : edstate.Editor) {
+  send(st.doc.buf, buffer.BRedo(self()))
+  edstate.request(edstate.ed_undo_req(st))
+}
+
+// The height every vertical move (ctrl+d/u/f/b) translates by is the height of
+// the FOCUS pane — screen.leaf_h is the single geometry source (the solver's
+// rectangle for the focus wid), so a window's drawn height and its page size
+// can never disagree (spec §2.3.4); with one window it answers screen.body_h,
+// i.e. the pre-M1 value exactly.
+fn body_h_of(st) {
+  screen.leaf_h(edstate.rows_of(st), edstate.cols_of(st), edstate.tree_of(st), edstate.focus_of(st))
+}
+
+// ⌈h/2⌉ in one rounded step (h >= 1 in practice; a degenerate h <= 0 still
+// yields a well-defined 0 = no-op frame).
+fn half_body(st, dir) {
+  let h = body_h_of(st)
+  let k = if h > 0 { (h + 1) / 2 } else { 0 }
+  if dir > 0 { k } else { 0 - k }
+}
+
+fn do_pan(st : edstate.Editor, n) {
+  send(st.doc.buf, buffer.BUndoSettle)
+        let h = screen.leaf_h(st.wins.rows, st.wins.cols, st.wins.tree, st.wins.focus)
+  let hh = if h > 0 { h } else { 1 }
+  let nn = edstate.nlines(st.doc.body)
+  let maxtop = if nn > hh { nn - hh } else { 0 }
+  let t2 = view.clamp(st.doc.top + n, 0, maxtop)
+  let lb = edstate.lb_of(st.doc.body, st.doc.dot)
+  let l = car(lb)
+  let cb = car(cdr(lb))
+  let l2 = view.clamp(l, t2, t2 + hh - 1)
+  let cb2 = edstate.mi(cb, str.length(edstate.line_at(st.doc.body, l2)))
+  edstate.Ed(..st, doc: edstate.Doc(..st.doc, dot: edstate.abs_of(st.doc.body, l2, cb2), top: t2), io: edstate.Io(..st.io, chg: 1))
+}
+
+// ---- §5.1 B4: `^` (first non-blank byte of the line) ----------------------
+
+// The first byte of the line that is neither ' ' nor '\t'; a line that is
+// all-blank (or empty, including the implicit trailing empty line) stops at
+// the line END — the same column family as `$` (the byte length, i.e. the
+// position of the "\n" / the end of the buffer). The scan never crosses the
+// line: a `\n` can only appear at the line end.
+pub fn do_caret(st : edstate.Editor) {
+  let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
+  edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l, fns(edstate.line_at(st.doc.body, l), 0)))
+}
+
+pub fn fns(ln, i) {
+  if i >= str.length(ln) {
+    i
+  } else {
+    let c = str.char_at(ln, i)
+    if c == 32 {
+      fns(ln, i + 1)
+    } else {
+      if c == 9 {
+        fns(ln, i + 1)
+      } else {
+        i
+      }
+    }
+  }
+}
+
+// ---- NORMAL key ids (§5.1 closed list; anything else -> 0 = ignore) ------
+
+// The normal-mode key table: a key's id IS its 1-based position here, so
+// adding a key means appending one character. `w` and `e` share id 5 — which
+// of the two motions runs is decided by the char in normal_ch.
+pub fn key_id(ch) {
+  if str.eq(ch, "e") {
+    5
+  } else {
+    if str.length(ch) == 1 { key_scan("hjklwb0$gxiaunG:/dpo^vV*@|cIAO123456789fFtT;,%{}.NKy?", str.char_at(ch, 0), 0) } else { 0 }
+  }
+}
+
+fn key_scan(t, c, i) {
+  if i >= str.length(t) {
+    0
+  } else {
+    if str.char_at(t, i) == c { i + 1 } else { key_scan(t, c, i + 1) }
+  }
+}
+
+pub fn is_gch(ev) {
+  match ev {
+    input.KeyCh(c) -> str.eq(c, "g")
+    _ -> false
+  }
+}
+
+// ---- B2: the NORMAL count prefix -----------------------------------------
+//
+// The pending digits ARE `Cmd.cmdin` while the mode is NORMAL (no sixth Cmd
+// field, so no other state splits its meaning). The renderer echoes ci on the
+// command line; `count_next` above is the only place that appends, cancels or
+// consumes it. All consumers receive the already-parsed value as `n`.
+pub fn count_active(ci) { str.length(ci) > 0 }
+
+// Start a fresh prefix with one digit; one frame so the echo is visible.
+pub fn count_begin(st : edstate.Editor, ch) {
+  edstate.ed_cmd(st, st.cmd.mode, ch, st.cmd.pend)
+}
+
+pub fn is_count_digit(ch) {
+  list.member(ch, ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+}
+
+// The value is only an upper-bound input for clamps/repeats; cap it well past
+// any buffer size so a very long digit run cannot overflow or spin.
+pub fn count_value(ci) { if str.length(ci) == 0 { 1 } else { count_walk(ci, 0) } }
+
+fn count_walk(ci, v) {
+  if str.length(ci) == 0 {
+    v
+  } else {
+    let d = str.char_at(ci, 0) - 48
+    let v2 = if v >= 100000 { 100000 } else { v * 10 + d }
+    count_walk(str.substr(ci, 1, str.length(ci) - 1), v2)
+  }
+}
+
+// pend_head: the ONE reader of a pending prefix's first char ("" = nothing
+// pending). Every prefix test and echo goes through it, so no reader has to
+// know that the slot is a string or decode a bare codepoint.
+pub fn pend_head(pd) { if str.length(pd) > 0 { str.substr(pd, 0, 1) } else { "" } }
+
+// ---- B4: intraline find / paragraph / bracket motion ---------------------
+//
+// Cmd.pend is the ONE prefix slot. Its encodings:
+//   ""            no prefix
+//   "g" / "g@r"   waiting for gg / ge (the @r suffix parks the last find)
+//   "f" / "3f@r"  waiting for the f/F/t/T argument, with B2's digits in cmdin
+//   "@f:x"        the last find record (direction + target byte)
+// So the char-wait is a single state machine (find_next below), and B2's
+// count_value is the only count reader even here.
+pub fn is_find_key(ch) { list.member(ch, ["f", "F", "t", "T"]) }
+pub fn is_find_pending(pd) { is_find_key(pend_head(pd)) }
+pub fn is_g_pending(pd) { str.eq(pend_head(pd), "g") }
+pub fn is_ech(ev) {
+  match ev {
+    input.KeyCh(c) -> str.eq(c, "e")
+    _ -> false
+  }
+}
+pub fn find_rec(pd) {
+  if str.length(pd) >= 4 && str.char_at(pd, 0) == 64 && str.char_at(pd, 2) == 58 { pd } else { "" }
+}
+pub fn make_find_rec(kind, target) { "@" <> kind <> ":" <> target }
+pub fn rec_kind(rec) { str.substr(rec, 1, 1) }
+pub fn rec_target(rec) { str.substr(rec, 3, str.length(rec) - 3) }
+pub fn reverse_kind(kind) {
+  if str.eq(kind, "f") { "F" } else {
+    if str.eq(kind, "F") { "f" } else {
+      if str.eq(kind, "t") { "T" } else { "t" }
+    }
+  }
+}
+// ---- %: pure bracket counting, across lines, no language awareness ------
+fn is_br(c) { c == 40 || c == 41 || c == 91 || c == 93 || c == 123 || c == 125 }
+fn br_close(c) { if c == 40 { 41 } else { if c == 91 { 93 } else { if c == 123 { 125 } else { 0 } } } }
+fn br_open(c) { if c == 41 { 40 } else { if c == 93 { 91 } else { if c == 125 { 123 } else { 0 } } } }
+
+fn find_br_at(ln, i, n) {
+  if i >= n { -1 } else { if is_br(str.char_at(ln, i)) { i } else { find_br_at(ln, i + 1, n) } }
+}
+
+fn br_fwd(b, i, op, cl, dep) {
+  if i >= str.length(b) { -1 } else {
+    let c = str.char_at(b, i)
+    if c == op { br_fwd(b, i + 1, op, cl, dep + 1) } else {
+      if c == cl { if dep == 1 { i } else { br_fwd(b, i + 1, op, cl, dep - 1) } }
+      else { br_fwd(b, i + 1, op, cl, dep) }
+    }
+  }
+}
+
+fn br_back(b, i, cl, op, dep) {
+  if i < 0 { -1 } else {
+    let c = str.char_at(b, i)
+    if c == cl { br_back(b, i - 1, cl, op, dep + 1) } else {
+      if c == op { if dep == 1 { i } else { br_back(b, i - 1, cl, op, dep - 1) } }
+      else { br_back(b, i - 1, cl, op, dep) }
+    }
+  }
+}
+
+fn match_br(b, pos) {
+  let c = str.char_at(b, pos)
+  let cl = br_close(c)
+  if cl > 0 { br_fwd(b, pos + 1, c, cl, 1) } else {
+    let op = br_open(c)
+    if op > 0 { br_back(b, pos - 1, c, op, 1) } else { -1 }
+  }
+}
+
+pub fn percent_n(b, l, cb, k) {
+  if k <= 0 { -1 } else {
+    let st = find_br_at(edstate.line_at(b, l), cb, str.length(edstate.line_at(b, l)))
+    if st < 0 { -1 } else {
+      let pos = edstate.abs_of(b, l, st)
+      let m = match_br(b, pos)
+      if m < 0 { -1 } else {
+        if k <= 1 { m } else {
+          let lb = edstate.lb_of(b, m)
+          percent_n(b, car(lb), car(cdr(lb)), k - 1)
+        }
+      }
+    }
+  }
+}
+
+pub fn do_percent(st : edstate.Editor, k) {
+  let lb = edstate.lb_of(st.doc.body, st.doc.dot)
+  let nd = percent_n(st.doc.body, car(lb), car(cdr(lb)), k)
+  if nd < 0 { edstate.ed_chg(st) } else { edstate.ed_move(st, st.doc.buf, nd) }
+}
+
+// ---- ge: e's mirror, sharing is_word/ewpos/epos --------------------------
+fn gepos(s, off) {
+  if off <= 0 { 0 } else {
+    let p = edstate.bpos(s, off)
+    let e = epos(s, p)
+    if e < off { e } else {
+      let p2 = edstate.bpos(s, p)
+      if p2 >= p { off } else { epos(s, p2) }
+    }
+  }
+}
+
+pub fn gepos_n(s, off, n) {
+  if n <= 0 { off } else {
+    let nx = gepos(s, off)
+    if nx == off { off } else { gepos_n(s, nx, n - 1) }
+  }
+}
+
+// ---- { / }: paragraphs are blocks split by empty lines -------------------
+fn para_end(b, l, nn) {
+  if l + 1 >= nn { l } else {
+    if str.eq(edstate.line_at(b, l + 1), "") { l } else { para_end(b, l + 1, nn) }
+  }
+}
+fn next_nonempty(b, i, nn) {
+  if i >= nn { -1 } else {
+    if str.eq(edstate.line_at(b, i), "") { next_nonempty(b, i + 1, nn) } else { i }
+  }
+}
+fn para_start(b, l) {
+  if l <= 0 { 0 } else {
+    if str.eq(edstate.line_at(b, l - 1), "") { l } else { para_start(b, l - 1) }
+  }
+}
+fn prev_empty(b, i) {
+  if i < 0 { -1 } else {
+    if str.eq(edstate.line_at(b, i), "") { i } else { prev_empty(b, i - 1) }
+  }
+}
+
+fn para_once(b, off, forward) {
+  let lb = edstate.lb_of(b, off)
+  let l = car(lb)
+  let nn = edstate.nlines(b)
+  if forward == 1 {
+    let e = para_end(b, l, nn)
+    let j = next_nonempty(b, e + 1, nn)
+    if j < 0 { edstate.abs_of(b, nn - 1, 0) } else { edstate.abs_of(b, j, 0) }
+  } else {
+        let s = para_start(b, l)
+    // s-1 is the empty line CLOSED at the start of this paragraph; the one
+    // that matters is the empty line BEFORE it, otherwise `{` lands on s.
+    let g = prev_empty(b, s - 2)
+    if g < 0 { edstate.abs_of(b, 0, 0) } else { edstate.abs_of(b, g + 1, 0) }
+  }
+}
+
+pub fn para_n(b, off, forward, k) {
+  if k <= 0 { -1 } else {
+    let nd = para_once(b, off, forward)
+    if nd < 0 { -1 } else { if k <= 1 { nd } else { para_n(b, nd, forward, k - 1) } }
+  }
+}
+
+pub fn do_para(st : edstate.Editor, forward, k) {
+  let nd = para_n(st.doc.body, st.doc.dot, forward, k)
+  if nd < 0 { edstate.ed_chg(st) } else { edstate.ed_move(st, st.doc.buf, nd) }
+}
+
+// Repeated single-dimension motions: computed in one handler, then rendered
+// once (50j = one frame). Each stops at the natural boundary.
+pub fn back_n(ln, cb, n) {
+  if n <= 0 || cb <= 0 { cb } else { back_n(ln, edstate.back_char(ln, cb), n - 1) }
+}
+
+pub fn fwd_n(ln, cb, n) {
+  if n <= 0 || cb >= str.length(ln) {
+    cb
+  } else {
+    let nx = cb + edstate.step_w(ln, cb)
+    fwd_n(ln, if nx > str.length(ln) { str.length(ln) } else { nx }, n - 1)
+  }
+}
+
+pub fn wpos_n(s, off, n) {
+  if n <= 0 { off } else {
+    let nx = edstate.wpos(s, off)
+    if nx == off { off } else { wpos_n(s, nx, n - 1) }
+  }
+}
+
+pub fn bpos_n(s, off, n) {
+  if n <= 0 { off } else {
+    let nx = edstate.bpos(s, off)
+    if nx == off { off } else { bpos_n(s, nx, n - 1) }
+  }
+}
+
+pub fn epos_n(s, off, n) {
+  if n <= 0 { off } else {
+    let nx = epos(s, off)
+    if nx == off { off } else { epos_n(s, nx, n - 1) }
+  }
+}
+
+// Byte width of up to `n` whole display chars from dot on its line (0 at eol).
+// `d`/`x` and `c` share this so a count never crosses a line boundary.
+pub fn ch_width_n(b, d, n) {
+  if n <= 0 { 0 } else {
+    let lb = edstate.lb_of(b, d)
+    let ln = edstate.line_at(b, car(lb))
+    let cb = car(cdr(lb))
+    if cb >= str.length(ln) { 0 } else { fwd_n(ln, cb, n) - cb }
+  }
+}
+
+// `p` with a count: one BInsert of n copies, so it stays ONE undo transaction.
+pub fn paste_text(txt, lw, n) {
+  if n <= 1 { txt } else {
+    let sep = if lw == 1 && str.length(txt) > 0 && str.char_at(txt, str.length(txt) - 1) != 10 { "\n" } else { "" }
+    txt <> paste_more(txt <> sep, n - 1)
+  }
+}
+
+fn paste_more(piece, k) {
+  if k <= 0 { "" } else { piece <> paste_more(piece, k - 1) }
+}
+
+// ---- M1-T2: the dot VALUE (design §4.7.3) ---------------------------------
+//
+// The state keeps the pair (dot, sel) in the doc group: `dot` is the byte offset
+// of the MOVING end (the cursor — every motion, the viewport and the Screen
+// already speak byte offsets, so it stays an int), `sel` (app/win.ta's `Sel`)
+// carries the anchor and the granularity marker. The §4.7.3 value domain is the
+// projection of that pair:
+//
+//   Cur(cur)               -- sel = SelNone: a bare cursor, nothing selected
+//   Range(anchor, cur, ln) -- sel = SelChar/SelLine: a range; ln = 1 iff linewise
+//
+// Every consumer reads a range through dot_of/sel_lo/sel_hi/sel_spans, so "dot
+// is a value, not a position" is one function here and not a convention spread
+// over the handlers (`@`/`|` of M1-T3/T4 will read dot_of, not the fields).
+pub type Dot {
+  Cur(cur: Int)
+  Range(anchor: Int, cur: Int, line: Int)
+}
+
+pub fn dot_of(d, sl) {
+  match sl {
+    win.SelNone -> Cur(d)
+    win.SelChar(a) -> Range(a, d, 0)
+    win.SelLine(a) -> Range(a, d, 1)
+  }
+}
+
+// sel_lo / sel_hi: the selected byte range [lo, hi) of the body, both rounded to
+// CHARACTER boundaries (design §4.7.3 端点对齐):
+//   * charwise  — inclusive at both ends (vim visual): the char under the moving
+//     end is part of the selection, so hi steps past that whole char.
+//   * linewise  — both ends aligned to whole lines: lo is the first byte of its
+//     line, hi is the first byte AFTER the last line's "\n". A last line without
+//     a trailing "\n" just ends at the end of the body (no newline is invented).
+//   * MULTIBYTE — an endpoint that lands inside a UTF-8 char (a continuation
+//     byte, 128..191) rounds DOWN to its char's first byte at the low end and UP
+//     past its char's last byte at the high end, so a selection never contains
+//     half a char and the Screen never sees a mid-char offset.
+pub fn sel_lo(b, dt) {
+  match dt {
+    Cur(_) -> 0 - 1
+    Range(a, c, ln) ->
+      if ln == 1 {
+        edstate.abs_of(b, car(edstate.lb_of(b, edstate.mi(a, c))), 0)
+      } else {
+        ch_lo(b, edstate.mi(a, c))
+      }
+  }
+}
+
+pub fn sel_hi(b, dt) {
+  match dt {
+    Cur(_) -> 0 - 1
+    Range(a, c, ln) ->
+      if ln == 1 {
+        let l1 = car(edstate.lb_of(b, ma(a, c)))
+        if l1 + 1 >= edstate.nlines(b) { str.length(b) } else { edstate.abs_of(b, l1 + 1, 0) }
+      } else {
+        let e = ch_hi(b, ch_lo(b, ma(a, c)) + 1)
+        edstate.mi(e, str.length(b))
+      }
+  }
+}
+
+// The pinned range [lo, hi), or nil for "no selection": a bare cursor, or an
+// extent that covers no bytes. It is the ONE place `lo < 0 || hi <= lo` is
+// spelled, so a reader asks for the range instead of two numbers and a test.
+pub fn sel_extent(b, dt) {
+  match dt {
+    Cur(_) -> nil
+    Range(_, _, _) -> {
+      let lo = sel_lo(b, dt)
+      let hi = sel_hi(b, dt)
+      if lo < 0 || hi <= lo { nil } else { cons(lo, cons(hi, nil)) }
+    }
+  }
+}
+
+// the visible part of the selection, one entry per body line: SelSpan is
+// screen.ta's (abs line, byte range inside that line). The "\n" that a linewise
+// range includes has no cell, so it never appears in a span; an empty line
+// yields an empty span, which screen.ta draws as no run at all.
+pub fn sel_spans(b, dt) {
+  match sel_extent(b, dt) {
+    nil -> nil
+    cons(lo, cons(hi, _)) -> {
+      let l0 = car(edstate.lb_of(b, lo))
+      let l1 = car(edstate.lb_of(b, hi - 1))
+      spans_walk(b, l0, l1, lo, hi)
+    }
+  }
+}
+
+fn spans_walk(b, l, l1, lo, hi) {
+  let bol = edstate.abs_of(b, l, 0)
+  let ll = str.length(edstate.line_at(b, l))
+  let s0 = if lo > bol { lo - bol } else { 0 }
+  let e0 = if l == l1 { hi - bol } else { ll }
+  let e1 = if e0 > ll { ll } else { e0 }
+  let here = if e1 > s0 { cons(screen.SelSpan(l, s0, e1), nil) } else { nil }
+  if l >= l1 {
+    here
+  } else {
+    list.append(here, spans_walk(b, l + 1, l1, lo, hi))
+  }
+}
+
+// ch_lo: first byte of the char holding byte p (a continuation byte rounds down;
+// a char start, 0 and the end of the body are already boundaries).
+fn ch_lo(b, p) {
+  if p <= 0 {
+    0
+  } else {
+    if p >= str.length(b) {
+      str.length(b)
+    } else {
+      if edstate.is_cont(str.char_at(b, p)) { ch_lo(b, p - 1) } else { p }
+    }
+  }
+}
+
+// ch_hi: the next char boundary at or after p (mirror of ch_lo: walks forward
+// over continuation bytes). Used to step past the char under an inclusive end.
+fn ch_hi(b, p) {
+  if p <= 0 {
+    0
+  } else {
+    if p >= str.length(b) {
+      str.length(b)
+    } else {
+      if edstate.is_cont(str.char_at(b, p)) { ch_hi(b, p + 1) } else { p }
+    }
+  }
+}
+
+pub fn ma(a, c) { if a > c { a } else { c } }
+
+// ---- M1-T2: the three selection entries (design §4.7.3, §5.1) -------------
+//
+// All three ONLY write dot: no BufMsg of any kind is sent, so the body — and its
+// sha256 — cannot change (`cg := 1` draws exactly one frame, the §4.4 discipline
+// every cursor key already follows).
+
+// `v` (line = 0) / `V` (line = 1): SelNone -> start a range anchored at the
+// cursor; any existing range -> exit to Cur (the dot stays on the MOVING end,
+// which is where vim leaves the cursor too).
+pub fn sel_start(st : edstate.Editor, line) {
+  let sl2 = match st.doc.sel {
+    win.SelNone -> if line == 1 { win.SelLine(st.doc.dot) } else { win.SelChar(st.doc.dot) }
+    _ -> win.SelNone
+  }
+  edstate.ed_sel(st, sl2)
+}
+
+// Esc in NORMAL mode with a range: back to Cur, one frame. With no range the key
+// keeps its old meaning (absorbed, no frame — the pre-T2 behaviour, so every
+// pre-T2 frame count stands).
+pub fn sel_esc(st : edstate.Editor) {
+  match st.doc.sel {
+    win.SelNone -> st
+    _ -> edstate.ed_sel(st, win.SelNone)
+  }
+}
+
+// `*` ExpandDot: one key, the smart expansion of §4.7.3. Already a Range => the
+// range is left ALONE (no second expansion, no guessing); nothing to expand =>
+// the dot does not move either (a defined no-op that still draws one frame).
+pub fn sel_expand(st : edstate.Editor) {
+  match st.doc.sel {
+    win.SelNone -> match expand_sel(st.doc.body, st.doc.dot, fileio.is_dir(st.doc.path)) {
+      Exp(a, d2) -> edstate.ed_sel(edstate.ed_dot(st, d2), win.SelChar(a))
+      ExpNone -> edstate.ed_chg(st)
+    }
+    _ -> edstate.ed_chg(st)
+  }
+}
+
+// The object at the cursor, in the order of §4.7.3: a blank-delimited token that
+// is a PATH or a URL (both contain "/"; a trailing ":addr" stays inside the
+// token) first, then an enclosing delimiter pair on the line, then the word
+// under the cursor ([A-Za-z0-9_-]). Nothing matches => ExpNone, i.e. a cursor on
+// blank space expands to nothing at all (the dot does not move either).
+//
+// The result carries BOTH ends: a charwise range is (anchor = first byte,
+// dot = the LAST CHARACTER of the object), because the range's other end IS the
+// cursor (§4.7.3's single dot value) — so `*` sets the pair and never invents a
+// third piece of state.
+pub type Exp {
+  Exp(anchor: Int, dot: Int)
+  ExpNone
+}
+
+// The third argument marks a directory listing: there every bare filename is
+// a path, so the whole blank-delimited token is the object (`design.md` must
+// not collapse to `design`). Regular buffers keep the §4.7.3 word fallback.
+pub fn expand_sel(b, d, dirview) {
+  let lb = edstate.lb_of(b, d)
+  let l = car(lb)
+  let ln = edstate.line_at(b, l)
+  let cb = car(cdr(lb))
+  match token_of(ln, cb) {
+        Tok(t0, t1) ->
+      if dirview == 1 || has_slash(ln, t0, t1) { Exp(edstate.abs_of(b, l, t0), edstate.abs_of(b, l, ch_lo(ln, t1 - 1))) } else { pair_or_word(b, ln, l, cb) }
+
+    NoTok -> pair_only(b, ln, l, cb)
+  }
+}
+
+// A cursor on BLANK space expands to nothing (§4.7.3: "空白处 => 不动"): the word
+// fallback is only for a cursor that sits on a non-blank token, so `*` on the
+// space between two words is a no-op instead of silently grabbing the word to
+// the left.
+fn pair_only(b, ln, l, cb) {
+  match pair_at(ln, cb) {
+    Tok(o, c) ->
+      if c - o > 1 { Exp(edstate.abs_of(b, l, o + 1), edstate.abs_of(b, l, ch_lo(ln, c - 1))) } else { ExpNone }
+    NoTok -> ExpNone
+  }
+}
+
+// the blank-delimited token around byte `cb` of one line ("no token" when the
+// cursor is on blank space: blank means space, tab, or past the end of the line)
+fn token_of(ln, cb) {
+  let n = str.length(ln)
+  if cb >= n {
+    NoTok
+  } else {
+    if is_blank(str.char_at(ln, cb)) { NoTok } else { Tok(tok_lo(ln, cb), tok_hi(ln, cb, n)) }
+  }
+}
+
+fn tok_lo(ln, i) {
+  if i <= 0 {
+    0
+  } else {
+    if is_blank(str.char_at(ln, i - 1)) { i } else { tok_lo(ln, i - 1) }
+  }
+}
+
+fn tok_hi(ln, i, n) {
+  if i >= n {
+    n
+  } else {
+    if is_blank(str.char_at(ln, i)) { i } else { tok_hi(ln, i + 1, n) }
+  }
+}
+
+fn is_blank(c) { if c == 32 { true } else { c == 9 } }
+
+// a token is a path/URL iff it contains "/" — `src/a.ta`, `/tmp/x`, `a:12`,
+// `https://x/y`. The ":addr" suffix needs no rule of its own: it is inside the
+// token, so it is inside the selection (`@` in M1-T3 is the one that interprets
+// it). A bare `x.txt` has no "/" and expands as a word instead.
+fn has_slash(ln, i, t1) {
+  if i >= t1 {
+    false
+  } else {
+    if str.char_at(ln, i) == 47 { true } else { has_slash(ln, i + 1, t1) }
+  }
+}
+
+// delimiters first (`"` `'` `(` `[` `{` `<` in that order, innermost pair of the
+// kind that has one), then the word under the cursor. Both ends stay inside the
+// line, so `*` never selects across a line break.
+fn pair_or_word(b, ln, l, cb) {
+  let p = pair_at(ln, cb)
+  match p {
+    Tok(o, c) ->
+      if c - o > 1 {
+        // the INSIDE of the pair: `"foo bar"` on `f` selects `foo bar`
+        Exp(edstate.abs_of(b, l, o + 1), edstate.abs_of(b, l, ch_lo(ln, c - 1)))
+      } else {
+        word_at(b, ln, l, cb)
+      }
+    NoTok -> word_at(b, ln, l, cb)
+  }
+}
+
+fn word_at(b, ln, l, cb) {
+  let n = str.length(ln)
+  let i = if cb < n && is_wobj(str.char_at(ln, cb)) { cb } else { cb - 1 }
+  if i < 0 || i >= n {
+    ExpNone
+  } else {
+    if is_wobj(str.char_at(ln, i)) {
+      let w0 = wob_lo(ln, i)
+      let w1 = wob_hi(ln, i, n)
+      Exp(edstate.abs_of(b, l, w0), edstate.abs_of(b, l, ch_lo(ln, w1 - 1)))
+    } else {
+      ExpNone
+    }
+  }
+}
+
+// the §4.7.3 word class of `*`: [A-Za-z0-9_-]
+fn is_wobj(c) { if c == 45 { true } else { edstate.is_word(c) } }
+
+fn wob_lo(ln, i) {
+  if i <= 0 {
+    0
+  } else {
+    if is_wobj(str.char_at(ln, i - 1)) { wob_lo(ln, i - 1) } else { i }
+  }
+}
+
+fn wob_hi(ln, i, n) {
+  if i >= n {
+    n
+  } else {
+    if is_wobj(str.char_at(ln, i)) { wob_hi(ln, i + 1, n) } else { i }
+  }
+}
+
+// the innermost enclosing pair of one of the six delimiter kinds, as the columns
+// of its two delimiters: quotes pair up left to right (vim's naive reading),
+// brackets nest. `cb` on a delimiter counts as inside that pair, so `*` works
+// with the cursor on the quote (as `vi"` does).
+fn pair_at(ln, cb) {
+  // one row per delimiter kind, scanned the same way; the innermost of the
+  // six wins (best_pair already picks the first one that encloses `cb`).
+  let n = str.length(ln)
+  let kinds = [quote_pairs(ln, 0, n, 34, 0 - 1, nil),
+               quote_pairs(ln, 0, n, 39, 0 - 1, nil),
+               br_pairs(ln, 0, n, 40, 41, nil, nil),
+               br_pairs(ln, 0, n, 91, 93, nil, nil),
+               br_pairs(ln, 0, n, 123, 125, nil, nil),
+               br_pairs(ln, 0, n, 60, 62, nil, nil)]
+  list.foldl(innermost, NoTok, list.map(fn(ps) { best_pair(ps, cb) }, kinds))
+}
+
+// every quote pair of one kind on the line, left to right
+fn quote_pairs(ln, i, n, q, open, acc) {
+  if i >= n {
+    list.reverse(acc)
+  } else {
+    if str.char_at(ln, i) == q {
+      if open < 0 {
+        quote_pairs(ln, i + 1, n, q, i, acc)
+      } else {
+        quote_pairs(ln, i + 1, n, q, 0 - 1, cons(Tok(open, i), acc))
+      }
+    } else {
+      quote_pairs(ln, i + 1, n, q, open, acc)
+    }
+  }
+}
+
+// every bracket pair of one kind on the line, innermost nesting included
+fn br_pairs(ln, i, n, o, c, stk, acc) {
+  if i >= n {
+    list.reverse(acc)
+  } else {
+    if str.char_at(ln, i) == o {
+      br_pairs(ln, i + 1, n, o, c, cons(i, stk), acc)
+    } else {
+      if str.char_at(ln, i) == c {
+        match stk {
+          nil -> br_pairs(ln, i + 1, n, o, c, nil, acc)
+          cons(h, t) -> br_pairs(ln, i + 1, n, o, c, t, cons(Tok(h, i), acc))
+        }
+      } else {
+        br_pairs(ln, i + 1, n, o, c, stk, acc)
+      }
+    }
+  }
+}
+
+fn best_pair(pairs, cb) {
+  match pairs {
+    nil -> NoTok
+    cons(p, t) -> match p {
+      Tok(o, c) -> if o <= cb && cb <= c { p } else { best_pair(t, cb) }
+    }
+  }
+}
+
+// the smaller of two enclosing pairs (nil = none) — the innermost wins
+fn innermost(a, b) {
+  match a {
+    NoTok -> b
+    Tok(o1, c1) -> match b {
+      NoTok -> a
+      Tok(o2, c2) -> if c2 - o2 < c1 - o1 { b } else { a }
+    }
+  }
+}
+fn ewalk(s, i, n, inw, last) {
+  if i >= n { last } else {
+    if edstate.is_word(str.char_at(s, i)) {
+      ewalk(s, i + 1, n, 1, i)
+    } else {
+      if inw == 1 { last } else { ewalk(s, i + 1, n, 0, last) }
+    }
+  }
+}
+
+fn epos(s, off) {
+  let n = str.length(s)
+  if n == 0 { off } else {
+    let i = if edstate.is_word(str.char_at(s, off)) { off + 1 } else { off }
+    ewalk(s, i, n, 0, n - 1)
+  }
+}
