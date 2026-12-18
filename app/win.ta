@@ -74,26 +74,14 @@ pub type Win {
 // the viewport to restore when no window displays the buffer any more. Windows
 // only carry `bufs: Pid`; two windows may show one pid (twin views).
 pub type BufEnt {
-  BufEnt(bid: Int, pid: Pid, path: String, isout: Int, dirty: Int, lines, dot: Int, top: Int, lft: Int, sel: Sel, ae: String, cf: Int)
+  BufEnt(bid: Int, pid: Pid, path: String, isout: Int, dirty: Int, lines: List(String), dot: Int, top: Int, lft: Int, sel: Sel, ae: String, cf: Int)
 }
 
-pub fn ent_pid(e) {
-  match e {
-    BufEnt(_, p, _, _, _, _, _, _, _, _, _, _) -> p
-  }
-}
+pub fn ent_pid(e : BufEnt) { e.pid }
 
-pub fn ent_bid(e) {
-  match e {
-    BufEnt(b, _, _, _, _, _, _, _, _, _, _, _) -> b
-  }
-}
+pub fn ent_bid(e : BufEnt) { e.bid }
 
-pub fn ent_dirty(e) {
-  match e {
-    BufEnt(_, _, _, _, d, _, _, _, _, _, _, _) -> d
-  }
-}
+pub fn ent_dirty(e : BufEnt) { e.dirty }
 
 // The registry is append-only: bids are creation indices, never MRU, never
 // reused. `buf_add` returns the extended list; the caller keeps the pid.
@@ -165,27 +153,19 @@ pub fn buf_put_view(br, pid, path, isout, dirty, lines, dot, top, lft, sel, ae, 
   }
 }
 
-pub fn buf_set_path(br, pid, path) {
+pub fn buf_set_path(br : List(BufEnt), pid, path) {
   match br {
     nil -> nil
-    cons(e, tl) -> match e {
-      BufEnt(b, p, _, io, d, ls, dot, tp, lf, sl, ac, cf) ->
-        if p == pid {
-          cons(BufEnt(b, p, path, io, d, ls, dot, tp, lf, sl, ac, cf), tl)
-        } else { cons(e, buf_set_path(tl, pid, path)) }
-    }
+    cons(e, tl) ->
+      if e.pid == pid { cons(BufEnt(..e, path: path), tl) } else { cons(e, buf_set_path(tl, pid, path)) }
   }
 }
 
-pub fn buf_set_dirty(br, pid, dirty) {
+pub fn buf_set_dirty(br : List(BufEnt), pid, dirty) {
   match br {
     nil -> nil
-    cons(e, tl) -> match e {
-      BufEnt(b, p, pa, io, _, ls, d, tp, lf, sl, ac, cf) ->
-        if p == pid {
-          cons(BufEnt(b, p, pa, io, dirty, ls, d, tp, lf, sl, ac, cf), tl)
-        } else { cons(e, buf_set_dirty(tl, pid, dirty)) }
-    }
+    cons(e, tl) ->
+      if e.pid == pid { cons(BufEnt(..e, dirty: dirty), tl) } else { cons(e, buf_set_dirty(tl, pid, dirty)) }
   }
 }
 
@@ -206,28 +186,16 @@ pub type Geo {
   Geo(y: Int, x: Int, h: Int, w: Int)
 }
 
-pub fn wid_of(w) {
-  match w {
-    Win(id, _, _, _, _, _, _, _, _, _, _, ae, _, _) -> id
-  }
-}
+pub fn wid_of(w : Win) { w.wid }
 
 // M3.5: `lft` is viewport state (the horizontal sibling of `top`). It lives
 // on the window record and is never derived from dot or shared between trees.
-pub fn lft_of(w) {
-  match w {
-    Win(_, _, _, _, _, lf, _, _, _, _, _, _, _, _) -> lf
-  }
-}
+pub fn lft_of(w : Win) { w.lft }
 
 // M3.5: total line count of the window's `lines` snapshot, computed ONCE when
 // that snapshot is built. The render path reads it in O(1) — never scans the
 // whole buffer to size the line-number gutter.
-pub fn ntot_of(w) {
-  match w {
-    Win(_, _, _, _, _, _, _, _, _, _, _, _, n, _) -> n
-  }
-}
+pub fn ntot_of(w : Win) { w.ntot }
 
 // Constructor used where a fresh `lines` snapshot is built: fold the line
 // count into the record at that point (the only O(n) pass for that snapshot).

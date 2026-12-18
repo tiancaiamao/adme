@@ -1,6 +1,10 @@
 #!/bin/sh
-# test/tty_launcher_cwd.sh — CLI paths are relative to the CALLER's cwd,
-# not to the repo root the launcher must cd into for cwd-relative dlopen.
+# test/tty_launcher_cwd.sh — CLI paths are relative to the CALLER's cwd, not to
+# the repo root the launcher must cd into for `app/main.tabc` and the compile
+# half. (The old reason given here — cwd-relative dlopen — is obsolete: since
+# upstream #653 tavm resolves C modules next to its own executable, see
+# docs/c-module.md §6.2. The assertion itself is about CLI path semantics and
+# is unaffected.)
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 adme="$here/scripts/adme"

@@ -1,0 +1,645 @@
+// app/edstate.ta — the editor's STATE (task A18: split out of app/editor.ta).
+//
+// Everything here is the data the editor actor carries plus the pure functions
+// that read or rebuild it: the five group types of design §4.2.1, the `Ed`
+// record that holds them, the rebuild-one-field helpers, the accessors, and
+// the content/byte helpers that sit on top of a body string. No render, no 9p,
+// no loop: the only actors reachable from here are the two `send`s the frame
+// FSM owns (`request`) and the undo-group settle a motion sends.
+//
+// The 9p write door (app/edfs.ta) and the editor actor (app/editor.ta) both
+// import this module; it imports neither of them.
+//
+// NOT here: EdMsg/EdNotice (sent by other actors, so they stay on the editor),
+// and the three 9p reply shapes WinRow/BufRow/Snapshot (13 files match them as
+// `editor.WinRow` — a type cannot be re-exported, so they stay where the
+// bridge and the tests already look for them).
+
+import "adme:app/buffer"
+import "adme:app/exec"
+import "adme:app/fileio"
+import "adme:app/input"
+import "adme:app/keyscfg"
+import "adme:app/view"
+import "adme:app/win"
+import "tinyactor:lib/list"
+import "tinyactor:lib/str"
+
+// BView snapshot size: everything (the editor mirrors the full content; a
+// line-count guard for very large files is a later task).
+const FULL_LINES = 1000000
+// Delete register for `p` (§5.1 R3): RegNone = nothing deleted yet (or the
+// register was never filled) -> `p` is a no-op; RegLine = linewise (dd),
+// RegChar = charwise (x) — the distinction selects where `p` inserts.
+pub type Reg {
+  RegNone
+  RegLine(text)
+  RegChar(text)
+}
+// Single ADT state. The fields are GROUPED into the five groups of design
+// §4.2.1, in its order cmd, doc, wins, msg, io, and the types name every one
+// of them, so a handler rebuilds the state by saying what it changes instead
+// of re-listing 37 slots:
+//
+//   Ed(..st, doc: Doc(..st.doc, dot: dot2), io: Io(..st.io, chg: 1))
+//
+// (the nested construction is `let`-bound first — a `..base` inside an
+// argument position crashes the runtime: tinyactor `tuple-ref out of range`.)
+//
+// One group is one state type:
+//
+//   group  type       fields                                        what it is
+//   cmd    CmdState   mode cmdin pend lead pat qsave                what the human is doing
+//   doc    DocState   body dot top path crlf dirty isout buf anchor sel the FOCUS window
+//   wins   WinsState  abv blw rows cols                             other windows + geom
+//   msg    MsgState   msg merr reg                                  status line + register
+//   io     IoState    snk ist epoch infl chg queue xp xq            actors + §4.4 frame FSM + the child
+//
+// The constructors keep the §4.2.1 group names (Cmd/Doc/Wins/Msg/Io); only the
+// TYPES carry the `State` suffix, because a local `type Cmd` would shadow the
+// imported app/cmd type of that name (E0005 non-exhaustive match on
+// cmd.parse's result).
+//
+// Group membership is authoritative in design §4.2.1 (new field => pick its
+// group there first). The short pattern variables keep the historical spelling,
+// one letter per field (the declarations above carry the same names as field
+// labels, so `Ed(..st, doc: …)` can name the one group it changes):
+//   mode m | cmdin ci | pend pd | lead wld | pat p | qsave qs
+//   body b | dot d | top t | path pa | crlf cf | dirty dy | isout wio
+//   buf bufs | anchor an | sel sl
+//   abv wab | blw wbl | rows rw | cols cc
+//   msg ms | merr mr | reg rg
+//   snk sn | ist ist | epoch ep | infl fl | chg cg | queue q
+//   xp = the exec actor's ExecLink (nil until EdExecLink arrives): the pid to
+//   send requests to, plus the flag path `:kill` writes (exec.link_pid /
+//   exec.link_flag, M1.1-FIX1). xq = the exec queue of XJob records: nil =
+//   nothing running, cons(job, rest) = job's child is running and rest is the
+//   FIFO waiting for it (M1-T1b; M1-T4 adds the replace fields — see XJob above
+//   x_request).
+// The group values a pattern carries unchanged are called cmd_st/doc_st/wins_st/
+// msg_st/io_st — not cmd/doc/…, because `cmd` is the imported app/cmd module
+// those arms call, and `io` is a field name of the `Win` type that the nested
+// `Win(..., ae)` patterns here bind.
+// reg is the delete register for `p` (§5.1 R3), see the Reg type above.
+//
+// M1-T1a window/leader tail (design §5.1 "M1 新增键位语义"):
+//   Wins.abv/blw — the windows ABOVE/BELOW the FOCUS window, nearest first
+//     (app/win.ta). The focus window's live state IS the `Doc` group
+//     (body/dot/top/path/crlf/dirty/isout/buf), so one record holds the focus
+//     window PLUS the list model of all the others; layout order =
+//     reverse(abv) ++ [focus] ++ blw. That is the single "current window =>
+//     current buffer/viewport" take-point (spec §2.4): every key handler above
+//     already reads and writes exactly these fields, so "the same key set on
+//     the focus window" needs no window test anywhere. A focus switch swaps
+//     this record's head fields with a Win record (app/win.ta) and nothing
+//     else moves.
+//   Cmd.lead — the open leader sequence: nil = none, cons(path, nil) = pending at
+//     `path` ("" right after `space`, "w" after `space w`, ... app/leader.ta).
+//   Doc.isout — 1 iff the FOCUS window is the `+output` buffer (a non-file
+//     identity: `:w` is refused, it never counts as dirty — do_write /
+//     any_file_dirty).
+pub type CmdState {
+  Cmd(mode : String, cmdin : String, pend : String, lead : List(String), pat : String, qsave : Int)
+}
+
+// M1-T2: the selection is the LAST field, next to dot/anchor — app/win.ta's `Sel`
+// (SelNone = dot is a Cur; SelChar/SelLine = dot is a Range, charwise/linewise).
+// `anchor` keeps its pre-T2 job (the pending dot after u / a reload); the
+// selection anchor lives in `sel`, so one slot never has two meanings.
+pub type DocState {
+  Doc(body : String, dot : Int, top : Int, path : String, crlf : Int, dirty : Int, isout : Int,
+    buf : Pid, anchor : Int, sel : win.Sel, ae : String)
+}
+
+// M2-T5 (design §4.7.8): `tree` is the split tree (app/win.ta's LTree — the
+// leaves carry the OTHER windows' records; the focus leaf holds the last
+// snapshot), `focus` is the focus window's `wid`, `rows/cols` the terminal
+// geometry (only stored values; the solver lives in the screen layer),
+// `park` the closed windows, `next` the wid dispenser (monotone, never
+// recycled). The M1 `abv`/`blw` zipper is gone — the layout order is the
+// DFS read order of `tree`, and every scan that needs the FOCUS window's
+// LIVE values goes through pane_list() below (doc replaces the focus leaf).
+// `mt` is the per-path mtime baseline list used by the `:w` / `:w!` conflict
+// check (§4.8): a list of MtEntry(path, mtime), global to the editor and
+// carried in Wins so a focus switch never loses a file's baseline.
+type MtEntry {
+  MtEntry(path: String, mt: Int)
+}
+
+pub type WinsState {
+  Wins(tree : win.LTree, focus : Int, rows : Int, cols : Int, park : List(win.Win), next : Int,
+    br : List(win.BufEnt), mt : List(MtEntry))
+}
+pub type FeedEv {
+  EvIn(e: input.Event)
+  // `e` is an EdMsg (app/editor.ta) and stays UNANNOTATED on purpose: EdMsg
+  // is sent BY other actors, so it lives on the editor, and naming it here
+  // would make this module import the one that imports it. Every use site
+  // still pins it (EvEd(EdOutput(..)) / match .. EvEd(e) -> handle_..).
+  EvEd(e)
+  EvEx(e: exec.ExecNote)
+}
+pub fn wrap_inputs(xs) {
+  match xs {
+    nil -> nil
+    cons(e, t) -> cons(EvIn(e), wrap_inputs(t))
+  }
+}
+
+pub type MsgState {
+  Msg(msg : String, merr : Int, reg : Reg)
+}
+
+pub type IoState {
+  Io(snk : Pid, ist : EdIst, epoch : Int, infl : Int, chg : Int, queue : List(FeedEv),
+    xp : exec.ExecLink, xq : List(XJob), ws : List(EvWatch))
+}
+
+// B3-2: `ist` still holds the input decoder state, but wrapped with the
+// startup-only key table, the inherited env and the send_keys depth guard.
+// All existing callers keep their arity; the editor reads the extras here.
+pub type EdIst {
+  EdIst(decoder : input.DState, cfg : keyscfg.Config, np : String, cli : String, depth : Int)
+}
+
+// M3-T4: one watcher per listening window. `ws` is nil until a client has a
+// suspended Tread; the editor checks it at the @/| decision point only.
+pub type EvWatch {
+  EvWatch(wid, from)
+}
+
+pub type Editor {
+  Ed(cmd : CmdState, doc : DocState, wins : WinsState, msg : MsgState, io : IoState)
+}
+// ---- mtime baseline registry (design §4.8) -------------------------------
+//
+// Keyed by PATH (not by window), so a focus switch, a split or a `:w <path>`
+// export cannot lose or corrupt a file's baseline. The list travels with the
+// Wins group: every state transition already carries `mt0` forward, so an
+// update made at a save lands in the next state without any message race.
+pub fn mt_start(path) {
+  if str.length(path) > 0 {
+    cons(MtEntry(path, fileio.path_mtime(path)), nil)
+  } else {
+    nil
+  }
+}
+
+pub fn mt_get(es, path) {
+  match es {
+    nil -> -1
+    cons(MtEntry(p, m), t) -> if str.eq(p, path) { m } else { mt_get(t, path) }
+    _ -> -1
+  }
+}
+
+pub fn mt_put(es, path, m) {
+  match es {
+    nil -> cons(MtEntry(path, m), nil)
+    cons(MtEntry(p, _), t) ->
+      if str.eq(p, path) { cons(MtEntry(path, m), t) } else { cons(car(es), mt_put(t, path, m)) }
+    _ -> cons(MtEntry(path, m), es)
+  }
+}
+
+// A state transition is an Ed rebuild that changes ONE thing. These do the
+// rebuild: a call site says which field it changes instead of re-listing
+// every slot (and can no longer put one in the wrong slot).
+pub fn ed_dot(st : Editor, dd) {
+  Ed(..st, doc: Doc(..st.doc, dot: dd))
+}
+
+// The selection is Doc.sel and nothing else: the three M1-T2 entries (v/V,
+// Esc, `*`) write the range with the same cg = 1 frame every cursor key draws
+// — and when the dot moves too it moves through ed_dot, not a second literal.
+pub fn ed_sel(st : Editor, sl2) {
+  Ed(..st, doc: Doc(..st.doc, sel: sl2), io: Io(..st.io, chg: 1))
+}
+
+// chg = 1: the window is dirty, the next settle paints it. Also the defined
+// no-op for "nothing to repeat / no bracket here / already at the first or
+// last paragraph": a pure repaint, no BufMsg, no undo transaction.
+pub fn ed_chg(st : Editor) {
+  Ed(..st, io: Io(..st.io, chg: 1))
+}
+
+// A NORMAL-mode motion: settle the undo group (BUndoSettle is THE update point
+// for a pending edit group, so any motion commits what came before it), then
+// repaint at the new dot.
+pub fn ed_move(st, bufs, dd) {
+  send(bufs, buffer.BUndoSettle)
+  ed_chg(ed_dot(st, dd))
+}
+
+// The doc's text became b2 with the dot at dd: dirty = 1, no selection, and
+// the chg = 1 every in-place buffer edit carries. This is the only shape a
+// buffer mutation has — an edit site says what changed, not the other 4 facts.
+pub fn ed_body(st : Editor, b2, dd) {
+  Ed(..st, doc: Doc(..st.doc, body: b2, dot: dd, dirty: 1, sel: win.SelNone), io: Io(..st.io, chg: 1))
+}
+
+// BUndo/BRedo are async: the request drops the anchor (the pending dot a
+// reload carries) and leaves cg = 0 — the BUndoned/BRedoned ack brings the new
+// body and paints the one frame. The `send` is the caller's line.
+pub fn ed_undo_req(st : Editor) {
+  Ed(..st, doc: Doc(..st.doc, anchor: -1), io: Io(..st.io, chg: 0))
+}
+
+// The minibuffer triple — mode, the typed line, and the pending prefix — is
+// Cmd's whole visible state: entering `:`/`/`/`?`/`|`, every keystroke inside
+// one, and leaving it are this one rebuild plus a repaint (chg = 1) that the
+// caller's `settle` turns into the frame.
+pub fn ed_cmd(st : Editor, m, ci, pd) {
+  Ed(..st, cmd: Cmd(..st.cmd, mode: m, cmdin: ci, pend: pd), io: Io(..st.io, chg: 1))
+}
+
+// The prefix state is Cmd.ci + Cmd.pd and nothing else. A key that only grows
+// or clears a prefix changes nothing on screen, so unlike ed_cmd this one
+// keeps chg (no frame) and leaves the minibuffer's mode alone.
+pub fn ed_prefix(st : Editor, ci2, pd2) {
+  Ed(..st, cmd: Cmd(..st.cmd, cmdin: ci2, pend: pd2))
+}
+
+// Adopt the current on-disk mtime after a 9p get/open/put: those paths write
+// the file directly, so their baseline must be just as fresh as after `:w`.
+pub fn wins_mt_set(st : Editor, path) {
+  let mt2 = mt_put(st.wins.mt, path, fileio.path_mtime(path))
+  Ed(..st, wins: Wins(..st.wins, mt: mt2))
+}
+// A change was applied this drain: request one frame (unless one is
+// already in flight — its drain will pick the change up). Three states have
+// nothing to settle — quitting, nothing changed, a frame already in flight —
+// so the guard is one condition, not three nested gates.
+pub fn settle(st : Editor) {
+  if str.eq(st.cmd.mode, "quit") || st.io.chg != 1 || st.io.infl == 1 {
+    st
+  } else {
+    request({
+      Ed(..st, io: Io(..st.io, chg: 0))
+    })
+  }
+}
+
+// Send one BView; bump epoch and mark in flight.
+pub fn request(st : Editor) {
+  send(st.doc.buf, buffer.BView(0, FULL_LINES, st.io.epoch + 1, self()))
+  Ed(..st, io: Io(..st.io, epoch: st.io.epoch + 1, infl: 1))
+}
+// Rebuild the focus leaf from the doc's live values. `win.win_new` resets the
+// byte counter to 0 — fine for a file, wrong for `+output`, whose next BInsert
+// uses that counter as its absolute offset. Keep the output leaf's nt/nb.
+pub fn win_refresh(tr : win.LTree, fw, bufs, lines, d, t, wio, pa, dy, cf, sl, ae) {
+  match win.get(tr, fw) {
+    cons(wcur, _) ->
+      if wcur.isout == 1 {
+        win.Win(..wcur, lines: lines, dot: d, top: t, dirty: dy, cf: cf, sel: sl)
+      } else {
+        win.win_new(wcur.wid, wcur.bufs, lines, d, t, wcur.lft, wcur.isout, pa, dy, cf, sl, ae)
+      }
+    nil -> win.win_new(fw, bufs, lines, d, t, win.tree_lft(tr, fw), wio, pa, dy, cf, sl, ae)
+  }
+}
+
+// `SPC w w | k | j | h | l`. 2 = next in DFS read order (wraps at the end of
+// the ring), 0/1 = geometric up/down, 3/4 = geometric left/right. All leave
+// through ONE path: the current window is written back into its tree leaf as
+// a Win record (`win.put`), the new focus wid is looked up (ring walk or
+// nearest-rectangle search over screen.geo), and apply_focus takes it. There
+// is no "if there is a window above" here and no two-window case; at an edge
+// the search answers the same wid — a DEFINED no-op that still draws one
+// frame (spec §2.2).
+// XJob = the request as sent, plus the replace bookkeeping (M1-T4):
+//   script = the command text (ExecReq's script / ExecReqIn's cmd),
+//   input  = the dot's bytes for XReplace ("" for XAppend),
+//   dest   = XAppend (`@`: stream to +output) | XReplace (`|`: stdout
+//            replaces the dot),
+//   lo/hi  = the byte range to replace at ExecExit time, pinned at request
+//            time (keys stay live while the child runs — the range is the
+//            one that was selected when the command was entered);
+//   acc    = the stdout chunks collected so far (XAppend never touches it);
+//   bu     = the buffer the range lives in, pinned at request time. The
+//            focus may move while the child runs (e.g. its stderr creates
+//            and focuses `+output`), and apply_focus rebinds the Doc's bufs
+//            to the newly focused buffer — without this field the
+//            replacement would land in `+output` instead of the text.
+pub type XJob {
+  // `kl` = `:kill` was asked for while this job ran (M1.1, design §4.7.4): the
+  // exit code of a TERMed child is 143 either way, so only this bit can tell
+  // `exec: killed` from the watchdog's `exec: timeout`.
+  // `wd` (B3-19) = the directory the child runs in, pinned at request time
+  // from the FOCUSED buffer (open_base_dir's table: file ⇒ its dir, directory
+  // view ⇒ the listed dir, pathless ⇒ "" and exec falls back to ADME_CWD).
+  // Queued jobs keep the directory they were typed in.
+  XJob(script, input, dest, lo, hi, acc, bu, wd, kl)
+}
+// the doc-side twin patch (§4.7.8 别漏 doc 侧): the focused branch of x_exit
+// already replaced the buffer in place and sent ONE BReplace; every tree
+// record still showing that buffer gets the SAME mirror/dot/dirty/selection
+// silently (its leaf is a snapshot anyway — pane_list replaces it while
+// focused — but the next apply_focus must not load a stale twin).
+pub fn sync_twin_tree(t, bu, ls2, dot2, dy2, cf2, ntot) {
+  win.map_leaves(fn(w) {
+    match w {
+      win.Win(_, bu2, _, _, _, _, io2, _, _, _, _, _, _, _) ->
+        if bu2 == bu {
+          win.Win(..w, lines: out_mirror(ls2, io2), dot: dot2, dirty: dy2, cf: cf2,
+            sel: win.SelNone, ntot: ntot)
+        } else {
+          w
+        }
+    }
+  }, t)
+}
+
+// the dy broadcast (§4.7.8): every ack that moves a buffer's dirty bit
+// (BUndone/BRedoned/BSaved) patches ALL tree records showing that buffer —
+// a stale twin must never outvote the truth in any_file_dirty.
+pub fn dy_sync_tree(t, bu, dy2) {
+  win.map_leaves(fn(w) {
+    match w {
+      win.Win(_, bu2, _, _, _, _, _, _, _, _, _, _, _, _) ->
+        if bu2 == bu {
+          win.Win(..w, dirty: dy2)
+        } else {
+          w
+        }
+    }
+  }, t)
+}
+
+// ExecErr(why): no child was started at all (spawn failure, unsupported
+// destination). The status line shows why, in the error style; the queue still
+// advances, because the failed request is done with.
+// `+output`'s leaf keeps lines newest-first so an append touches only the new
+// chunk. Readers reverse once, at the frame/snapshot boundary, never per chunk.
+pub fn out_mirror(ls, io) { if io == 1 { list.reverse(ls) } else { ls } }
+
+// a `+output` window is never shown as dirty (spec §2.5(6): derived content)
+pub fn file_dy(io, dy) {
+  if io == 1 { 0 } else { dy }
+}
+// ---- state accessors (ADT fields have no record selection) ----------------
+
+pub fn mode_of(st : Editor) { st.cmd.mode }
+
+// ---- M1-T1a accessors: the window tree and the focus' non-file identity ----
+
+// the window tree (Wins field 1)
+pub fn tree_of(st : Editor) { st.wins.tree }
+
+// the focus window's id (Wins field 2)
+pub fn focus_of(st : Editor) { st.wins.focus }
+
+// the open leader sequence: nil = none, cons(path, nil) = pending. The DEPTH is
+// the path string, so nesting is data and not another state field (spec §2.1.6).
+pub fn lead_of(st : Editor) { st.cmd.lead }
+
+// 1 iff the FOCUS window is the `+output` buffer — a buffer NAME identity
+// rather than a file path (spec §2.5(7))
+pub fn isout_of(st : Editor) { st.doc.isout }
+
+// how many windows the state holds; app/win.ta owns the arithmetic and the
+// layout, the editor never counts windows itself (spec §2.3(1))
+pub fn nwin_of(st) {
+  win.nleaves(tree_of(st))
+}
+
+// the focus pane's index in DFS layout order (= which pane owns the caret;
+// the same order screen.geo numbers the rectangles in)
+pub fn idx_of(st) {
+  win.idx(tree_of(st), focus_of(st))
+}
+
+pub fn rows_of(st : Editor) { st.wins.rows }
+
+pub fn cols_of(st : Editor) { st.wins.cols }
+
+pub fn pa_of(st : Editor) { st.doc.path }
+
+pub fn dy_of(st : Editor) { st.doc.dirty }
+
+pub fn ist_of(st : Editor) { st.io.ist.decoder }
+
+pub fn cfg_of(st : Editor) { st.io.ist.cfg }
+
+pub fn np_of(st : Editor) { st.io.ist.np }
+
+pub fn cli_of(st : Editor) { st.io.ist.cli }
+
+pub fn depth_of(st : Editor) { st.io.ist.depth }
+
+pub fn set_depth(st : Editor, depth) {
+  Ed(..st, io: Io(..st.io, ist: EdIst(..st.io.ist, depth: depth)))
+}
+
+pub fn infl_of(st : Editor) { st.io.infl }
+
+pub fn set_ist(st : Editor, dec) {
+  Ed(..st, io: Io(..st.io, ist: EdIst(..st.io.ist, decoder: dec)))
+}
+
+// ---- content helpers (byte-offset position model) -------------------------
+// lb_of: (line index, byte column) of absolute offset; abs_of: inverse.
+// Both walk \n runs; content never panics (empty content is one line).
+
+pub fn lb_of(s, off) {
+  lb_walk(s, off, 0, 0, 0)
+}
+
+fn lb_walk(s, off, i, l, start) {
+  if i >= off {
+    cons(l, cons(i - start, nil))
+  } else {
+    if str.char_at(s, i) == 10 {
+      lb_walk(s, off, i + 1, l + 1, i + 1)
+    } else {
+      lb_walk(s, off, i + 1, l, start)
+    }
+  }
+}
+
+pub fn abs_of(s, l, cb) {
+  abs_walk(s, l, cb, 0, 0)
+}
+
+fn abs_walk(s, l, cb, i, cl) {
+  if cl == l {
+    i + cb
+  } else {
+    if str.char_at(s, i) == 10 {
+      abs_walk(s, l, cb, i + 1, cl + 1)
+    } else {
+      abs_walk(s, l, cb, i + 1, cl)
+    }
+  }
+}
+
+// M3.5: the line at a cursor row comes from the BViewOk snapshot, never from
+// splitting the whole buffer again (that was an O(n)-per-frame full scan).
+pub fn snapshot_line(ls, l) {
+  match list.nth(ls, l) {
+    nil -> ""
+    s -> s
+  }
+}
+
+pub fn line_at(s, l) { nth_str(str.split(s, "\n"), l) }
+
+fn nth_str(ls, i) {
+  match ls {
+    nil -> ""
+    cons(h, t) -> if i == 0 { h } else { nth_str(t, i - 1) }
+  }
+}
+
+pub fn nlines(s) { count_nl(s, 0, 0) + 1 }
+
+// 尾递归（累加器）：`k + count_nl(...)` 这种形状会先在栈上留一帧，1.2MB
+// 文本就爆栈（SIGABRT）；R1 修的就是这个。C 级扫描同 addr.count_nl：
+// `str.index_of_ctrl` 跳到下一个 < 0x20 的字节，只在碰上时比对 '\n'。
+fn count_nl(s, i, k) {
+  let n = str.index_of_ctrl(s, i)
+  if n < 0 { k } else { count_nl(s, n + 1, k + (if str.char_at(s, n) == 10 { 1 } else { 0 })) }
+}
+
+pub fn ins_at(s, pos, txt) {
+  str.substr(s, 0, pos) <> txt <> str.substr(s, pos, str.length(s) - pos)
+}
+
+pub fn del_at(s, pos, n) {
+  str.substr(s, 0, pos) <> str.substr(s, pos + n, str.length(s) - pos - n)
+}
+
+// vim w/b semantics on the byte level: w skips to the next word start
+// (word chars = [A-Za-z0-9_], crossing line breaks); b backs to the
+// previous word start.
+
+pub fn wpos(s, off) {
+  let n = str.length(s)
+  if off >= n {
+    off
+  } else {
+    if is_word(str.char_at(s, off)) {
+      w_skip_word(s, off, n)
+    } else {
+      w_skip_space(s, off, n)
+    }
+  }
+}
+
+fn w_skip_word(s, i, n) {
+  if i >= n {
+    i
+  } else {
+    if is_word(str.char_at(s, i)) {
+      w_skip_word(s, i + 1, n)
+    } else {
+      w_skip_space(s, i, n)
+    }
+  }
+}
+
+fn w_skip_space(s, i, n) {
+  if i >= n {
+    i
+  } else {
+    if is_word(str.char_at(s, i)) {
+      i
+    } else {
+      // A newline is whitespace here: `w` walks over it into the next line's
+      // first word (design §5.1: word chars [A-Za-z0-9_], "跨行不断词").
+      w_skip_space(s, i + 1, n)
+    }
+  }
+}
+
+pub fn bpos(s, off) {
+  if off <= 0 {
+    0
+  } else {
+    b_at(s, off - 1)
+  }
+}
+
+// Walk back to the first byte of the previous word. Newlines are whitespace,
+// not word starts: `b` crosses line/empty-line boundaries just like `w`/`e`.
+fn b_at(s, i) {
+  if i <= 0 {
+    0
+  } else {
+    let c = str.char_at(s, i)
+    if is_word(c) {
+      let pc = str.char_at(s, i - 1)
+      if is_word(pc) {
+        b_at(s, i - 1)
+      } else {
+        i
+      }
+    } else {
+      b_at(s, i - 1)
+    }
+  }
+}
+
+pub fn is_word(c) {
+  if c >= 97 && c <= 122 { true } else {
+    if c >= 65 && c <= 90 { true } else {
+      if c >= 48 && c <= 57 { true } else { c == 95 }
+    }
+  }
+}
+
+
+// ---- byte/char helpers ----------------------------------------------------
+
+// step_w: display columns + UTF-8 bytes consumed by the char at byte i.
+pub fn step_w(s, i) {
+  match view.step(s, i) {
+    view.Cp(_, n) -> n
+  }
+}
+
+// back_char: byte offset of the previous char start inside one line
+// (continuation bytes are 128..191).
+pub fn back_char(s, i) {
+  if i <= 0 {
+    0
+  } else {
+    let p = i - 1
+    if p <= 0 {
+      p
+    } else {
+      if is_cont(str.char_at(s, p)) {
+        back_char(s, p)
+      } else {
+        p
+      }
+    }
+  }
+}
+
+pub fn is_cont(c) { c >= 128 && c < 192 }
+
+// chop: remove the last char (all its UTF-8 bytes) — cmdline backspace.
+pub fn chop(s) {
+  let n = str.length(s)
+  if n <= 1 {
+    ""
+  } else {
+    chop_walk(s, n - 1)
+  }
+}
+
+fn chop_walk(s, p) {
+  if p <= 0 {
+    ""
+  } else {
+    if is_cont(str.char_at(s, p)) {
+      chop_walk(s, p - 1)
+    } else {
+      str.substr(s, 0, p)
+    }
+  }
+}
+
+pub fn mi(a, b) { if a < b { a } else { b } }

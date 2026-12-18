@@ -117,14 +117,8 @@ fn decode_scan(state, bytes, i, evs) {
       InPaste(body, seq) -> bulk_paste(body, seq, bytes, i, evs)
       _ -> {
         let b = str.char_at(bytes, i)
-        match step(state, b) {
-          Step(st, ev) ->
-            if ev == nil {
-              decode_scan(st, bytes, i + 1, evs)
-            } else {
-              decode_scan(st, bytes, i + 1, cons(ev, evs))
-            }
-        }
+        let nx = step(state, b)
+        decode_scan(nx.state, bytes, i + 1, if nx.ev == nil { evs } else { cons(nx.ev, evs) })
       }
     }
   }
@@ -132,10 +126,10 @@ fn decode_scan(state, bytes, i, evs) {
 
 // step() result: new state + at most one event (nil = none).
 type Step {
-  Step(state, ev)
+  Step(state: DState, ev: Event)
 }
 
-fn step(state, b) {
+fn step(state, b) -> Step {
   match state {
     Ground -> ground_step(b)
     PendingEsc -> esc_step(b)
@@ -442,7 +436,7 @@ fn named_angle(tok) {
   }
 }
 
-fn angle_pairs() {
+fn angle_pairs() -> List(AnglePair) {
   [AnglePair("<enter>", "enter"), AnglePair("<cr>", "enter"),
    AnglePair("<return>", "enter"), AnglePair("<tab>", "tab"),
    AnglePair("<bspace>", "bspace"), AnglePair("<bs>", "bspace"),
@@ -455,15 +449,10 @@ fn angle_pairs() {
    AnglePair("<del>", "del"), AnglePair("<backtab>", "backtab")]
 }
 
-fn angle_lookup(xs, tok) {
+fn angle_lookup(xs : List(AnglePair), tok) {
   match xs {
     nil -> option.None
-    cons(pair, rest) -> {
-      match pair {
-        AnglePair(spelling, nm) -> if str.eq(tok, spelling) { option.Some(nm) } else { angle_lookup(rest, tok) }
-        _ -> angle_lookup(rest, tok)
-      }
-    }
+    cons(pair, rest) -> if str.eq(tok, pair.spelling) { option.Some(pair.name) } else { angle_lookup(rest, tok) }
   }
 }
 
