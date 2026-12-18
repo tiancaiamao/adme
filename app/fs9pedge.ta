@@ -57,7 +57,6 @@ fn find_info(ws : List(editor.WinRow), wid) -> List(editor.WinRow) {
   match ws {
     nil -> nil
     cons(w, t) -> if str.eq(str.from_int(w.wid), wid) { cons(w, nil) } else { find_info(t, wid) }
-    _ -> nil
   }
 }
 
@@ -85,7 +84,6 @@ fn map_wids(ws, acc) {
   match ws {
     nil -> list.reverse(acc)
     cons(w, t) -> map_wids(t, cons(str.from_int(w.wid), acc))
-    _ -> list.reverse(acc)
   }
 }
 
@@ -183,7 +181,6 @@ fn idx_acc(ws, fw, acc) {
     cons(w, t) -> idx_acc(t, fw, acc <> str.from_int(w.wid) <> " "
       <> w.path <> " " <> str.from_int(w.dirty) <> " "
       <> str.from_int(if w.wid == fw { 1 } else { 0 }) <> "\n")
-    _ -> acc
   }
 }
 
@@ -201,7 +198,6 @@ fn buf_acc(br : List(editor.BufRow), ws, acc) {
       buf_acc(tl, ws, acc <> str.from_int(bid) <> " " <> path <> " "
         <> str.from_int(dy) <> " " <> str.from_int(shown) <> "\n")
     }
-    _ -> acc
   }
 }
 
@@ -209,7 +205,6 @@ fn buf_shown(ws : List(editor.WinRow), pid) {
   match ws {
     nil -> false
     cons(w, tl) -> if w.bufs == pid { true } else { buf_shown(tl, pid) }
-    _ -> false
   }
 }
 

@@ -538,51 +538,34 @@ fn del_merges(cur, p, s) {
   }
 }
 
-// Invert one op against the CURRENT buffer state; called in reverse
-// application order (ops list order), so each inversion sees the exact
-// state its op was applied to. text.insert -> int (new length) but
-// text.delete -> string (removed bytes), so the results are discarded and the
-// answer is a plain 1: the callers only need "done".
-fn invert(h, op) {
+// Undo and redo are ONE replay over mirrored ops. A transaction is stored
+// newest-first, so undo flips every op in place (each inversion then sees the
+// exact state its op was applied to) while redo reverses the list first and
+// re-applies the ops as recorded.
+fn flip(op) {
   match op {
-    UndoIns(p, s) -> {
-      text.delete(h, p, str.length(s))
-      1
-    }
-    UndoDel(p, s) -> {
-      text.insert(h, p, s)
-      1
-    }
+    UndoIns(p, s) -> UndoDel(p, s)
+    UndoDel(p, s) -> UndoIns(p, s)
   }
 }
 
-fn apply_undo(h, ops) {
-  match ops {
-    nil -> 1
-    cons(op, rest) -> {
-      invert(h, op)
-      apply_undo(h, rest)
-    }
-  }
-}
+fn apply_undo(h, ops) { apply_ops(h, list.map(flip, ops)) }
 
 // Redo replays the transaction FORWARD: ops are stored newest-first, so the
 // replay order is the reversed list, each op re-applied as recorded.
-fn apply_redo(h, ops) {
-  apply_fwd(h, list.reverse(ops))
-}
+fn apply_redo(h, ops) { apply_ops(h, list.reverse(ops)) }
 
-fn apply_fwd(h, ops) {
+fn apply_ops(h, ops) {
   match ops {
     nil -> 1
     cons(op, rest) -> {
-      redo_op(h, op)
-      apply_fwd(h, rest)
+      let _pos = apply_op(h, op)
+      apply_ops(h, rest)
     }
   }
 }
 
-fn redo_op(h, op) {
+fn apply_op(h, op) {
   // Replay only needs the side effect: both text operations answer a position,
   // but that value was already discarded by the old list-based caller. Return
   // one uniform sentinel so insert/delete branches share a single type.
