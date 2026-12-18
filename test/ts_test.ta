@@ -15,22 +15,13 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+import "adme:test/support"
 
 const SO     = "test/fixtures/ts/json.so"
 const QUERY  = "test/fixtures/ts/highlights.scm"
 const PREDQ  = "test/fixtures/ts/pred_query.scm"
 const SAMPLE = "test/fixtures/ts/sample.json"
 
-fn ck(name, ok) {
-  if ok { print("ok - " <> name); 0 } else {
-    print("FAIL - " <> name); 1
-  }
-}
-fn ck_str(name, got, want) {
-  if str.eq(got, want) { print("ok - " <> name); 0 } else {
-    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want); 1
-  }
-}
 fn field(s, n) { list.nth(str.split(s, "|"), n) }
 fn ne(a, b) { if str.eq(a, b) { false } else { true } }
 fn is_ok(s) { str.eq(field(s, 0), "ok") }
@@ -49,53 +40,53 @@ fn main() {
 
   // ---- open / reuse ----
   let r1 = ts.open(SO, "json", QUERY)
-  let fails = fails + ck("open fixture (json.so + highlights.scm)", is_ok(r1))
+  let fails = fails + support.ck("open fixture (json.so + highlights.scm)", is_ok(r1))
 
 
   let h = if is_ok(r1) { field(r1, 1) } else { "" }
-  let fails = fails + ck("same triple returns the same handle", str.eq(ts.open(SO, "json", QUERY), r1))
+  let fails = fails + support.ck("same triple returns the same handle", str.eq(ts.open(SO, "json", QUERY), r1))
   let rpred = ts.open(SO, "json", PREDQ)
-  let fails = fails + ck("different query gets a different handle",
+  let fails = fails + support.ck("different query gets a different handle",
         is_ok(rpred) && ne(field(rpred, 1), h))
 
   // ---- exact (start_byte, end_byte, name) triples ----
   let narrow = "ok|0|22,25,property;25,26,punctuation.delimiter;27,29,number;29,30,punctuation.delimiter"
-  let fails = fails + ck_str("narrow byte range yields exact capture triples",
+  let fails = fails + support.ck_str("narrow byte range yields exact capture triples",
     ts.captures(h, src, 20, 32), narrow)
   let full = ts.captures(h, src, 0, str.length(src))
-  let fails = fails + ck_str("full range has all 17 captures", str.from_int(cap_count(full)), "17")
-  let fails = fails + ck_str("full range starts at the first bracket", cap_at(full, 0), "0,1,punctuation.bracket")
+  let fails = fails + support.ck_str("full range has all 17 captures", str.from_int(cap_count(full)), "17")
+  let fails = fails + support.ck_str("full range starts at the first bracket", cap_at(full, 0), "0,1,punctuation.bracket")
 
   // ---- syntax error is a flag, not a failure ----
   let mal = ts.captures(h, "{ \"a\": }", 0, 8)
-  let fails = fails + ck_str("has_error is exposed as a flag", field(mal, 0) <> "|" <> field(mal, 1), "ok|1")
-  let fails = fails + ck("captures are still returned on syntax error", cap_count(mal) > 0)
+  let fails = fails + support.ck_str("has_error is exposed as a flag", field(mal, 0) <> "|" <> field(mal, 1), "ok|1")
+  let fails = fails + support.ck("captures are still returned on syntax error", cap_count(mal) > 0)
 
   // ---- reuse has no side effects ----
-  let fails = fails + ck_str("repeated call on same handle is identical", ts.captures(h, src, 20, 32), narrow)
-  let fails = fails + ck_str("same text, different range still exact",
+  let fails = fails + support.ck_str("repeated call on same handle is identical", ts.captures(h, src, 20, 32), narrow)
+  let fails = fails + support.ck_str("same text, different range still exact",
     ts.captures(h, src, 0, 11), "ok|0|0,1,punctuation.bracket;4,10,property;10,11,punctuation.delimiter")
 
   // ---- unsupported predicates must not crash ----
   let pcaps = ts.captures(field(rpred, 1), src, 0, str.length(src))
-  let fails = fails + ck("query predicates are compiled but not evaluated", is_ok(pcaps) && cap_count(pcaps) > 0)
+  let fails = fails + support.ck("query predicates are compiled but not evaluated", is_ok(pcaps) && cap_count(pcaps) > 0)
 
   // ---- buffer edges: never crash, deterministic results ----
-  let fails = fails + ck_str("empty text", ts.captures(h, "", 0, 0), "ok|0|")
-  let fails = fails + ck_str("from == to", ts.captures(h, src, 10, 10), "ok|0|")
-  let fails = fails + ck_str("to past end is clamped", ts.captures(h, src, 55, 9999),
+  let fails = fails + support.ck_str("empty text", ts.captures(h, "", 0, 0), "ok|0|")
+  let fails = fails + support.ck_str("from == to", ts.captures(h, src, 10, 10), "ok|0|")
+  let fails = fails + support.ck_str("to past end is clamped", ts.captures(h, src, 55, 9999),
     "ok|0|59,60,punctuation.bracket")
-  let fails = fails + ck_str("reversed range is normalized", ts.captures(h, src, 32, 20), narrow)
-  let fails = fails + ck_str("bad numeric handle", ts.captures("9999", src, 0, 1), "err|bad_handle|9999")
-  let fails = fails + ck_str("bad non-numeric handle", ts.captures("abc", src, 0, 1), "err|bad_handle|abc")
+  let fails = fails + support.ck_str("reversed range is normalized", ts.captures(h, src, 32, 20), narrow)
+  let fails = fails + support.ck_str("bad numeric handle", ts.captures("9999", src, 0, 1), "err|bad_handle|9999")
+  let fails = fails + support.ck_str("bad non-numeric handle", ts.captures("abc", src, 0, 1), "err|bad_handle|abc")
 
   // ---- distinguishable load failures ----
-  let fails = fails + ck("missing .so", is_err(ts.open("test/fixtures/ts/no-such.so", "json", QUERY), "no_so"))
-  let fails = fails + ck("symbol not found", is_err(ts.open("lib/text.dylib", "json", QUERY), "no_symbol"))
-  let fails = fails + ck("query read failure", is_err(ts.open(SO, "json", "test/fixtures/ts/missing.scm"), "query_read"))
-  let fails = fails + ck_str("query compile failure carries enum and offset",
+  let fails = fails + support.ck("missing .so", is_err(ts.open("test/fixtures/ts/no-such.so", "json", QUERY), "no_so"))
+  let fails = fails + support.ck("symbol not found", is_err(ts.open("lib/text.dylib", "json", QUERY), "no_symbol"))
+  let fails = fails + support.ck("query read failure", is_err(ts.open(SO, "json", "test/fixtures/ts/missing.scm"), "query_read"))
+  let fails = fails + support.ck_str("query compile failure carries enum and offset",
     ts.open(SO, "json", "test/fixtures/ts/bad_query.scm"), "err|query_compile|1:2")
-  let fails = fails + ck("bad language name", is_err(ts.open(SO, "bad-lang!", QUERY), "bad_lang"))
+  let fails = fails + support.ck("bad language name", is_err(ts.open(SO, "bad-lang!", QUERY), "bad_lang"))
   print("skip - ABI mismatch is not constructible from the in-repo fixtures; the C check is present")
   let home = match os.getenv("HOME") {
     option.Some(x) -> x
@@ -123,11 +114,11 @@ fn real_asset_checks(home) {
       0
     } else {
       let real = ts.open(rso, "tinyactor", rq)
-      let f = ck("optional real asset opens", is_ok(real))
+      let f = support.ck("optional real asset opens", is_ok(real))
       if is_ok(real) {
         let rsrc = file.read("app/editor.ta")
         let rcaps = ts.captures(field(real, 1), rsrc, 0, str.length(rsrc))
-        f + ck("optional real asset enumerates captures", is_ok(rcaps) && cap_count(rcaps) > 0)
+        f + support.ck("optional real asset enumerates captures", is_ok(rcaps) && cap_count(rcaps) > 0)
       } else {
         f
       }

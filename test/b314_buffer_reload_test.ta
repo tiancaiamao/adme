@@ -18,6 +18,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+import "adme:test/support"
 type ProbeRep {
   PR2(a: String, b: Int)
 }
@@ -97,7 +98,6 @@ fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
 fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
 fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
 fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
-fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
 fn fwid(ed) { sn_focus(snap(ed)) }
 fn infos(ed) { sn_wins(snap(ed)) }
 fn bregs(ed) { sn_bufs(snap(ed)) }
@@ -118,7 +118,7 @@ fn whole(pid) {
   }
 }
 fn body(ed) { whole(ipid(find_info(infos(ed), fwid(ed)))) }
-fn cur_bid(ed) { br_bid(nth(bregs(ed), 0)) }
+fn cur_bid(ed) { br_bid(support.nth_head(bregs(ed), 0)) }
 
 // ---- 9p frame helpers (fs9pedge.step is the real /ctl write gate) ---------
 fn u32_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216 }
@@ -158,22 +158,6 @@ fn fs_read(ed, path) {
 fn buffers(ed) { resp_read(fs_read(ed, "/buffers"), 5) }
 
 // ---- checks --------------------------------------------------------------
-fn ck(name, ok) {
-  if ok { print("ok - " <> name); 0 }
-  else { print("FAIL - " <> name); 1 }
-}
-fn ck_int(name, got, want) {
-  if got == want { print("ok - " <> name); 0 } else {
-    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-    1
-  }
-}
-fn ck_str(name, got, want) {
-  if str.eq(got, want) { print("ok - " <> name); 0 } else {
-    print("FAIL - " <> name <> ": got [" <> got <> "] want [" <> want <> "]")
-    1
-  }
-}
 fn ck_has(name, txt, sub) {
   if has(txt, sub) { print("ok - " <> name); 0 }
   else { print("FAIL - " <> name <> ": missing " <> sub); 1 }
@@ -186,11 +170,11 @@ fn parse_case() {
   let cu = keyscfg.from_text("[keys.normal]\n\"<space> b R\" = { builtin = \"buf_reload\" }\n")
   let bu = keyscfg.match_path(cu, cons("b", cons("R", nil)))
   let bad = keyscfg.from_text("[keys.normal]\n\"<space> b z\" = { builtin = \"buf-no-such\" }\n")
-  let f1 = ck_int("C1 the kebab verb parses", list.length(keyscfg.bindings(cfg)), 2)
-  let f2 = ck("C2 it is a builtin binding", str.eq(keyscfg.bind_kind(b), "builtin"))
-  let f3 = ck_str("C3 the payload keeps its config spelling", keyscfg.bind_payload(b), "buf-reload")
-  let f4 = ck("C4 the underscore spelling parses too", str.eq(keyscfg.bind_kind(bu), "builtin"))
-  let f5 = ck_int("C5 an unknown verb is still skipped", list.length(keyscfg.bindings(bad)), 0)
+  let f1 = support.ck_int("C1 the kebab verb parses", list.length(keyscfg.bindings(cfg)), 2)
+  let f2 = support.ck("C2 it is a builtin binding", str.eq(keyscfg.bind_kind(b), "builtin"))
+  let f3 = support.ck_str_bracket("C3 the payload keeps its config spelling", keyscfg.bind_payload(b), "buf-reload")
+  let f4 = support.ck("C4 the underscore spelling parses too", str.eq(keyscfg.bind_kind(bu), "builtin"))
+  let f5 = support.ck_int("C5 an unknown verb is still skipped", list.length(keyscfg.bindings(bad)), 0)
   f1 + f2 + f3 + f4 + f5
 }
 
@@ -207,27 +191,27 @@ fn discard_case() {
 
   keys(ed, "iX\x1b")
   let _q1 = quiesce(snk, 500)
-  let f1 = ck_int("R1 the edit made the buffer dirty", idy(find_info(infos(ed), fwid(ed))), 1)
-  let f2 = ck_str("R2 /buffers reports the dirty buffer", buffers(ed),
+  let f1 = support.ck_int("R1 the edit made the buffer dirty", idy(find_info(infos(ed), fwid(ed))), 1)
+  let f2 = support.ck_str_bracket("R2 /buffers reports the dirty buffer", buffers(ed),
     "1 " <> PF <> " 1 1\n")
 
   let n0 = scount(snk)
   keys(ed, " br")
   let n1 = quiesce(snk, 500)
-  let f3 = ck_str("R3 reload replaced the buffer with the disk bytes", body(ed), "disk-one\ndisk-two")
-  let f4 = ck_int("R4 reload cleared the dirty marker", idy(find_info(infos(ed), fwid(ed))), 0)
-  let f5 = ck_str("R5 /buffers shows the buffer clean again", buffers(ed),
+  let f3 = support.ck_str_bracket("R3 reload replaced the buffer with the disk bytes", body(ed), "disk-one\ndisk-two")
+  let f4 = support.ck_int("R4 reload cleared the dirty marker", idy(find_info(infos(ed), fwid(ed))), 0)
+  let f5 = support.ck_str_bracket("R5 /buffers shows the buffer clean again", buffers(ed),
     "1 " <> PF <> " 0 1\n")
-  let f6 = ck("R6 the buffer actor survived the reload", ipid(find_info(infos(ed), fwid(ed))) == pid0)
-  let f7 = ck_int("R7 the bid never changed", cur_bid(ed), bid0)
-  let f8 = ck_int("R8 reload drew exactly one frame", n1 - n0, 1)
+  let f6 = support.ck("R6 the buffer actor survived the reload", ipid(find_info(infos(ed), fwid(ed))) == pid0)
+  let f7 = support.ck_int("R7 the bid never changed", cur_bid(ed), bid0)
+  let f8 = support.ck_int("R8 reload drew exactly one frame", n1 - n0, 1)
   let f9 = ck_has("R9 the status row says what happened", sdump(snk), "reloaded")
 
   // A second reload with nothing new on disk is idempotent.
   keys(ed, " br")
   let _q2 = quiesce(snk, 500)
-  let f10 = ck_str("R10 a second reload keeps the same bytes", body(ed), "disk-one\ndisk-two")
-  let f11 = ck_int("R11 still one buffer, one window", list.length(bregs(ed)) + list.length(infos(ed)), 2)
+  let f10 = support.ck_str_bracket("R10 a second reload keeps the same bytes", body(ed), "disk-one\ndisk-two")
+  let f11 = support.ck_int("R11 still one buffer, one window", list.length(bregs(ed)) + list.length(infos(ed)), 2)
   f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11
 }
 
@@ -242,10 +226,10 @@ fn external_case() {
   let _w1 = file.write(PF, "v2\nappended")
   keys(ed, " br")
   let _q1 = quiesce(snk, 500)
-  let f1 = ck_str("X1 reload picked up the external edit", body(ed), "v2\nappended")
-  let f2 = ck_str("X2 the reload did not write the buffer back out",
+  let f1 = support.ck_str_bracket("X1 reload picked up the external edit", body(ed), "v2\nappended")
+  let f2 = support.ck_str_bracket("X2 the reload did not write the buffer back out",
     fileio.fd_text(fileio.open_file(PF)), "v2\nappended")
-  let f3 = ck_int("X3 the buffer is clean after the reload", idy(find_info(infos(ed), fwid(ed))), 0)
+  let f3 = support.ck_int("X3 the buffer is clean after the reload", idy(find_info(infos(ed), fwid(ed))), 0)
   f1 + f2 + f3
 }
 
@@ -260,13 +244,13 @@ fn dir_case() {
 
   keys(ed, " br")
   let _q1 = quiesce(snk, 500)
-  let f1 = ck_str("D1 reloading a directory re-lists it", body(ed), "b.txt")
+  let f1 = support.ck_str_bracket("D1 reloading a directory re-lists it", body(ed), "b.txt")
 
   let _w1 = file.write(PDIR <> "/a.txt", "a")
   keys(ed, " br")
   let _q2 = quiesce(snk, 500)
-  let f2 = ck_str("D2 a new entry shows up on the next reload", body(ed), "a.txt\nb.txt")
-  let f3 = ck_int("D3 the listing buffer stays clean", idy(find_info(infos(ed), fwid(ed))), 0)
+  let f2 = support.ck_str_bracket("D2 a new entry shows up on the next reload", body(ed), "a.txt\nb.txt")
+  let f3 = support.ck_int("D3 the listing buffer stays clean", idy(find_info(infos(ed), fwid(ed))), 0)
   let _r1 = file.remove(PDIR <> "/a.txt")
   let _r2 = file.remove(PDIR <> "/b.txt")
   f1 + f2 + f3
@@ -285,18 +269,18 @@ fn refuse_case() {
   let _q1 = quiesce(snk, 500)
   keys(ed, " ww")
   let _q2 = quiesce(snk, 500)
-  let f1 = ck_int("F1 the focus is the +output window", wr_isout(find_info(infos(ed), fwid(ed))), 1)
+  let f1 = support.ck_int("F1 the focus is the +output window", wr_isout(find_info(infos(ed), fwid(ed))), 1)
   keys(ed, " br")
   let _q3 = quiesce(snk, 500)
   let f2 = ck_has("F2 +output reload is refused out loud", sdump(snk), "reload: not a file buffer")
-  let f3 = ck_str("F3 the refused +output kept its bytes", body(ed), "out\n")
+  let f3 = support.ck_str_bracket("F3 the refused +output kept its bytes", body(ed), "out\n")
 
   keys(ed, " bc")
   let _q4 = quiesce(snk, 500)
   keys(ed, " br")
   let _q5 = quiesce(snk, 500)
   let f4 = ck_has("F4 a nameless buffer is refused out loud", sdump(snk), "reload: buffer has no path")
-  let f5 = ck_str("F5 the refused scratch is still empty", body(ed), "")
+  let f5 = support.ck_str_bracket("F5 the refused scratch is still empty", body(ed), "")
 
   // The file vanished from disk: the read error is the message, nothing changes.
   keys(ed, " b1")
@@ -307,8 +291,8 @@ fn refuse_case() {
   keys(ed, " br")
   let _q8 = quiesce(snk, 500)
   let f6 = ck_has("F6 a missing file reports the read error", sdump(snk), "cannot open " <> PF)
-  let f7 = ck_str("F7 the failed reload left the edits in place", body(ed), "Y" <> TEXT)
-  let f8 = ck_int("F8 the failed reload left the buffer dirty", idy(find_info(infos(ed), fwid(ed))), 1)
+  let f7 = support.ck_str_bracket("F7 the failed reload left the edits in place", body(ed), "Y" <> TEXT)
+  let f8 = support.ck_int("F8 the failed reload left the buffer dirty", idy(find_info(infos(ed), fwid(ed))), 1)
   f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
 }
 
@@ -326,10 +310,10 @@ fn no_default_case() {
   let _q1 = quiesce(snk, 500)
   keys(ed, " br")
   let _q2 = quiesce(snk, 500)
-  let f1 = ck_str("N1 no config: b r did not reload", body(ed), "X" <> TEXT)
-  let f2 = ck_int("N2 no config: the buffer stays dirty", idy(find_info(infos(ed), fwid(ed))), 1)
-  let f3 = ck_int("N3 no config: no window was created", list.length(infos(ed)), 1)
-  let f4 = ck_int("N4 no config: the focus never moved", fwid(ed), w0)
+  let f1 = support.ck_str_bracket("N1 no config: b r did not reload", body(ed), "X" <> TEXT)
+  let f2 = support.ck_int("N2 no config: the buffer stays dirty", idy(find_info(infos(ed), fwid(ed))), 1)
+  let f3 = support.ck_int("N3 no config: no window was created", list.length(infos(ed)), 1)
+  let f4 = support.ck_int("N4 no config: the focus never moved", fwid(ed), w0)
   f1 + f2 + f3 + f4
 }
 
@@ -349,12 +333,12 @@ fn parked_twin_case() {
   let _q2 = quiesce(snk, 500)
   keys(ed, " wc")
   let _q3 = quiesce(snk, 500)
-  let f1 = ck_str("P1 the parked twin left the buffer dirty in /buffers", buffers(ed),
+  let f1 = support.ck_str_bracket("P1 the parked twin left the buffer dirty in /buffers", buffers(ed),
     "1 " <> PF <> " 1 1\n")
   keys(ed, " br")
   let _q4 = quiesce(snk, 500)
-  let f2 = ck_str("P2 reload restored the disk bytes", body(ed), "disk-one\ndisk-two")
-  let f3 = ck_str("P3 /buffers reports the buffer clean after the reload", buffers(ed),
+  let f2 = support.ck_str_bracket("P2 reload restored the disk bytes", body(ed), "disk-one\ndisk-two")
+  let f3 = support.ck_str_bracket("P3 /buffers reports the buffer clean after the reload", buffers(ed),
     "1 " <> PF <> " 0 1\n")
   f1 + f2 + f3
 }

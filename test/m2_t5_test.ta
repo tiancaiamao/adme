@@ -38,6 +38,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeCmd {
   PCExit(from: Pid)
   PCDump(from: Pid)
@@ -221,18 +222,6 @@ fn cur_walk(ls) {
 fn cur_row(snk) { car(cur_of(sdump(snk))) }
 fn cur_col(snk) { car(cdr(cur_of(sdump(snk)))) }
 
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
-    }
-  }
-}
-
 // first index of `sub` in `txt`, or -1
 fn idxt(txt, sub) { idxt_at(txt, sub, 0) }
 
@@ -246,7 +235,7 @@ fn idxt_at(txt, sub, i) {
   }
 }
 
-fn has(txt, sub) { if contains(txt, sub) { 1 } else { 0 } }
+fn has(txt, sub) { if support.contains(txt, sub) { 1 } else { 0 } }
 
 // T5c read-only observation: the editor answers with screen.dump_layout of
 // its CURRENT tree (no frame, no state write), so assertions read geometry
@@ -445,7 +434,7 @@ fn main() {
   let s4c = check_int("S4 ... the gutter is at column 27 (0-based 26) on that very row: per-leaf 2:1 share",
     idxt(vrow(s4, 4), "|"), 26)
   let s4d = check_true("S4 ... the right pane's viewport is untouched on that row (f04)",
-    contains(vrow(s4, 4), "|f04"))
+    support.contains(vrow(s4, 4), "|f04"))
 
   // S4 (T5b-FIX1 b/c): the NESTED separator must mark the tag text itself at
   // its own x — cells emit ROW-ABSOLUTE run columns (the one coordinate rule):
@@ -530,11 +519,11 @@ fn main() {
   // edited buffer in this frame (pane_list syncs twins from the doc; without
   // it the right pane would still render the pre-edit mirror).
   let s7b = check_true("S7 the UNFOCUSED twin pane is synced in the same frame (row = `00|00`)",
-    contains(vrow(s7, 0), "|00"))
+    support.contains(vrow(s7, 0), "|00"))
   keys(e7, " wl")
   quiesce(s7, 250)
   let s7a = check_true("S7 a twin view shows the edit (row = `00|00`, right pane synced)",
-    contains(vrow(s7, 0), "|00"))
+    support.contains(vrow(s7, 0), "|00"))
 
   // S8: a split never dirties: no star, and `:q` quits directly.
   let p8 = mk(30)

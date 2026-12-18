@@ -23,6 +23,7 @@ import "adme:app/buffer"
 import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeCmd {
   PCDump(from: Pid)
 }
@@ -54,14 +55,7 @@ fn sdump(snk) {
 
 // ---- dump access (same layout as test/m1_sel_test.ta) ----
 
-fn nth(l, k) {
-  match l {
-    nil -> "<none>"
-    cons(h, t) -> if k == 0 { h } else { nth(t, k - 1) }
-  }
-}
-
-fn row_i(d, i) { nth(str.split(d, "\n"), 3 + i) }
+fn row_i(d, i) { support.nth_or_none(str.split(d, "\n"), 3 + i) }
 
 fn lastq(s) { lastq_at(s, 0, 0 - 1) }
 

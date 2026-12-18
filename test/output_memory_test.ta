@@ -11,6 +11,7 @@ import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -33,11 +34,6 @@ fn waits(snk, needle, ms) {
     if ms <= 0 { d } else { let _t = recv_after(100) waits(snk, needle, ms - 100) }
   }
 }
-fn ck(name, ok) {
-  if ok { print("ok - " <> name) } else { print("FAIL " <> name) }
-  if ok { 1 } else { 0 }
-}
-
 fn seed(pid, txt) { send(pid, buffer.BInsert(0, txt)); 0 }
 fn whole(pid, n) { send(pid, buffer.BSlice(0, n, self())); let r = recv_after(5000); if null?(r) { "" } else { r } }
 fn body_len_of(ls, acc) {
@@ -122,31 +118,31 @@ fn main() {
   let bu1 = out_buf(ed)
   let all1 = whole(bu1, body_len(ed))
   let n = 0
-  let n = n + ck("line cap keeps the mirror inside the cap", list.length(ols1) <= 20000 && list.length(ols1) >= 15000)
-  let n = n + ck("line cap head is the single fixed marker", str.eq(car(ols1), MARK))
-  let n = n + ck("line cap dropped the old head", str.index_of(all1, "O00001") < 0)
-  let n = n + ck("line cap tail is byte-exact", str.eq(tail_str(bu1, body_len(ed), 20), "O19999\nO20000\nO20001"))
-  let n = n + ck("line cap writes one marker only", count_mark(all1) == 1)
-  let n = n + ck("line cap clears discard undo history", txns(bu1) == 0)
+  let n = n + support.ck_sum("line cap keeps the mirror inside the cap", list.length(ols1) <= 20000 && list.length(ols1) >= 15000)
+  let n = n + support.ck_sum("line cap head is the single fixed marker", str.eq(car(ols1), MARK))
+  let n = n + support.ck_sum("line cap dropped the old head", str.index_of(all1, "O00001") < 0)
+  let n = n + support.ck_sum("line cap tail is byte-exact", str.eq(tail_str(bu1, body_len(ed), 20), "O19999\nO20000\nO20001"))
+  let n = n + support.ck_sum("line cap writes one marker only", count_mark(all1) == 1)
+  let n = n + support.ck_sum("line cap clears discard undo history", txns(bu1) == 0)
   let d1 = out_dot(ed)
-  let n = n + ck("line cap dot stays inside the retained buffer", d1 > 0 && d1 < str.length(all1))
+  let n = n + support.ck_sum("line cap dot stays inside the retained buffer", d1 > 0 && d1 < str.length(all1))
 
   // A second append must still follow the tail, and must not add a marker.
   let _o2 = send(ed, editor.EdOutput("O20002\nO20003\nO20004\n"))
   let _r2 = waits(snk, "O20004", 5000)
   let all2 = whole(bu1, body_len(ed))
-  let n = n + ck("post-cap append stays inside the cap", list.length(out_lines(ed)) <= 20000 && list.length(out_lines(ed)) >= 15000)
-  let n = n + ck("post-cap append keeps one marker", count_mark(all2) == 1)
-  let n = n + ck("post-cap append tail is byte-exact", str.eq(tail_str(bu1, body_len(ed), 21), "O20002\nO20003\nO20004\n"))
+  let n = n + support.ck_sum("post-cap append stays inside the cap", list.length(out_lines(ed)) <= 20000 && list.length(out_lines(ed)) >= 15000)
+  let n = n + support.ck_sum("post-cap append keeps one marker", count_mark(all2) == 1)
+  let n = n + support.ck_sum("post-cap append tail is byte-exact", str.eq(tail_str(bu1, body_len(ed), 21), "O20002\nO20003\nO20004\n"))
 
   // ---- :oclear refusal on a file buffer ----------------------------------
   let _kf = send(ed, editor.Bytes(" wk"))
   let _wf = waits(snk, "NORMAL f.txt", 5000)
   let _kc = send(ed, editor.Bytes(":oclear\r"))
   let _rc = waits(snk, ":oclear 仅适用于 +output", 5000)
-  let n = n + ck(":oclear on a file buffer is refused", str.index_of(disp(snk), ":oclear 仅适用于 +output") >= 0)
-  let n = n + ck("refusal left file text untouched", str.eq(whole(b, 11), "f00\nf01\nf02"))
-  let n = n + ck("refusal left output untouched", str.index_of(whole(bu1, body_len(ed)), "O20004") >= 0)
+  let n = n + support.ck_sum(":oclear on a file buffer is refused", str.index_of(disp(snk), ":oclear 仅适用于 +output") >= 0)
+  let n = n + support.ck_sum("refusal left file text untouched", str.eq(whole(b, 11), "f00\nf01\nf02"))
+  let n = n + support.ck_sum("refusal left output untouched", str.index_of(whole(bu1, body_len(ed)), "O20004") >= 0)
 
   // ---- :oclear on +output -------------------------------------------------
   let _ko = send(ed, editor.Bytes(" wj"))
@@ -154,17 +150,17 @@ fn main() {
   let bu2 = out_buf(ed)
   let _kx = send(ed, editor.Bytes(":oclear\r"))
   let _rx = waits(snk, "NORMAL +output", 5000)
-  let n = n + ck(":oclear empties the output buffer", str.eq(whole(bu2, body_len(ed)), ""))
-  let n = n + ck(":oclear drops the whole undo history", txns(bu2) == 0)
-  let n = n + ck(":oclear keeps the output window focused", str.index_of(disp(snk), "NORMAL +output") >= 0)
+  let n = n + support.ck_sum(":oclear empties the output buffer", str.eq(whole(bu2, body_len(ed)), ""))
+  let n = n + support.ck_sum(":oclear drops the whole undo history", txns(bu2) == 0)
+  let n = n + support.ck_sum(":oclear keeps the output window focused", str.index_of(disp(snk), "NORMAL +output") >= 0)
 
   let _o3 = send(ed, editor.EdOutput("FRESH1\nFRESH2\n"))
   let _r3 = waits(snk, "FRESH2", 5000)
   let _ku = send(ed, editor.Bytes("u"))
   let _ru = waits(snk, "NORMAL +output", 5000)
   let after_u = whole(bu2, body_len(ed))
-  let n = n + ck("undo after :oclear cannot resurrect old output", str.index_of(after_u, "O20004") < 0)
-  let n = n + ck("undo after :oclear cannot resurrect the marker", count_mark(after_u) == 0)
+  let n = n + support.ck_sum("undo after :oclear cannot resurrect old output", str.index_of(after_u, "O20004") < 0)
+  let n = n + support.ck_sum("undo after :oclear cannot resurrect the marker", count_mark(after_u) == 0)
 
   // ---- threshold 2: bytes (2 MiB), reached with only 2048 lines -----------
     let _o4 = send(ed, editor.EdOutput(big_text() <> "ZZTAIL\n"))
@@ -172,10 +168,10 @@ fn main() {
   let bu3 = out_buf(ed)
   let biglen = body_len(ed)
   let bighead = whole(bu3, 100)
-  let n = n + ck("byte cap bounds buffer text", biglen <= MAX_BYTES)
-  let n = n + ck("byte cap still kept the 1.5 MiB low-water tail", biglen > 1500000)
-  let n = n + ck("byte cap keeps one marker", str.index_of(bighead, MARK) == 0)
-  let n = n + ck("byte cap cleared its undo history", txns(bu3) == 0)
+  let n = n + support.ck_sum("byte cap bounds buffer text", biglen <= MAX_BYTES)
+  let n = n + support.ck_sum("byte cap still kept the 1.5 MiB low-water tail", biglen > 1500000)
+  let n = n + support.ck_sum("byte cap keeps one marker", str.index_of(bighead, MARK) == 0)
+  let n = n + support.ck_sum("byte cap cleared its undo history", txns(bu3) == 0)
 
   if n == 22 {
     print("PASS")

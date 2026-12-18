@@ -61,6 +61,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeCmd {
   PCExit(from: Pid)
   PCDump(from: Pid)
@@ -252,18 +253,6 @@ fn join_nl(xs) {
 
 fn vrow(snk, i) { list.nth(vrows(snk), i) }
 
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
-    }
-  }
-}
-
 // ---- check helpers ----
 
 fn check_int(label : String, got : Int, want : Int) -> Int {
@@ -389,7 +378,7 @@ fn main() {
   let ok152 = check_int("A1: caret col after 'd' = 10 (past the expanded tab)",
     cur_col(sdump(sA)), 10)
   let ok8 = check_true("A1: mode indicator is INSERT",
-    contains(sdump(sA), "header \"INSERT"))
+    support.contains(sdump(sA), "header \"INSERT"))
   let ok9 = check_int("A1: tab + chars are ONE new undo transaction",
     txn_count(bA), tx0 + 1)
 
@@ -857,7 +846,7 @@ fn main() {
   let ok128 = check_int("D: ctrl+f in the command line renders no frame",
     scount(sD), cn12)
   let ok129 = check_true("D: ctrl+f in the command line leaves the minibuffer alone",
-    contains(sdump(sD), "cmdline \":\""))
+    support.contains(sdump(sD), "cmdline \":\""))
   keys(eD, "\x1b")
   let n14 = quiesce(sD, 250)
 
@@ -869,7 +858,7 @@ fn main() {
   let ok130 = check_int("D: ctrl+y in the search line renders no frame",
     scount(sD), cn15)
   let ok131 = check_true("D: ctrl+y in the search line leaves the pattern alone",
-    contains(sdump(sD), "cmdline \"/\""))
+    support.contains(sdump(sD), "cmdline \"/\""))
   keys(eD, "\x1b")
   let n17 = quiesce(sD, 250)
   let ok132 = check_int("D: editor alive after the ignored-key walk", sexit(sD), 0)
@@ -1139,7 +1128,7 @@ fn main() {
   let ok195 = check_int("H: `^C` in INSERT changes the frame (the mode changed)",
     ne_str(sdump(sHa), dPre), 1)
   let ok196 = check_int("H: ... and INSERT is gone from the frame",
-    if contains(sdump(sHa), "INSERT") { 1 } else { 0 }, 0)
+    if support.contains(sdump(sHa), "INSERT") { 1 } else { 0 }, 0)
   let ok197 = check_str("H: ... the typed bytes stay (leaving a mode is not an undo)",
     whole(bHa), "abchello\n")
   let t_c = whole(bHa)
@@ -1182,7 +1171,7 @@ fn main() {
   let hb3 = quiesce(sHb, 250)
   let ok203 = check_int("H: `^C` in the command line renders no frame", scount(sHb), cCB)
   let ok204 = check_int("H: ... and leaves the minibuffer up",
-    if contains(sdump(sHb), "cmdline \":\"") { 0 } else { 1 }, 0)
+    if support.contains(sdump(sHb), "cmdline \":\"") { 0 } else { 1 }, 0)
   keys(eHb, "\x1b")
   let hb4 = quiesce(sHb, 250)
   let ok205 = check_int("H: editor alive after the ^C walk", sexit(sHb), 0)

@@ -44,6 +44,7 @@ import "tinyactor:lib/option"
 import "tinyactor:lib/time"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
+import "adme:test/support"
 type CaptureRes { Capture(code: Int, out: String) }
 
 fn cap_code(r) { match r { Capture(c, _) -> c } }
@@ -73,10 +74,6 @@ fn check_bool(label, b) {
 fn skipn(label, n) {
   print("SKIP - " <> label)
   n
-}
-
-fn contains(s, sub) {
-  str.index_of(s, sub) >= 0
 }
 
 // Drain a child's stdout pipe to 'eof via the net.read/poller path.
@@ -119,7 +116,7 @@ fn proc_ok() {
       } else {
         let out = read_all(fd, "")
         let code = process.wait(p)
-        if code == 0 && contains(out, "__CANARY__") { 1 } else { 0 }
+        if code == 0 && support.contains(out, "__CANARY__") { 1 } else { 0 }
       }
     }
     result.Err(e) -> 0
@@ -272,14 +269,14 @@ fn probe_checks() {
           let out = read_all(fd, "")
           let code = process.wait(p)
           let c1 = check_int("probe child exit 0", code, 0)
-          let c2 = check_bool("probe: enable ?1049h collected", contains(out, "\x1b[?1049h"))
-          let c3 = check_bool("probe: enable ?25l collected", contains(out, "\x1b[?25l"))
-          let c4 = check_bool("probe: enable ?2004h collected", contains(out, "\x1b[?2004h"))
-          let c5 = check_bool("probe: write marker collected", contains(out, "-ADME-PROBE-MARKER-"))
-          let c6 = check_bool("probe: term.read surfaced 'eof", contains(out, "-PROBE-READ-EOF-"))
-          let c7 = check_bool("probe: restore ?2004l collected", contains(out, "\x1b[?2004l"))
-          let c8 = check_bool("probe: restore ?25h collected", contains(out, "\x1b[?25h"))
-          let c9 = check_bool("probe: restore ?1049l collected", contains(out, "\x1b[?1049l"))
+          let c2 = check_bool("probe: enable ?1049h collected", support.contains(out, "\x1b[?1049h"))
+          let c3 = check_bool("probe: enable ?25l collected", support.contains(out, "\x1b[?25l"))
+          let c4 = check_bool("probe: enable ?2004h collected", support.contains(out, "\x1b[?2004h"))
+          let c5 = check_bool("probe: write marker collected", support.contains(out, "-ADME-PROBE-MARKER-"))
+          let c6 = check_bool("probe: term.read surfaced 'eof", support.contains(out, "-PROBE-READ-EOF-"))
+          let c7 = check_bool("probe: restore ?2004l collected", support.contains(out, "\x1b[?2004l"))
+          let c8 = check_bool("probe: restore ?25h collected", support.contains(out, "\x1b[?25h"))
+          let c9 = check_bool("probe: restore ?1049l collected", support.contains(out, "\x1b[?1049l"))
           let o1 = str.index_of(out, "\x1b[?1049h")
           let o2 = str.index_of(out, "-ADME-PROBE-MARKER-")
           let o3 = str.index_of(out, "\x1b[?1049l")

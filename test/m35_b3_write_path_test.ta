@@ -9,6 +9,7 @@ import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/file"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeRep {
   PR3(a: screen.Screen, b: Int, c: Int)
 }
@@ -54,9 +55,6 @@ fn fx() {
     _ -> fx()
   }
 }
-fn ck(name, ok) {
-  if ok { 1 } else { print("FAIL " <> name) 0 }
-}
 fn main() {
   let b = buffer.start()
   let _s = seed(b, "echo HELLO\n")
@@ -70,7 +68,7 @@ fn main() {
   let _j = send(ed, editor.Bytes(" wj"))
   let _t0 = recv_after(300)
   let d0 = text(snk)
-  let ok0 = ck("focus is +output", str.index_of(d0, "header \"NORMAL +output") >= 0)
+  let ok0 = support.ck_fail("focus is +output", str.index_of(d0, "header \"NORMAL +output") >= 0)
 
   let out = "/tmp/m35b-b3-export.txt"
   let _rm = file.remove(out)
@@ -78,18 +76,18 @@ fn main() {
   let _t1 = recv_after(500)
   let d1 = text(snk)
   let disk = file.read(out)
-  let ok1 = ck("export writes +output bytes", str.eq(disk, "HELLO\n"))
-  let ok2 = ck("path stays +output", str.index_of(d1, "header \"NORMAL +output") >= 0)
-  let ok3 = ck("dirty stays false (no header star)", str.index_of(d1, "NORMAL +output *") < 0)
+  let ok1 = support.ck_fail("export writes +output bytes", str.eq(disk, "HELLO\n"))
+  let ok2 = support.ck_fail("path stays +output", str.index_of(d1, "header \"NORMAL +output") >= 0)
+  let ok3 = support.ck_fail("dirty stays false (no header star)", str.index_of(d1, "NORMAL +output *") < 0)
 
   let bad = "/nonexistent-m35b-dir/x.txt"
   let _rm2 = file.remove(bad)
   let _w2 = send(ed, editor.Bytes(":w " <> bad <> "\r"))
   let _t2 = recv_after(500)
   let d2 = text(snk)
-  let ok4 = ck("failed export reports error", str.index_of(d2, "cannot write ") >= 0 || str.index_of(d2, "cannot rename ") >= 0)
-  let ok5 = ck("failed export leaves no file", null?(file.read(bad)))
-  let ok6 = ck("failed export does not change path", str.index_of(d2, "header \"NORMAL +output") >= 0)
+  let ok4 = support.ck_fail("failed export reports error", str.index_of(d2, "cannot write ") >= 0 || str.index_of(d2, "cannot rename ") >= 0)
+  let ok5 = support.ck_fail("failed export leaves no file", null?(file.read(bad)))
+  let ok6 = support.ck_fail("failed export does not change path", str.index_of(d2, "header \"NORMAL +output") >= 0)
 
   // Same spelling on an ordinary file buffer: a COPY, not a save-as.
   let src = "/tmp/m35b-b3-src.txt"
@@ -104,12 +102,12 @@ fn main() {
   let _x = send(ed2, editor.Bytes("x"))
   let _t3 = recv_after(300)
   let d3 = text(snk2)
-  let ok7 = ck("file buffer is dirty before export", str.index_of(d3, "NORMAL /tmp/m35b-b3-src.txt *") >= 0)
+  let ok7 = support.ck_fail("file buffer is dirty before export", str.index_of(d3, "NORMAL /tmp/m35b-b3-src.txt *") >= 0)
   let _w3 = send(ed2, editor.Bytes(":w " <> copy <> "\r"))
   let _t4 = recv_after(500)
   let d4 = text(snk2)
-  let ok8 = ck("export writes the ordinary buffer's bytes", str.eq(file.read(copy), "bc\n"))
-  let ok9 = ck("export keeps the ordinary buffer's path and dirty bit",
+  let ok8 = support.ck_fail("export writes the ordinary buffer's bytes", str.eq(file.read(copy), "bc\n"))
+  let ok9 = support.ck_fail("export keeps the ordinary buffer's path and dirty bit",
     str.index_of(d4, "NORMAL /tmp/m35b-b3-src.txt *") >= 0)
 
   let total = ok0 + ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9

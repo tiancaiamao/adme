@@ -57,6 +57,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/option"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type SnkCmd {
   SCmdDump(from: Pid)
   SCmdCount(from: Pid)
@@ -292,19 +293,7 @@ fn cur_walk(ls) {
 fn cur_row(snk) { car(cur_of(sdump(snk))) }
 fn cur_col(snk) { car(cdr(cur_of(sdump(snk)))) }
 
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
-    }
-  }
-}
-
-fn has(txt, sub) { if contains(txt, sub) { 1 } else { 0 } }
+fn has(txt, sub) { if support.contains(txt, sub) { 1 } else { 0 } }
 
 // same(snk, dump): did the frame really stay the same?
 fn same(snk, d) { if str.eq(sdump(snk), d) { 1 } else { 0 } }
