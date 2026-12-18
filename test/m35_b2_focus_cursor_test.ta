@@ -27,11 +27,6 @@ fn rep1(r) {
     PR2(_, b) -> b
   }
 }
-fn rep2(r) {
-  match r {
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }

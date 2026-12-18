@@ -40,6 +40,7 @@
 // complete SGR for the new tag, so adjacent runs can't inherit bg.
 
 import "adme:app/color"
+import "adme:app/prim"
 import "adme:app/screen"
 import "adme:app/view"
 import "tinyactor:lib/list"
@@ -144,19 +145,14 @@ fn row_at(s, r) {
           if r == screen.header_row(rows) {
             header
           } else {
-            nth_row(eff_rows(body, disp), r - 1)
+            prim.nth_or(eff_rows(body, disp), r - 1, screen.Row("", nil))
           }
         }
       }
   }
 }
 
-fn nth_row(rs, i) {
-  match rs {
-    nil -> screen.Row("", nil)
-    cons(h, t) -> if i <= 0 { h } else { nth_row(t, i - 1) }
-  }
-}
+
 
 // One row: truncate (idempotent — layout already did it), paint the base SGR
 // (done by draw, before 2K), then walk chars, emitting an SGR on each tag

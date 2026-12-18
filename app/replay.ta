@@ -785,10 +785,9 @@ fn d_in2(s, se, bs : Bs, rest) {
     Se(ed, snk, eref, sref, nf, last, esc) -> {
       let t0 = if bs.on { term.stamp_t0() } else { 0 }
       send(ed, editor.Bytes(s))
-      let b2 = if bs.on { Bs(..bs, pend: list.append(bs.pend, [t0])) } else { bs }
       let n = str.length(s)
       let esc2 = n > 0 && str.char_at(s, n - 1) == 27
-      loop(rest, Se(..se, esc: esc2), b2)
+      loop(rest, Se(..se, esc: esc2), if bs.on { Bs(..bs, pend: list.append(bs.pend, [t0])) } else { bs })
     }
   }
 }
@@ -1031,7 +1030,6 @@ fn open_sess(path, bs : Bs) {
     let buf = buffer.start()
     let txt = fileio.fd_text(fd)
     send(buf, buffer.BLoad(txt))
-    let b2 = Bs(..bs, ot0: st0, obytes: str.length(txt), pend: nil)
     let snk = vterm.start("replay", self(), color.default_scheme())
     let ed = editor.start(buf, snk, path, fileio.fd_crlf(fd), 24, 80)
     // M1-T5b: assemble the ONE exec actor and link it, exactly like
@@ -1045,7 +1043,8 @@ fn open_sess(path, bs : Bs) {
     let _xl = send(ed, editor.EdExecLink(ex))
     let eref = monitor(ed)
     let sref = monitor(snk)
-    OpenOk(Se(ed, snk, eref, sref, 0, "", false), b2)
+    OpenOk(Se(ed, snk, eref, sref, 0, "", false),
+      Bs(..bs, ot0: st0, obytes: str.length(txt), pend: nil))
   }
 }
 

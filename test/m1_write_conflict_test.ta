@@ -19,22 +19,6 @@ type ProbeRep {
   PR3(a: screen.Screen, b: Int, c: Int)
 }
 
-fn rep0(r) {
-  match r {
-    PR3(a, _, _) -> a
-  }
-}
-fn rep1(r) {
-  match r {
-    PR3(_, b, _) -> b
-  }
-}
-fn rep2(r) {
-  match r {
-    PR3(_, _, c) -> c
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }

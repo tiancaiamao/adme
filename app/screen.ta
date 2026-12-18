@@ -13,6 +13,7 @@
 // Long lines truncate to `cols` display columns (no soft wrap, §4.8); a
 // wide char never straddles the cut (if the next char doesn't fit, stop).
 
+import "adme:app/prim"
 import "adme:app/syntax"
 import "adme:app/view"
 import "adme:app/win"
@@ -552,14 +553,8 @@ fn collect_sel(sel, abs, line_str, cols) {
 
 // ---- body construction ----
 
-// Nth-or-default. Every index lookup in this file is the same narrow walk;
-// the default is data (a line's "", a pane's empty Vis, nil for "absent").
-fn nth_or(xs, i, dflt) {
-  match xs {
-    nil -> dflt
-    cons(h, t) -> if i <= 0 { h } else { nth_or(t, i - 1, dflt) }
-  }
-}
+// Nth-or-default, shared with fs9p/renderer (prim.nth_or): the default is
+// data (a line's "", a pane's empty Vis), not a mode switch.
 
 // ---- cursor placement (all clamped — the "光标 clamp" acceptance) ----
 //
@@ -585,7 +580,7 @@ fn place_cursor_g(rows, cols, fx, fw, bh, bot, top, cur_line, cur_byte, cmdline,
   } else {
     if bh > 0 {
       let idx = view.clamp(cur_line - top, 0, bh - 1)
-      let ln = nth_or(lines, top + idx, "")
+      let ln = prim.nth_or(lines, top + idx, "")
       // col_of_byte is a PANE-LOCAL column: shift it by the gutter `gw` and
       // the left offset `lf`, clamp it inside the pane's own [gw, fw-1] (the
       // caret never sits in the gutter), THEN translate by fx — clamping a
@@ -818,7 +813,7 @@ fn build2(rows, cols, header, panes : List(Pane), t, fw, cur_line, cur_byte, cmd
   let hdr = hdr_row(header, mode, cols)
   let cmd = truncate(cmdline, cols)
   let mrow = msg_row(message, msg_err, cols)
-  let fv = nth_or(vis, fi, Vis(0, 0, 0, nil))
+  let fv = prim.nth_or(vis, fi, Vis(0, 0, 0, nil))
   // the focus rectangle's 4 sides (win.Geo order is y, x, h, w)
   let fy = nth_rect(rects, fi, 0)
   let fx = nth_rect(rects, fi, 1)
@@ -900,7 +895,7 @@ fn leaf_cells(y, rects, vis, fi, hits, sel, syn, acc) {
             Vis(gw, tp, lf, lines) -> {
           let oy = y - ry
           if oy >= 0 && oy < rh {
-            match nth_or(lines, oy, nil) {
+                                    match prim.nth_or(lines, oy, nil) {
               nil -> leaf_cells(y, rt, vt, fi - 1, hits, sel, syn, acc)
               ln -> {
                 let tw = rw2 - gw

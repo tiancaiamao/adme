@@ -22,17 +22,6 @@ fn rep0(r) {
     PR3(a, _, _) -> a
   }
 }
-fn rep1(r) {
-  match r {
-    PR3(_, b, _) -> b
-  }
-}
-fn rep2(r) {
-  match r {
-    PR3(_, _, c) -> c
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -72,25 +61,9 @@ fn ck(name, ok) {
 // ---- read-only editor observations --------------------------------------
 fn layout(ed) { send(ed, editor.EdLayout(self())); recv_after(5000) }
 fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
 fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
-fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
 fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
-fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
-fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
 fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
-fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
-fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
-fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
-fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
-fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
-fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
-fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
-
 
 fn pad3(i) {
   if i < 10 { "00" <> str.from_int(i) } else {

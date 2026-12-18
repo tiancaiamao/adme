@@ -13,9 +13,6 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/time"
 
 
-fn ck(name, ok) {
-  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
-}
 fn ck_str(name, got, want) {
   if str.eq(got, want) {
     print("ok - " <> name); 0

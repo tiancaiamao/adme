@@ -54,7 +54,6 @@ fn check_int(label, got, want) {
 // The gate counts FAILURES, never "total == expected". A dropped check cannot
 // turn a red run green, and "checks:" is informational only.
 fn cat2(a, b) { a <> b }
-fn cat3(a, b, c) { a <> b <> c }
 fn len_of(xs, n) { match xs { nil -> n; cons(_, t) -> len_of(t, n + 1) } }
 fn fails_of(xs, n) {
   match xs {
@@ -225,7 +224,6 @@ fn resp_err_msg(out) {
   let n = u16_at(out, 7)
   str.substr(out, 9, n)
 }
-fn resp_err(out, tag, msg) { str.eq(out, fs9p.err_bytes(tag, msg)) }
 fn resp_read(out, tag) {
   if resp_type(out) != 117 { "<ERR:" <> resp_err_msg(out) } else {
     let n = u32_at(out, 7)
@@ -233,11 +231,6 @@ fn resp_read(out, tag) {
   }
 }
 fn resp_stat_len(out) { u64_at(out, 42) }
-fn resp_write(out, tag, n) {
-  let want = u32(13) <> str.chr(119) <> u16(tag) <> u32(n)
-  str.eq(out, want)
-}
-
 fn path_names(p) { names_acc(p, 1, nil) }
 fn names_acc(p, i, acc) {
   if i >= str.length(p) { list.reverse(acc) }

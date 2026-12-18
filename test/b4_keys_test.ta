@@ -172,7 +172,6 @@ fn mkpair_g(txt, path, isload, rows, cols) {
 }
 
 fn mkseed(txt) { mkpair(txt, "f.txt", false) }
-fn mkload(txt) { mkpair(txt, "f.txt", true) }
 fn mkseed10(txt) { mkpair_g(txt, "f.txt", false, 10, 40) }
 
 fn p_buf(p) { car(p) }

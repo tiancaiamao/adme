@@ -52,11 +52,6 @@ fn scount(snk) {
   let r = recv_after(5000)
   if null?(r) { -1 } else { r }
 }
-fn sexit(snk) {
-  send(snk, PCExit(self()))
-  let r = recv_after(5000)
-  if null?(r) { -1 } else { r }
-}
 fn quiesce(snk, ms) {
   let c1 = scount(snk)
   if ms <= 0 { c1 } else {

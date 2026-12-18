@@ -32,16 +32,6 @@ fn check_str(label, got, want) {
   if pass { 1 } else { 0 }
 }
 
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
 // Render a Cmd as a stable string — ADT == is pointer identity, so this
 // is the comparison vehicle (same pattern as T5's Style key).
 fn cmd_repr(c) {

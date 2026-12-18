@@ -17,6 +17,7 @@
 // lines or 32KB, a few rows can get wrong colours; we accept that tiny risk
 // rather than turning highlighting off past ~96 lines. Other caps (line,
 // file, frame budget) still degrade that frame to no runs.
+import "adme:app/prim"
 import "adme:app/theme"
 import "adme:app/toml"
 import "adme:app/view"
@@ -284,23 +285,17 @@ fn prefix_in(s : String, ps : List(String)) -> Int {
 }
 
 fn base_of(p : String) -> String {
-  let i = last_of(p, 47)
+  let i = prim.last_of(p, 47)
   str.substr(p, i + 1, str.length(p) - i - 1)
 }
 
 fn ext_of(base : String) -> String {
-  let i = last_of(base, 46)
+  let i = prim.last_of(base, 46)
   if i < 0 || i == str.length(base) - 1 {
     ""
   } else {
     str.substr(base, i + 1, str.length(base) - i - 1)
   }
-}
-
-fn last_of(s, ch) { last_from(s, ch, str.length(s) - 1) }
-
-fn last_from(s, ch, i) {
-  if i < 0 { -1 } else { if str.char_at(s, i) == ch { i } else { last_from(s, ch, i - 1) } }
 }
 
 pub fn explicit(c : Cfg, lang : String) -> Int {
