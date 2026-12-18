@@ -3,7 +3,7 @@
 #
 #   树名             来源
 adme             .
-tinyactor        git+https://github.com/tiancaiamao/tinyactor.git	f8b56a411e3d0964090b6f0dc196d4f27d92de35
+tinyactor        git+https://github.com/tiancaiamao/tinyactor.git	50bf3987de162e24f5cc9414b556a72917f33832
 tinyactor-pkgs   third_party/tinyactor-pkgs
 #
 # 工具链钉法（上游标准，替代旧的 toolchain.pin + 派生树）：
