@@ -28,42 +28,18 @@ pub type Config {
 
 pub fn empty() { Config(nil, nil, plumber.empty()) }
 
-pub fn bindings(c) {
-  match c {
-    Config(bs, _, _) -> bs
-  }
-}
+pub fn bindings(c : Config) -> List(Bind) { c.bindings }
 
-pub fn errors(c) {
-  match c {
-    Config(_, es, _) -> es
-  }
-}
+pub fn errors(c : Config) -> List(String) { c.errors }
 
 // plumb_config: B3-3's [plumber] table from the SAME file as [keys.normal].
-pub fn plumb_config(c) {
-  match c {
-    Config(_, _, p) -> p
-  }
-}
+pub fn plumb_config(c : Config) -> plumber.PConfig { c.plumb }
 
-pub fn bind_tokens(b) {
-  match b {
-    Bind(ts, _, _) -> ts
-  }
-}
+pub fn bind_tokens(b : Bind) -> List(String) { b.tokens }
 
-pub fn bind_kind(b) {
-  match b {
-    Bind(_, k, _) -> k
-  }
-}
+pub fn bind_kind(b : Bind) -> String { b.kind }
 
-pub fn bind_payload(b) {
-  match b {
-    Bind(_, _, p) -> p
-  }
-}
+pub fn bind_payload(b : Bind) -> String { b.payload }
 
 // load: the real entry point. A missing file is a quiet no-op (same contract
 // as theme.load); the caller gates it to md=="term".
@@ -305,14 +281,10 @@ pub fn match_single(c, ev) {
   if str.eq(nm, "") { nil } else { find_single(bindings(c), nm) }
 }
 
-fn find_single(bs, nm) {
+fn find_single(bs : List(Bind), nm) {
   match bs {
     nil -> nil
-    cons(b, rest) -> {
-      match b {
-        Bind(ts, _, _) -> if tokens_eq(ts, cons(nm, nil)) { b } else { find_single(rest, nm) }
-      }
-    }
+    cons(b, rest) -> if tokens_eq(b.tokens, cons(nm, nil)) { b } else { find_single(rest, nm) }
   }
 }
 
@@ -320,14 +292,10 @@ fn find_single(bs, nm) {
 // match_path: the leader tail AFTER `<space>` (path tokens + this key).
 pub fn match_path(c, tail) { find_exact(bindings(c), tail) }
 
-fn find_exact(bs, want) {
+fn find_exact(bs : List(Bind), want) {
   match bs {
     nil -> nil
-    cons(b, rest) -> {
-      match b {
-        Bind(ts, _, _) -> if tokens_eq(cdr(ts), want) { b } else { find_exact(rest, want) }
-      }
-    }
+    cons(b, rest) -> if tokens_eq(cdr(b.tokens), want) { b } else { find_exact(rest, want) }
   }
 }
 
@@ -335,18 +303,14 @@ fn find_exact(bs, want) {
 // with it)? The editor keeps the sequence pending instead of cancelling it.
 pub fn has_group(c, prefix) { group_scan(bindings(c), prefix) }
 
-fn group_scan(bs, prefix) {
+fn group_scan(bs : List(Bind), prefix) {
   match bs {
     nil -> false
     cons(b, rest) -> {
-      match b {
-        Bind(ts, _, _) -> {
-          let tail = cdr(ts)
-          if str.eq(car(ts), "space") && longer_prefix(tail, prefix) {
-            true
-          } else { group_scan(rest, prefix) }
-        }
-      }
+      let tail = cdr(b.tokens)
+      if str.eq(car(b.tokens), "space") && longer_prefix(tail, prefix) {
+        true
+      } else { group_scan(rest, prefix) }
     }
   }
 }

@@ -475,6 +475,17 @@ fn fs_answer(syn, from, rep, st2) {
   ed_loop(syn, st2)
 }
 
+// The FsDone unpacking for the write handlers: the reply the bridge waits for
+// goes out with the state the handler handed back (settled when the handler
+// asked for a frame).
+fn fs_answered(syn, from, d : FsDone) {
+  fs_answer(syn, from, d.rep, d.st)
+}
+
+fn fs_answered_settle(syn, from, d : FsDone) {
+  fs_answer(syn, from, d.rep, settle(d.st))
+}
+
 fn ed_loop(syn, st) {
   if str.eq(mode_of(st), "quit") {
     nil
@@ -514,14 +525,10 @@ fn ed_step(syn, st, esc_arm) {
     EdAddrGet(from) -> fs_answer(syn, from, fs_addr_reply(st), st)
     // M3-T3 writes. Only fs_data_set / fs_ctl (get/put/del) can request a
     // frame; addr/tag writes are register-only and answer with ZERO frames.
-    EdAddrSet(wid, expr, from) ->
-      match fs_addr_set(st, wid, expr) { FsDone(st2, rep) -> fs_answer(syn, from, rep, st2) }
-    EdDataSet(wid, data, from) ->
-      match fs_data_set(st, wid, data) { FsDone(st2, rep) -> fs_answer(syn, from, rep, settle(st2)) }
-    EdTagSet(wid, tag, from) ->
-      match fs_tag_set(st, wid, tag) { FsDone(st2, rep) -> fs_answer(syn, from, rep, st2) }
-    EdCtl(cmd, from) ->
-      match fs_ctl(st, cmd) { FsDone(st2, rep) -> fs_answer(syn, from, rep, settle(st2)) }
+    EdAddrSet(wid, expr, from) -> fs_answered(syn, from, fs_addr_set(st, wid, expr))
+    EdDataSet(wid, data, from) -> fs_answered_settle(syn, from, fs_data_set(st, wid, data))
+    EdTagSet(wid, tag, from) -> fs_answered(syn, from, fs_tag_set(st, wid, tag))
+    EdCtl(cmd, from) -> fs_answered_settle(syn, from, fs_ctl(st, cmd))
     EdXData(wid, from) -> fs_answer(syn, from, cons("xdata", cons(fs_xdata(st, wid), nil)), st)
 
 
@@ -712,10 +719,10 @@ fn layout_dump(st : Editor) {
   screen.dump_layout(st.wins.rows, st.wins.cols, st.wins.tree, win_tops(pane_list(st, str.split(st.doc.body, "\n"), st.doc.top, nlines(st.doc.body))))
 }
 
-fn win_tops(ps) {
+fn win_tops(ps : List(win.Win)) {
   match ps {
     nil -> nil
-    cons(win.Win(_, _, _, _, tp, _, _, _, _, _, _, ae, _, _), rest) -> cons(tp, win_tops(rest))
+    cons(w, rest) -> cons(w.top, win_tops(rest))
   }
 }
 
@@ -1341,11 +1348,7 @@ fn plumb_open_line(st, path, line) {
   }
 }
 
-fn fs_state(done) {
-  match done {
-    FsDone(st2, _) -> st2
-  }
-}
+fn fs_state(done : FsDone) { done.st }
 
 fn buffer_path_of(st : Editor) { st.doc.path }
 
@@ -2682,18 +2685,13 @@ fn regs_of(st : Editor) {
 // registry, replace the focus LEAF with the target buffer's saved view, then
 // go through apply_focus (the same undo-settle / dirty-max path as every
 // other view switch). No split, no new wid, no park.
-fn buf_show_entry(st : Editor, e) {
-  match e {
-    win.BufEnt(_, bp, bpa, bio, bdy, bls, bd, bt, blf, bsl, bae, bcf) ->
-      {
-        if bp == st.doc.buf { st } else {
-          let br1 = win.buf_put_view(st.wins.br, st.doc.buf, st.doc.path, st.doc.isout, st.doc.dirty,
-            out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, win.tree_lft(st.wins.tree, st.wins.focus), st.doc.sel, st.doc.ae, st.doc.crlf)
-          let nw = win.win_new(st.wins.focus, bp, out_mirror(bls, bio), bd, bt, blf,
-            bio, bpa, bdy, bcf, bsl, bae)
-          apply_focus(Ed(..st, wins: Wins(..st.wins, tree: win.put(st.wins.tree, st.wins.focus, nw), br: br1)), win.put(st.wins.tree, st.wins.focus, nw), st.wins.focus)
-        }
-      }
+fn buf_show_entry(st : Editor, e : win.BufEnt) {
+  if e.pid == st.doc.buf { st } else {
+    let br1 = win.buf_put_view(st.wins.br, st.doc.buf, st.doc.path, st.doc.isout, st.doc.dirty,
+      out_mirror(str.split(st.doc.body, "\n"), st.doc.isout), st.doc.dot, st.doc.top, win.tree_lft(st.wins.tree, st.wins.focus), st.doc.sel, st.doc.ae, st.doc.crlf)
+    let nw = win.win_new(st.wins.focus, e.pid, out_mirror(e.lines, e.isout), e.dot, e.top, e.lft,
+      e.isout, e.path, e.dirty, e.cf, e.sel, e.ae)
+    apply_focus(Ed(..st, wins: Wins(..st.wins, tree: win.put(st.wins.tree, st.wins.focus, nw), br: br1)), win.put(st.wins.tree, st.wins.focus, nw), st.wins.focus)
   }
 }
 
@@ -2740,17 +2738,16 @@ fn buf_reload(st : Editor) {
   if st.doc.isout == 1 { ed_msg(st, "reload: not a file buffer") }
   else if str.length(st.doc.path) == 0 { ed_msg(st, "reload: buffer has no path") }
   else {
-    match fs_get(st) {
-      FsDone(st2, rep) -> match rep {
-        cons("ok", _) -> {
-          // The registry keeps its own dirty mirror for /buffers (fs_buf_row),
-          // and a reload is a load, not an edit — clear it exactly where
-          // saved_ev does.
-          ed_say(Ed(..st2, wins: Wins(..st2.wins, br: win.buf_set_dirty(st2.wins.br, st2.doc.buf, 0))), "reloaded " <> st2.doc.path)
-        }
-        cons("err", cons(m, _)) -> ed_msg(st, m)
-        _ -> st
+    let d = fs_get(st)
+    match d.rep {
+      cons("ok", _) -> {
+        // The registry keeps its own dirty mirror for /buffers (fs_buf_row),
+        // and a reload is a load, not an edit — clear it exactly where
+        // saved_ev does.
+        ed_say(Ed(..d.st, wins: Wins(..d.st.wins, br: win.buf_set_dirty(d.st.wins.br, d.st.doc.buf, 0))), "reloaded " <> d.st.doc.path)
       }
+      cons("err", cons(m, _)) -> ed_msg(st, m)
+      _ -> st
     }
   }
 }
@@ -2771,21 +2768,16 @@ fn buf_replacement(br, old) {
 
 // Prefer a live twin's current mirror over the registry snapshot: that twin
 // may hold edits not yet written back by a focus switch.
-fn buf_view_win(tr, pid, e) {
+fn buf_view_win(tr, pid, e : win.BufEnt) -> win.Win {
   match buf_live_win(tr, pid) {
     cons(w, _) -> w
-    nil -> match e {
-      win.BufEnt(_, bp, path, io, dirty, ls, dot, top, lft, sel, ae, cf) ->
-        win.win_new(0, bp, ls, dot, top, lft, io, path, dirty, cf, sel, ae)
-    }
+    nil -> win.win_new(0, e.pid, e.lines, e.dot, e.top, e.lft, e.isout, e.path, e.dirty, e.cf, e.sel, e.ae)
   }
 }
 
 fn buf_live_win(t, pid) {
   match t {
-    win.LLeaf(w) -> match w {
-      win.Win(_, bp, _, _, _, _, _, _, _, _, _, _, _, _) -> if bp == pid { cons(w, nil) } else { nil }
-    }
+    win.LLeaf(wn) -> if wn.bufs == pid { cons(wn, nil) } else { nil }
     win.LSplit(_, _, _, a, b) -> {
       let hit = buf_live_win(a, pid)
       if null?(hit) { buf_live_win(b, pid) } else { hit }
@@ -2793,21 +2785,17 @@ fn buf_live_win(t, pid) {
   }
 }
 
-fn buf_delete_apply(st : Editor, old, re, br0) {
-  match re {
-    win.BufEnt(_, rp, _, _, _, _, _, _, _, _, _, _) -> match buf_view_win(st.wins.tree, rp, re) {
-      win.Win(_, _, vls, vd, vt, vlf, vio, vnm, vdy, vcf, vsl, vae, _, _) -> {
-        let br1 = win.buf_put_view(br0, rp, vnm, vio, vdy, vls, vd, vt, vlf, vsl, vae, vcf)
-        let br2 = win.buf_del_pid(br1, old)
-        let tr2 = buf_view_replace(st.wins.tree, old, rp, vls, vd, vt, vlf, vio, vnm, vdy, vcf, vsl, vae)
-        // Doc already names the replacement, so apply_focus settles the
-        // surviving actor, never the one we are retiring.
-        let st2 = apply_focus(Ed(..st, doc: Doc(..st.doc, buf: rp), wins: Wins(..st.wins, br: br2), msg: Msg(..st.msg, msg: "Buffer deleted", merr: 1)), tr2, st.wins.focus)
-        send(old, buffer.BQuit)
-        st2
-      }
-    }
-  }
+fn buf_delete_apply(st : Editor, old, re : win.BufEnt, br0) {
+  let rp = re.pid
+  let wv = buf_view_win(st.wins.tree, rp, re)
+  let br1 = win.buf_put_view(br0, rp, wv.wname, wv.isout, wv.dirty, wv.lines, wv.dot, wv.top, wv.lft, wv.sel, wv.ae, wv.cf)
+  let br2 = win.buf_del_pid(br1, old)
+  let tr2 = buf_view_replace(st.wins.tree, old, rp, wv.lines, wv.dot, wv.top, wv.lft, wv.isout, wv.wname, wv.dirty, wv.cf, wv.sel, wv.ae)
+  // Doc already names the replacement, so apply_focus settles the
+  // surviving actor, never the one we are retiring.
+  let st2 = apply_focus(Ed(..st, doc: Doc(..st.doc, buf: rp), wins: Wins(..st.wins, br: br2), msg: Msg(..st.msg, msg: "Buffer deleted", merr: 1)), tr2, st.wins.focus)
+  send(old, buffer.BQuit)
+  st2
 }
 
 // Replace every view of the deleted buffer with the replacement's saved view.
@@ -2842,20 +2830,14 @@ fn buf_menu(st) {
   str.join(list.map(buf_menu_row, regs_of(st)), " | ")
 }
 
-fn buf_menu_row(e) {
-  match e {
-    win.BufEnt(b, _, pa, _, _, _, _, _, _, _, _, _) ->
-      str.from_int(b) <> " " <> pa
-  }
+fn buf_menu_row(e : win.BufEnt) {
+  str.from_int(e.bid) <> " " <> e.path
 }
 
-fn nth_wid(ws, i) {
+fn nth_wid(ws : List(win.Win), i) {
   match ws {
     nil -> -1
-    cons(w, t) -> match w {
-      win.Win(wid, _, _, _, _, _, _, _, _, _, _, _, _, _) ->
-        if i == 1 { wid } else { nth_wid(t, i - 1) }
-    }
+    cons(w, t) -> if i == 1 { w.wid } else { nth_wid(t, i - 1) }
   }
 }
 
@@ -3173,15 +3155,15 @@ fn win_pick(tr, fw, rw, cc, which) {
 fn apply_focus(st : Editor, tr2, fw2) {
   send(st.doc.buf, buffer.BUndoSettle)
   match win.get(tr2, fw2) {
-        cons(win.Win(w2, bu2, ls2, d2, t2, _, io2, nm2, dy2, cf2, sl2, _, _, _), _) ->
+    cons(wv, _) ->
       // M1-T2: the whole dot VALUE (cursor + selection) comes back with the
-      // window — `sl2` is the pair the window record kept, so a selection
+      // window — `wv.sel` is the pair the window record kept, so a selection
       // survives a `SPC w w` and is not shared between windows.
       {
         Ed(..st, cmd: Cmd(..st.cmd, pend: "", lead: nil),
-          doc: Doc(..st.doc, body: str.join(out_mirror(ls2, io2), "\n"), dot: d2, top: t2, path: nm2,
-            crlf: cf2, dirty: max_int(dy2, win.max_dirty_buf(tr2, bu2, w2)), isout: io2, buf: bu2,
-            anchor: -1, sel: sl2),
+          doc: Doc(..st.doc, body: str.join(out_mirror(wv.lines, wv.isout), "\n"), dot: wv.dot, top: wv.top, path: wv.wname,
+            crlf: wv.cf, dirty: max_int(wv.dirty, win.max_dirty_buf(tr2, wv.bufs, wv.wid)), isout: wv.isout, buf: wv.bufs,
+            anchor: -1, sel: wv.sel),
           wins: Wins(..st.wins, tree: tr2, focus: fw2), io: Io(..st.io, chg: 1))
       }
     // fw2 always names a leaf of tr2 (win.neighbor/next_focus/close_at all
@@ -3382,21 +3364,14 @@ fn output_ev(st, txt) {
 fn output_focus(st : Editor, txt) {
   let h = screen.leaf_h(st.wins.rows, st.wins.cols, st.wins.tree, st.wins.focus)
   let w0 = out_win_of(st.wins.tree, st.wins.focus, st.doc.buf, st.doc.dot, st.doc.top, st.doc.crlf, st.doc.sel, st.doc.ae)
-  match w0 {
-    win.Win(_, _, ls0, _, _, lf, io, nm, _dy, cf2, sl2, ae2, nt0, nb0) -> {
-      match out_cap_append(ls0, nt0, nb0, txt) {
-        OutCap(ls2, dl, db, nt1, nb2) -> {
-          send(st.doc.buf, buffer.BInsert(nb0, txt))
-          if dl > 0 { send(st.doc.buf, buffer.BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
-          let d2 = out_shift_dot(st.doc.dot, db, out_mlen(dl), nb2)
-          let t2 = out_follow_top(st.doc.top, nt0, nt1, h, dl)
-          let w2 = win.Win(..w0, wid: st.wins.focus, bufs: st.doc.buf, lines: ls2, dot: d2, top: t2,
-            dirty: st.doc.dirty, ntot: nt1, nbytes: nb2)
-          Ed(..st, doc: Doc(..st.doc, dot: d2, top: t2), wins: Wins(..st.wins, tree: win.put(st.wins.tree, st.wins.focus, w2)), io: Io(..st.io, chg: 1))
-        }
-      }
-    }
-  }
+  let oc = out_cap_append(w0.lines, w0.ntot, w0.nbytes, txt)
+  send(st.doc.buf, buffer.BInsert(w0.nbytes, txt))
+  if oc.dl > 0 { send(st.doc.buf, buffer.BTrimHead(oc.db, out_trim_prefix(oc.lines))) } else { nil }
+  let d2 = out_shift_dot(st.doc.dot, oc.db, out_mlen(oc.dl), oc.nb)
+  let t2 = out_follow_top(st.doc.top, w0.ntot, oc.nl, h, oc.dl)
+  let w2 = win.Win(..w0, wid: st.wins.focus, bufs: st.doc.buf, lines: oc.lines, dot: d2, top: t2,
+    dirty: st.doc.dirty, ntot: oc.nl, nbytes: oc.nb)
+  Ed(..st, doc: Doc(..st.doc, dot: d2, top: t2), wins: Wins(..st.wins, tree: win.put(st.wins.tree, st.wins.focus, w2)), io: Io(..st.io, chg: 1))
 }
 
 // `+output` exists but is not focused: append into its Win record (whichever
@@ -3518,7 +3493,7 @@ fn out_shift_top(tp, dl, nt) {
 // ONE append to an output mirror: split the chunk once onto the newest-first
 // mirror, carry the incremental (lines, bytes) stats forward, and enforce the
 // retained bound here — `cap_lines_rev` says what the head trim dropped.
-fn out_cap_append(lsrev, nt0, nb0, txt) {
+fn out_cap_append(lsrev, nt0, nb0, txt) -> OutCap {
   let nl1 = nt0 + added_lines(txt)
   let nb1 = nb0 + str.length(txt)
   let ls1 = out_append_rev(lsrev, txt)
@@ -3541,7 +3516,7 @@ fn out_follow_top(top, nt0, nt1, h, dl) {
   }
 }
 
-fn out_win_of(t, wid, bufs, d, tp, cf, sl, ae) {
+fn out_win_of(t, wid, bufs, d, tp, cf, sl, ae) -> win.Win {
   match win.get(t, wid) {
     cons(w0, _) -> w0
     nil -> win.win_new(wid, bufs, nil, d, tp, 0, 1, "+output", 0, cf, sl, ae)
@@ -3554,26 +3529,19 @@ fn out_win_of(t, wid, bufs, d, tp, cf, sl, ae) {
 // last-known content, so a non-focused window needs no BView round trip).
 // out_cap_append / out_follow_top are the same two steps output_focus runs;
 // h <= 0 means the window is not in a laid-out tree yet.
-fn out_push(w, txt, h) {
-  match w {
-    win.Win(id, bu, ls, dt, tp, lf, io, nm, dy, cf, sl, ae, nt0, nb0) -> {
-      if io == 1 {
-        match out_cap_append(ls, nt0, nb0, txt) {
-          OutCap(ls2, dl, db, nt1, nb2) -> {
-            if dl > 0 {
-              send(bu, buffer.BTrimHead(db, out_trim_prefix(ls2)))
-            } else {
-              send(bu, buffer.BInsert(nb0, txt))
-            }
-            let dt2 = out_shift_dot(dt, db, out_mlen(dl), nb2)
-            let tp2 = out_follow_top(tp, nt0, nt1, h, dl)
-            win.Win(..w, lines: ls2, dot: dt2, top: tp2, ntot: nt1, nbytes: nb2)
-          }
-        }
-      } else {
-        w
-      }
+fn out_push(wn : win.Win, txt, h) {
+  if wn.isout == 1 {
+    let oc = out_cap_append(wn.lines, wn.ntot, wn.nbytes, txt)
+    if oc.dl > 0 {
+      send(wn.bufs, buffer.BTrimHead(oc.db, out_trim_prefix(oc.lines)))
+    } else {
+      send(wn.bufs, buffer.BInsert(wn.nbytes, txt))
     }
+    let dt2 = out_shift_dot(wn.dot, oc.db, out_mlen(oc.dl), oc.nb)
+    let tp2 = out_follow_top(wn.top, wn.ntot, oc.nl, h, oc.dl)
+    win.Win(..wn, lines: oc.lines, dot: dt2, top: tp2, ntot: oc.nl, nbytes: oc.nb)
+  } else {
+    wn
   }
 }
 
@@ -3606,22 +3574,19 @@ fn output_new(st : Editor, txt) {
   let ob = buffer.start()
   // an empty buffer is one (empty) line and no bytes: the same stats an
   // append sets out from, so the first chunk takes the same path.
-  match out_cap_append(nil, 1, 0, txt) {
-    OutCap(ls2, dl, db, nl2, nb2) -> {
-      // Even the first chunk goes through BInsert; a cap only ever sends a
-      // small BTrimHead. BLoad stays reserved for :oclear and file loads.
-      send(ob, buffer.BInsert(0, txt))
-      if dl > 0 { send(ob, buffer.BTrimHead(db, out_trim_prefix(ls2))) } else { nil }
-      let d2 = out_mlen(dl)
-      let br1 = win.buf_add(st.wins.br, ob, "+output", 1, 0)
-            // win_new resets the byte counter to 0 — fine for a file, wrong for
-      // `+output`, whose next BInsert uses that counter as its absolute
-      // offset; the fresh stats from out_cap_append go back on top.
-      let ow0 = win.win_new(st.wins.next, ob, ls2, d2, 0, 0, 1, "+output", 0, 0, win.SelNone, "1,$")
-      let ow = win.Win(..ow0, ntot: nl2, nbytes: nb2)
-      Ed(..st, wins: Wins(..st.wins, tree: win.split_at(st.wins.tree, st.wins.focus, 0, ow), next: st.wins.next + 1, br: br1), io: Io(..st.io, chg: 1))
-    }
-  }
+  let oc = out_cap_append(nil, 1, 0, txt)
+  // Even the first chunk goes through BInsert; a cap only ever sends a
+  // small BTrimHead. BLoad stays reserved for :oclear and file loads.
+  send(ob, buffer.BInsert(0, txt))
+  if oc.dl > 0 { send(ob, buffer.BTrimHead(oc.db, out_trim_prefix(oc.lines))) } else { nil }
+  let d2 = out_mlen(oc.dl)
+  let br1 = win.buf_add(st.wins.br, ob, "+output", 1, 0)
+        // win_new resets the byte counter to 0 — fine for a file, wrong for
+  // `+output`, whose next BInsert uses that counter as its absolute
+  // offset; the fresh stats from out_cap_append go back on top.
+  let ow0 = win.win_new(st.wins.next, ob, oc.lines, d2, 0, 0, 1, "+output", 0, 0, win.SelNone, "1,$")
+  let ow = win.Win(..ow0, ntot: oc.nl, nbytes: oc.nb)
+  Ed(..st, wins: Wins(..st.wins, tree: win.split_at(st.wins.tree, st.wins.focus, 0, ow), next: st.wins.next + 1, br: br1), io: Io(..st.io, chg: 1))
 }
 
 // a closed (`SPC w c`) `+output` window waits in `Wins.park`
@@ -3702,15 +3667,12 @@ fn clear_outs_ws(ws) {
   }
 }
 
-fn clear_out_win(w) {
-  match w {
-    win.Win(_, bu, _, _, _, _, io, _, _, _, _, _, _, _) ->
-      if io == 1 {
-        send(bu, buffer.BLoad(""))
-        win.Win(..w, lines: nil, dot: 0, top: 0, ntot: 0, nbytes: 0)
-      } else {
-        w
-      }
+fn clear_out_win(wn : win.Win) {
+  if wn.isout == 1 {
+    send(wn.bufs, buffer.BLoad(""))
+    win.Win(..wn, lines: nil, dot: 0, top: 0, ntot: 0, nbytes: 0)
+  } else {
+    wn
   }
 }
 
@@ -3996,20 +3958,11 @@ fn settle_outs(st : Editor) {
   settle_outs_ws(st.wins.park)
 }
 
-fn settle_outs_ws(ws) {
+fn settle_outs_ws(ws : List(win.Win)) {
   match ws {
     nil -> nil
     cons(h, t) -> {
-      let _s = match h {
-                win.Win(_, bu, _, _, _, _, io, _, _, _, _, ae, _, _) -> {
-          if io == 1 {
-            send(bu, buffer.BUndoSettle)
-            nil
-          } else {
-            nil
-          }
-        }
-      }
+      let _s = if h.isout == 1 { send(h.bufs, buffer.BUndoSettle) } else { nil }
       settle_outs_ws(t)
     }
   }
@@ -4028,24 +3981,21 @@ type ReplWalk { ReplWalk(tree: win.LTree, sent: Int) }
 
 fn repl_walk(t, bu, lo, hi, nacc, sent, adv) -> ReplWalk {
   match t {
-    win.LLeaf(w) ->
-      match w {
-        win.Win(id, bu2, ls2, _d2, t2, lf2, io2, nm2, _dy2, cf2, _sl2, ae, _, _) ->
-          if bu2 == bu {
-            let bj = str.join(out_mirror(ls2, io2), "\n")
-            let blo = view.clamp(lo, 0, str.length(bj))
-            let bhi = view.clamp(hi, blo, str.length(bj))
-            if sent == 0 {
-              send(bu2, buffer.BReplace(blo, bhi - blo, nacc))
-            } else {
-              nil
-            }
-            let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
-            let d2 = blo + adv
-            ReplWalk(win.LLeaf(win.win_new(id, bu2, out_mirror(str.split(b2, "\n"), io2), d2, t2, lf2, io2, nm2, 1, cf2, win.SelNone, ae)), 1)
-          } else {
-            ReplWalk(t, sent)
-          }
+    win.LLeaf(wn) ->
+      if wn.bufs == bu {
+        let bj = str.join(out_mirror(wn.lines, wn.isout), "\n")
+        let blo = view.clamp(lo, 0, str.length(bj))
+        let bhi = view.clamp(hi, blo, str.length(bj))
+        if sent == 0 {
+          send(wn.bufs, buffer.BReplace(blo, bhi - blo, nacc))
+        } else {
+          nil
+        }
+        let b2 = ins_at(del_at(bj, blo, bhi - blo), blo, nacc)
+        let d2 = blo + adv
+        ReplWalk(win.LLeaf(win.win_new(wn.wid, wn.bufs, out_mirror(str.split(b2, "\n"), wn.isout), d2, wn.top, wn.lft, wn.isout, wn.wname, 1, wn.cf, win.SelNone, wn.ae)), 1)
+      } else {
+        ReplWalk(t, sent)
       }
     win.LSplit(d, wa, wb, a, b) -> {
       let r1 = repl_walk(a, bu, lo, hi, nacc, sent, adv)
@@ -4151,7 +4101,7 @@ fn pane_list0(st : Editor) {
 // the bridge is waiting for. Keeping them together makes it impossible to
 // answer `FSOk` for a write that the editor refused.
 type FsDone {
-  FsDone(st : Editor, rep)
+  FsDone(st : Editor, rep : List(String))
 }
 
 // The addr reply is a typed result, not an untyped list: a successful range
@@ -4178,28 +4128,20 @@ fn fs_snapshot(st : Editor) {
 
 // Row layout: <bid> <path> <dirty> <isout> <pid>. fs9pedge publishes only the
 // first four; the pid lets it count how many windows SHOW this buffer.
-fn fs_buf_row(st, e) {
-  match e {
-    win.BufEnt(bid, pid, pa, io, _, _, _, _, _, _, _, _) ->
-      BufRow(bid, pa, max_int(win.ent_dirty(e), win_dirty_of(pane_list0(st), pid)), io, pid)
-  }
+fn fs_buf_row(st, e : win.BufEnt) {
+  BufRow(e.bid, e.path, max_int(win.ent_dirty(e), win_dirty_of(pane_list0(st), e.pid)), e.isout, e.pid)
 }
 
-fn win_dirty_of(ws, pid) {
+fn win_dirty_of(ws : List(win.Win), pid) {
   match ws {
     nil -> 0
-    cons(w, tl) -> match w {
-      win.Win(_, bp, _, _, _, _, _, _, dy, _, _, _, _, _) ->
-        max_int(if bp == pid { dy } else { 0 }, win_dirty_of(tl, pid))
-    }
+    cons(wn, tl) ->
+      max_int(if wn.bufs == pid { wn.dirty } else { 0 }, win_dirty_of(tl, pid))
   }
 }
 
-fn fs_info(w) {
-  match w {
-        win.Win(wid, bu, ls, d, _, _, io, nm, dy, cf, _, ae, _, _) ->
-      WinRow(wid, nm, dy, bu, ae, d, out_mirror(ls, io), io, cf)
-  }
+fn fs_info(wn : win.Win) {
+  WinRow(wn.wid, wn.wname, wn.dirty, wn.bufs, wn.ae, wn.dot, out_mirror(wn.lines, wn.isout), wn.isout, wn.cf)
 }
 
 fn fs_body(st : Editor, wid) {
@@ -4225,8 +4167,7 @@ fn fs_xdata(st : Editor, wid) {
     xdata_of(st.doc.body, st.doc.dot, sel_of_state(st))
   } else {
     match win.get(st.wins.tree, wid) {
-      cons(win.Win(_, _, ls, wd, _, _, io, _, _, _, sl, _, _, _), _) ->
-        xdata_of(str.join(out_mirror(ls, io), "\n"), wd, sl)
+      cons(wn, _) -> xdata_of(str.join(out_mirror(wn.lines, wn.isout), "\n"), wn.dot, wn.sel)
       _ -> ""
     }
   }
@@ -4362,7 +4303,7 @@ fn fs_tag_set(st, wid, tag) {
 // get = the M1 open/reload path (fileio.open_file + BLoad), NOT a new reader.
 // BLoad clears the buffer's undo log and save point; the editor mirrors that
 // with dirty=0, so the :q unsaved gate is neither bypassed nor left stale.
-fn fs_get(st : Editor) {
+fn fs_get(st : Editor) -> FsDone {
   if st.doc.isout == 1 || str.length(st.doc.path) == 0 {
     FsDone(st, err_reply("9p: get refused"))
   } else {
@@ -4491,14 +4432,10 @@ fn home_prefix(h) {
   } else { h }
 }
 
-fn find_path_win(ws, path) {
+fn find_path_win(ws : List(win.Win), path) {
   match ws {
     nil -> -1
-    cons(w, t) -> match w {
-      win.Win(wid, _, _, _, _, _, _, nm, _, _, _, _, _, _) ->
-        if str.eq(nm, path) { wid } else { find_path_win(t, path) }
-      _ -> find_path_win(t, path)
-    }
+    cons(w, t) -> if str.eq(w.wname, path) { w.wid } else { find_path_win(t, path) }
   }
 }
 
@@ -4592,10 +4529,8 @@ fn panes_of(st, flines, ftop, ntot) {
   list.map(pane_of, pane_list(st, flines, ftop, ntot))
 }
 
-fn pane_of(w) {
-  match w {
-    win.Win(_, _, ls, _, tp, lf, io, nm, dy, cf, _, ae, nt, _) -> screen.Pane(out_mirror(ls, io), tp, nm, file_dy(io, dy), lf, nt)
-  }
+fn pane_of(wn : win.Win) {
+  screen.Pane(out_mirror(wn.lines, wn.isout), wn.top, wn.wname, file_dy(wn.isout, wn.dirty), wn.lft, wn.ntot)
 }
 
 
@@ -4657,10 +4592,8 @@ fn dirty_wins(ws) {
   }
 }
 
-fn is_dirty_file(w) {
-  match w {
-    win.Win(_, _, _, _, _, _, io, _, dy, _, _, ae, _, _) -> if io == 0 && dy == 1 { 1 } else { 0 }
-  }
+fn is_dirty_file(wn : win.Win) {
+  if wn.isout == 0 && wn.dirty == 1 { 1 } else { 0 }
 }
 
 // nfile_of: how many FILE windows the state holds, focus included — two views
@@ -4679,10 +4612,8 @@ fn file_wins(ws) {
   }
 }
 
-fn is_file_win(w) {
-  match w {
-    win.Win(_, _, _, _, _, _, io, _, _, _, _, ae, _, _) -> if io == 0 { 1 } else { 0 }
-  }
+fn is_file_win(wn : win.Win) {
+  if wn.isout == 0 { 1 } else { 0 }
 }
 
 // ---- state accessors (ADT fields have no record selection) ----------------
@@ -5951,11 +5882,10 @@ fn watch_pid(xs, wid) {
 
 // +output is a lazily created non-file window; when it does not exist yet the
 // external @ has no valid destwin, so the caller keeps the builtin path.
-fn out_wid_of(ws) {
+fn out_wid_of(ws : List(win.Win)) {
   match ws {
     nil -> -1
-    cons(win.Win(wid, bufs, lines, dot, top, _, isout, name, dirty, cf, sel, ae, _, _), t) ->
-      if isout == 1 { wid } else { out_wid_of(t) }
+    cons(wn, t) -> if wn.isout == 1 { wn.wid } else { out_wid_of(t) }
   }
 }
 
