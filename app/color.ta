@@ -5,6 +5,7 @@
 
 import "tinyactor:lib/option"
 import "adme:app/prim"
+import "tinyactor:lib/str"
 
 pub type Color {
   Color(r: Int, g: Int, b: Int)

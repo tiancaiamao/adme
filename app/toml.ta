@@ -5,6 +5,7 @@
 import "adme:app/color"
 import "tinyactor:lib/option"
 import "tinyactor:lib/list"
+import "tinyactor:lib/str"
 
 pub type Val {
   VStr(String)

@@ -68,6 +68,7 @@ import "adme:app/vterm"
 import "adme:lib/unixsock"
 import "tinyactor:lib/option"
 import "tinyactor:lib/result"
+import "tinyactor:lib/str"
 
 const USAGE = "usage: adme [-9p[=<path>]] [--no-9p] [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
 

@@ -44,6 +44,7 @@ import "adme:app/prim"
 import "adme:app/screen"
 import "adme:app/view"
 import "tinyactor:lib/list"
+import "tinyactor:lib/str"
 
 const ESC = "\x1b"
 

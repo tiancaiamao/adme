@@ -19,6 +19,7 @@ import "adme:app/editor"
 import "adme:app/fs9p"
 import "adme:app/view"
 import "tinyactor:lib/list"
+import "tinyactor:lib/str"
 
 const BODY_LINES = 1000000
 

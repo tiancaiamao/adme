@@ -9,6 +9,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/option"
+import "tinyactor:lib/str"
 
 pub type Loaded {
   Loaded(scheme: color.ColorScheme, errors: List(String))

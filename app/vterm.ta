@@ -49,6 +49,7 @@ import "tinyactor:lib/os"
 import "adme:app/renderer"
 import "adme:app/screen"
 import "adme:lib/term"
+import "tinyactor:lib/str"
 
 // message a test/T9 driver sends to read the collected state back
 pub type Vk {

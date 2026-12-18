@@ -23,6 +23,7 @@
 
 import "adme:lib/text"
 import "tinyactor:lib/list"
+import "tinyactor:lib/str"
 
 // One decoded character: Unicode codepoint + bytes consumed (>=1 whenever
 // i < length; Cp(-1, 0) only past the end).
