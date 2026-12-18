@@ -92,6 +92,7 @@ import "adme:app/syntax"
 import "adme:app/view"
 import "adme:app/win"
 import "tinyactor:lib/list"
+import "tinyactor:lib/str"
 import "tinyactor:lib/timer"
 
 // Esc 消歧计时器信标（c92a4f8 迁移）：timer.send_after(self(), ESC_TIMEOUT_MS,
@@ -704,33 +705,21 @@ fn normal_ch(st : edstate.Editor, ch, n) {
   match edmove.key_id(ch) {
     1 -> {
       // h: one char left (never crosses lines)
-      let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-      let l = car(lb)
-      let cb = car(cdr(lb))
-      edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l, edmove.back_n(edstate.line_at(st.doc.body, l), cb, k)))
+      edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l, edmove.back_n(edstate.line_at(st.doc.body, l), cb, k))) })
     }
     2 -> {
       // j: one line down, column clamped
-      let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-      let l = car(lb)
-      let cb = car(cdr(lb))
-      let l2 = edstate.mi(l + k, edstate.nlines(st.doc.body) - 1)
-      edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l2, edstate.mi(cb, str.length(edstate.line_at(st.doc.body, l2)))))
+      edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { let l2 = edstate.mi(l + k, edstate.nlines(st.doc.body) - 1)
+        edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l2, edstate.mi(cb, str.length(edstate.line_at(st.doc.body, l2))))) })
     }
     3 -> {
       // k: one line up, column clamped
-      let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-      let l = car(lb)
-      let cb = car(cdr(lb))
-      let l2 = edmove.ma(0, l - k)
-      edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l2, edstate.mi(cb, str.length(edstate.line_at(st.doc.body, l2)))))
+      edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { let l2 = edmove.ma(0, l - k)
+        edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l2, edstate.mi(cb, str.length(edstate.line_at(st.doc.body, l2))))) })
     }
     4 -> {
       // l: one char right (never crosses lines; no-op at eol)
-      let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-      let l = car(lb)
-      let cb = car(cdr(lb))
-      edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l, edmove.fwd_n(edstate.line_at(st.doc.body, l), cb, k)))
+      edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { edstate.ed_move(st, st.doc.buf, edstate.abs_of(st.doc.body, l, edmove.fwd_n(edstate.line_at(st.doc.body, l), cb, k))) })
     }
     5 -> {
       // w: start of next word; e: last byte of current/next word (M3.5)
@@ -743,8 +732,7 @@ fn normal_ch(st : edstate.Editor, ch, n) {
     7 -> {
       // 0: first byte of the line
       send(st.doc.buf, buffer.BUndoSettle)
-      let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-      edstate.Ed(..st, doc: edstate.Doc(..st.doc, dot: edstate.abs_of(st.doc.body, car(lb), 0)), wins: edstate.Wins(..st.wins, tree: win.put_lft(st.wins.tree, st.wins.focus, 0)), io: edstate.Io(..st.io, chg: 1))
+      edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { edstate.Ed(..st, doc: edstate.Doc(..st.doc, dot: edstate.abs_of(st.doc.body, l, 0)), wins: edstate.Wins(..st.wins, tree: win.put_lft(st.wins.tree, st.wins.focus, 0)), io: edstate.Io(..st.io, chg: 1)) })
     }
     8 -> {
       // $: end of the line
@@ -768,11 +756,8 @@ fn normal_ch(st : edstate.Editor, ch, n) {
     }
     12 -> {
       // a: insert after the cursor (eol == append at end)
-      let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-      let cb = car(cdr(lb))
-      let ln = edstate.line_at(st.doc.body, car(lb))
-      let dd = if cb >= str.length(ln) { st.doc.dot } else { st.doc.dot + edstate.step_w(ln, cb) }
-      edops.enter_insert_at(st, dd)
+      edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { let ln = edstate.line_at(st.doc.body, l)
+        edops.enter_insert_at(st, if cb >= str.length(ln) { st.doc.dot } else { st.doc.dot + edstate.step_w(ln, cb) }) })
     }
     13 -> {
       // u: undo — close nothing, ask the buffer, render when it acks
@@ -2325,11 +2310,18 @@ fn event_push(st : edstate.Editor, kind, destwin, data) {
   }
 }
 
-fn do_at(st : edstate.Editor) {
+// with_sel: the ONE reader of the current selection for the `@` / `|` flows:
+// the extent plus its bytes, and the shared "no selection" notice when there
+// is none (no range, no request — the ruling stands for `|` too).
+fn with_sel(st : edstate.Editor, lbl, k) {
   match edmove.sel_extent(st.doc.body, edmove.dot_of(st.doc.dot, st.doc.sel)) {
-    nil -> edout.ed_msg(st, "at: no selection (v or V first)")
-    cons(lo, cons(hi, _)) -> {
-      let data = str.substr(st.doc.body, lo, hi - lo)
+    nil -> edout.ed_msg(st, lbl <> ": no selection (v or V first)")
+    cons(lo, cons(hi, _)) -> k(lo, hi, str.substr(st.doc.body, lo, hi - lo))
+  }
+}
+
+fn do_at(st : edstate.Editor) {
+  with_sel(st, "at", fn(lo, hi, data) {
       let ow = ed9p.out_wid(st)
       // 有人听就不兜底：结果归客户端，编辑器不改 buffer、不画自己的帧，
       // 选区也保留 —— 客户端要按 A6 写回来替换这一段（E8 的契约）。
@@ -2340,8 +2332,7 @@ fn do_at(st : edstate.Editor) {
         // 是可见变化，所以这里画一帧 —— `@` 自己不画帧的规矩只约束"无可见变化"。
         edout.x_request(edstate.Ed(..st, doc: edstate.Doc(..st.doc, anchor: -1, sel: win.SelNone), io: edstate.Io(..st.io, chg: 1)), data)
       }
-    }
-  }
+  })
 }
 
 // ---- M1-T4: `|` pipe (design §5.1 `|`, §4.7.1/§4.7.2/§4.7.3) ---------------
@@ -2368,14 +2359,11 @@ fn do_at(st : edstate.Editor) {
 // pinned range is replaced with the collected stdout in ONE undo transaction
 // and the selection is cleared — see x_exit.
 fn do_pipe_start(st : edstate.Editor) {
-  match edmove.sel_extent(st.doc.body, edmove.dot_of(st.doc.dot, st.doc.sel)) {
-    nil -> edout.ed_msg(st, "pipe: no selection (v or V first)")
-    cons(_, cons(_, _)) -> {
-      // the cmdline opens in pipe mode; the selection stays exactly as it
-      // is (nothing here writes the buffer or the dot)
-      edstate.ed_cmd(st, "cmd", "|", st.cmd.pend)
-    }
-  }
+  with_sel(st, "pipe", fn(lo, hi, data) {
+    // the cmdline opens in pipe mode; the selection stays exactly as it
+    // is (nothing here writes the buffer or the dot)
+    edstate.ed_cmd(st, "cmd", "|", st.cmd.pend)
+  })
 }
 
 // pipe_enter: Enter on a `|` cmdline. Empty/blank command ⇒ no request at all
@@ -2386,18 +2374,13 @@ fn pipe_enter(st : edstate.Editor, c) {
   if str.eq(str.trim(c), "") {
     edout.ed_msg(st, "pipe: empty command")
   } else {
-    match edmove.sel_extent(st.doc.body, edmove.dot_of(st.doc.dot, st.doc.sel)) {
-      nil ->
-        // unreachable through §5.1 keys (nothing in the cmdline writes the
-        // dot), but the ruling stands: no range, no request.
-        edout.ed_msg(st, "pipe: no selection (v or V first)")
-      cons(lo, cons(hi, _)) -> {
-        let data = str.substr(st.doc.body, lo, hi - lo)
-        // E10: with a listener the bytes belong to the client. No builtin
-        // replace may run here, even if the client never writes back.
-        if event_push(st, "scratch", edstate.focus_of(st), data) == 1 { st }
-        else { edout.x_request_in(st, c, data, lo, hi) }
-      }
-    }
+    // unreachable through §5.1 keys (nothing in the cmdline writes the dot),
+    // but the ruling stands: no range, no request.
+    with_sel(st, "pipe", fn(lo, hi, data) {
+      // E10: with a listener the bytes belong to the client. No builtin
+      // replace may run here, even if the client never writes back.
+      if event_push(st, "scratch", edstate.focus_of(st), data) == 1 { st }
+      else { edout.x_request_in(st, c, data, lo, hi) }
+    })
   }
 }

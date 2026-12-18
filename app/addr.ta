@@ -34,6 +34,7 @@ import "adme:app/cmd"
 import "tinyactor:lib/mpc"
 import "tinyactor-pkgs:regexp/regexp"
 import "tinyactor:lib/list"
+import "tinyactor:lib/str"
 
 // ---- 文法结果 ----
 
@@ -769,11 +770,7 @@ fn repl_scan(body, i, start, pat) {
   } else {
     let c = str.char_at(body, i)
     if c == 92 {
-      if i + 1 < n {
-        if str.char_at(body, i + 1) == 47 { repl_scan(body, i + 2, start, pat) } else { SBadRepl(repl_raw(body, start, i)) }
-      } else {
-        SBadRepl(repl_raw(body, start, i))
-      }
+      if i + 1 < n && str.char_at(body, i + 1) == 47 { repl_scan(body, i + 2, start, pat) } else { SBadRepl(repl_raw(body, start, i)) }
     } else {
       if c == 38 {
         SBadRepl(repl_raw(body, start, i))

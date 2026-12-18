@@ -49,6 +49,7 @@
 
 import "adme:lib/text"
 import "tinyactor:lib/list"
+import "tinyactor:lib/str"
 
 // design §4.2, verbatim — first five messages. Added: BLoad (R3: the open
 // seed is a LOAD, not an edit — see §5.1 u-after-open) as well as

@@ -13,6 +13,7 @@ import "adme:app/fs9p"
 import "adme:app/fs9pedge"
 import "tinyactor:lib/net"
 import "tinyactor:lib/option"
+import "tinyactor:lib/str"
 
 const MAXCLIENTS = 8
 

@@ -260,15 +260,11 @@ fn insert_apply(st : edstate.Editor, ev) {
         if str.eq(nm, "enter") {
           send(st.doc.buf, buffer.BInsert(st.doc.dot, "\n"))
           let b2 = edstate.ins_at(st.doc.body, st.doc.dot, "\n")
-          let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-          let l = car(lb)
+          let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
           edstate.ed_body(st, b2, edstate.abs_of(b2, l + 1, 0))
         } else {
           if str.eq(nm, "bspace") {
-            let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-            let l = car(lb)
-            let cb = car(cdr(lb))
-            if cb == 0 {
+            edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { if cb == 0 {
               if l == 0 {
                 edstate.ed_chg(st)
               } else {
@@ -286,7 +282,7 @@ fn insert_apply(st : edstate.Editor, ev) {
               let n = cb - nb
               send(st.doc.buf, buffer.BDelete(st.doc.dot - n, n))
               edstate.ed_body(st, edstate.del_at(st.doc.body, st.doc.dot - n, n), st.doc.dot - n)
-            }
+            } })
           } else {
             if str.eq(nm, "tab") {
               // §5.1 B4: INSERT Tab inserts ONE `\t` byte — no
@@ -393,8 +389,7 @@ pub fn y_next(st, ev) {
       } else {
         if str.eq(ch, "y") {
           // yy: yank this whole line; 2yy: this line and the next.
-          let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-          let l = car(lb)
+          let l = car(edstate.lb_of(st.doc.body, st.doc.dot))
           let dest = edstate.mi(l + edmove.count_value(st.cmd.cmdin) - 1, edstate.nlines(st.doc.body) - 1)
           yank_dots(st, st.doc.dot, edstate.abs_of(st.doc.body, dest, 0), 1)
         } else {
@@ -419,10 +414,7 @@ pub fn y_next(st, ev) {
 // No branch sends a BufMsg; dot is never moved by `y`.
 fn y_motion(st : edstate.Editor, ch, ci) {
   let k = edmove.count_value(ci)
-  let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-  let l = car(lb)
-  let cb = car(cdr(lb))
-  let ln = edstate.line_at(st.doc.body, l)
+  edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { let ln = edstate.line_at(st.doc.body, l)
   match edmove.key_id(ch) {
     1 -> yank_span(st, edstate.abs_of(st.doc.body, l, edmove.back_n(ln, cb, k)), st.doc.dot)
     4 -> yank_span(st, st.doc.dot, edstate.abs_of(st.doc.body, l, edmove.fwd_n(ln, cb, k)))
@@ -443,7 +435,7 @@ fn y_motion(st : edstate.Editor, ch, ci) {
     44 -> y_find_repeat(st, ch, k)
     45 -> y_find_repeat(st, ch, k)
     _ -> y_cancel(st)
-  }
+  } })
 }
 
 // charwise yank of [a, b): a motion that did not move (`b <= a`) cancels
@@ -482,10 +474,7 @@ pub fn y_find_next(st : edstate.Editor, ev) {
 // from cb+1, F/T backward from cb-1), and on a hit the landing byte (`t`
 // lands ON the byte before the match, `T` one after). -1 = miss.
 fn find_hit(st : edstate.Editor, kind, target, k) {
-  let lb = edstate.lb_of(st.doc.body, st.doc.dot)
-  let l = car(lb)
-  let cb = car(cdr(lb))
-  let ln = edstate.line_at(st.doc.body, l)
+  edstate.with_caret(st.doc.body, st.doc.dot, fn(l, cb) { let ln = edstate.line_at(st.doc.body, l)
   let tc = str.char_at(target, 0)
   let kc = str.char_at(kind, 0)
   let col = if kc == 102 || kc == 116 {
@@ -498,7 +487,7 @@ fn find_hit(st : edstate.Editor, kind, target, k) {
       if kc == 84 { edstate.mi(col + edstate.step_w(ln, col), str.length(ln)) } else { col }
     }
     edstate.abs_of(st.doc.body, l, land)
-  }
+  } })
 }
 
 pub fn y_g_next(st : edstate.Editor, ev) {

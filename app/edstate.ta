@@ -446,6 +446,15 @@ pub fn lb_of(s, off) {
   lb_walk(s, off, 0, 0, 0)
 }
 
+// with_caret: lb_of's (line, byte column) halves handed straight to `k`.
+// edstate is the ONE place that knows the pair's layout, so a caller that
+// wants both halves (or just one) binds them in one step instead of
+// re-reading car/cdr of lb_of at every call site.
+pub fn with_caret(s, off, k) {
+  let lb = lb_of(s, off)
+  k(car(lb), car(cdr(lb)))
+}
+
 fn lb_walk(s, off, i, l, start) {
   if i >= off {
     cons(l, cons(i - start, nil))
