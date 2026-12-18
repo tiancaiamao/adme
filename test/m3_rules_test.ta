@@ -20,6 +20,7 @@ import "adme:app/rules"
 import "adme:app/screen"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+import "adme:test/support"
 type ProbeCmd {
   PCScript(from: Pid)
   PCCount(from: Pid)
@@ -36,23 +37,6 @@ const HIT = "M3RULE ping\n"
 const ACTION = "echo m3rule-hit"
 const NCHECKS = 11
 
-
-fn check_str(label, got, want) {
-  let ok = str.eq(got, want)
-  if ok { print("ok - " <> label) } else {
-    print("FAIL - " <> label <> ": got " <> got <> ", want " <> want)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_int(label, got, want) {
-  let ok = got == want
-  if ok { print("ok - " <> label) } else {
-    print("FAIL - " <> label <> ": got "
-      <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if ok { 1 } else { 0 }
-}
 
 // Fake exec: records ExecReq count / last script / last dest / last who.
 // ['echo_to, rl] makes each request also post the action's output back to rl.
@@ -104,19 +88,19 @@ fn main() {
   let s1 = get_str(fx)
   let d1 = ask(fx, PCDest(self()))
   let w1 = ask(fx, PCWho(self()))
-  let e1 = check_int("hit -> exactly one exec.ExecReq", c1, 1)
-  let e2 = check_str("action script is the hardcoded lowercase echo", get_str(fx), ACTION)
-  let e3 = check_int("action dest is exec.XAppend", if d1 == exec.XAppend { 1 } else { 0 }, 1)
-  let e4 = check_int("action replies to the editor that supplied the event", if w1 == me { 1 } else { 0 }, 1)
+  let e1 = support.check_int_comma("hit -> exactly one exec.ExecReq", c1, 1)
+  let e2 = support.check_str_comma("action script is the hardcoded lowercase echo", get_str(fx), ACTION)
+  let e3 = support.check_int_comma("action dest is exec.XAppend", if d1 == exec.XAppend { 1 } else { 0 }, 1)
+  let e4 = support.check_int_comma("action replies to the editor that supplied the event", if w1 == me { 1 } else { 0 }, 1)
 
   let _h2 = send(rl, exec.ExecOut(HIT))
   let c2 = wait_count(fx, 2)
-  let e5 = check_int("two identical events -> two requests (no dedup)", c2, 2)
+  let e5 = support.check_int_comma("two identical events -> two requests (no dedup)", c2, 2)
 
   let _m = send(rl, exec.ExecOut("ordinary output\n"))
   let _t = recv_after(50)
   let c3 = ask(fx, PCCount(self()))
-  let e6 = check_int("non-matching event -> zero extra requests", c3, 2)
+  let e6 = support.check_int_comma("non-matching event -> zero extra requests", c3, 2)
 
   // Isolated depth-guard case: the action's own output is echoed back to the
   // rules actor. It must be observed (echoes=1) but must NOT re-trigger (n=1).
@@ -128,8 +112,8 @@ fn main() {
   let _t2 = recv_after(80)
   let ec = ask(fx2, PCEchoCount(self()))
   let c5 = ask(fx2, PCCount(self()))
-    let e7 = check_int("depth guard: the action output really came back", ec, 1)
-  let e8 = check_int("depth guard: it did NOT trigger a second exec.ExecReq", c5, 1)
+    let e7 = support.check_int_comma("depth guard: the action output really came back", ec, 1)
+  let e8 = support.check_int_comma("depth guard: it did NOT trigger a second exec.ExecReq", c5, 1)
 
   // Real exec + real rules, wired exactly like app/main.ta. The first child's
   // ExecOut is the only trigger; the rule's own action must land once and its
@@ -143,10 +127,10 @@ fn main() {
   let _link = send(xp, exec.ExecRulesLink(rrl))
   let _wire = send(red, editor.EdExecLink(exl))
   let _run = send(xp, exec.ExecReq("echo M3RULE ping", "", exec.XAppend, red))
-  let e9 = check_int("real exec: trigger line reached +output", wait_dump(rsnk, "M3RULE ping", 400), 1)
-  let e10 = check_int("real exec: rule action reached +output", wait_dump(rsnk, "m3rule-hit", 400), 1)
+  let e9 = support.check_int_comma("real exec: trigger line reached +output", wait_dump(rsnk, "M3RULE ping", 400), 1)
+  let e10 = support.check_int_comma("real exec: rule action reached +output", wait_dump(rsnk, "m3rule-hit", 400), 1)
   let _qr = quiesce(rsnk, 100)
-  let e11 = check_int("real exec: rule fired exactly once (no self-trigger)",
+  let e11 = support.check_int_comma("real exec: rule fired exactly once (no self-trigger)",
     count_of(out_text(red), "m3rule-hit"), 1)
 
   let total = e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + e10 + e11
@@ -207,13 +191,10 @@ fn count_of(s, needle) {
   }
 }
 
-fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
 fn find_out_wid(ws) {
   match ws {
     nil -> -1
-    cons(w, t) -> if str.eq(wr_path(w), "+output") { wr_wid(w) } else { find_out_wid(t) }
+    cons(w, t) -> if str.eq(support.wr_path(w), "+output") { support.wr_wid(w) } else { find_out_wid(t) }
     _ -> -1
   }
 }
@@ -221,7 +202,7 @@ fn find_out_wid(ws) {
 fn out_text(ed) {
   let snap = rask(ed, editor.EdSnapshot(self()))
   if null?(snap) { "" } else {
-    let wid = find_out_wid(sn_wins(snap))
+    let wid = find_out_wid(support.sn_wins(snap))
     if wid < 0 { "" } else {
       match rask(ed, editor.EdBody(wid, self())) {
         cons("body", cons(txt, _)) -> txt

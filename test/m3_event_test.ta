@@ -21,28 +21,6 @@ type ProbeCmd {
 }
 
 
-fn b2i(b) { if b { 1 } else { 0 } }
-
-fn check_str(label, got, want) {
-  if str.eq(got, want) {
-    print("ok - " <> label)
-    1
-  } else {
-    print("FAIL - " <> label <> ": got [" <> got <> "] want [" <> want <> "]")
-    0
-  }
-}
-
-fn check_int(label, got, want) {
-  if got == want {
-    print("ok - " <> label)
-    1
-  } else {
-    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-    0
-  }
-}
-
 fn len_of(xs, n) { match xs { nil -> n; cons(_, t) -> len_of(t, n + 1) } }
 fn fails_of(xs, n) {
   match xs {
@@ -113,16 +91,12 @@ fn mk(txt, path) {
   cons(buf, cons(snk, cons(ed, nil)))
 }
 
-fn psnk(p) { car(cdr(p)) }
-fn ped(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-
 // V toggles; Esc-then-V makes a linewise selection regardless of what the
 // previous (possibly external) command left behind.
 fn reselect(ed, snk) {
-  keys(ed, "\x1b")
+  support.keys(ed, "\x1b")
   let _s = quiesce(snk, 120)
-  keys(ed, "V")
+  support.keys(ed, "V")
   let _s2 = quiesce(snk, 120)
   nil
 }
@@ -130,14 +104,10 @@ fn reselect(ed, snk) {
 // ---- fake client frames --------------------------------------------------
 
 
-fn u32_at(s, i) {
-  str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216
-}
-fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
 fn resp_type(out) { if str.length(out) < 5 { -1 } else { str.char_at(out, 4) } }
 fn resp_read(out, tag) {
-  if resp_type(out) != 117 { "<ERR:" <> str.substr(out, 9, u16_at(out, 7)) } else {
-    let n = u32_at(out, 7)
+  if resp_type(out) != 117 { "<ERR:" <> str.substr(out, 9, support.u16_at(out, 7)) } else {
+    let n = support.u32_at(out, 7)
     str.substr(out, 11, n)
   }
 }
@@ -145,14 +115,9 @@ fn resp_read(out, tag) {
 fn path_names(p) { names_acc(p, 1, nil) }
 fn names_acc(p, i, acc) {
   if i >= str.length(p) { acc } else {
-    let e = name_end(p, i)
+    let e = support.name_end(p, i)
     names_acc(p, e + 1, list.append(acc, cons(str.substr(p, i, e - i), nil)))
   }
-}
-fn name_end(p, i) {
-  if i >= str.length(p) { str.length(p) }
-  else if str.char_at(p, i) == 47 { i }
-  else { name_end(p, i + 1) }
 }
 
 fn step(ed, st, frame) { fs9pedge.step(ed, st, frame) }
@@ -251,8 +216,8 @@ fn main() {
   let body = line1 <> line2
   let fpath = "/tmp/adme_m3t4_event.txt"
   let p = mk(body, fpath)
-  let ed = ped(p)
-  let snk = psnk(p)
+  let ed = support.p_snk(p)
+  let snk = support.p_ed(p)
   let z0 = quiesce(snk, 200)
 
   // The +output window is lazy; create it before an external @ needs destwin.
@@ -263,9 +228,9 @@ fn main() {
   let ow = index_wid(resp_read(out_of(ix), 20))
 
     // ---- E4 (first, while no watcher exists): builtin fallback -------------
-  keys(ed, "V@")
+  support.keys(ed, "V@")
   let e4a_push = recv_after(120)
-    keys(ed, "VV|tr a-z A-Z\r")
+    support.keys(ed, "VV|tr a-z A-Z\r")
     let e4b_push = recv_after(120)
   // 2026-11-24: the builtin @ collapses its selection, so the first V OPENS a
   // selection and a plain "V|" would really spawn a replace child — which would
@@ -273,34 +238,34 @@ fn main() {
   // toggles the stale selection off => pipe: no selection, no child": keep that
   // by opening and immediately closing (V V).
   let z2 = quiesce(snk, 200)
-  let c4 = check_int("E4 no listener => @ sends no event", match e4a_push { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
-  let c5 = check_int("E4 no listener => | sends no event", match e4b_push { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  let c4 = support.check_int_comma("E4 no listener => @ sends no event", match e4a_push { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  let c5 = support.check_int_comma("E4 no listener => | sends no event", match e4b_push { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
 
   // ---- E1/E2: @ event is a blocking Tread + exact A6 bytes ---------------
   let a1 = st_of(attach(ed))
-  keys(ed, "V")
+  support.keys(ed, "V")
   let z3 = quiesce(snk, 200)
   let data1 = line1
   let op11 = open_event(ed, a1, 3, 40)
   let st11 = st_of(op11)
   let rd1 = step(ed, st11, fs9p.request(10, fs9p.read_req(3, 0, 8192)))
   let wait50 = recv_after(50)
-  let c6 = check_int("E2 Tread with no event does not reply", no_reply(rd1), 1)
-  let c7 = check_int("E2 no reply after 50ms (no polling)", match wait50 { nil -> 1; _ -> 0 }, 1)
-  let c8 = check_int("E2 waiting Tread draws no frame", quiesce(snk, 120), z3)
+  let c6 = support.check_int_comma("E2 Tread with no event does not reply", no_reply(rd1), 1)
+  let c7 = support.check_int_comma("E2 no reply after 50ms (no polling)", match wait50 { nil -> 1; _ -> 0 }, 1)
+  let c8 = support.check_int_comma("E2 waiting Tread draws no frame", quiesce(snk, 120), z3)
   let f0 = quiesce(snk, 120)
-  keys(ed, "@")
+  support.keys(ed, "@")
   let raw1 = recv_after(5000)
   let ev1 = pushed(raw1)
   let f1 = quiesce(snk, 120)
   let want1 = expected_payload("scratch", "0", ow, data1)
-  let c9 = check_str("E1 @ A6 payload byte-for-byte", ev1, want1)
-  let c10 = check_str("E1 len counts UTF-8 bytes", ev_len(ev1), str.from_int(str.length(data1)))
-  let c11 = check_int("E1 external @ draws no frame", f1, f0)
+  let c9 = support.check_str_br("E1 @ A6 payload byte-for-byte", ev1, want1)
+  let c10 = support.check_str_br("E1 len counts UTF-8 bytes", ev_len(ev1), str.from_int(str.length(data1)))
+  let c11 = support.check_int_comma("E1 external @ draws no frame", f1, f0)
     let dl1 = fs9pedge.push_event(ed, st_of(rd1), "0", ev1)
 
-  let c12 = check_str("E2 event completes the suspended Tread", resp_read(out_of(dl1), 10), ev1)
-    let c13 = check_int("E10 delivered log one line", b2i(log_has9p(ed, st_of(dl1), delivered("0", ev_kind(ev1), ev_len(ev1)), 300, 30)), 1)
+  let c12 = support.check_str_br("E2 event completes the suspended Tread", resp_read(out_of(dl1), 10), ev1)
+    let c13 = support.check_int_comma("E10 delivered log one line", support.b2i(log_has9p(ed, st_of(dl1), delivered("0", ev_kind(ev1), ev_len(ev1)), 300, 30)), 1)
 
   // (a) A fake exec actor makes "listener but silently ran builtin" observable.
   let fx = spawn(fn { fxexec(0) })
@@ -312,44 +277,44 @@ fn main() {
   let a2 = st_of(attach(ed))
   let st12 = st_of(open_event(ed, a2, 4, 120))
   let rd2 = step(ed, st12, fs9p.request(11, fs9p.read_req(4, 0, 8192)))
-  keys(ed, "|tr a-z A-Z\r")
+  support.keys(ed, "|tr a-z A-Z\r")
   let raw2 = recv_after(5000)
   let ev2 = pushed(raw2)
   let want2 = expected_payload("scratch", "0", "0", line1)
-  let c14 = check_str("E1 | A6 payload byte-for-byte", ev2, want2)
+  let c14 = support.check_str_br("E1 | A6 payload byte-for-byte", ev2, want2)
   let fx_after = fxcount(fx)
-  let c15 = check_int("E10 listener | sends zero exec.ExecReqIn", fx_after - fx_before, 0)
+  let c15 = support.check_int_comma("E10 listener | sends zero exec.ExecReqIn", fx_after - fx_before, 0)
   let bbefore = resp_read(out_of(fs_read(ed, a2, "/0/body", 130, 12)), 130)
-  let c16 = check_str("E10 client owes the result: body unchanged", bbefore, body)
+  let c16 = support.check_str_br("E10 client owes the result: body unchanged", bbefore, body)
   let dl2 = fs9pedge.push_event(ed, st_of(rd2), "0", ev2)
 
-  let c17 = check_int("E10 | delivery logged (kind/len)", b2i(log_has9p(ed, st_of(dl2), delivered("0", ev_kind(ev2), ev_len(ev2)), 301, 31)), 1)
+  let c17 = support.check_int_comma("E10 | delivery logged (kind/len)", support.b2i(log_has9p(ed, st_of(dl2), delivered("0", ev_kind(ev2), ev_len(ev2)), 301, 31)), 1)
 
   // E8: fake client writes addr + data back; one undo restores the body.
   let w1 = fs_write(ed, st_of(dl2), "/0/addr", "1", 140, 15)
   let stw1 = st_of(w1)
   let w2 = fs_write(ed, stw1, "/0/data", upper(ev_data(ev2)), 150, 16)
   let stw2 = st_of(w2)
-  let c18 = check_str("E8 client write replaces dot", resp_read(out_of(fs_read(ed, stw2, "/0/body", 160, 13)), 160),
+  let c18 = support.check_str_br("E8 client write replaces dot", resp_read(out_of(fs_read(ed, stw2, "/0/body", 160, 13)), 160),
     upper(line1) <> line2)
-  keys(ed, "u")
+  support.keys(ed, "u")
   let z5 = quiesce(snk, 250)
-  let c19 = check_str("E8 one undo restores body", resp_read(out_of(fs_read(ed, st_of(attach(ed)), "/0/body", 170, 14)), 170), body)
+  let c19 = support.check_str_br("E8 one undo restores body", resp_read(out_of(fs_read(ed, st_of(attach(ed)), "/0/body", 170, 14)), 170), body)
 
     // ---- E3: flush cancels the pending read, old tag never answers ----------
   let a3 = st_of(attach(ed))
   let st13 = st_of(open_event(ed, a3, 5, 180))
   let rd3 = step(ed, st13, fs9p.request(60, fs9p.read_req(5, 0, 8192)))
   let fl = step(ed, st_of(rd3), fs9p.request(61, fs9p.flush_req(60)))
-  let c20 = check_int("E3 Rflush shape", resp_type(out_of(fl)), 109)
+  let c20 = support.check_int_comma("E3 Rflush shape", resp_type(out_of(fl)), 109)
   let dl3 = fs9pedge.push_event(ed, st_of(fl), "0", ev1)
-  let c21 = check_int("E3 flushed tag never replies again", no_reply(dl3), 1)
+  let c21 = support.check_int_comma("E3 flushed tag never replies again", no_reply(dl3), 1)
   // No in-flight queue: a post-flush event with no pend is a no-op, not a
   // replacement for the cancelled read.
   let rd3b = step(ed, st_of(dl3), fs9p.request(62, fs9p.read_req(5, 0, 8192)))
-  let c22 = check_int("E3 no queued event after flush", no_reply(rd3b), 1)
+  let c22 = support.check_int_comma("E3 no queued event after flush", no_reply(rd3b), 1)
   let dl3b = fs9pedge.push_event(ed, st_of(rd3b), "0", ev1)
-  let c22b = check_str("E3 new read + new event answers only new tag", resp_read(out_of(dl3b), 62), ev1)
+  let c22b = support.check_str_br("E3 new read + new event answers only new tag", resp_read(out_of(dl3b), 62), ev1)
 
   // ---- E5: five suspended event reads => 5th is 9p: busy -----------------
   let a4 = st_of(attach(ed))
@@ -359,15 +324,15 @@ fn main() {
   let r52 = step(ed, st_of(r51), fs9p.request(52, fs9p.read_req(6, 0, 8192)))
   let r53 = step(ed, st_of(r52), fs9p.request(53, fs9p.read_req(6, 0, 8192)))
   let r54 = step(ed, st_of(r53), fs9p.request(54, fs9p.read_req(6, 0, 8192)))
-  let c23 = check_int("E5 first four reads suspend", no_reply(r50) + no_reply(r51) + no_reply(r52) + no_reply(r53), 4)
-  let c24 = check_str("E5 fifth read => 9p: busy", out_of(r54), fs9p.err_bytes(54, "9p: busy"))
+  let c23 = support.check_int_comma("E5 first four reads suspend", no_reply(r50) + no_reply(r51) + no_reply(r52) + no_reply(r53), 4)
+  let c24 = support.check_str_br("E5 fifth read => 9p: busy", out_of(r54), fs9p.err_bytes(54, "9p: busy"))
   // Clear the watch before any builtin-fallback case below.
   let cl6 = step(ed, st_of(r53), fs9p.request(55, fs9p.clunk_req(6)))
-  let c24b = check_int("E5 clunk clears all four reads", fs9p.pend_count(st_of(cl6), "0"), 0)
+  let c24b = support.check_int_comma("E5 clunk clears all four reads", fs9p.pend_count(st_of(cl6), "0"), 0)
 
   // ---- E6/E10(3): every delivery leaves a /log line; no drop line exists --
-  let c25 = check_int("E6 no event-dropped line (queue removed)", b2i(log_has(st_of(dl1), "9p: event dropped") == false), 1)
-  let c26 = check_int("E10 lazy client still leaves /log line", b2i(log_has9p(ed, st_of(dl1), delivered("0", ev_kind(ev1), ev_len(ev1)), 304, 32)), 1)
+  let c25 = support.check_int_comma("E6 no event-dropped line (queue removed)", support.b2i(log_has(st_of(dl1), "9p: event dropped") == false), 1)
+  let c26 = support.check_int_comma("E10 lazy client still leaves /log line", support.b2i(log_has9p(ed, st_of(dl1), delivered("0", ev_kind(ev1), ev_len(ev1)), 304, 32)), 1)
 
   // ---- E7: clunk a suspended fid => Rclunk, no orphan reply -------------
   let a5 = st_of(attach(ed))
@@ -375,8 +340,8 @@ fn main() {
   let rd7 = step(ed, st15, fs9p.request(70, fs9p.read_req(7, 0, 8192)))
   let cl7 = step(ed, st_of(rd7), fs9p.request(71, fs9p.clunk_req(7)))
   let dl7 = fs9pedge.push_event(ed, st_of(cl7), "0", ev1)
-  let c28 = check_int("E7 clunk replies Rclunk", resp_type(out_of(cl7)), 121)
-  let c29 = check_int("E7 no reply for clunked fid's tag", no_reply(dl7), 1)
+  let c28 = support.check_int_comma("E7 clunk replies Rclunk", resp_type(out_of(cl7)), 121)
+  let c29 = support.check_int_comma("E7 no reply for clunked fid's tag", no_reply(dl7), 1)
 
 
     // ---- E12② / E11②: no pend after delivery => real builtin still runs ----
@@ -385,40 +350,40 @@ fn main() {
   let want_up = upper(line1) <> line2
   let b0 = body_now(ed, 180, 18)
   let e_none = recv_after(150)
-  let c30 = check_int("E12 delivery cleared the watch", match e_none { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  let c30 = support.check_int_comma("E12 delivery cleared the watch", match e_none { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
   let _sr = reselect(ed, snk)
-  keys(ed, "|tr a-z A-Z\r")
+  support.keys(ed, "|tr a-z A-Z\r")
   let e_none2 = recv_after(150)
   let b1 = body_after(ed, snk, 181, 19)
-  let c31 = check_str("E12 no pend => builtin | really replaces body", b1, want_up)
-  let c32 = check_int("E12 no pend => no event from |", match e_none2 { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
-  keys(ed, "u")
+  let c31 = support.check_str_br("E12 no pend => builtin | really replaces body", b1, want_up)
+  let c32 = support.check_int_comma("E12 no pend => no event from |", match e_none2 { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  support.keys(ed, "u")
   let z7 = quiesce(snk, 250)
-  let c32b = check_str("E12 undo restores body", body_now(ed, 182, 20), body)
+  let c32b = support.check_str_br("E12 undo restores body", body_now(ed, 182, 20), body)
 
   // ---- E11①: `<` is a sigil; a listener gets the WHOLE body --------------
   let a6 = st_of(attach(ed))
   let st16 = st_of(open_event(ed, a6, 8, 210))
   let rdL = step(ed, st16, fs9p.request(80, fs9p.read_req(8, 0, 8192)))
   let _sl = reselect(ed, snk)
-  keys(ed, ":<cat\r")
+  support.keys(ed, ":<cat\r")
   let rawL = recv_after(5000)
   let evL = pushed(rawL)
   let wantL = expected_payload("body", "0", "0", body)
-  let c33 = check_str("E11 < A6 payload is whole body", evL, wantL)
-  let c34 = check_str("E11 listener < does not mutate body", body_now(ed, 183, 21), body)
+  let c33 = support.check_str_br("E11 < A6 payload is whole body", evL, wantL)
+  let c34 = support.check_str_br("E11 listener < does not mutate body", body_now(ed, 183, 21), body)
   let dlL = fs9pedge.push_event(ed, st_of(rdL), "0", evL)
-  let c35 = check_str("E11 event completes the suspended Tread", resp_read(out_of(dlL), 80), evL)
+  let c35 = support.check_str_br("E11 event completes the suspended Tread", resp_read(out_of(dlL), 80), evL)
 
   // ---- E11②: no pend => original addr_lt insert path, byte for byte ------
-  keys(ed, ":1,2<echo XY\r")
+  support.keys(ed, ":1,2<echo XY\r")
   let eLnone = recv_after(150)
   let bL1 = body_after(ed, snk, 184, 22)
-  let c36 = check_str("E11 no pend => builtin < inserts output", bL1, "XY\n" <> body)
-  let c37 = check_int("E11 no pend => no event from <", match eLnone { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
-  keys(ed, "u")
+  let c36 = support.check_str_br("E11 no pend => builtin < inserts output", bL1, "XY\n" <> body)
+  let c37 = support.check_int_comma("E11 no pend => no event from <", match eLnone { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  support.keys(ed, "u")
   let z8 = quiesce(snk, 250)
-  let c38 = check_str("E11 undo restores body", body_now(ed, 185, 23), body)
+  let c38 = support.check_str_br("E11 undo restores body", body_now(ed, 185, 23), body)
 
   // ---- E12③: two reads on one wid, flush one => still someone listening -
   let a7 = st_of(attach(ed))
@@ -426,30 +391,30 @@ fn main() {
   let r81 = step(ed, st17, fs9p.request(81, fs9p.read_req(9, 0, 8192)))
   let r82 = step(ed, st_of(r81), fs9p.request(82, fs9p.read_req(9, 0, 8192)))
   let fl81 = step(ed, st_of(r82), fs9p.request(83, fs9p.flush_req(81)))
-  let c39 = check_int("E12 two reads, one flush => pend count 1", fs9p.pend_count(st_of(fl81), "0"), 1)
+  let c39 = support.check_int_comma("E12 two reads, one flush => pend count 1", fs9p.pend_count(st_of(fl81), "0"), 1)
   let _st = reselect(ed, snk)
-  keys(ed, "|tr a-z A-Z\r")
+  support.keys(ed, "|tr a-z A-Z\r")
   let rawT = recv_after(5000)
   let evT = pushed(rawT)
-  let c40 = check_str("E12 surviving pend still takes | external", evT, expected_payload("scratch", "0", "0", line1))
-  let c41 = check_str("E12 body unchanged while listener owes result", body_now(ed, 186, 24), body)
+  let c40 = support.check_str_br("E12 surviving pend still takes | external", evT, expected_payload("scratch", "0", "0", line1))
+  let c41 = support.check_str_br("E12 body unchanged while listener owes result", body_now(ed, 186, 24), body)
   let dlT = fs9pedge.push_event(ed, st_of(fl81), "0", evT)
-  let c42 = check_str("E12 event goes to the surviving tag", resp_read(out_of(dlT), 82), evT)
-  let c43 = check_int("E12 delivery clears the last pend", fs9p.pend_count(st_of(dlT), "0"), 0)
+  let c42 = support.check_str_br("E12 event goes to the surviving tag", resp_read(out_of(dlT), 82), evT)
+  let c43 = support.check_int_comma("E12 delivery clears the last pend", fs9p.pend_count(st_of(dlT), "0"), 0)
 
   // ---- E12④: clunk the last fid => immediate fallback ------------------
   let a8 = st_of(attach(ed))
   let st18 = st_of(open_event(ed, a8, 10, 240))
   let r84 = step(ed, st18, fs9p.request(84, fs9p.read_req(10, 0, 8192)))
   let cl10 = step(ed, st_of(r84), fs9p.request(85, fs9p.clunk_req(10)))
-  let c44 = check_int("E12 clunk => pend count 0", fs9p.pend_count(st_of(cl10), "0"), 0)
+  let c44 = support.check_int_comma("E12 clunk => pend count 0", fs9p.pend_count(st_of(cl10), "0"), 0)
   let _sc = reselect(ed, snk)
-  keys(ed, "|tr a-z A-Z\r")
+  support.keys(ed, "|tr a-z A-Z\r")
   let eCnone = recv_after(150)
   let bC1 = body_after(ed, snk, 187, 25)
-  let c45 = check_str("E12 clunk => builtin | really replaces body", bC1, want_up)
-  let c46 = check_int("E12 clunk => no event", match eCnone { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
-  keys(ed, "u")
+  let c45 = support.check_str_br("E12 clunk => builtin | really replaces body", bC1, want_up)
+  let c46 = support.check_int_comma("E12 clunk => no event", match eCnone { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  support.keys(ed, "u")
   let z9 = quiesce(snk, 250)
 
   // ---- B3-1: the router's aggregate watch_sync must mirror counts verbatim
@@ -461,20 +426,20 @@ fn main() {
   let _wr_bar1 = send(ed, editor.EdWatchSync(self()))
   let eWRbar1 = recv_after(5000)
   let _sr2 = reselect(ed, snk)
-  keys(ed, "|tr a-z A-Z\r")
+  support.keys(ed, "|tr a-z A-Z\r")
   let eWRon = recv_after(5000)
-  let c47 = check_int("B3-1 watch_sync(1) installs watch", match eWRon { editor.EdEventPush(_, _) -> 1; _ -> 0 }, 1)
-  let c48 = check_str("B3-1 watched | leaves body to the client", body_now(ed, 188, 26), body)
+  let c47 = support.check_int_comma("B3-1 watch_sync(1) installs watch", match eWRon { editor.EdEventPush(_, _) -> 1; _ -> 0 }, 1)
+  let c48 = support.check_str_br("B3-1 watched | leaves body to the client", body_now(ed, 188, 26), body)
   let _wr_off = fs9pedge.watch_sync(ed, 0, 0)
   let _wr_bar2 = send(ed, editor.EdWatchSync(self()))
   let eWRbar2 = recv_after(5000)
   let _sr3 = reselect(ed, snk)
-  keys(ed, "|tr a-z A-Z\r")
+  support.keys(ed, "|tr a-z A-Z\r")
   let eWRnone = recv_after(150)
   let bWR = body_after(ed, snk, 189, 27)
-  let c49 = check_int("B3-1 watch_sync(0) clears the watch", match eWRnone { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
-  let c50 = check_str("B3-1 watch_sync(0) keeps builtin |", bWR, want_up)
-  keys(ed, "u")
+  let c49 = support.check_int_comma("B3-1 watch_sync(0) clears the watch", match eWRnone { editor.EdEventPush(_, _) -> 0; _ -> 1 }, 1)
+  let c50 = support.check_str_br("B3-1 watch_sync(0) keeps builtin |", bWR, want_up)
+  support.keys(ed, "u")
   let zWR = quiesce(snk, 250)
 
   // ---- keep the watcher quiet for the rest of the session ---------------

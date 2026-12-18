@@ -64,21 +64,11 @@ fn quiesce(snk, ms) {
     if c1 == c2 { c2 } else { quiesce(snk, ms - 60) }
   }
 }
-fn has(txt, sub) { has_at(txt, sub, 0) }
-fn has_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
-    }
-  }
-}
 fn field(dump, key) { field_walk(str.split(dump, "\n"), key) }
 fn field_walk(ls, key) {
   match ls {
     nil -> "<none>"
-    cons(h, t) -> if has(h, key) { qtxt(h, str.length(key)) } else { field_walk(t, key) }
+    cons(h, t) -> if support.contains(h, key) { qtxt(h, str.length(key)) } else { field_walk(t, key) }
   }
 }
 fn lastq(h, i) { if i <= 0 { 0 } else { if str.char_at(h, i) == 34 { i } else { lastq(h, i - 1) } } }
@@ -94,30 +84,17 @@ fn mk(txt, path, cfg) {
   let snk = spawn(fn { sink("", 0) })
   cons(b, cons(snk, cons(editor.start_syntax_cfg(b, snk, path, 0, 24, 80, syntax.off(), cfg, "", ""), nil)))
 }
-fn pbuf(p) { car(p) }
-fn psnk(p) { car(cdr(p)) }
-fn ped(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
-fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
 fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
-fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
-fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn fwid(ed) { sn_focus(snap(ed)) }
-fn infos(ed) { sn_wins(snap(ed)) }
-fn body(ed) { let s = snap(ed); whole(wr_bufs(find_info(sn_wins(s), sn_focus(s)))) }
-fn iw(r) { wr_wid(r) }
-fn inm(r) { wr_path(r) }
+fn fwid(ed) { support.sn_focus(support.snap(ed)) }
+fn infos(ed) { support.sn_wins(support.snap(ed)) }
+fn body(ed) { let s = support.snap(ed); whole(support.wr_bufs(find_info(support.sn_wins(s), support.sn_focus(s)))) }
+fn inm(r) { support.wr_path(r) }
 fn idy(r) { wr_dirty(r) }
-fn iio(r) { wr_isout(r) }
+fn iio(r) { support.wr_isout(r) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
-    cons(r, t) -> if iw(r) == wid { r } else { find_info(t, wid) }
+    cons(r, t) -> if support.wr_wid(r) == wid { r } else { find_info(t, wid) }
   }
 }
 fn find_named(rs, nm) {
@@ -135,34 +112,22 @@ fn whole(pid) {
 }
 
 // ---- 9p frame helpers (fs9pedge.step is the real /ctl write gate) ---------
-fn u32(n) {
-  str.chr(n % 256) <> str.chr((n / 256) % 256)
-    <> str.chr((n / 65536) % 256) <> str.chr((n / 16777216) % 256)
-}
-fn u16(n) { str.chr(n % 256) <> str.chr((n / 256) % 256) }
-fn u32_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216 }
-fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
 fn resp_type(out) { str.char_at(out, 4) }
-fn resp_err_msg(out) { str.substr(out, 9, u16_at(out, 7)) }
+fn resp_err_msg(out) { str.substr(out, 9, support.u16_at(out, 7)) }
 fn resp_read(out, tag) {
   if resp_type(out) != 117 { "<ERR:" <> resp_err_msg(out) } else {
-    str.substr(out, 11, u32_at(out, 7))
+    str.substr(out, 11, support.u32_at(out, 7))
   }
 }
 fn resp_write(out, tag, n) {
-    str.eq(out, u32(11) <> str.chr(119) <> u16(tag) <> u32(n))
+    str.eq(out, support.u32(11) <> str.chr(119) <> support.u16(tag) <> support.u32(n))
 }
 fn path_names(p) { names_acc(p, 1, nil) }
 fn names_acc(p, i, acc) {
   if i >= str.length(p) { list.reverse(acc) } else {
-    let e = name_end(p, i)
+    let e = support.name_end(p, i)
     names_acc(p, e + 1, cons(str.substr(p, i, e - i), acc))
   }
-}
-fn name_end(p, i) {
-  if i >= str.length(p) { str.length(p) }
-  else if str.char_at(p, i) == 47 { i }
-  else { name_end(p, i + 1) }
 }
 fn step(ed, st, frame) { fs9pedge.step(ed, st, frame) }
 fn st_of(r) { fs9p.step_state(r) }
@@ -191,7 +156,7 @@ fn buffers(ed) { resp_read(fs_read(ed, "/buffers"), 5) }
 
 // ---- checks --------------------------------------------------------------
 fn ck_has(name, txt, sub) {
-  if has(txt, sub) { print("ok - " <> name); 0 }
+  if support.contains(txt, sub) { print("ok - " <> name); 0 }
   else { print("FAIL - " <> name <> ": missing " <> sub); 1 }
 }
 
@@ -199,18 +164,18 @@ fn ck_has(name, txt, sub) {
 // default row is needed for either verb.
 fn binding_case() {
   let p = mk(TEXT, PF, keyscfg.from_text(CFG))
-  let ed = ped(p)
-  let snk = psnk(p)
+  let ed = support.p_snk(p)
+  let snk = support.p_ed(p)
   let _q = quiesce(snk, 500)
-  let s0 = snap(ed)
+  let s0 = support.snap(ed)
   let f0 = fwid(ed)
 
-  keys(ed, " bc")
+  support.keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
-  let s1 = snap(ed)
+  let s1 = support.snap(ed)
   let f1 = fwid(ed)
-  let row1 = find_info(sn_wins(s1), f1)
-  let f01 = support.ck_int("B1 user b c adds a buffer, not a window", list.length(sn_wins(s1)), 1)
+  let row1 = find_info(support.sn_wins(s1), f1)
+  let f01 = support.ck_int("B1 user b c adds a buffer, not a window", list.length(support.sn_wins(s1)), 1)
   let f02 = support.ck("B2 user b c keeps the focus", f1 == f0)
   let f03 = support.ck_str_bracket("B3 the new buffer has no name", inm(row1), "")
   let f04 = support.ck_int("B4 the new buffer is not +output", iio(row1), 0)
@@ -221,29 +186,29 @@ fn binding_case() {
 
   // Creation-order ring INSIDE the one window: scratch(2) -> file(1) ->
   // scratch(2). The old buffer stays alive in the registry, not in a new leaf.
-  keys(ed, " bn")
+  support.keys(ed, " bn")
   let _q2 = quiesce(snk, 500)
   let f07 = support.ck_str_bracket("B7 user b n walks to the previously created buffer", body(ed), TEXT)
   let f07b = support.ck("B7b b n did not move the focus", fwid(ed) == f1)
-  keys(ed, " bn")
+  support.keys(ed, " bn")
   let _q3 = quiesce(snk, 500)
   let f08 = support.ck_str_bracket("B8 user b n wraps to the last created buffer", body(ed), "")
   let f09 = support.ck_int("B9 b n created no window", list.length(infos(ed)), 1)
-  keys(ed, " b1")
+  support.keys(ed, " b1")
   let _q3b = quiesce(snk, 500)
   let f11 = support.ck_str_bracket("B11 SPC b 1 displays the first buffer in the same window", body(ed), TEXT)
   let f11b = support.ck("B11b the numbered display kept the focus", fwid(ed) == f1)
 
   // No new `:` members: :new must stay Unknown. `@` must stay ExecuteDot.
-  keys(ed, ":new\r")
+  support.keys(ed, ":new\r")
   let _q4 = quiesce(snk, 500)
   let f12 = ck_has("B12 :new is still Unknown", msg(snk), "Unknown command: new")
   let f13 = support.ck_int("B13 :new changed no window", list.length(infos(ed)), 1)
-  keys(ed, "V@")
+  support.keys(ed, "V@")
   let _q5 = quiesce(snk, 500)
   let f14 = ck_has("B14 @ still dispatches ExecuteDot", msg(snk), "exec: no exec actor linked")
   let f15 = support.ck_int("B15 @ drew no new buffer", list.length(infos(ed)), 1)
-  let f16 = support.ck_str_bracket("B16 the file was not edited", whole(pbuf(p)), TEXT)
+  let f16 = support.ck_str_bracket("B16 the file was not edited", whole(support.p_buf(p)), TEXT)
   let f17 = support.ck_str_bracket("B17 the registry still holds both buffers", buffers(ed),
     "1 " <> PF <> " 0 1\n2  0 0\n")
 
@@ -254,20 +219,20 @@ fn binding_case() {
 // absorbed by the original leader path, and SPC b 1..9 remains the only b key.
 fn no_default_case() {
   let p = mk(TEXT, PN, keyscfg.empty())
-  let ed = ped(p)
-  let snk = psnk(p)
+  let ed = support.p_snk(p)
+  let snk = support.p_ed(p)
   let _q = quiesce(snk, 500)
   let before = fwid(ed)
-  keys(ed, " bc")
+  support.keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
-  keys(ed, " bn")
+  support.keys(ed, " bn")
   let _q2 = quiesce(snk, 500)
-  keys(ed, " bb")
+  support.keys(ed, " bb")
   let _q3 = quiesce(snk, 500)
   let f1 = support.ck_int("D1 no config: b c/n create no window", list.length(infos(ed)), 1)
   let f2 = support.ck_int("D2 no config: focus is unchanged", fwid(ed), before)
   let f3 = support.ck_str_bracket("D3 no config: body is unchanged", body(ed), TEXT)
-  keys(ed, " b1")
+  support.keys(ed, " b1")
   let _q4 = quiesce(snk, 500)
   let f4 = support.ck_str_bracket("D4 SPC b 1 still displays the first buffer", body(ed), TEXT)
   let f5 = support.ck_int("D5 SPC b 1 kept the only window", fwid(ed), before)
@@ -279,15 +244,15 @@ fn no_default_case() {
 // Bad ids are 9p errors with zero side effects.
 fn ctl_case() {
   let p = mk(TEXT, PS, keyscfg.from_text(CFG))
-  let ed = ped(p)
-  let snk = psnk(p)
+  let ed = support.p_snk(p)
+  let snk = support.p_ed(p)
   let _q = quiesce(snk, 500)
   let file_wid = fwid(ed)
   let i0 = index(ed)
   let f1 = support.ck_str_bracket("F1 /index keeps <wid> <path> <dirty> <focus>", i0,
     str.from_int(file_wid) <> " " <> PS <> " 0 1\n")
 
-  keys(ed, " bc")
+  support.keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
   let i1 = index(ed)
   let f2 = support.ck_str_bracket("F2 a scratch row has an empty path column in the same window", i1,
@@ -314,7 +279,7 @@ fn ctl_case() {
   send(ed, editor.EdOutput("out\n"))
   let _q4 = quiesce(snk, 500)
   let out = find_named(infos(ed), "+output")
-  let out_wid = iw(out)
+  let out_wid = support.wr_wid(out)
   let a3 = ctl_write(ed, "display 3\n")
   let _q5 = quiesce(snk, 500)
   let f9 = support.ck("F9 ctl display reaches +output by bid", resp_write(a3, 6, str.length("display 3")))

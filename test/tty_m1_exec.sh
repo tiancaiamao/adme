@@ -54,6 +54,8 @@ cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/driver_image.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -63,9 +65,6 @@ fi
 ROWS=24
 COLS=80
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 # A DIGIT-ONLY temp name on purpose: the frame assertions count the letters
 # "a"/"b", so the path on screen must not contribute any.
@@ -146,82 +145,12 @@ run_tty() {
     return 0
 }
 
-split_frames() { # $1 = blob, $2 = output prefix
-    python3 -u - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
 # The frame numbers after `V` `@` are NOT fixed (the child's chunks decide how
 # many frames there are), so every check below SEARCHES for the frame carrying
 # the evidence, then asserts on that frame.
-first_frame_with() { # $1 = needle, $2 = start frame (default 1) -> number or empty
-    i=${2:-1}
-    while [ "$i" -le "$nf" ]; do
-        if grep -qF -- "$1" "$d/f$i"; then printf '%s\n' "$i"; return 0; fi
-        i=$((i + 1))
-    done
-    return 1
-}
 
 count_of() { # $1 = frame no, $2 = needle -> number of byte occurrences
     tr -dc 'ab' < "$d/f$1" | grep -o "$2" | wc -l | tr -d ' '
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        ok "$3: '$2' on screen (f$1)"
-    else
-        bad "$3: '$2' missing from f$1"
-        LC_ALL=C tail -c 200 "$d/f$1" | od -c | head -6
-    fi
-}
-
-frame_lacks() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        bad "$3: '$2' is on screen (f$1) but must not be"
-        LC_ALL=C tail -c 200 "$d/f$1" | od -c | head -6
-    else
-        ok "$3: no '$2' on screen (f$1)"
-    fi
-}
-
-check_count() { # $1 = frame no, $2 = needle, $3 = want, $4 = label
-    got=$(count_of "$1" "$2")
-    if [ "$got" = "$3" ]; then
-        ok "$4: '$2' appears $got time(s) on screen (f$1)"
-    else
-        bad "$4: '$2' appears $got time(s) on screen (f$1), want $3"
-    fi
-}
-
-frame_differs() { # $1 $2 = frame nos, $3 = label
-    if cmp -s "$d/f$1" "$d/f$2"; then
-        bad "$3: frames f$1 and f$2 are byte-identical (the key changed nothing)"
-    else
-        ok "$3: frames f$1 and f$2 differ (the key reached the screen)"
-    fi
-}
-
-frame_caret() { # $1 = frame no, $2 = expected CUP, $3 = label
-    printf '%s\x1b[?25h' "$2" > "$d/want.cup"
-    n=$(wc -c < "$d/want.cup" | tr -d ' ')
-    tail -c "$n" "$d/f$1" > "$d/got.cup"
-    if cmp -s "$d/got.cup" "$d/want.cup"; then
-        ok "$3: caret CUP $2 (f$1)"
-    else
-        bad "$3: caret CUP != $2 on f$1 — got $(LC_ALL=C od -c "$d/got.cup" | head -1)"
-    fi
 }
 
 say "== tty_m1_exec (@ executes dot's selection, output streams, pty ${ROWS}x${COLS})"
@@ -239,31 +168,31 @@ if run_tty; then
         fi
 
         # f1: nothing has run yet — the control frame
-        frame_has 1 "NORMAL $d/e.txt" "f1 first draw (header names the file)"
-        frame_has 1 "sleep 1; echo a" "f1 the file's first line is on screen"
-        frame_lacks 1 "$DOT_SGR" "f1 no selection => not one dot SGR in the frame"
-        frame_lacks 1 "+output" "f1 +output does not exist before anything runs (lazy)"
+        frame_has "$d/f1" "NORMAL $d/e.txt" "f1 first draw (header names the file)"
+        frame_has "$d/f1" "sleep 1; echo a" "f1 the file's first line is on screen"
+        frame_lacks "$d/f1" "$DOT_SGR" "f1 no selection => not one dot SGR in the frame"
+        frame_lacks "$d/f1" "+output" "f1 +output does not exist before anything runs (lazy)"
         check_count 1 'a' 1 "f1 control: 'a' once, from the file line only"
         check_count 1 'b' 1 "f1 control: 'b' once, from the file line only"
 
         # the `V` frame: the line is selected, i.e. `@` had something to run
-        if s=$(first_frame_with "${DOT}sleep"); then
+        if s=$(first_frame_with "$d/f" "${DOT}sleep"); then
             ok "f$s the V before @ dotted the line (the run had a selection)"
         else
             bad "no frame has an dot run starting at the line: V did not select"
         fi
 
         # fm: the first frame that shows the child's FIRST chunk (a second 'a')
-        if m=$(first_frame_with "+output"); then
+        if m=$(first_frame_with "$d/f" "+output"); then
             ok "f$m the child's first chunk created +output (f$m-1 = @'s collapse frame)"
-            frame_has "$m" "NORMAL $d/e.txt [1/2]" "fm ... below the file window, and the FILE keeps the focus (U2 B)"
+            frame_has "$d/f$m" "NORMAL $d/e.txt [1/2]" "fm ... below the file window, and the FILE keeps the focus (U2 B)"
             check_count "$m" 'a' 2 "fm the MID frame has 'a' twice (file line + output row)"
             check_count "$m" 'b' 1 "fm ... and 'b' only once: the 2nd chunk has NOT arrived (STREAMED)"
 
             # fk: a keystroke typed while the child was still sleeping
-            if k=$(first_frame_with "NORMAL +output [2/2]" $((m + 1))); then
+            if k=$(first_frame_with "$d/f" "NORMAL +output [2/2]" $((m + 1))); then
                 ok "f$k a key typed DURING the run was served ('SPC w j' -> output window)"
-                frame_has "$k" "+output" "fk ... the running child's window is still on screen"
+                frame_has "$d/f$k" "+output" "fk ... the running child's window is still on screen"
                 check_count "$k" 'b' 1 "fk ... and the child was still alive when that key was drawn"
 
                 # fk2: one more key, one more visible change, still mid-run
@@ -272,9 +201,9 @@ if run_tty; then
                 # +output rect starts at y=15, so `j` puts the caret on row 16
                 # (CUP [17;3H). The old [7;3H encoded the M3.5-B compacted
                 # geometry; that inversion is gone with compact_cursor.
-                if k2=$(first_frame_with "${ESC}[17;3H" $((k + 1))); then
-                    frame_caret "$k2" "${ESC}[17;3H" "fk2 'j' moved the caret down a row in the output pane"
-                    frame_differs "$k2" "$k" "fk2 ... the two frames differ (the key reached the screen)"
+                if k2=$(first_frame_with "$d/f" "${ESC}[17;3H" $((k + 1))); then
+                    frame_caret "$d/f$k2" "${ESC}[17;3H" "fk2 'j' moved the caret down a row in the output pane"
+                    frame_differs "$d/f$k2" "$d/f$k" "fk2 ... the two frames differ (the key reached the screen)"
                     check_count "$k2" 'b' 1 "fk2 ... still before the 2nd chunk: the editor never blocked"
                 else
                     bad "no frame after f$k shows the caret on row 17: 'j' mid-run was not drawn"
@@ -284,7 +213,7 @@ if run_tty; then
             fi
 
             # fz: after the child exited — the 2nd chunk, then the exit code
-            if e=$(first_frame_with "exec: exit 0"); then
+            if e=$(first_frame_with "$d/f" "exec: exit 0"); then
                 ok "f$e the exit code reached the status line"
                 check_count "$e" 'a' 2 "fz the final frame has the 1st chunk ('a' twice)"
                 check_count "$e" 'b' 2 "fz ... and the 2nd chunk ('b' twice): nothing was lost at exit"

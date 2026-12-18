@@ -14,6 +14,7 @@
 // Message numbers follow 9P2000 (Tread=116, Twrite=118, Tclunk=120), not .L.
 
 import "adme:app/prim"
+import "tinyactor:lib/str"
 
 const MMAX = 8192
 const NOTAG = 65535

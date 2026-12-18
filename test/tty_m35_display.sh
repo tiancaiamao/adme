@@ -20,6 +20,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -29,9 +31,6 @@ ROWS=24
 COLS=80
 L20=$(printf 'l%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20)
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m35display.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -81,31 +80,6 @@ print(len(parts) - 1)
 PY
 }
 
-frame_has() { # $1 = frame, $2 = needle, $3 = label
-    if LC_ALL=C grep -aFq -- "$2" "$d/fp$1"; then
-        ok "$3"
-    else
-        bad "$3 (frame $1 lacks [$2])"
-    fi
-}
-frame_lacks() { # $1 = frame, $2 = needle, $3 = label
-    if LC_ALL=C grep -aFq -- "$2" "$d/fp$1"; then
-        bad "$3 (frame $1 still has [$2])"
-    else
-        ok "$3"
-    fi
-}
-frame_caret() { # $1 = frame, $2 = expected CUP, $3 = label
-    printf '%s\x1b[?25h' "$2" > "$d/want.cup"
-    n=$(wc -c < "$d/want.cup" | tr -d ' ')
-    tail -c "$n" "$d/f$1" > "$d/got.cup"
-    if cmp -s "$d/got.cup" "$d/want.cup"; then
-        ok "$3: CUP $2"
-    else
-        bad "$3: CUP != $2"
-    fi
-}
-
 say "== pty $ROWS x $COLS: 200-column line, horizontal scroll + gutter"
 # 1 initial frame, 1 single-l frame, 9 batches of 20 l, then 0 / $ / jj0.
 set -- --log "$d/t.log" --rows "$ROWS" --cols "$COLS" \
@@ -143,32 +117,32 @@ else
 fi
 
 if [ "$nf" -ge 14 ]; then
-    frame_has 1 "1 P01" "f1: gutter + first segment"
-    frame_has 1 "2 second" "f1: second line number"
-    frame_has 1 "3 第三行中文" "f1: CJK line aligned after the gutter"
-    frame_lacks 1 "P05" "f1: right half off-screen"
+    frame_has "$d/fp1" "1 P01" "f1: gutter + first segment"
+    frame_has "$d/fp1" "2 second" "f1: second line number"
+    frame_has "$d/fp1" "3 第三行中文" "f1: CJK line aligned after the gutter"
+    frame_lacks "$d/fp1" "P05" "f1: right half off-screen"
 
     # Every fourth batch of 20 `l` uncovers a new 20-column segment. The
     # caret parks at the last column from f6 on while the TEXT still moves.
-    frame_has 7 "P05" "f7: P05 became visible"
-    frame_has 8 "P06" "f8: P06 became visible"
-    frame_has 9 "P07" "f9: P07 became visible"
-    frame_has 10 "P08" "f10: P08 became visible"
-    frame_has 11 "P09" "f11: P09 became visible"
-    frame_lacks 11 "P01" "f11: leftmost segment scrolled away"
-    frame_caret 6 "${ESC}[2;80H" "f6: caret at the right edge"
-    frame_caret 11 "${ESC}[2;80H" "f11: caret still at the right edge"
+    frame_has "$d/fp7" "P05" "f7: P05 became visible"
+    frame_has "$d/fp8" "P06" "f8: P06 became visible"
+    frame_has "$d/fp9" "P07" "f9: P07 became visible"
+    frame_has "$d/fp10" "P08" "f10: P08 became visible"
+    frame_has "$d/fp11" "P09" "f11: P09 became visible"
+    frame_lacks "$d/fp11" "P01" "f11: leftmost segment scrolled away"
+    frame_caret "$d/f6" "${ESC}[2;80H" "f6: caret at the right edge"
+    frame_caret "$d/f11" "${ESC}[2;80H" "f11: caret still at the right edge"
 
-    frame_caret 12 "${ESC}[2;3H" "f12: 0 returns to the first text column"
-    frame_has 12 "1 P01" "f12: left edge visible again"
-    frame_lacks 12 "P10" "f12: right edge no longer visible"
+    frame_caret "$d/f12" "${ESC}[2;3H" "f12: 0 returns to the first text column"
+    frame_has "$d/fp12" "1 P01" "f12: left edge visible again"
+    frame_lacks "$d/fp12" "P10" "f12: right edge no longer visible"
 
-    frame_caret 13 "${ESC}[2;80H" "f13: \$ reaches the logical end of the line"
-    frame_has 13 "END" "f13: last bytes of the 200-column line are visible"
-    frame_lacks 13 "P01" "f13: beginning scrolled out"
+    frame_caret "$d/f13" "${ESC}[2;80H" "f13: \$ reaches the logical end of the line"
+    frame_has "$d/fp13" "END" "f13: last bytes of the 200-column line are visible"
+    frame_lacks "$d/fp13" "P01" "f13: beginning scrolled out"
 
-    frame_caret 14 "${ESC}[4;3H" "f14: CJK line caret starts after the gutter"
-    frame_has 14 "3 第三行中文" "f14: CJK line number + text"
+    frame_caret "$d/f14" "${ESC}[4;3H" "f14: CJK line caret starts after the gutter"
+    frame_has "$d/fp14" "3 第三行中文" "f14: CJK line number + text"
 fi
 
 say "== pty 12 x 40: small window does not panic; gutter follows §4.8"

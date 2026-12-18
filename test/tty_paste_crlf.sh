@@ -6,6 +6,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -18,8 +19,6 @@ d=$(mktemp -d /tmp/adme-paste-crlf.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 tty_home_init "$d"
 fail=0
-say() { printf '%s\n' "$*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 : > "$d/paste.txt"
 

@@ -37,6 +37,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/driver_image.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -54,9 +56,6 @@ fi
 ROWS=24
 COLS=80
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m1t1b.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -97,22 +96,6 @@ SC_B='printf FX3; exit 3'
 # C: ~200KB in one go, last line a unique marker
 SC_C="awk 'BEGIN{for(i=0;i<4000;i++){if(i==3999)print \"ZZLAST\"; else print \"0123456789012345678901234567890123456789\"}}'"
 PAT=0123456789012345678901234567890123456789
-
-split_frames() { # $1 = blob, $2 = output prefix; prints the frame count
-    python3 - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
 
 run_session() { # $1 = tag, $2 = M1_EXEC, rest = pty_drive steps (in order)
     tag=$1
@@ -159,32 +142,6 @@ run_session() { # $1 = tag, $2 = M1_EXEC, rest = pty_drive steps (in order)
     return 0
 }
 
-frame_of() { # $1 = tag, $2 = needle -> 1-based index of the FIRST frame holding it ("" if none)
-    n=1
-    while [ -f "$d/$1.f$n" ]; do
-        if grep -qF -- "$2" "$d/$1.f$n"; then printf '%s' "$n"; return 0; fi
-        n=$((n + 1))
-    done
-    printf ''
-}
-
-frame_has() { # $1 = tag, $2 = frame no, $3 = needle, $4 = label
-    if grep -qF -- "$3" "$d/$1.f$2"; then
-        ok "$4: '$3' on screen (frame $2)"
-    else
-        bad "$4: '$3' missing from frame $2"
-        LC_ALL=C tail -c 200 "$d/$1.f$2" 2>/dev/null | od -c | head -4
-    fi
-}
-
-frame_lacks() { # $1 = tag, $2 = frame no, $3 = needle, $4 = label
-    if grep -qF -- "$3" "$d/$1.f$2"; then
-        bad "$4: '$3' is on frame $2 but must not be"
-    else
-        ok "$4: no '$3' on frame $2"
-    fi
-}
-
 say "== tty_m1_t1b (exec actor at a real pty ${ROWS}x${COLS}, injection via 0x0f)"
 
 # ---- A: streaming + a real key while the child runs (acceptance 2 and 3) ----
@@ -198,14 +155,14 @@ if run_session A "$SC_A" \
     --send 'iQ' --wait Qf00 \
     --sleep 2 \
     --send "$ESC" --sleep 1 --send ':q!\r'; then
-    fa_ax=$(frame_of A AX1)
-    fa_bx=$(frame_of A BX2)
-    fa_key=$(frame_of A Qf00)
-    fa_all=$(frame_of A AX1BX2)
+    fa_ax=$(frame_of "$d/A.f" AX1)
+    fa_bx=$(frame_of "$d/A.f" BX2)
+    fa_key=$(frame_of "$d/A.f" Qf00)
+    fa_all=$(frame_of "$d/A.f" AX1BX2)
 
     if [ -n "$fa_ax" ]; then
-        frame_has A "$fa_ax" AX1 "A acceptance 2: the first chunk reached a frame"
-        frame_lacks A "$fa_ax" BX2 "A acceptance 2: ... and the 2nd chunk did not"
+        frame_has "$d/A.f$fa_ax" AX1 "A acceptance 2: the first chunk reached a frame"
+        frame_lacks "$d/A.f$fa_ax" BX2 "A acceptance 2: ... and the 2nd chunk did not"
     else
         bad "A acceptance 2: no frame shows AX1 — nothing streamed before the child exited"
     fi
@@ -216,21 +173,21 @@ if run_session A "$SC_A" \
         else
             bad "A acceptance 3: the key's frame ($fa_key) came at/after the tail frame ($fa_bx) — the editor was frozen"
         fi
-        frame_has A "$fa_key" INSERT "A acceptance 3: the key put the editor in INSERT"
-        frame_has A "$fa_key" Qf00 "A acceptance 3: ... and its EDIT reached the buffer"
-        frame_lacks A "$fa_key" BX2 "A acceptance 3: ... while the child was still running"
+        frame_has "$d/A.f$fa_key" INSERT "A acceptance 3: the key put the editor in INSERT"
+        frame_has "$d/A.f$fa_key" Qf00 "A acceptance 3: ... and its EDIT reached the buffer"
+        frame_lacks "$d/A.f$fa_key" BX2 "A acceptance 3: ... while the child was still running"
     else
         bad "A acceptance 3: no key frame (Qf00) and/or no tail frame (BX2) to order"
     fi
 
     if [ -n "$fa_all" ]; then
-        frame_has A "$fa_all" AX1BX2 "A: a later frame shows both chunks in order"
+        frame_has "$d/A.f$fa_all" AX1BX2 "A: a later frame shows both chunks in order"
     else
         bad "A: no frame shows AX1BX2 — the tail never reached the pane"
     fi
-    fb_ok=$(frame_of A 'exec: exit 0')
+    fb_ok=$(frame_of "$d/A.f" 'exec: exit 0')
     if [ -n "$fb_ok" ]; then
-        frame_has A "$fb_ok" 'exec: exit 0' "A acceptance 5: the child's exit code is visible"
+        frame_has "$d/A.f$fb_ok" 'exec: exit 0' "A acceptance 5: the child's exit code is visible"
     else
         bad "A acceptance 5: no frame shows 'exec: exit 0'"
     fi
@@ -240,10 +197,10 @@ fi
 if run_session B "$SC_B" \
     --send "$XINJ" --wait 'exec: exit 3' \
     --sleep 1 --send "$ESC" --sleep 1 --send ':q!\r'; then
-    fbf=$(frame_of B 'exec: exit 3')
+    fbf=$(frame_of "$d/B.f" 'exec: exit 3')
     if [ -n "$fbf" ]; then
-        frame_has B "$fbf" 'exec: exit 3' "B acceptance 5: 'exec: exit 3' on screen"
-        frame_has B "$fbf" FX3 "B acceptance 5: ... together with the child's output"
+        frame_has "$d/B.f$fbf" 'exec: exit 3' "B acceptance 5: 'exec: exit 3' on screen"
+        frame_has "$d/B.f$fbf" FX3 "B acceptance 5: ... together with the child's output"
     else
         bad "B acceptance 5: no frame shows 'exec: exit 3'"
     fi
@@ -257,16 +214,16 @@ if run_session C "$SC_C" \
     --send "$XINJ" --wait 'exec: exit 0' \
     --send ' wj' --sleep 0.5 --send 'G' --wait ZZLAST \
     --sleep 1 --send "$ESC" --sleep 1 --send ':q!\r'; then
-    fc_bulk=$(frame_of C "$PAT")
-    fc_tail=$(frame_of C ZZLAST)
+    fc_bulk=$(frame_of "$d/C.f" "$PAT")
+    fc_tail=$(frame_of "$d/C.f" ZZLAST)
     if [ -n "$fc_bulk" ]; then
-        frame_has C "$fc_bulk" "$PAT" "C acceptance 4: the bulk of the 200KB is in +output"
+        frame_has "$d/C.f$fc_bulk" "$PAT" "C acceptance 4: the bulk of the 200KB is in +output"
     else
         bad "C acceptance 4: no frame shows the bulk of the output"
     fi
     if [ -n "$fc_tail" ]; then
-        frame_has C "$fc_tail" ZZLAST "C acceptance 4: ... and its LAST line comes back on screen"
-        frame_has C "$fc_tail" 'exec: exit 0' "C acceptance 4: ... with exit code 0 still visible"
+        frame_has "$d/C.f$fc_tail" ZZLAST "C acceptance 4: ... and its LAST line comes back on screen"
+        frame_has "$d/C.f$fc_tail" 'exec: exit 0' "C acceptance 4: ... with exit code 0 still visible"
         if [ -n "$fc_bulk" ] && [ "$fc_bulk" -lt "$fc_tail" ]; then
             ok "C acceptance 4: the bulk frame ($fc_bulk) precedes the scrolled tail frame ($fc_tail)"
         fi

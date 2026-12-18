@@ -15,6 +15,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/option"
+import "tinyactor:lib/str"
 
 // `tokens` is never nil (make_bind's `null?(canon_tokens(...))` skip), so the
 // car/cdr tests below are total without a nil-safe wrapper.

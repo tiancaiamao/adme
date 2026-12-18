@@ -11,6 +11,8 @@
 // nth_or: list.nth answers `nil` past the end, and none of the three callers
 // can take that (they want a String / a screen.Row / a Vis). The default is
 // data, not a mode switch: the walk is identical for every caller.
+import "tinyactor:lib/str"
+
 pub fn nth_or(xs, i, dflt) {
   match xs {
     nil -> dflt

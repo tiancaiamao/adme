@@ -52,6 +52,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/driver_image.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -70,9 +72,6 @@ ROWS=24
 COLS=80
 NKEY=9                  # key batches after readiness (they become f2..f10)
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m1win.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -157,51 +156,6 @@ run_tty() {
     return 0
 }
 
-split_frames() { # $1 = blob, $2 = output prefix
-    python3 - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-frame_caret() { # $1 = frame no, $2 = expected CUP, $3 = label
-    printf '%s\x1b[?25h' "$2" > "$d/want.cup"
-    n=$(wc -c < "$d/want.cup" | tr -d ' ')
-    tail -c "$n" "$d/f$1" > "$d/got.cup"
-    if cmp -s "$d/got.cup" "$d/want.cup"; then
-        ok "$3: caret CUP $2"
-    else
-        bad "$3: caret CUP != $2 — got $(LC_ALL=C od -c "$d/got.cup" | head -1)"
-    fi
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        ok "$3: '$2' on screen"
-    else
-        bad "$3: '$2' missing"
-        LC_ALL=C tail -c 160 "$d/f$1" | od -c | head -4
-    fi
-}
-
-frame_lacks() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        bad "$3: '$2' is on screen but must not be"
-        LC_ALL=C tail -c 160 "$d/f$1" | od -c | head -4
-    else
-        ok "$3: no '$2' on screen"
-    fi
-}
-
 # the focused separator: the WHOLE 80-column row inside one dot-styled run
 SEP_TAG='--- [win 2/2] +output'
 SEP_PAD=$(printf '%*s' "$((COLS - ${#SEP_TAG}))" '' | tr ' ' '-')
@@ -223,14 +177,14 @@ if run_tty; then
         fi
 
         # f1: one window — the pre-M1 frame, byte for byte (laziness §2.3(3))
-        frame_caret 1 "${ESC}[2;4H" "f1 first draw"
-        frame_has 1 "NORMAL $d/f.txt" "f1 first draw (header names the file)"
-        frame_has 1 "f00" "f1 first draw"
-        frame_has 1 "f20" "f1 first draw (one window = the whole 21-row body)"
-        frame_lacks 1 "f21" "f1 first draw (30 lines, 21 drawn)"
-        frame_lacks 1 "--- [win" "f1 no output window before any append"
-        frame_lacks 1 "[1/2]" "f1 no focus marker with one window"
-        frame_lacks 1 "[SPC" "f1 no pending marker before any key"
+        frame_caret "$d/f1" "${ESC}[2;4H" "f1 first draw"
+        frame_has "$d/f1" "NORMAL $d/f.txt" "f1 first draw (header names the file)"
+        frame_has "$d/f1" "f00" "f1 first draw"
+        frame_has "$d/f1" "f20" "f1 first draw (one window = the whole 21-row body)"
+        frame_lacks "$d/f1" "f21" "f1 first draw (30 lines, 21 drawn)"
+        frame_lacks "$d/f1" "--- [win" "f1 no output window before any append"
+        frame_lacks "$d/f1" "[1/2]" "f1 no focus marker with one window"
+        frame_lacks "$d/f1" "[SPC" "f1 no pending marker before any key"
 
         # f2: `space` — pending is ON SCREEN (§2.1(1)), nothing else changes
         if cmp -s "$d/f1" "$d/f2"; then
@@ -238,10 +192,10 @@ if run_tty; then
         else
             ok "f2 space: the frame changed (pending is drawn)"
         fi
-        frame_has 2 " [SPC]" "f2 space: pending sequence in the header"
-        frame_lacks 2 "--- [win" "f2 space: no window was created"
-        frame_has 2 "f00" "f2 space: no text was inserted"
-        frame_caret 2 "${ESC}[2;4H" "f2 space did not move the caret"
+        frame_has "$d/f2" " [SPC]" "f2 space: pending sequence in the header"
+        frame_lacks "$d/f2" "--- [win" "f2 space: no window was created"
+        frame_has "$d/f2" "f00" "f2 space: no text was inserted"
+        frame_caret "$d/f2" "${ESC}[2;4H" "f2 space did not move the caret"
 
         # f3: Esc cancels and is absorbed — the frame is back to f1 exactly
         if cmp -s "$d/f1" "$d/f3"; then
@@ -260,8 +214,8 @@ if run_tty; then
             bad "f4 space again is not the same frame as the first `space`"
             cmp "$d/f2" "$d/f4" 2>&1 | head -2
         fi
-        frame_has 5 "NORMAL $d/f.txt" "f5 SPC then an unknown key: pending is gone"
-        frame_caret 5 "${ESC}[2;4H" "f5 SPC then l: the cursor did not move"
+        frame_has "$d/f5" "NORMAL $d/f.txt" "f5 SPC then an unknown key: pending is gone"
+        frame_caret "$d/f5" "${ESC}[2;4H" "f5 SPC then l: the cursor did not move"
         if cmp -s "$d/f1" "$d/f5"; then
             ok "f5 SPC then l: the unknown key was ABSORBED (frame == f1)"
         else
@@ -272,19 +226,19 @@ if run_tty; then
         # f6 (U2 B): the first append creates +output BELOW but does NOT steal
         # the focus: the file header keeps [1/2], the separator is drawn but not
         # dot-styled, and the caret stays in the edit pane.
-        frame_has 6 "NORMAL $d/f.txt [1/2]" "f6 +output appears below, focus stays in the edit pane"
-        frame_has 6 "$SEP_TAG" "f6 the separator row is drawn"
-        frame_has 6 "${SEP}$SEP_TAG" "f6 ... still sep-styled (it is not the focus)"
-        frame_lacks 6 "${DOT}$SEP_TAG" "f6 ... and NOT dot-styled"
-        frame_has 6 "o1" "f6 appended text drawn in the output pane"
-        frame_has 6 "f12" "f6 the edit window shrank to edit_h = 13 rows"
-        frame_lacks 6 "f13" "f6 ... so f13 is off the edit pane"
-        frame_caret 6 "${ESC}[2;4H" "f6 the caret did not move into the output pane"
+        frame_has "$d/f6" "NORMAL $d/f.txt [1/2]" "f6 +output appears below, focus stays in the edit pane"
+        frame_has "$d/f6" "$SEP_TAG" "f6 the separator row is drawn"
+        frame_has "$d/f6" "${SEP}$SEP_TAG" "f6 ... still sep-styled (it is not the focus)"
+        frame_lacks "$d/f6" "${DOT}$SEP_TAG" "f6 ... and NOT dot-styled"
+        frame_has "$d/f6" "o1" "f6 appended text drawn in the output pane"
+        frame_has "$d/f6" "f12" "f6 the edit window shrank to edit_h = 13 rows"
+        frame_lacks "$d/f6" "f13" "f6 ... so f13 is off the edit pane"
+        frame_caret "$d/f6" "${ESC}[2;4H" "f6 the caret did not move into the output pane"
 
         # f7: `SPC w j` moves the focus DOWN into the output window
-        frame_has 7 "NORMAL +output [2/2]" "f7 SPC w j focuses the output window"
-        frame_has 7 "$SEP_FOCUS" "f7 separator row fully dot-styled (focus marker)"
-        frame_caret 7 "${ESC}[16;3H" "f7 caret moved into the output pane"
+        frame_has "$d/f7" "NORMAL +output [2/2]" "f7 SPC w j focuses the output window"
+        frame_has "$d/f7" "$SEP_FOCUS" "f7 separator row fully dot-styled (focus marker)"
+        frame_caret "$d/f7" "${ESC}[16;3H" "f7 caret moved into the output pane"
 
         # f8: `SPC w j` at the BOTTOM = no-op, but one frame was still drawn
         if cmp -s "$d/f7" "$d/f8"; then
@@ -295,16 +249,16 @@ if run_tty; then
         fi
 
         # f9: `SPC w k` back to the top window
-        frame_has 9 "$d/f.txt [1/2]" "f9 SPC w k from the bottom focuses the top window"
-        frame_has 9 "$SEP_TAG" "f9 the separator row is still drawn"
-        frame_has 9 "${SEP}$SEP_TAG" "f9 ... sep-styled again (not the focus)"
-        frame_lacks 9 "${DOT}$SEP_TAG" "f9 ... and no longer dot-styled"
-        frame_caret 9 "${ESC}[2;4H" "f9 caret back in the edit pane"
+        frame_has "$d/f9" "$d/f.txt [1/2]" "f9 SPC w k from the bottom focuses the top window"
+        frame_has "$d/f9" "$SEP_TAG" "f9 the separator row is still drawn"
+        frame_has "$d/f9" "${SEP}$SEP_TAG" "f9 ... sep-styled again (not the focus)"
+        frame_lacks "$d/f9" "${DOT}$SEP_TAG" "f9 ... and no longer dot-styled"
+        frame_caret "$d/f9" "${ESC}[2;4H" "f9 caret back in the edit pane"
 
         # f10: append while the focus is on the EDIT window
-        frame_has 10 "o3o1" "f10 append went to the END of +output (o3o1)"
-        frame_has 10 "$d/f.txt [1/2]" "f10 ... and did not steal the focus"
-        frame_caret 10 "${ESC}[2;4H" "f10 caret stayed in the edit pane"
+        frame_has "$d/f10" "o3o1" "f10 append went to the END of +output (o3o1)"
+        frame_has "$d/f10" "$d/f.txt [1/2]" "f10 ... and did not steal the focus"
+        frame_caret "$d/f10" "${ESC}[2;4H" "f10 caret stayed in the edit pane"
     fi
 fi
 

@@ -91,6 +91,7 @@ import "tinyactor:lib/list"
 import "adme:lib/term"
 import "adme:app/vterm"
 import "tinyactor:lib/option"
+import "tinyactor:lib/str"
 import "tinyactor:lib/timer"
 
 // 超时信标（c92a4f8 迁移）：wait_frame / d_alive 的 recv_after 超时改用
@@ -191,6 +192,12 @@ fn p_ws(s, i) {
   }
 }
 
+// esc_byte: the five JSON short escapes, letter -> control byte (-1 = not
+// one of them); esc_name is the same five in reverse (byte -> `\b` …). Both
+// decoders below read this pair of tables, so they cannot drift apart.
+fn esc_byte(e) { if e == 98 { 8 } else { if e == 102 { 12 } else { if e == 110 { 10 } else { if e == 114 { 13 } else { if e == 116 { 9 } else { -1 } } } } } }
+fn esc_name(b) { if b == 8 { "\\b" } else { if b == 12 { "\\f" } else { if b == 10 { "\\n" } else { if b == 13 { "\\r" } else { if b == 9 { "\\t" } else { "" } } } } } }
+
 // p_str: opening quote consumed by the caller; returns (decoded . next).
 // Raw bytes pass through one at a time (tail-recursive cons — the join at
 // the end does the bulk copy), escapes are decoded here, including \uXXXX
@@ -208,34 +215,15 @@ fn p_str(s, i, acc) -> PStr {
         if e == 34 || e == 92 || e == 47 {
           p_str(s, i + 2, cons(str.chr(e), acc))
         } else {
-          if e == 98 {
-            p_str(s, i + 2, cons(str.chr(8), acc))
+          let c = esc_byte(e)
+          if c >= 0 {
+            p_str(s, i + 2, cons(str.chr(c), acc))
           } else {
-            if e == 102 {
-              p_str(s, i + 2, cons(str.chr(12), acc))
+            if e == 117 {
+              let hx = p_hex4(s, i + 2, 0, 4)
+              if null?(hx) { nil } else { p_u16(s, hx.n, hx.next, acc) }
             } else {
-              if e == 110 {
-                p_str(s, i + 2, cons(str.chr(10), acc))
-              } else {
-                if e == 114 {
-                  p_str(s, i + 2, cons(str.chr(13), acc))
-                } else {
-                  if e == 116 {
-                    p_str(s, i + 2, cons(str.chr(9), acc))
-                  } else {
-                    if e == 117 {
-                      let hx = p_hex4(s, i + 2, 0, 4)
-                      if null?(hx) {
-                        nil
-                      } else {
-                        p_u16(s, hx.n, hx.next, acc)
-                      }
-                    } else {
-                      nil
-                    }
-                  }
-                }
-              }
+              nil
             }
           }
         }
@@ -428,38 +416,15 @@ fn esc_scan(s, i, acc) {
     list.reverse(acc)
   } else {
     let b = str.char_at(s, i)
-    if b == 34 {
-      esc_scan(s, i + 1, cons("\\\"", acc))
-    } else {
-      if b == 92 {
-        esc_scan(s, i + 1, cons("\\\\", acc))
-      } else {
-        if b == 10 {
-          esc_scan(s, i + 1, cons("\\n", acc))
-        } else {
-          if b == 13 {
-            esc_scan(s, i + 1, cons("\\r", acc))
-          } else {
-            if b == 9 {
-              esc_scan(s, i + 1, cons("\\t", acc))
-            } else {
-              if b == 8 {
-                esc_scan(s, i + 1, cons("\\b", acc))
-              } else {
-                if b == 12 {
-                  esc_scan(s, i + 1, cons("\\f", acc))
-                } else {
-                  if b < 32 {
-                    esc_scan(s, i + 1, cons(uesc(b), acc))
-                  } else {
-                    esc_scan(s, i + 1, cons(str.substr(s, i, 1), acc))
-                  }
-                }
-              }
-            }
-          }
-        }
+    let e = if b == 34 { "\\\"" } else {
+      if b == 92 { "\\\\" } else {
+        if b < 32 { esc_name(b) } else { "" }
       }
+    }
+    if str.length(e) > 0 {
+      esc_scan(s, i + 1, cons(e, acc))
+    } else {
+      if b < 32 { esc_scan(s, i + 1, cons(uesc(b), acc)) } else { esc_scan(s, i + 1, cons(str.substr(s, i, 1), acc)) }
     }
   }
 }
@@ -498,6 +463,24 @@ fn jint_of(o, k, dflt) {
   match oj(o, k) {
     JI(n) -> n
     _ -> dflt
+  }
+}
+
+// with_jstr / with_se: the two directive wrappers every case below repeats.
+// A required string field is read through jstr_of, a live session through Se
+// (destructured — see se_last); both fail with the directive's own message
+// and otherwise run the body.
+fn with_jstr(o, k, msg, body) {
+  match jstr_of(o, k) {
+    nil -> err(msg)
+    s -> body(s)
+  }
+}
+
+fn with_se(se, msg, body) {
+  match se {
+    NoSess -> err(msg)
+    Se(ed, snk, eref, sref, nf, last, esc) -> body(ed, snk, eref, sref, nf, last, esc)
   }
 }
 
@@ -628,10 +611,7 @@ fn loop(dirs, se, bs) {
                             if has(o, "delay") {
                 // "wait for quiet": frames arriving during the delay are
                 // applied (the quiet window resets on each frame)
-                match settle(se, bs, jint_of(o, "delay", 0)) {
-                  WOk(se2, bs2) -> loop(rest, se2, bs2)
-                  WErr(m) -> err(m)
-                }
+                wait_ok(settle(se, bs, jint_of(o, "delay", 0)), fn(se2, bs2) { loop(rest, se2, bs2) })
               } else {
                 if has(o, "frame") {
                   d_frame(o, rest, se, bs)
@@ -678,36 +658,30 @@ fn loop(dirs, se, bs) {
 // d_create / d_file: setup and disk assertions. file.write returns 1 on
 // success; file.read returns the whole file or nil (missing).
 fn d_create(o, rest, se, bs) {
-  match jstr_of(o, "create") {
-    nil -> err("create: missing path")
-    p -> {
-      let c = case_content(o)
-      if file.write(p, c) == 1 {
-        loop(rest, se, bs)
-      } else {
-        err("create: cannot write " <> p)
-      }
+  with_jstr(o, "create", "create: missing path", fn(p) {
+    let c = case_content(o)
+    if file.write(p, c) == 1 {
+      loop(rest, se, bs)
+    } else {
+      err("create: cannot write " <> p)
     }
-  }
+  })
 }
 
 fn d_file(o, rest, se, bs) {
-  match jstr_of(o, "file") {
-    nil -> err("file: missing path")
-    p -> {
-      let want = case_eq(o)
-      let got = file.read(p)
-      if null?(got) {
-        err("file: cannot read " <> p)
+  with_jstr(o, "file", "file: missing path", fn(p) {
+    let want = case_eq(o)
+    let got = file.read(p)
+    if null?(got) {
+      err("file: cannot read " <> p)
+    } else {
+      if str.eq(got, want) {
+        loop(rest, se, bs)
       } else {
-        if str.eq(got, want) {
-          loop(rest, se, bs)
-        } else {
-          err("file: content mismatch " <> p <> " (want " <> str.from_int(str.length(want)) <> " bytes, got " <> str.from_int(str.length(got)) <> " bytes)")
-        }
+        err("file: content mismatch " <> p <> " (want " <> str.from_int(str.length(want)) <> " bytes, got " <> str.from_int(str.length(got)) <> " bytes)")
       }
     }
-  }
+  })
 }
 
 // case_content: the "content" string of create ("" when absent —
@@ -757,67 +731,57 @@ fn rep(s, n) {
 // applied to state (never dropped: a lost VFrame would corrupt both the
 // frames count and bench pairing).
 fn d_in(o, rest, se, bs) {
-  match jstr_of(o, "in") {
-    nil -> err("in: missing bytes")
-    s -> {
-      match se {
-        NoSess -> err("in: no session (put {\"open\": ...} first)")
-        Se(ed, snk, eref, sref, nf, last, esc) -> {
-          let dt = jint_of(o, "dt", 0)
-          let w = if esc && dt < 41 { 41 } else { dt }
-          if w > 0 {
-            match settle(se, bs, w) {
-              WOk(se3, bs3) -> d_in2(s, se3, bs3, rest)
-              WErr(m) -> err(m)
-            }
-          } else {
-            d_in2(s, se, bs, rest)
-          }
-        }
+  with_jstr(o, "in", "in: missing bytes", fn(s) {
+    with_se(se, "in: no session (put {\"open\": ...} first)", fn(ed, snk, eref, sref, nf, last, esc) {
+      let dt = jint_of(o, "dt", 0)
+      let w = if esc && dt < 41 { 41 } else { dt }
+      if w > 0 {
+        wait_ok(settle(se, bs, w), fn(se3, bs3) { d_in2(s, se3, bs3, rest) })
+      } else {
+        d_in2(s, se, bs, rest)
       }
-    }
-  }
+    })
+  })
 }
 
 fn d_in2(s, se, bs : Bs, rest) {
-  match se {
-    NoSess -> err("in: no session")
-    Se(ed, snk, eref, sref, nf, last, esc) -> {
-      let t0 = if bs.on { term.stamp_t0() } else { 0 }
-      send(ed, editor.Bytes(s))
-      let n = str.length(s)
-      let esc2 = n > 0 && str.char_at(s, n - 1) == 27
-      loop(rest, Se(..se, esc: esc2), if bs.on { Bs(..bs, pend: list.append(bs.pend, [t0])) } else { bs })
-    }
-  }
+  with_se(se, "in: no session", fn(ed, snk, eref, sref, nf, last, esc) {
+    let t0 = if bs.on { term.stamp_t0() } else { 0 }
+    send(ed, editor.Bytes(s))
+    let n = str.length(s)
+    let esc2 = n > 0 && str.char_at(s, n - 1) == 27
+    loop(rest, Se(..se, esc: esc2), if bs.on { Bs(..bs, pend: list.append(bs.pend, [t0])) } else { bs })
+  })
 }
 
 // d_frame: the next frame must arrive and must equal the expected dump
 // exactly (strict golden — screen.dump is the Screen STRUCTURE, design
 // §4.5, so this is layout-faithful without ANSI).
+// wait_ok: the Wf outcome of a wait — WOk runs `k` on the settled session,
+// WErr aborts the fixture. Every wait funnels through here, so the two
+// variants are matched in exactly one place.
+fn wait_ok(r, k) {
+  match r {
+    WOk(se2, bs2) -> k(se2, bs2)
+    WErr(m) -> err(m)
+  }
+}
+
+// frame_match: the shared tail of d_frame / d_final — the frame just waited
+// for must equal the dump (strict golden), then continue the loop.
+fn frame_match(rest, se2, bs2, key, want) {
+  if str.eq(se_last(se2), want) { loop(rest, se2, bs2) } else { frame_err(key, want, se_last(se2)) }
+}
+
 fn d_frame(o, rest, se, bs) {
   match jstr_of(o, "frame") {
     nil -> err("frame: missing dump")
-    want -> {
-      match wait_frame(se, bs) {
-        WOk(se2, bs2) -> {
-          if str.eq(se_last(se2), want) {
-            loop(rest, se2, bs2)
-          } else {
-            frame_err("frame", want, se_last(se2))
-          }
-        }
-        WErr(m) -> err(m)
-      }
-    }
+    want -> wait_ok(wait_frame(se, bs), fn(se2, bs2) { frame_match(rest, se2, bs2, "frame", want) })
   }
 }
 
 fn d_frame_next(rest, se, bs) {
-  match wait_frame(se, bs) {
-    WOk(se2, bs2) -> loop(rest, se2, bs2)
-    WErr(m) -> err(m)
-  }
+  wait_ok(wait_frame(se, bs), fn(se2, bs2) { loop(rest, se2, bs2) })
 }
 
 // d_frame_closed (T5b-fix2 F2): a marker directive, not an active check —
@@ -831,17 +795,14 @@ fn d_frame_closed(rest, se, bs) {
 }
 
 fn d_frames(o, rest, se, bs) {
-  match se {
-    NoSess -> err("frames: no session")
-    Se(ed, snk, eref, sref, nf, last, esc) -> {
-      let want = jint_of(o, "frames", 0 - 1)
-      if nf == want {
-        loop(rest, se, bs)
-      } else {
-        err("frames: want " <> str.from_int(want) <> ", got " <> str.from_int(nf))
-      }
+  with_se(se, "frames: no session", fn(ed, snk, eref, sref, nf, last, esc) {
+    let want = jint_of(o, "frames", 0 - 1)
+    if nf == want {
+      loop(rest, se, bs)
+    } else {
+      err("frames: want " <> str.from_int(want) <> ", got " <> str.from_int(nf))
     }
-  }
+  })
 }
 
 // d_final: racy-burst assertion — wait until the frame stream has been
@@ -849,22 +810,9 @@ fn d_frames(o, rest, se, bs) {
 // per state, so 200ms of silence means the burst fully drained), then the
 // LAST frame must equal the dump.
 fn d_final(o, rest, se, bs) {
-  match jstr_of(o, "final_frame") {
-    nil -> err("final_frame: missing dump")
-    want -> {
-      let ms = jint_of(o, "settle", 200)
-      match settle(se, bs, ms) {
-        WOk(se2, bs2) -> {
-          if str.eq(se_last(se2), want) {
-            loop(rest, se2, bs2)
-          } else {
-            frame_err("final_frame", want, se_last(se2))
-          }
-        }
-        WErr(m) -> err(m)
-      }
-    }
-  }
+  with_jstr(o, "final_frame", "final_frame: missing dump", fn(want) {
+    wait_ok(settle(se, bs, jint_of(o, "settle", 200)), fn(se2, bs2) { frame_match(rest, se2, bs2, "final_frame", want) })
+  })
 }
 
 // d_noframe: a quiet window — used to assert that a refusal produced no
@@ -885,31 +833,45 @@ fn d_noframe(o, rest, se, bs) {
 // pid that died earlier reports noproc). A stray message consumed while
 // checking is applied, not dropped: frames update state, stale DOWNs go.
 fn d_alive(rest, se, bs) {
-  match se {
-    NoSess -> err("alive: no session")
-    Se(ed, snk, eref, sref, nf, last, esc) -> {
-      let r2 = monitor(ed)
-      let id = timer.send_after(self(), 50, RpTick)
-      receive {
-        RpTick -> loop(rest, se, bs)
-        vterm.VFrame(s, t1) -> {
-          let _c = timer.cancel(id)
-          loop(rest, Se(..se, nf: nf + 1, last: s), fv_bs(bs, t1))
-        }
-        down.Down(d, _, _) -> {
-          let _c = timer.cancel(id)
-          if d == r2 {
-            err("alive: editor is dead")
-          } else {
-            d_alive(rest, se, bs)
-          }
-        }
-        _ -> {
-          let _c = timer.cancel(id)
+  with_se(se, "alive: no session", fn(ed, snk, eref, sref, nf, last, esc) {
+    let r2 = monitor(ed)
+    let id = timer.send_after(self(), 50, RpTick)
+    receive {
+      RpTick -> loop(rest, se, bs)
+      vterm.VFrame(s, t1) -> {
+        let _c = timer.cancel(id)
+        loop(rest, Se(..se, nf: nf + 1, last: s), fv_bs(bs, t1))
+      }
+      down.Down(d, _, _) -> {
+        let _c = timer.cancel(id)
+        if d == r2 {
+          err("alive: editor is dead")
+        } else {
           d_alive(rest, se, bs)
         }
       }
+      _ -> {
+        let _c = timer.cancel(id)
+        d_alive(rest, se, bs)
+      }
     }
+  })
+}
+
+// quiesce: the frame-closed check, then the qsess wait, then `k` — the one
+// place both end-of-fixture paths (d_exit / finish) run it. `lbl` names the
+// qsess op in its internal-error text, `outer` is the unreachable-arm text.
+fn quiesce(se, bs, op, lbl, outer, k) {
+  match fc_check(se, bs) {
+    QOk -> {
+      match qsess(se, op) {
+        QOk -> k()
+        QErr(m) -> err(m)
+        _ -> err(lbl <> ": internal quiesce error")
+      }
+    }
+    QErr(m) -> err(m)
+    _ -> err(outer)
   }
 }
 
@@ -921,24 +883,10 @@ fn d_alive(rest, se, bs) {
 // session is gone; the run ends here).
 fn d_exit(o, se, bs) {
   let code = jint_of(o, "exit", 0)
-  match fc_check(se, bs) {
-    QOk -> {
-      match qsess(se, "exit") {
-        QOk -> {
-          let rc = report(bs)
-          if rc != 0 {
-            rc
-          } else {
-            if code == 0 { 0 } else { err("fixture exit code " <> str.from_int(code)) }
-          }
-        }
-        QErr(m) -> err(m)
-        _ -> err("exit: internal quiesce error")
-      }
-    }
-    QErr(m) -> err(m)
-    _ -> err("exit: internal frame-closed check error")
-  }
+  quiesce(se, bs, "exit", "exit", "exit: internal frame-closed check error", fn() {
+    let rc = report(bs)
+    if rc != 0 { rc } else { if code == 0 { 0 } else { err("fixture exit code " <> str.from_int(code)) } }
+  })
 }
 
 // se_last: frame accessor (Se carries NoSess, so a multi-constructor ADT
@@ -1102,18 +1050,13 @@ fn rsym(reason) {
 
 fn d_open(o, rest, se, bs) {
   match qsess(se, "open") {
-    QOk -> {
-      match jstr_of(o, "open") {
-        nil -> err("open: missing path")
-        p -> {
-          match open_sess(p, bs) {
-            OpenOk(s2, b2) -> loop(rest, s2, b2)
-            OpenErr(m) -> err(m)
-            _ -> err("open: internal error")
-          }
-        }
+    QOk -> with_jstr(o, "open", "open: missing path", fn(p) {
+      match open_sess(p, bs) {
+        OpenOk(s2, b2) -> loop(rest, s2, b2)
+        OpenErr(m) -> err(m)
+        _ -> err("open: internal error")
       }
-    }
+    })
     QErr(m) -> err(m)
     _ -> err("open: internal quiesce error")
   }
@@ -1142,17 +1085,7 @@ fn fc_check(se, bs : Bs) {
 }
 
 fn finish(se, bs) {
-  match fc_check(se, bs) {
-    QOk -> {
-      match qsess(se, "eof") {
-        QOk -> report(bs)
-        QErr(m) -> err(m)
-        _ -> err("eof: internal quiesce error")
-      }
-    }
-    QErr(m) -> err(m)
-    _ -> err("frame_closed: internal check error")
-  }
+  quiesce(se, bs, "eof", "eof", "frame_closed: internal check error", fn() { report(bs) })
 }
 
 // report: bench lines (perf marks never flip the exit code — overruns are

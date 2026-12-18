@@ -147,14 +147,7 @@ fn txn_count(pid) {
   send(pid, buffer.BUndoLog(self()))
   match recv_after(5000) {
     nil -> -1
-    txs -> cnt_txns(txs)
-  }
-}
-
-fn cnt_txns(txs) {
-  match txs {
-    nil -> 0
-    cons(_, t) -> 1 + cnt_txns(t)
+    txs -> support.cnt_txns(txs)
   }
 }
 
@@ -175,19 +168,12 @@ fn mkpair_g(txt, path, isload, rows, cols) {
 fn mkseed(txt) { mkpair(txt, "f.txt", false) }
 fn mkseed10(txt) { mkpair_g(txt, "f.txt", false, 10, 40) }
 
-fn p_buf(p) { car(p) }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
-
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-
 // esc disambiguation window: let the 40ms timer flush before the next key.
 fn wait_esc() { recv_after(250) }
 
 // ---- input bytes ----
 
 fn tab() { "\t" }
-fn ctrl(c) { str.chr(c) }
 
 // ---- dump parsing ----
 
@@ -255,34 +241,6 @@ fn vrow(snk, i) { list.nth(vrows(snk), i) }
 
 // ---- check helpers ----
 
-fn check_int(label : String, got : Int, want : Int) -> Int {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_str(label : String, got : String, want : String) -> Int {
-  let pass = str.eq(got, want)
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got " <> got <> " | want " <> want)
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_true(label : String, pass : Bool) -> Int {
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if pass { 1 } else { 0 }
-}
 
 fn ne_str(a : String, b : String) -> Int { if str.eq(a, b) { 0 } else { 1 } }
 
@@ -353,675 +311,675 @@ fn main() {
   // =========== group A: INSERT Tab (A.1) ===========
 
   let pA = mkseed("ab\n")
-  let bA = p_buf(pA)
-  let eA = p_ed(pA)
-  let sA = p_snk(pA)
+  let bA = support.p_buf(pA)
+  let eA = support.p_ed(pA)
+  let sA = support.p_snk(pA)
   let a0 = quiesce(sA, 200)
 
-  keys(eA, "$i")
+  support.keys(eA, "$i")
   let a1 = quiesce(sA, 250)
   let tx0 = txn_count(bA)
-  keys(eA, tab())
+  support.keys(eA, tab())
   let a2 = quiesce(sA, 250)
-  let ok1 = check_str("A1: INSERT Tab inserts one \\t byte (mirror)", whole(bA), "ab\t\n")
-  let ok2 = check_int("A1: that byte is 0x09", str.char_at(whole(bA), 2), 9)
-  let ok3 = check_int("A1: caret col right after the tab = the expanded stop (8)",
+  let ok1 = support.check_str_bar("A1: INSERT Tab inserts one \\t byte (mirror)", whole(bA), "ab\t\n")
+  let ok2 = support.check_int_comma("A1: that byte is 0x09", str.char_at(whole(bA), 2), 9)
+  let ok3 = support.check_int_comma("A1: caret col right after the tab = the expanded stop (8)",
     cur_col(sdump(sA)), 8)
-  let ok7 = check_int("A1: caret row = line 1 (screen row 1)", cur_row(sdump(sA)), 1)
+  let ok7 = support.check_int_comma("A1: caret row = line 1 (screen row 1)", cur_row(sdump(sA)), 1)
 
-  keys(eA, "cd")
+  support.keys(eA, "cd")
   let a3 = quiesce(sA, 250)
-  let ok4 = check_str("A1: tab + typed chars are byte-exact", whole(bA), "ab\tcd\n")
-  let ok5 = check_int("A1: 6 bytes on screen too (no 8-space fold)", str.length(whole(bA)), 6)
-  let ok6 = check_str("A1: the tab is EXPANDED at the 8-column stop (col 2 -> 8)",
+  let ok4 = support.check_str_bar("A1: tab + typed chars are byte-exact", whole(bA), "ab\tcd\n")
+  let ok5 = support.check_int_comma("A1: 6 bytes on screen too (no 8-space fold)", str.length(whole(bA)), 6)
+  let ok6 = support.check_str_bar("A1: the tab is EXPANDED at the 8-column stop (col 2 -> 8)",
     vrow(sA, 0), "ab      cd")
-  let ok152 = check_int("A1: caret col after 'd' = 10 (past the expanded tab)",
+  let ok152 = support.check_int_comma("A1: caret col after 'd' = 10 (past the expanded tab)",
     cur_col(sdump(sA)), 10)
-  let ok8 = check_true("A1: mode indicator is INSERT",
+  let ok8 = support.check_bool("A1: mode indicator is INSERT",
     support.contains(sdump(sA), "header \"INSERT"))
-  let ok9 = check_int("A1: tab + chars are ONE new undo transaction",
+  let ok9 = support.check_int_comma("A1: tab + chars are ONE new undo transaction",
     txn_count(bA), tx0 + 1)
 
-  keys(eA, "\x1b")
+  support.keys(eA, "\x1b")
   let a4 = wait_esc()
   let a5 = quiesce(sA, 250)
-  keys(eA, ":w /tmp/adme-b4-tab.txt\r")
+  support.keys(eA, ":w /tmp/adme-b4-tab.txt\r")
   let a6 = quiesce(sA, 300)
-  let ok10 = check_str("A1: :w writes the raw \\t byte to disk (byte-exact)",
+  let ok10 = support.check_str_bar("A1: :w writes the raw \\t byte to disk (byte-exact)",
     file.read("/tmp/adme-b4-tab.txt"), "ab\tcd\n")
-  let ok11 = check_int("A1: disk byte 2 is 0x09",
+  let ok11 = support.check_int_comma("A1: disk byte 2 is 0x09",
     str.char_at(file.read("/tmp/adme-b4-tab.txt"), 2), 9)
-  let ok12 = check_int("A1: disk content is 6 bytes (no spaces written)",
+  let ok12 = support.check_int_comma("A1: disk content is 6 bytes (no spaces written)",
     str.length(file.read("/tmp/adme-b4-tab.txt")), 6)
 
-  keys(eA, "u")
+  support.keys(eA, "u")
   let a7 = quiesce(sA, 250)
-  let ok13 = check_str("A1: one u takes back tab + typed chars (§4.2 merge)",
+  let ok13 = support.check_str_bar("A1: one u takes back tab + typed chars (§4.2 merge)",
     whole(bA), "ab\n")
-  let ok14 = check_int("A1: one u leaves only the pre-existing transaction",
+  let ok14 = support.check_int_comma("A1: one u leaves only the pre-existing transaction",
     txn_count(bA), tx0)
 
-  keys(eA, ":q!\r")
+  support.keys(eA, ":q!\r")
   let a8 = quiesce(sA, 300)
-  let ok15 = check_int("A1: editor exits cleanly after the tab run", sexit(sA), 1)
+  let ok15 = support.check_int_comma("A1: editor exits cleanly after the tab run", sexit(sA), 1)
 
   // two tabs in a row: two bytes, two tab stops on screen
   let pA2 = mkseed("x\n")
-  let bA2 = p_buf(pA2)
-  let eA2 = p_ed(pA2)
-  let sA2 = p_snk(pA2)
+  let bA2 = support.p_buf(pA2)
+  let eA2 = support.p_ed(pA2)
+  let sA2 = support.p_snk(pA2)
   let t0 = quiesce(sA2, 200)
-  keys(eA2, "i")
+  support.keys(eA2, "i")
   let t1 = quiesce(sA2, 250)
-  keys(eA2, tab() <> tab())
+  support.keys(eA2, tab() <> tab())
   let t2 = quiesce(sA2, 250)
-  let ok16 = check_str("A2: two INSERT tabs = two \\t bytes", whole(bA2), "\t\tx\n")
-  let ok19 = check_str("A2: display = both tabs opened to their stops (16 spaces)",
+  let ok16 = support.check_str_bar("A2: two INSERT tabs = two \\t bytes", whole(bA2), "\t\tx\n")
+  let ok19 = support.check_str_bar("A2: display = both tabs opened to their stops (16 spaces)",
     vrow(sA2, 0), "                x")
-  let ok20 = check_int("A2: caret col = 16 (past both stops)", cur_col(sdump(sA2)), 16)
-  let ok21 = check_int("A2: caret row = 1", cur_row(sdump(sA2)), 1)
+  let ok20 = support.check_int_comma("A2: caret col = 16 (past both stops)", cur_col(sdump(sA2)), 16)
+  let ok21 = support.check_int_comma("A2: caret row = 1", cur_row(sdump(sA2)), 1)
 
   // =========== group B: `^` (A.2) ===========
 
   let pB = mkseed(bfix())
-  let bB = p_buf(pB)
-  let eB = p_ed(pB)
-  let sB = p_snk(pB)
+  let bB = support.p_buf(pB)
+  let eB = support.p_ed(pB)
+  let sB = support.p_snk(pB)
   let b0 = quiesce(sB, 200)
 
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b1 = quiesce(sB, 250)
-  let ok22 = check_int("B: ^ on a space-indented line -> first non-blank (col 4)",
+  let ok22 = support.check_int_comma("B: ^ on a space-indented line -> first non-blank (col 4)",
     cur_col(sdump(sB)), 4)
-  let ok23 = check_int("B: ^ stays on line 1 (row 1)", cur_row(sdump(sB)), 1)
-  let ok24 = check_int("B: ^ renders one frame", b1, b0 + 1)
+  let ok23 = support.check_int_comma("B: ^ stays on line 1 (row 1)", cur_row(sdump(sB)), 1)
+  let ok24 = support.check_int_comma("B: ^ renders one frame", b1, b0 + 1)
 
   let d_at_fns = sdump(sB)
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b2 = quiesce(sB, 250)
-  let ok25 = check_int("B: ^ again at the first non-blank is a no-op (same state)",
+  let ok25 = support.check_int_comma("B: ^ again at the first non-blank is a no-op (same state)",
     ne_str(sdump(sB), d_at_fns), 0)
-  let ok26 = check_int("B: ... and still one frame", b2, b1 + 1)
+  let ok26 = support.check_int_comma("B: ... and still one frame", b2, b1 + 1)
 
-  keys(eB, "j")
+  support.keys(eB, "j")
   let b3 = quiesce(sB, 250)
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b4 = quiesce(sB, 250)
-  let ok27 = check_int("B: ^ past a leading \\t -> the byte after the tab (display col 8)",
+  let ok27 = support.check_int_comma("B: ^ past a leading \\t -> the byte after the tab (display col 8)",
     cur_col(sdump(sB)), 8)
-  let ok28 = check_int("B: ... on line 2 (row 2)", cur_row(sdump(sB)), 2)
+  let ok28 = support.check_int_comma("B: ... on line 2 (row 2)", cur_row(sdump(sB)), 2)
   // byte-level proof of WHERE that byte is: deleting the char at the caret
   // must remove the line's first non-blank ('k'), not the tab or a space.
-  keys(eB, "x")
+  support.keys(eB, "x")
   let b4b = quiesce(sB, 250)
-  let ok153 = check_int("B: ... x removed 'k' (byte 9 of the buffer is now 'e')",
+  let ok153 = support.check_int_comma("B: ... x removed 'k' (byte 9 of the buffer is now 'e')",
     str.char_at(whole(bB), 9), 101)
-  let ok154 = check_int("B: ... the line is one byte shorter",
+  let ok154 = support.check_int_comma("B: ... the line is one byte shorter",
     str.length(whole(bB)), str.length(bfix()) - 1)
-  keys(eB, "u")
+  support.keys(eB, "u")
   let b4c = quiesce(sB, 250)
-  let ok155 = check_str("B: ... u restores the byte (^ moved nothing else)",
+  let ok155 = support.check_str_bar("B: ... u restores the byte (^ moved nothing else)",
     whole(bB), bfix())
 
-  keys(eB, "j")
+  support.keys(eB, "j")
   let b5 = quiesce(sB, 250)
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b6 = quiesce(sB, 250)
-  let ok29 = check_int("B: all-blank line (spaces + tab + space) -> line end (display col 9)",
+  let ok29 = support.check_int_comma("B: all-blank line (spaces + tab + space) -> line end (display col 9)",
     cur_col(sdump(sB)), 9)
-  let ok30 = check_int("B: ... still on line 3 (never crosses lines)", cur_row(sdump(sB)), 3)
+  let ok30 = support.check_int_comma("B: ... still on line 3 (never crosses lines)", cur_row(sdump(sB)), 3)
   // byte-level proof of "the line END": at the caret a NORMAL x has nothing
   // to delete (it is the position of the "\\n"), so the text is untouched.
-  keys(eB, "x")
+  support.keys(eB, "x")
   let b6b = quiesce(sB, 250)
-  let ok156 = check_str("B: ... x there deletes nothing (caret is at the line end)",
+  let ok156 = support.check_str_bar("B: ... x there deletes nothing (caret is at the line end)",
     whole(bB), bfix())
   let d_blank_caret = sdump(sB)
 
-  keys(eB, "0")
+  support.keys(eB, "0")
   let b7 = quiesce(sB, 250)
   let d_blank_zero = sdump(sB)
-  keys(eB, "$")
+  support.keys(eB, "$")
   let b8 = quiesce(sB, 250)
   let d_blank_eol = sdump(sB)
-  let ok31 = check_int("B: ^ on an all-blank line == $ (same screen state)",
+  let ok31 = support.check_int_comma("B: ^ on an all-blank line == $ (same screen state)",
     ne_str(d_blank_caret, d_blank_eol), 0)
-  let ok32 = check_int("B: ... and != 0 (it is NOT column 0)",
+  let ok32 = support.check_int_comma("B: ... and != 0 (it is NOT column 0)",
     ne_str(d_blank_caret, d_blank_zero), 1)
 
-  keys(eB, "j")
+  support.keys(eB, "j")
   let b9 = quiesce(sB, 250)
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b10 = quiesce(sB, 250)
-  let ok33 = check_int("B: ^ on a CJK line lands on the byte after the spaces (col 2)",
+  let ok33 = support.check_int_comma("B: ^ on a CJK line lands on the byte after the spaces (col 2)",
     cur_col(sdump(sB)), 2)
-  let ok34 = check_int("B: ... on line 4 (row 4)", cur_row(sdump(sB)), 4)
+  let ok34 = support.check_int_comma("B: ... on line 4 (row 4)", cur_row(sdump(sB)), 4)
 
-  keys(eB, "j")
+  support.keys(eB, "j")
   let b11 = quiesce(sB, 250)
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b12 = quiesce(sB, 250)
-  let ok35 = check_int("B: ^ on an empty line -> col 0", cur_col(sdump(sB)), 0)
-  let ok36 = check_int("B: ... on line 5 (row 5)", cur_row(sdump(sB)), 5)
+  let ok35 = support.check_int_comma("B: ^ on an empty line -> col 0", cur_col(sdump(sB)), 0)
+  let ok36 = support.check_int_comma("B: ... on line 5 (row 5)", cur_row(sdump(sB)), 5)
 
-  keys(eB, "j")
+  support.keys(eB, "j")
   let b13 = quiesce(sB, 250)
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b14 = quiesce(sB, 250)
-  let ok37 = check_int("B: all-space line -> line end (col 5)", cur_col(sdump(sB)), 5)
+  let ok37 = support.check_int_comma("B: all-space line -> line end (col 5)", cur_col(sdump(sB)), 5)
   let d_sp_caret = sdump(sB)
-  keys(eB, "$")
+  support.keys(eB, "$")
   let b15 = quiesce(sB, 250)
-  let ok38 = check_int("B: ... ^ == $ there too", ne_str(d_sp_caret, sdump(sB)), 0)
+  let ok38 = support.check_int_comma("B: ... ^ == $ there too", ne_str(d_sp_caret, sdump(sB)), 0)
 
-  keys(eB, "j")
+  support.keys(eB, "j")
   let b16 = quiesce(sB, 250)
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b16b = quiesce(sB, 250)
-  let ok157 = check_int("B: ^ on a plain line -> the 1st byte (col 0)",
+  let ok157 = support.check_int_comma("B: ^ on a plain line -> the 1st byte (col 0)",
     cur_col(sdump(sB)), 0)
-  let ok158 = check_int("B: ... on the last line (row 7)", cur_row(sdump(sB)), 7)
+  let ok158 = support.check_int_comma("B: ... on the last line (row 7)", cur_row(sdump(sB)), 7)
   let d_tail0 = sdump(sB)
-  keys(eB, "^")
+  support.keys(eB, "^")
   let b17 = quiesce(sB, 250)
-  let ok39 = check_int("B: ^ again there is a no-op (already at the first non-blank)",
+  let ok39 = support.check_int_comma("B: ^ again there is a no-op (already at the first non-blank)",
     ne_str(sdump(sB), d_tail0), 0)
-  let ok40 = check_int("B: ... and still one frame", b17, b16b + 1)
-  let ok41 = check_int("B: editor alive through the ^ walk", sexit(sB), 0)
+  let ok40 = support.check_int_comma("B: ... and still one frame", b17, b16b + 1)
+  let ok41 = support.check_int_comma("B: editor alive through the ^ walk", sexit(sB), 0)
 
   // single-line file / empty file / implicit trailing empty line
   let pB2 = mkseed("   x")
-  let eB2 = p_ed(pB2)
-  let sB2 = p_snk(pB2)
+  let eB2 = support.p_ed(pB2)
+  let sB2 = support.p_snk(pB2)
   let c0 = quiesce(sB2, 200)
-  keys(eB2, "^")
+  support.keys(eB2, "^")
   let c1 = quiesce(sB2, 250)
-  let ok42 = check_int("B: single-line file ^ -> first non-blank (col 3)",
+  let ok42 = support.check_int_comma("B: single-line file ^ -> first non-blank (col 3)",
     cur_col(sdump(sB2)), 3)
 
   let pB3 = mkseed("")
-  let eB3 = p_ed(pB3)
-  let sB3 = p_snk(pB3)
+  let eB3 = support.p_ed(pB3)
+  let sB3 = support.p_snk(pB3)
   let d0 = quiesce(sB3, 200)
-  keys(eB3, "^")
+  support.keys(eB3, "^")
   let d1 = quiesce(sB3, 250)
-  let ok43 = check_int("B: empty file ^ -> col 0 (no panic)", cur_col(sdump(sB3)), 0)
-  let ok44 = check_int("B: empty file editor alive", sexit(sB3), 0)
+  let ok43 = support.check_int_comma("B: empty file ^ -> col 0 (no panic)", cur_col(sdump(sB3)), 0)
+  let ok44 = support.check_int_comma("B: empty file editor alive", sexit(sB3), 0)
 
   let pB4 = mkseed("abc\n")
-  let eB4 = p_ed(pB4)
-  let sB4 = p_snk(pB4)
+  let eB4 = support.p_ed(pB4)
+  let sB4 = support.p_snk(pB4)
   let f0 = quiesce(sB4, 200)
-  keys(eB4, "j")
+  support.keys(eB4, "j")
   let f1 = quiesce(sB4, 250)
-  keys(eB4, "^")
+  support.keys(eB4, "^")
   let f2 = quiesce(sB4, 250)
-  let ok45 = check_int("B: implicit trailing empty line ^ -> col 0",
+  let ok45 = support.check_int_comma("B: implicit trailing empty line ^ -> col 0",
     cur_col(sdump(sB4)), 0)
-  let ok46 = check_int("B: ... row 2 (that is the implicit line)", cur_row(sdump(sB4)), 2)
+  let ok46 = support.check_int_comma("B: ... row 2 (that is the implicit line)", cur_row(sdump(sB4)), 2)
 
   // =========== group C: viewport family (A.3) ===========
 
   // panfix(20) with rows=12 -> body h = 9, maxtop = 20 - 9 = 11
   let pC = mkseed(panfix(20))
-  let bC = p_buf(pC)
-  let eC = p_ed(pC)
-  let sC = p_snk(pC)
+  let bC = support.p_buf(pC)
+  let eC = support.p_ed(pC)
+  let sC = support.p_snk(pC)
   let g0 = quiesce(sC, 200)
 
-  let ok47 = check_str("C: initial viewport = first screen", vjoin(sC), win(0, 8))
-  let ok48 = check_int("C: initial caret row 1", cur_row(sdump(sC)), 1)
-  let ok49 = check_int("C: initial caret col 0", cur_col(sdump(sC)), 0)
+  let ok47 = support.check_str_bar("C: initial viewport = first screen", vjoin(sC), win(0, 8))
+  let ok48 = support.check_int_comma("C: initial caret row 1", cur_row(sdump(sC)), 1)
+  let ok49 = support.check_int_comma("C: initial caret col 0", cur_col(sdump(sC)), 0)
 
-  keys(eC, ctrl(5))
+  support.keys(eC, support.ctrl(5))
   let g1 = quiesce(sC, 250)
-  let ok50 = check_str("C: ctrl+e scrolls the viewport by exactly one line (l01..l09)",
+  let ok50 = support.check_str_bar("C: ctrl+e scrolls the viewport by exactly one line (l01..l09)",
     vjoin(sC), win(1, 9))
-  let ok51 = check_int("C: ctrl+e pushed the top-edge cursor to row 1",
+  let ok51 = support.check_int_comma("C: ctrl+e pushed the top-edge cursor to row 1",
     cur_row(sdump(sC)), 1)
-  let ok52 = check_int("C: ctrl+e renders one frame", g1, g0 + 1)
+  let ok52 = support.check_int_comma("C: ctrl+e renders one frame", g1, g0 + 1)
 
-  keys(eC, ctrl(25))
+  support.keys(eC, support.ctrl(25))
   let g2 = quiesce(sC, 250)
-  let ok53 = check_str("C: ctrl+y scrolls back (l00..l08)", vjoin(sC), win(0, 8))
-  let ok54 = check_int("C: ctrl+y does NOT pull a visible cursor back (row 2)",
+  let ok53 = support.check_str_bar("C: ctrl+y scrolls back (l00..l08)", vjoin(sC), win(0, 8))
+  let ok54 = support.check_int_comma("C: ctrl+y does NOT pull a visible cursor back (row 2)",
     cur_row(sdump(sC)), 2)
 
-  keys(eC, ctrl(6))
+  support.keys(eC, support.ctrl(6))
   let g3 = quiesce(sC, 250)
-  let ok55 = check_str("C: ctrl+f moves a FULL body height (l09..l17)",
+  let ok55 = support.check_str_bar("C: ctrl+f moves a FULL body height (l09..l17)",
     vjoin(sC), win(9, 17))
-  let ok56 = check_int("C: ctrl+f pushes the cursor to the new top edge (row 1)",
+  let ok56 = support.check_int_comma("C: ctrl+f pushes the cursor to the new top edge (row 1)",
     cur_row(sdump(sC)), 1)
 
-  keys(eC, ctrl(6))
+  support.keys(eC, support.ctrl(6))
   let g4 = quiesce(sC, 250)
-  let ok57 = check_str("C: ctrl+f stops at the bottom (top clamped to 11, l11..l19)",
+  let ok57 = support.check_str_bar("C: ctrl+f stops at the bottom (top clamped to 11, l11..l19)",
     vjoin(sC), win(11, 19))
-  let ok58 = check_int("C: ... cursor clamped into the window (row 1)", cur_row(sdump(sC)), 1)
+  let ok58 = support.check_int_comma("C: ... cursor clamped into the window (row 1)", cur_row(sdump(sC)), 1)
 
   let d_bottom = sdump(sC)
-  keys(eC, ctrl(6))
+  support.keys(eC, support.ctrl(6))
   let g5 = quiesce(sC, 250)
-  let ok59 = check_int("C: ctrl+f again at the bottom is a no-op (same screen state)",
+  let ok59 = support.check_int_comma("C: ctrl+f again at the bottom is a no-op (same screen state)",
     ne_str(sdump(sC), d_bottom), 0)
-  let ok60 = check_int("C: ... still renders one frame (no error, no wrap)", g5, g4 + 1)
+  let ok60 = support.check_int_comma("C: ... still renders one frame (no error, no wrap)", g5, g4 + 1)
 
-  keys(eC, ctrl(2))
+  support.keys(eC, support.ctrl(2))
   let g6 = quiesce(sC, 250)
-  let ok61 = check_str("C: ctrl+b moves a full body height up (l02..l10)",
+  let ok61 = support.check_str_bar("C: ctrl+b moves a full body height up (l02..l10)",
     vjoin(sC), win(2, 10))
-  let ok62 = check_int("C: ctrl+b brings the cursor to the new bottom edge (row 9)",
+  let ok62 = support.check_int_comma("C: ctrl+b brings the cursor to the new bottom edge (row 9)",
     cur_row(sdump(sC)), 9)
 
-  keys(eC, ctrl(4))
+  support.keys(eC, support.ctrl(4))
   let g7 = quiesce(sC, 250)
-  let ok63 = check_str("C: ctrl+d moves ceil(h/2) = 5 lines (l07..l15)",
+  let ok63 = support.check_str_bar("C: ctrl+d moves ceil(h/2) = 5 lines (l07..l15)",
     vjoin(sC), win(7, 15))
-  let ok64 = check_int("C: ctrl+d keeps the visible cursor (row 4)", cur_row(sdump(sC)), 4)
+  let ok64 = support.check_int_comma("C: ctrl+d keeps the visible cursor (row 4)", cur_row(sdump(sC)), 4)
 
-  keys(eC, ctrl(21))
+  support.keys(eC, support.ctrl(21))
   let g8 = quiesce(sC, 250)
-  let ok65 = check_str("C: ctrl+u moves ceil(h/2) = 5 lines back (l02..l10)",
+  let ok65 = support.check_str_bar("C: ctrl+u moves ceil(h/2) = 5 lines back (l02..l10)",
     vjoin(sC), win(2, 10))
-  let ok66 = check_int("C: ctrl+u keeps the visible cursor (row 9)", cur_row(sdump(sC)), 9)
+  let ok66 = support.check_int_comma("C: ctrl+u keeps the visible cursor (row 9)", cur_row(sdump(sC)), 9)
 
-  keys(eC, ctrl(5))
+  support.keys(eC, support.ctrl(5))
   let g9 = quiesce(sC, 250)
-  let ok67 = check_str("C: mid-screen ctrl+e shifts the window by one (l03..l11)",
+  let ok67 = support.check_str_bar("C: mid-screen ctrl+e shifts the window by one (l03..l11)",
     vjoin(sC), win(3, 11))
-  let ok68 = check_int("C: ... the cursor LINE does not move (row 9 -> 8)",
+  let ok68 = support.check_int_comma("C: ... the cursor LINE does not move (row 9 -> 8)",
     cur_row(sdump(sC)), 8)
 
-  keys(eC, ctrl(25))
+  support.keys(eC, support.ctrl(25))
   let g10 = quiesce(sC, 250)
-  let ok69 = check_str("C: ctrl+y shifts back (l02..l10)", vjoin(sC), win(2, 10))
-  let ok70 = check_int("C: ... cursor row back to 9", cur_row(sdump(sC)), 9)
+  let ok69 = support.check_str_bar("C: ctrl+y shifts back (l02..l10)", vjoin(sC), win(2, 10))
+  let ok70 = support.check_int_comma("C: ... cursor row back to 9", cur_row(sdump(sC)), 9)
 
-  keys(eC, ctrl(21))
+  support.keys(eC, support.ctrl(21))
   let g11 = quiesce(sC, 250)
-  let ok71 = check_str("C: ctrl+u from top 2 clamps the top at 0 (l00..l08)",
+  let ok71 = support.check_str_bar("C: ctrl+u from top 2 clamps the top at 0 (l00..l08)",
     vjoin(sC), win(0, 8))
-  let ok72 = check_int("C: ... cursor clamped into the window (line 8 -> row 9)",
+  let ok72 = support.check_int_comma("C: ... cursor clamped into the window (line 8 -> row 9)",
     cur_row(sdump(sC)), 9)
 
   let d_top = sdump(sC)
-  keys(eC, ctrl(25))
+  support.keys(eC, support.ctrl(25))
   let g12 = quiesce(sC, 250)
-  let ok73 = check_int("C: ctrl+y at the top is a no-op (same screen state)",
+  let ok73 = support.check_int_comma("C: ctrl+y at the top is a no-op (same screen state)",
     ne_str(sdump(sC), d_top), 0)
-  let ok74 = check_int("C: ... still renders one frame", g12, g11 + 1)
+  let ok74 = support.check_int_comma("C: ... still renders one frame", g12, g11 + 1)
 
-  keys(eC, "k")
+  support.keys(eC, "k")
   let g13 = quiesce(sC, 250)
-  let ok75 = check_str("C: k after the pan keeps the viewport (l00..l08)", vjoin(sC), win(0, 8))
-  let ok76 = check_int("C: ... and moves from the actual line 8 -> 7 (row 8)",
+  let ok75 = support.check_str_bar("C: k after the pan keeps the viewport (l00..l08)", vjoin(sC), win(0, 8))
+  let ok76 = support.check_int_comma("C: ... and moves from the actual line 8 -> 7 (row 8)",
     cur_row(sdump(sC)), 8)
-  let ok77 = check_str("C: the buffer is untouched by any of the six keys",
+  let ok77 = support.check_str_bar("C: the buffer is untouched by any of the six keys",
     whole(bC), panfix(20))
-  let ok78 = check_int("C: editor alive through the pan walk", sexit(sC), 0)
+  let ok78 = support.check_int_comma("C: editor alive through the pan walk", sexit(sC), 0)
 
   // j/k/l/h continue from the CLAMPED position (a separate pair, so the pan
   // really moves the cursor: line 5 -> clamped to line 9)
   let pC2 = mkseed(panfix(20))
-  let eC2 = p_ed(pC2)
-  let sC2 = p_snk(pC2)
+  let eC2 = support.p_ed(pC2)
+  let sC2 = support.p_snk(pC2)
   let h0 = quiesce(sC2, 200)
-  keys(eC2, "jjjjj")
+  support.keys(eC2, "jjjjj")
   let h1 = quiesce(sC2, 250)
-  let ok79 = check_int("C: 5 x j -> cursor line 5 (row 6)", cur_row(sdump(sC2)), 6)
-  keys(eC2, ctrl(6))
+  let ok79 = support.check_int_comma("C: 5 x j -> cursor line 5 (row 6)", cur_row(sdump(sC2)), 6)
+  support.keys(eC2, support.ctrl(6))
   let h2 = quiesce(sC2, 250)
-  let ok80 = check_str("C: ctrl+f from line 5 -> l09..l17", vjoin(sC2), win(9, 17))
-  let ok81 = check_int("C: ... cursor clamped to line 9 (row 1)", cur_row(sdump(sC2)), 1)
-  keys(eC2, "k")
+  let ok80 = support.check_str_bar("C: ctrl+f from line 5 -> l09..l17", vjoin(sC2), win(9, 17))
+  let ok81 = support.check_int_comma("C: ... cursor clamped to line 9 (row 1)", cur_row(sdump(sC2)), 1)
+  support.keys(eC2, "k")
   let h3 = quiesce(sC2, 250)
-  let ok82 = check_str("C: k continues from the pan position (line 8, l08..l16)",
+  let ok82 = support.check_str_bar("C: k continues from the pan position (line 8, l08..l16)",
     vjoin(sC2), win(8, 16))
-  let ok83 = check_int("C: ... still row 1", cur_row(sdump(sC2)), 1)
-  keys(eC2, "l")
+  let ok83 = support.check_int_comma("C: ... still row 1", cur_row(sdump(sC2)), 1)
+  support.keys(eC2, "l")
   let h4 = quiesce(sC2, 250)
-  let ok84 = check_int("C: l continues from the actual column (0 -> 1)",
+  let ok84 = support.check_int_comma("C: l continues from the actual column (0 -> 1)",
     cur_col(sdump(sC2)), 1)
-  let ok85 = check_str("C: ... viewport unchanged by l", vjoin(sC2), win(8, 16))
-  keys(eC2, "j")
+  let ok85 = support.check_str_bar("C: ... viewport unchanged by l", vjoin(sC2), win(8, 16))
+  support.keys(eC2, "j")
   let h5 = quiesce(sC2, 250)
-  let ok86 = check_str("C: j continues from line 8 -> 9 (window unchanged, l08..l16)",
+  let ok86 = support.check_str_bar("C: j continues from line 8 -> 9 (window unchanged, l08..l16)",
     vjoin(sC2), win(8, 16))
-  let ok87 = check_int("C: ... cursor row 2 (still inside the window)", cur_row(sdump(sC2)), 2)
-  keys(eC2, "h")
+  let ok87 = support.check_int_comma("C: ... cursor row 2 (still inside the window)", cur_row(sdump(sC2)), 2)
+  support.keys(eC2, "h")
   let h6 = quiesce(sC2, 250)
-  let ok88 = check_int("C: h continues from the actual column (1 -> 0)",
+  let ok88 = support.check_int_comma("C: h continues from the actual column (1 -> 0)",
     cur_col(sdump(sC2)), 0)
 
   // the column is kept across a pan (clamped to the target line, like j/k)
   let pC3 = mkseed(panfix(20))
-  let eC3 = p_ed(pC3)
-  let sC3 = p_snk(pC3)
+  let eC3 = support.p_ed(pC3)
+  let sC3 = support.p_snk(pC3)
   let i0 = quiesce(sC3, 200)
-  keys(eC3, "jll")
+  support.keys(eC3, "jll")
   let i1 = quiesce(sC3, 250)
-  let ok89 = check_int("C: jll -> line 2 col 2", cur_col(sdump(sC3)), 2)
-  let ok90 = check_int("C: ... row 2", cur_row(sdump(sC3)), 2)
-  keys(eC3, ctrl(4))
+  let ok89 = support.check_int_comma("C: jll -> line 2 col 2", cur_col(sdump(sC3)), 2)
+  let ok90 = support.check_int_comma("C: ... row 2", cur_row(sdump(sC3)), 2)
+  support.keys(eC3, support.ctrl(4))
   let i2 = quiesce(sC3, 250)
-  let ok91 = check_str("C: ctrl+d from line 1 -> top 5 (l05..l13)", vjoin(sC3), win(5, 13))
-  let ok92 = check_int("C: cursor column kept across the pan (still 2)",
+  let ok91 = support.check_str_bar("C: ctrl+d from line 1 -> top 5 (l05..l13)", vjoin(sC3), win(5, 13))
+  let ok92 = support.check_int_comma("C: cursor column kept across the pan (still 2)",
     cur_col(sdump(sC3)), 2)
-  let ok93 = check_int("C: ... and the cursor landed on the clamped line (row 1)",
+  let ok93 = support.check_int_comma("C: ... and the cursor landed on the clamped line (row 1)",
     cur_row(sdump(sC3)), 1)
 
   // a file with nlines <= h: all six keys are no-ops (top stays 0)
   let pC4 = mkseed(panfix(5))
-  let eC4 = p_ed(pC4)
-  let sC4 = p_snk(pC4)
+  let eC4 = support.p_ed(pC4)
+  let sC4 = support.p_snk(pC4)
   let j0 = quiesce(sC4, 200)
   let dj0 = sdump(sC4)
-  keys(eC4, ctrl(5))
+  support.keys(eC4, support.ctrl(5))
   let j1 = quiesce(sC4, 250)
-  let ok94 = check_int("C: short file ctrl+e -> same screen state", ne_str(sdump(sC4), dj0), 0)
-  let ok95 = check_int("C: short file ctrl+e still one frame", j1, j0 + 1)
-  keys(eC4, ctrl(25))
+  let ok94 = support.check_int_comma("C: short file ctrl+e -> same screen state", ne_str(sdump(sC4), dj0), 0)
+  let ok95 = support.check_int_comma("C: short file ctrl+e still one frame", j1, j0 + 1)
+  support.keys(eC4, support.ctrl(25))
   let j2 = quiesce(sC4, 250)
-  let ok96 = check_int("C: short file ctrl+y -> same screen state", ne_str(sdump(sC4), dj0), 0)
-  let ok97 = check_int("C: short file ctrl+y still one frame", j2, j1 + 1)
-  keys(eC4, ctrl(6))
+  let ok96 = support.check_int_comma("C: short file ctrl+y -> same screen state", ne_str(sdump(sC4), dj0), 0)
+  let ok97 = support.check_int_comma("C: short file ctrl+y still one frame", j2, j1 + 1)
+  support.keys(eC4, support.ctrl(6))
   let j3 = quiesce(sC4, 250)
-  let ok98 = check_int("C: short file ctrl+f -> same screen state", ne_str(sdump(sC4), dj0), 0)
-  let ok99 = check_int("C: short file ctrl+f still one frame", j3, j2 + 1)
-  keys(eC4, ctrl(2))
+  let ok98 = support.check_int_comma("C: short file ctrl+f -> same screen state", ne_str(sdump(sC4), dj0), 0)
+  let ok99 = support.check_int_comma("C: short file ctrl+f still one frame", j3, j2 + 1)
+  support.keys(eC4, support.ctrl(2))
   let j4 = quiesce(sC4, 250)
-  let ok100 = check_int("C: short file ctrl+b -> same screen state", ne_str(sdump(sC4), dj0), 0)
-  let ok101 = check_int("C: short file ctrl+b still one frame", j4, j3 + 1)
-  keys(eC4, ctrl(4))
+  let ok100 = support.check_int_comma("C: short file ctrl+b -> same screen state", ne_str(sdump(sC4), dj0), 0)
+  let ok101 = support.check_int_comma("C: short file ctrl+b still one frame", j4, j3 + 1)
+  support.keys(eC4, support.ctrl(4))
   let j5 = quiesce(sC4, 250)
-  let ok102 = check_int("C: short file ctrl+d -> same screen state", ne_str(sdump(sC4), dj0), 0)
-  let ok103 = check_int("C: short file ctrl+d still one frame", j5, j4 + 1)
-  keys(eC4, ctrl(21))
+  let ok102 = support.check_int_comma("C: short file ctrl+d -> same screen state", ne_str(sdump(sC4), dj0), 0)
+  let ok103 = support.check_int_comma("C: short file ctrl+d still one frame", j5, j4 + 1)
+  support.keys(eC4, support.ctrl(21))
   let j6 = quiesce(sC4, 250)
-  let ok104 = check_int("C: short file ctrl+u -> same screen state", ne_str(sdump(sC4), dj0), 0)
-  let ok105 = check_int("C: short file ctrl+u still one frame", j6, j5 + 1)
-  let ok106 = check_int("C: short file editor alive", sexit(sC4), 0)
+  let ok104 = support.check_int_comma("C: short file ctrl+u -> same screen state", ne_str(sdump(sC4), dj0), 0)
+  let ok105 = support.check_int_comma("C: short file ctrl+u still one frame", j6, j5 + 1)
+  let ok106 = support.check_int_comma("C: short file editor alive", sexit(sC4), 0)
 
   // single-line file: the six keys are no-ops too
   let pC5 = mkseed("lone")
-  let eC5 = p_ed(pC5)
-  let sC5 = p_snk(pC5)
+  let eC5 = support.p_ed(pC5)
+  let sC5 = support.p_snk(pC5)
   let k0 = quiesce(sC5, 200)
   let dk0 = sdump(sC5)
-  keys(eC5, ctrl(6))
+  support.keys(eC5, support.ctrl(6))
   let k1 = quiesce(sC5, 250)
-  let ok107 = check_int("C: single-line file ctrl+f -> no-op", ne_str(sdump(sC5), dk0), 0)
-  keys(eC5, ctrl(4))
+  let ok107 = support.check_int_comma("C: single-line file ctrl+f -> no-op", ne_str(sdump(sC5), dk0), 0)
+  support.keys(eC5, support.ctrl(4))
   let k2 = quiesce(sC5, 250)
-  let ok108 = check_int("C: single-line file ctrl+d -> no-op", ne_str(sdump(sC5), dk0), 0)
-  keys(eC5, ctrl(5))
+  let ok108 = support.check_int_comma("C: single-line file ctrl+d -> no-op", ne_str(sdump(sC5), dk0), 0)
+  support.keys(eC5, support.ctrl(5))
   let k3 = quiesce(sC5, 250)
-  let ok109 = check_int("C: single-line file ctrl+e -> no-op", ne_str(sdump(sC5), dk0), 0)
-  let ok110 = check_int("C: single-line file editor alive", sexit(sC5), 0)
+  let ok109 = support.check_int_comma("C: single-line file ctrl+e -> no-op", ne_str(sdump(sC5), dk0), 0)
+  let ok110 = support.check_int_comma("C: single-line file editor alive", sexit(sC5), 0)
 
   // empty file
   let pC6 = mkseed("")
-  let eC6 = p_ed(pC6)
-  let sC6 = p_snk(pC6)
+  let eC6 = support.p_ed(pC6)
+  let sC6 = support.p_snk(pC6)
   let m0 = quiesce(sC6, 200)
   let dm0 = sdump(sC6)
-  keys(eC6, ctrl(6))
+  support.keys(eC6, support.ctrl(6))
   let m1 = quiesce(sC6, 250)
-  let ok111 = check_int("C: empty file ctrl+f -> no-op (no panic)",
+  let ok111 = support.check_int_comma("C: empty file ctrl+f -> no-op (no panic)",
     ne_str(sdump(sC6), dm0), 0)
-  keys(eC6, ctrl(21))
+  support.keys(eC6, support.ctrl(21))
   let m2 = quiesce(sC6, 250)
-  let ok112 = check_int("C: empty file ctrl+u -> no-op", ne_str(sdump(sC6), dm0), 0)
-  let ok113 = check_int("C: empty file editor alive", sexit(sC6), 0)
+  let ok112 = support.check_int_comma("C: empty file ctrl+u -> no-op", ne_str(sdump(sC6), dm0), 0)
+  let ok113 = support.check_int_comma("C: empty file editor alive", sexit(sC6), 0)
 
   // =========== group D: mode + closed-list boundary (A.4) ===========
 
   let pD = mkseed("hello\n  world\n")
-  let bD = p_buf(pD)
-  let eD = p_ed(pD)
-  let sD = p_snk(pD)
+  let bD = support.p_buf(pD)
+  let eD = support.p_ed(pD)
+  let sD = support.p_snk(pD)
   let n0 = quiesce(sD, 200)
   let dn0 = sdump(sD)
   let cn0 = scount(sD)
 
-  keys(eD, tab())
+  support.keys(eD, tab())
   let n1 = quiesce(sD, 250)
-  let ok114 = check_int("D: NORMAL Tab is ignored (state unchanged)",
+  let ok114 = support.check_int_comma("D: NORMAL Tab is ignored (state unchanged)",
     ne_str(sdump(sD), dn0), 0)
-  let ok115 = check_int("D: NORMAL Tab renders no frame", scount(sD), cn0)
+  let ok115 = support.check_int_comma("D: NORMAL Tab renders no frame", scount(sD), cn0)
 
-  keys(eD, ctrl(7))
+  support.keys(eD, support.ctrl(7))
   let n2 = quiesce(sD, 250)
-  let ok116 = check_int("D: ctrl+g is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
-  let ok117 = check_int("D: ctrl+g renders no frame", scount(sD), cn0)
+  let ok116 = support.check_int_comma("D: ctrl+g is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
+  let ok117 = support.check_int_comma("D: ctrl+g renders no frame", scount(sD), cn0)
 
-  keys(eD, ctrl(1))
+  support.keys(eD, support.ctrl(1))
   let n3 = quiesce(sD, 250)
-  let ok118 = check_int("D: ctrl+a is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
-  let ok119 = check_int("D: ctrl+a renders no frame", scount(sD), cn0)
+  let ok118 = support.check_int_comma("D: ctrl+a is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
+  let ok119 = support.check_int_comma("D: ctrl+a renders no frame", scount(sD), cn0)
 
   // B4: `}` used to be an off-list no-op, so this checked the ignored-key path.
   // Swap only the key face for another unmapped key; the frame assertions below
   // stay byte-for-byte the same.
-  keys(eD, "Q")
+  support.keys(eD, "Q")
   let n4 = quiesce(sD, 250)
-  let ok120 = check_int("D: Q is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
-  let ok121 = check_int("D: Q renders no frame", scount(sD), cn0)
+  let ok120 = support.check_int_comma("D: Q is ignored (state unchanged)", ne_str(sdump(sD), dn0), 0)
+  let ok121 = support.check_int_comma("D: Q renders no frame", scount(sD), cn0)
 
-  keys(eD, "i")
+  support.keys(eD, "i")
   let n5 = quiesce(sD, 250)
   let cn5 = scount(sD)
   let dn5 = sdump(sD)
-  keys(eD, ctrl(6))
+  support.keys(eD, support.ctrl(6))
   let n6 = quiesce(sD, 250)
-  let ok122 = check_str("D: ctrl+f in INSERT does not scroll (text unchanged)",
+  let ok122 = support.check_str_bar("D: ctrl+f in INSERT does not scroll (text unchanged)",
     whole(bD), "hello\n  world\n")
-  let ok123 = check_int("D: ctrl+f in INSERT leaves the frame state alone",
+  let ok123 = support.check_int_comma("D: ctrl+f in INSERT leaves the frame state alone",
     ne_str(sdump(sD), dn5), 0)
-  let ok124 = check_int("D: ctrl+f in INSERT renders no frame", scount(sD), cn5)
+  let ok124 = support.check_int_comma("D: ctrl+f in INSERT renders no frame", scount(sD), cn5)
 
-  keys(eD, ctrl(4))
+  support.keys(eD, support.ctrl(4))
   let n7 = quiesce(sD, 250)
-  let ok125 = check_int("D: ctrl+d in INSERT renders no frame", scount(sD), cn5)
+  let ok125 = support.check_int_comma("D: ctrl+d in INSERT renders no frame", scount(sD), cn5)
 
-  keys(eD, "^")
+  support.keys(eD, "^")
   let n8 = quiesce(sD, 250)
-  let ok126 = check_str("D: INSERT ^ is a printable char (not a motion)",
+  let ok126 = support.check_str_bar("D: INSERT ^ is a printable char (not a motion)",
     whole(bD), "^hello\n  world\n")
 
-  keys(eD, "\x1b")
+  support.keys(eD, "\x1b")
   let n9 = wait_esc()
   let n10 = quiesce(sD, 250)
-  keys(eD, "u")
+  support.keys(eD, "u")
   let n11 = quiesce(sD, 250)
-  let ok127 = check_str("D: one u takes the typed ^ back (one transaction)",
+  let ok127 = support.check_str_bar("D: one u takes the typed ^ back (one transaction)",
     whole(bD), "hello\n  world\n")
 
-  keys(eD, ":")
+  support.keys(eD, ":")
   let n12 = quiesce(sD, 250)
   let cn12 = scount(sD)
-  keys(eD, ctrl(6))
+  support.keys(eD, support.ctrl(6))
   let n13 = quiesce(sD, 250)
-  let ok128 = check_int("D: ctrl+f in the command line renders no frame",
+  let ok128 = support.check_int_comma("D: ctrl+f in the command line renders no frame",
     scount(sD), cn12)
-  let ok129 = check_true("D: ctrl+f in the command line leaves the minibuffer alone",
+  let ok129 = support.check_bool("D: ctrl+f in the command line leaves the minibuffer alone",
     support.contains(sdump(sD), "cmdline \":\""))
-  keys(eD, "\x1b")
+  support.keys(eD, "\x1b")
   let n14 = quiesce(sD, 250)
 
-  keys(eD, "/")
+  support.keys(eD, "/")
   let n15 = quiesce(sD, 250)
   let cn15 = scount(sD)
-  keys(eD, ctrl(25))
+  support.keys(eD, support.ctrl(25))
   let n16 = quiesce(sD, 250)
-  let ok130 = check_int("D: ctrl+y in the search line renders no frame",
+  let ok130 = support.check_int_comma("D: ctrl+y in the search line renders no frame",
     scount(sD), cn15)
-  let ok131 = check_true("D: ctrl+y in the search line leaves the pattern alone",
+  let ok131 = support.check_bool("D: ctrl+y in the search line leaves the pattern alone",
     support.contains(sdump(sD), "cmdline \"/\""))
-  keys(eD, "\x1b")
+  support.keys(eD, "\x1b")
   let n17 = quiesce(sD, 250)
-  let ok132 = check_int("D: editor alive after the ignored-key walk", sexit(sD), 0)
+  let ok132 = support.check_int_comma("D: editor alive after the ignored-key walk", sexit(sD), 0)
 
   // =========== group E: "ignored" == "nothing pressed", byte for byte (C.11) ===========
 
   let pE = mkseed("aa\nbb\n")
-  let eE = p_ed(pE)
-  let sE = p_snk(pE)
+  let eE = support.p_ed(pE)
+  let sE = support.p_snk(pE)
   let o0 = quiesce(sE, 200)
   let de = sdump(sE)
   let ce = scount(sE)
 
-  keys(eE, "")
+  support.keys(eE, "")
   let o1 = quiesce(sE, 250)
-  let ok133 = check_int("E: an empty batch leaves the frame bytes alone (baseline)",
+  let ok133 = support.check_int_comma("E: an empty batch leaves the frame bytes alone (baseline)",
     ne_str(sdump(sE), de), 0)
-  let ok134 = check_int("E: ... and adds no frame", scount(sE), ce)
+  let ok134 = support.check_int_comma("E: ... and adds no frame", scount(sE), ce)
 
-  keys(eE, tab())
+  support.keys(eE, tab())
   let o2 = quiesce(sE, 250)
-  let ok135 = check_int("E: NORMAL Tab == nothing pressed (frame bytes)", ne_str(sdump(sE), de), 0)
-  let ok136 = check_int("E: NORMAL Tab == nothing pressed (frame count)", scount(sE), ce)
+  let ok135 = support.check_int_comma("E: NORMAL Tab == nothing pressed (frame bytes)", ne_str(sdump(sE), de), 0)
+  let ok136 = support.check_int_comma("E: NORMAL Tab == nothing pressed (frame count)", scount(sE), ce)
 
-  keys(eE, ctrl(7))
+  support.keys(eE, support.ctrl(7))
   let o3 = quiesce(sE, 250)
-  let ok137 = check_int("E: ctrl+g == nothing pressed (frame bytes)", ne_str(sdump(sE), de), 0)
-  let ok138 = check_int("E: ctrl+g == nothing pressed (frame count)", scount(sE), ce)
+  let ok137 = support.check_int_comma("E: ctrl+g == nothing pressed (frame bytes)", ne_str(sdump(sE), de), 0)
+  let ok138 = support.check_int_comma("E: ctrl+g == nothing pressed (frame count)", scount(sE), ce)
 
-  keys(eE, ctrl(1))
+  support.keys(eE, support.ctrl(1))
   let o4 = quiesce(sE, 250)
-  let ok139 = check_int("E: ctrl+a == nothing pressed (frame bytes)", ne_str(sdump(sE), de), 0)
+  let ok139 = support.check_int_comma("E: ctrl+a == nothing pressed (frame bytes)", ne_str(sdump(sE), de), 0)
 
-  keys(eE, "j")
+  support.keys(eE, "j")
   let o5 = quiesce(sE, 250)
-  let ok140 = check_int("E: control case — j DOES change the frame bytes", ne_str(sdump(sE), de), 1)
-  let ok141 = check_int("E: ... and renders one frame", scount(sE), ce + 1)
+  let ok140 = support.check_int_comma("E: control case — j DOES change the frame bytes", ne_str(sdump(sE), de), 1)
+  let ok141 = support.check_int_comma("E: ... and renders one frame", scount(sE), ce + 1)
 
   // =========== group F: boundaries (A.5) — long line / 100k single line ===========
 
   let pF = mkseed(rep(" ", 99999) <> "z")
-  let bF = p_buf(pF)
-  let eF = p_ed(pF)
-  let sF = p_snk(pF)
+  let bF = support.p_buf(pF)
+  let eF = support.p_ed(pF)
+  let sF = support.p_snk(pF)
   let r0 = quiesce(sF, 200)
-  keys(eF, ctrl(6) <> ctrl(2)
-    <> ctrl(4) <> ctrl(21) <> ctrl(5) <> ctrl(25))
+  support.keys(eF, support.ctrl(6) <> support.ctrl(2)
+    <> support.ctrl(4) <> support.ctrl(21) <> support.ctrl(5) <> support.ctrl(25))
   let r1 = quiesce(sF, 400)
-  let ok142 = check_int("A5: 100k single line: all six pan keys are no-ops",
+  let ok142 = support.check_int_comma("A5: 100k single line: all six pan keys are no-ops",
     str.length(whole(bF)), 100000)
-  let ok143 = check_int("A5: ... exactly one frame for the batch", r1, r0 + 1)
-  let ok144 = check_int("A5: ... editor alive", sexit(sF), 0)
+  let ok143 = support.check_int_comma("A5: ... exactly one frame for the batch", r1, r0 + 1)
+  let ok144 = support.check_int_comma("A5: ... editor alive", sexit(sF), 0)
 
-  keys(eF, "^")
+  support.keys(eF, "^")
   let r2 = quiesce(sF, 400)
-  let ok145 = check_int("A5: ^ on the 100k line clamps the display col (>cols)",
+  let ok145 = support.check_int_comma("A5: ^ on the 100k line clamps the display col (>cols)",
     cur_col(sdump(sF)), 39)
-  keys(eF, "x")
+  support.keys(eF, "x")
   let r3 = quiesce(sF, 400)
-  let ok146 = check_int("A5: ... and the caret really sat on byte 99999 (x removed z)",
+  let ok146 = support.check_int_comma("A5: ... and the caret really sat on byte 99999 (x removed z)",
     str.length(whole(bF)), 99999)
 
   let pF2 = mkseed(rep(" ", 100000))
-  let bF2 = p_buf(pF2)
-  let eF2 = p_ed(pF2)
-  let sF2 = p_snk(pF2)
+  let bF2 = support.p_buf(pF2)
+  let eF2 = support.p_ed(pF2)
+  let sF2 = support.p_snk(pF2)
   let r4 = quiesce(sF2, 400)
-  keys(eF2, "^")
+  support.keys(eF2, "^")
   let r5 = quiesce(sF2, 400)
-  keys(eF2, "i")
+  support.keys(eF2, "i")
   let r6 = quiesce(sF2, 400)
-  keys(eF2, "Z")
+  support.keys(eF2, "Z")
   let r7 = quiesce(sF2, 400)
-  let ok147 = check_int("A5: ^ on an all-blank 100k line lands at the line END (99999)",
+  let ok147 = support.check_int_comma("A5: ^ on an all-blank 100k line lands at the line END (99999)",
     str.length(whole(bF2)), 100001)
-  let ok148 = check_int("A5: ... and that byte is the typed Z",
+  let ok148 = support.check_int_comma("A5: ... and that byte is the typed Z",
     str.char_at(whole(bF2), 100000), 90)
 
   let pF3 = mkseed(rep(" ", 60) <> "deep\n")
-  let bF3 = p_buf(pF3)
-  let eF3 = p_ed(pF3)
-  let sF3 = p_snk(pF3)
+  let bF3 = support.p_buf(pF3)
+  let eF3 = support.p_ed(pF3)
+  let sF3 = support.p_snk(pF3)
   let u0 = quiesce(sF3, 250)
-  keys(eF3, "^")
+  support.keys(eF3, "^")
   let u1 = quiesce(sF3, 250)
-  let ok149 = check_int("A5: long line (> cols) ^ clamps the caret col to cols-1",
+  let ok149 = support.check_int_comma("A5: long line (> cols) ^ clamps the caret col to cols-1",
     cur_col(sdump(sF3)), 39)
-  keys(eF3, "x")
+  support.keys(eF3, "x")
   let u2 = quiesce(sF3, 250)
-    let ok150 = check_str("A5: ... caret really on byte 60 (x removed the 'd')",
+    let ok150 = support.check_str_bar("A5: ... caret really on byte 60 (x removed the 'd')",
     whole(bF3), rep(" ", 60) <> "eep\n")
-  let ok151 = check_int("A5: long-line editor alive", sexit(sF3), 0)
+  let ok151 = support.check_int_comma("A5: long-line editor alive", sexit(sF3), 0)
 
     // =========== group F: the undo-settle clause (A.6) ===========
   // Caret-stays cases only: see the A.6 note at the top of the file.
   let pF = mkseed(panfix(20))          // rows=12 -> h=9, maxtop=11
-  let bF = p_buf(pF)
-  let eF = p_ed(pF)
-  let sF = p_snk(pF)
+  let bF = support.p_buf(pF)
+  let eF = support.p_ed(pF)
+  let sF = support.p_snk(pF)
   let v0 = quiesce(sF, 200)
   let tb0 = txn_count(bF)              // the seed insert is one entry already
 
-  keys(eF, "jjjj")
+  support.keys(eF, "jjjj")
   let v1 = quiesce(sF, 250)
-  keys(eF, "x")
+  support.keys(eF, "x")
   let v2 = quiesce(sF, 250)
   let mutfix = "l00\nl01\nl02\nl03\n04\n" <> win(5, 19)
-  let ok159 = check_str("F: control — jjjjx removed the 'l' of line 4", whole(bF), mutfix)
+  let ok159 = support.check_str_bar("F: control — jjjjx removed the 'l' of line 4", whole(bF), mutfix)
   let t1 = txn_count(bF)
-  let ok160 = check_int("F: ... and that x is a NEW undo entry (+1)", t1, tb0 + 1)
+  let ok160 = support.check_int_comma("F: ... and that x is a NEW undo entry (+1)", t1, tb0 + 1)
 
-  keys(eF, ctrl(5))                    // mid-screen: line 4 stays inside the window
+  support.keys(eF, support.ctrl(5))                    // mid-screen: line 4 stays inside the window
   let v3 = quiesce(sF, 250)
-  let ok161 = check_int("F: mid-screen ctrl+e keeps the caret on line 4 (row 4)",
+  let ok161 = support.check_int_comma("F: mid-screen ctrl+e keeps the caret on line 4 (row 4)",
     cur_row(sdump(sF)), 4)
-  let ok162 = check_str("F: ... and the window really moved down one line (l01..l03, 04, l05..l09)",
+  let ok162 = support.check_str_bar("F: ... and the window really moved down one line (l01..l03, 04, l05..l09)",
     vjoin(sF), win_patched(1, 9, 4, "04"))
-  let ok163 = check_int("F: ... and the pan opened NO txn (settle only)", txn_count(bF), t1)
+  let ok163 = support.check_int_comma("F: ... and the pan opened NO txn (settle only)", txn_count(bF), t1)
 
-  keys(eF, "x")
+  support.keys(eF, "x")
   let v4 = quiesce(sF, 250)
-  let ok164 = check_int("F: x after the pan is a NEW txn (+1)", txn_count(bF), t1 + 1)
-  keys(eF, "u")
+  let ok164 = support.check_int_comma("F: x after the pan is a NEW txn (+1)", txn_count(bF), t1 + 1)
+  support.keys(eF, "u")
   let v5 = quiesce(sF, 250)
-  let ok165 = check_str("F: ... so ONE u takes back only the second x", whole(bF), mutfix)
-  keys(eF, "u")
+  let ok165 = support.check_str_bar("F: ... so ONE u takes back only the second x", whole(bF), mutfix)
+  support.keys(eF, "u")
   let v6 = quiesce(sF, 250)
-  let ok166 = check_str("F: ... and the next u takes the first x back as well",
+  let ok166 = support.check_str_bar("F: ... and the next u takes the first x back as well",
     whole(bF), panfix(20))
 
   // the same clause with a NO-OP pan: ctrl+f at the clamped bottom must settle
   let pF2 = mkseed(panfix(20))
-  let bF2 = p_buf(pF2)
-  let eF2 = p_ed(pF2)
-  let sF2 = p_snk(pF2)
+  let bF2 = support.p_buf(pF2)
+  let eF2 = support.p_ed(pF2)
+  let sF2 = support.p_snk(pF2)
   let w0 = quiesce(sF2, 200)
   let tb2 = txn_count(bF2)             // the seed insert is one entry already
-  keys(eF2, "G")
+  support.keys(eF2, "G")
   let w1 = quiesce(sF2, 250)
-  keys(eF2, "kkkkk")
+  support.keys(eF2, "kkkkk")
   let w2 = quiesce(sF2, 250)
-  let ok167 = check_str("F: G+kkkkk -> window l11..l19 (caret on line 14)",
+  let ok167 = support.check_str_bar("F: G+kkkkk -> window l11..l19 (caret on line 14)",
     vjoin(sF2), win(11, 19))
-  keys(eF2, "x")
+  support.keys(eF2, "x")
   let w3 = quiesce(sF2, 250)
   let st14 = win(0, 13) <> "\n14\n" <> win(15, 19)
-  let ok168 = check_str("F: ... x took the 'l' off line 14", whole(bF2), st14)
+  let ok168 = support.check_str_bar("F: ... x took the 'l' off line 14", whole(bF2), st14)
   let t2 = txn_count(bF2)
-  let ok169 = check_int("F: ... and that x is a NEW undo entry (+1)", t2, tb2 + 1)
-  keys(eF2, ctrl(6))
+  let ok169 = support.check_int_comma("F: ... and that x is a NEW undo entry (+1)", t2, tb2 + 1)
+  support.keys(eF2, support.ctrl(6))
   let w4 = quiesce(sF2, 250)
-  let ok170 = check_str("F: ctrl+f at the bottom is a no-op pan (identical rows)",
+  let ok170 = support.check_str_bar("F: ctrl+f at the bottom is a no-op pan (identical rows)",
     vjoin(sF2), win_patched(11, 19, 14, "14"))
-  let ok171 = check_int("F: ... and still opens NO txn (settle only)", txn_count(bF2), t2)
-  keys(eF2, "x")
+  let ok171 = support.check_int_comma("F: ... and still opens NO txn (settle only)", txn_count(bF2), t2)
+  support.keys(eF2, "x")
   let w5 = quiesce(sF2, 250)
-  let ok172 = check_int("F: x after the no-op pan is a NEW txn (+1)", txn_count(bF2), t2 + 1)
-  keys(eF2, "u")
+  let ok172 = support.check_int_comma("F: x after the no-op pan is a NEW txn (+1)", txn_count(bF2), t2 + 1)
+  support.keys(eF2, "u")
   let w6 = quiesce(sF2, 250)
-  let ok173 = check_str("F: ... one u takes back only the second x", whole(bF2), st14)
-  keys(eF2, "u")
+  let ok173 = support.check_str_bar("F: ... one u takes back only the second x", whole(bF2), st14)
+  support.keys(eF2, "u")
   let w7 = quiesce(sF2, 250)
-  let ok174 = check_str("F: ... and the next u takes the first one back",
+  let ok174 = support.check_str_bar("F: ... and the next u takes the first one back",
     whole(bF2), panfix(20))
 
   // the same clause for `^`: the caret moves WITHIN its line (col 1 -> 0), so
@@ -1029,39 +987,39 @@ fn main() {
   // the byte directly BEFORE the first one, i.e. exactly the backspace chain
   // that the buffer would merge if the settle were missing (p + len == lp).
   let pF3 = mkseed(win_patched(0, 19, 4, "l 04"))
-  let bF3 = p_buf(pF3)
-  let eF3 = p_ed(pF3)
-  let sF3 = p_snk(pF3)
+  let bF3 = support.p_buf(pF3)
+  let eF3 = support.p_ed(pF3)
+  let sF3 = support.p_snk(pF3)
   let y0 = quiesce(sF3, 200)
   let tb3 = txn_count(bF3)             // the seed insert is one entry already
-  keys(eF3, "jjjjl")
+  support.keys(eF3, "jjjjl")
   let y1 = quiesce(sF3, 250)
-  let ok175 = check_int("F: ^ case: jjjjl puts the caret on the blank at col 1",
+  let ok175 = support.check_int_comma("F: ^ case: jjjjl puts the caret on the blank at col 1",
     cur_col(sdump(sF3)), 1)
-  keys(eF3, "x")
+  support.keys(eF3, "x")
   let y2 = quiesce(sF3, 250)
-  let ok176 = check_str("F: ... x took that blank off line 4",
+  let ok176 = support.check_str_bar("F: ... x took that blank off line 4",
     whole(bF3), win_patched(0, 19, 4, "l04"))
   let t3 = txn_count(bF3)
-  let ok177 = check_int("F: ... and it is a NEW undo entry (+1)", t3, tb3 + 1)
-  keys(eF3, "^")
+  let ok177 = support.check_int_comma("F: ... and it is a NEW undo entry (+1)", t3, tb3 + 1)
+  support.keys(eF3, "^")
   let y3 = quiesce(sF3, 250)
-  let ok178 = check_int("F: ^ moves WITHIN its line (col 1 -> 0), no line change",
+  let ok178 = support.check_int_comma("F: ^ moves WITHIN its line (col 1 -> 0), no line change",
     cur_col(sdump(sF3)), 0)
-  let ok179 = check_int("F: ... and the ^ motion opened NO txn (settle only)",
+  let ok179 = support.check_int_comma("F: ... and the ^ motion opened NO txn (settle only)",
     txn_count(bF3), t3)
-  let ok180 = check_str("F: ... and ^ left the text alone",
+  let ok180 = support.check_str_bar("F: ... and ^ left the text alone",
     whole(bF3), win_patched(0, 19, 4, "l04"))
-  keys(eF3, "x")
+  support.keys(eF3, "x")
   let y4 = quiesce(sF3, 250)
-  let ok181 = check_int("F: x after the ^ is a NEW txn (+1)", txn_count(bF3), t3 + 1)
-  keys(eF3, "u")
+  let ok181 = support.check_int_comma("F: x after the ^ is a NEW txn (+1)", txn_count(bF3), t3 + 1)
+  support.keys(eF3, "u")
   let y5 = quiesce(sF3, 250)
-  let ok182 = check_str("F: ... so ONE u takes back only the x after ^",
+  let ok182 = support.check_str_bar("F: ... so ONE u takes back only the x after ^",
     whole(bF3), win_patched(0, 19, 4, "l04"))
-  keys(eF3, "u")
+  support.keys(eF3, "u")
   let y6 = quiesce(sF3, 250)
-  let ok183 = check_str("F: ... and the next u takes the first x back too",
+  let ok183 = support.check_str_bar("F: ... and the next u takes the first x back too",
     whole(bF3), win_patched(0, 19, 4, "l 04"))
 
   // =========== group G: `h` comes from the live screen (A.7) ===========
@@ -1069,36 +1027,36 @@ fn main() {
   // rows=10 -> h = screen.body_h(10) = 7 (group C/F above run rows=12 -> h=9);
   // a constant step cannot satisfy both windows
   let pG = mkseed10(panfix(20))
-  let bG = p_buf(pG)
-  let eG = p_ed(pG)
-  let sG = p_snk(pG)
+  let bG = support.p_buf(pG)
+  let eG = support.p_ed(pG)
+  let sG = support.p_snk(pG)
   let z0 = quiesce(sG, 200)
-  let ok184 = check_str("G: rows=10 -> body h=7 (initial window l00..l06)",
+  let ok184 = support.check_str_bar("G: rows=10 -> body h=7 (initial window l00..l06)",
     vjoin(sG), win(0, 6))
-  keys(eG, ctrl(4))
+  support.keys(eG, support.ctrl(4))
   let z1 = quiesce(sG, 250)
-  let ok185 = check_str("G: ctrl+d = ceil(7/2) = 4 lines (l04..l10)", vjoin(sG), win(4, 10))
-  let ok186 = check_int("G: ... and the caret was pulled into the new window (row 1)",
+  let ok185 = support.check_str_bar("G: ctrl+d = ceil(7/2) = 4 lines (l04..l10)", vjoin(sG), win(4, 10))
+  let ok186 = support.check_int_comma("G: ... and the caret was pulled into the new window (row 1)",
     cur_row(sdump(sG)), 1)
-  keys(eG, ctrl(6))
+  support.keys(eG, support.ctrl(6))
   let z2 = quiesce(sG, 250)
-  let ok187 = check_str("G: ctrl+f = a full h = 7 lines (l11..l17)", vjoin(sG), win(11, 17))
-  keys(eG, ctrl(21))
+  let ok187 = support.check_str_bar("G: ctrl+f = a full h = 7 lines (l11..l17)", vjoin(sG), win(11, 17))
+  support.keys(eG, support.ctrl(21))
   let z3 = quiesce(sG, 250)
-  let ok188 = check_str("G: ctrl+u = 4 lines back (l07..l13)", vjoin(sG), win(7, 13))
-  let ok189 = check_int("G: ... and the caret sits on line 11 = row 5", cur_row(sdump(sG)), 5)
-  keys(eG, ctrl(5))
+  let ok188 = support.check_str_bar("G: ctrl+u = 4 lines back (l07..l13)", vjoin(sG), win(7, 13))
+  let ok189 = support.check_int_comma("G: ... and the caret sits on line 11 = row 5", cur_row(sdump(sG)), 5)
+  support.keys(eG, support.ctrl(5))
   let z4 = quiesce(sG, 250)
-  let ok190 = check_str("G: ctrl+e = 1 line (l08..l14)", vjoin(sG), win(8, 14))
-  keys(eG, ctrl(2))
+  let ok190 = support.check_str_bar("G: ctrl+e = 1 line (l08..l14)", vjoin(sG), win(8, 14))
+  support.keys(eG, support.ctrl(2))
   let z5 = quiesce(sG, 250)
-  let ok191 = check_str("G: ctrl+b = 7 lines back (l01..l07)", vjoin(sG), win(1, 7))
-  keys(eG, ctrl(25))
+  let ok191 = support.check_str_bar("G: ctrl+b = 7 lines back (l01..l07)", vjoin(sG), win(1, 7))
+  support.keys(eG, support.ctrl(25))
   let z6 = quiesce(sG, 250)
-  let ok192 = check_str("G: ctrl+y = 1 line back (l00..l06)", vjoin(sG), win(0, 6))
-  let ok193 = check_int("G: ... and the caret is clamped to the window bottom (row 7)",
+  let ok192 = support.check_str_bar("G: ctrl+y = 1 line back (l00..l06)", vjoin(sG), win(0, 6))
+  let ok193 = support.check_int_comma("G: ... and the caret is clamped to the window bottom (row 7)",
     cur_row(sdump(sG)), 7)
-    let ok194 = check_int("G: rows=10 editor alive", sexit(sG), 0)
+    let ok194 = support.check_int_comma("G: rows=10 editor alive", sexit(sG), 0)
 
   // =========== group H: M1.5 U2 A — INSERT `^C` is the Esc exit ===========
   //
@@ -1110,71 +1068,71 @@ fn main() {
   // an unlisted control byte => ignored, zero frames, no quit.
 
   let pHa = mkseed("hello\n")
-  let bHa = p_buf(pHa)
-  let eHa = p_ed(pHa)
-  let sHa = p_snk(pHa)
+  let bHa = support.p_buf(pHa)
+  let eHa = support.p_ed(pHa)
+  let sHa = support.p_snk(pHa)
   let ha0 = quiesce(sHa, 200)
 
-  keys(eHa, "i")
+  support.keys(eHa, "i")
   let ha1 = quiesce(sHa, 200)
-  keys(eHa, "abc")
+  support.keys(eHa, "abc")
   let ha2 = quiesce(sHa, 250)
   // the dump right BEFORE the `^C`: ok195 must compare against this one, or a
   // `^C` that draws nothing would still look like "the frame changed" (the
   // typed bytes alone changed it). Baseline (`Ctrl(3)` swallowed) must be red.
   let dPre = sdump(sHa)
-  keys(eHa, ctrl(3))
+  support.keys(eHa, support.ctrl(3))
   let ha3 = quiesce(sHa, 250)
-  let ok195 = check_int("H: `^C` in INSERT changes the frame (the mode changed)",
+  let ok195 = support.check_int_comma("H: `^C` in INSERT changes the frame (the mode changed)",
     ne_str(sdump(sHa), dPre), 1)
-  let ok196 = check_int("H: ... and INSERT is gone from the frame",
+  let ok196 = support.check_int_comma("H: ... and INSERT is gone from the frame",
     if support.contains(sdump(sHa), "INSERT") { 1 } else { 0 }, 0)
-  let ok197 = check_str("H: ... the typed bytes stay (leaving a mode is not an undo)",
+  let ok197 = support.check_str_bar("H: ... the typed bytes stay (leaving a mode is not an undo)",
     whole(bHa), "abchello\n")
   let t_c = whole(bHa)
 
   // the settle: a SECOND insert run must not merge into the `^C` one
-  keys(eHa, "i")
+  support.keys(eHa, "i")
   let ha4 = quiesce(sHa, 200)
-  keys(eHa, "XY")
+  support.keys(eHa, "XY")
   let ha5 = quiesce(sHa, 250)
-  keys(eHa, "\x1b")
+  support.keys(eHa, "\x1b")
   let ha6 = wait_esc()
   let ha7 = quiesce(sHa, 250)
-  keys(eHa, "u")
+  support.keys(eHa, "u")
   let ha8 = quiesce(sHa, 250)
-  let ok198 = check_str("H: one u takes back only the run after the ^C (its txn was closed)",
+  let ok198 = support.check_str_bar("H: one u takes back only the run after the ^C (its txn was closed)",
     whole(bHa), t_c)
-  keys(eHa, "u")
+  support.keys(eHa, "u")
   let ha9 = quiesce(sHa, 250)
-  let ok199 = check_str("H: ... and the second u takes the ^C run back too",
+  let ok199 = support.check_str_bar("H: ... and the second u takes the ^C run back too",
     whole(bHa), "hello\n")
 
   // NORMAL `^C`: unchanged, still an unlisted control byte
   let pHb = mkseed("hello\n")
-  let eHb = p_ed(pHb)
-  let sHb = p_snk(pHb)
+  let eHb = support.p_ed(pHb)
+  let sHb = support.p_snk(pHb)
   let hb0 = quiesce(sHb, 200)
   let dNB = sdump(sHb)
   let cNB = scount(sHb)
-  keys(eHb, ctrl(3))
+  support.keys(eHb, support.ctrl(3))
   let hb1 = quiesce(sHb, 250)
-  let ok200 = check_int("H: NORMAL `^C` is ignored (state unchanged)", ne_str(sdump(sHb), dNB), 0)
-  let ok201 = check_int("H: NORMAL `^C` renders no frame", scount(sHb), cNB)
-  let ok202 = check_int("H: NORMAL `^C` is not a quit", sexit(sHb), 0)
+  let ok200 = support.check_int_comma("H: NORMAL `^C` is ignored (state unchanged)", ne_str(sdump(sHb), dNB), 0)
+  let ok201 = support.check_int_comma("H: NORMAL `^C` renders no frame", scount(sHb), cNB)
+  let ok202 = support.check_int_comma("H: NORMAL `^C` is not a quit", sexit(sHb), 0)
 
   // the minibuffer has its own handler: `^C` is not a new exit there either
-  keys(eHb, ":")
+  support.keys(eHb, ":")
   let hb2 = quiesce(sHb, 250)
   let cCB = scount(sHb)
-  keys(eHb, ctrl(3))
+  support.keys(eHb, support.ctrl(3))
   let hb3 = quiesce(sHb, 250)
-  let ok203 = check_int("H: `^C` in the command line renders no frame", scount(sHb), cCB)
-  let ok204 = check_int("H: ... and leaves the minibuffer up",
+  let ok203 = support.check_int_comma("H: `^C` in the command line renders no frame", scount(sHb), cCB)
+  let ok204 = support.check_int_comma("H: ... and leaves the minibuffer up",
     if support.contains(sdump(sHb), "cmdline \":\"") { 0 } else { 1 }, 0)
-  keys(eHb, "\x1b")
+  support.keys(eHb, "\x1b")
   let hb4 = quiesce(sHb, 250)
-  let ok205 = check_int("H: editor alive after the ^C walk", sexit(sHb), 0)
+  let ok205 = support.check_int_comma("H: editor alive after the ^C walk", sexit(sHb), 0)
 
   // ================= verdict =================
 

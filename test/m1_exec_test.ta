@@ -57,6 +57,7 @@ import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
 import "tinyactor:lib/option"
+import "adme:test/support"
 type SnkCmd {
   SCmdGet(from: Pid)
   SCmdDump(from: Pid)
@@ -209,7 +210,7 @@ fn wait_log(fx1, want, ms) {
 // implementation red).
 fn wait_dump(snk, needle, ms) {
   let d = sdump(snk)
-  if has(d, needle) {
+  if support.contains(d, needle) {
     d
   } else {
     if ms <= 0 {
@@ -256,51 +257,6 @@ fn wait_exit(snk, ms) {
 }
 
 // ---- checks (tab_test / m1_win_test convention) ----
-
-fn check_str(label, got, want) {
-  let ok = str.eq(got, want)
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> got <> ", want " <> want)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_int(label, got, want) {
-  let ok = got == want
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn check_bool(label, ok) {
-  if ok {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if ok { 1 } else { 0 }
-}
-
-fn has(txt, sub) { has_at(txt, sub, 0) }
-
-fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
-
-fn has_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_at(txt, sub, i + 1) }
-    }
-  }
-}
 
 // how many times `sub` occurs in `txt` (E17 counts `+output` body rows)
 fn count_sub(txt, sub) { count_sub_at(txt, sub, 0) }
@@ -366,22 +322,17 @@ fn mknx(rows, cols, txt) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
-fn p_buf(p) { car(p) }
-fn p_ed(p) { car(cdr(p)) }
-fn p_snk(p) { car(cdr(cdr(p))) }
 fn p_fx(p) { car(cdr(cdr(cdr(p)))) }
-
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn main() {
   // ---- E1–E5b: the exact bytes of [sel_lo, sel_hi), one actor, one editor ----
   let p = mkfx(24, 80, FIXE)
-  let ed = p_ed(p)
+  let ed = support.p_ed(p)
   let fx1 = p_fx(p)
-  let _q = quiesce(p_snk(p), 2000)
+  let _q = quiesce(support.p_snk(p), 2000)
 
-    keys(ed, "V@")
-  let e1 = check_str("E1 `V` `@` sends exactly ONE request whose script is the whole line WITH its \"\\n\"",
+    support.keys(ed, "V@")
+  let e1 = support.check_str_comma("E1 `V` `@` sends exactly ONE request whose script is the whole line WITH its \"\\n\"",
     wait_log(fx1, "<A|8|echo hi\n>", 3000), "<A|8|echo hi\n>")
   // B3-19: the request carries the child's working directory in its own field
   // (the script stays byte-for-byte the selection). The fixture buffer has no
@@ -391,184 +342,184 @@ fn main() {
     option.Some(v) -> v
     option.None -> ""
   }
-  let e1b = check_str("E1b the request pins wd = the caller's cwd (pathless buffer ⇒ exec's ADME_CWD fallback)",
+  let e1b = support.check_str_comma("E1b the request pins wd = the caller's cwd (pathless buffer ⇒ exec's ADME_CWD fallback)",
     fxwd(fx1), want_wd)
 
-  keys(ed, "@")   // the queue: E8 is elsewhere; here it just must not lose the first
+  support.keys(ed, "@")   // the queue: E8 is elsewhere; here it just must not lose the first
   let _w1 = recv_after(100)
-  keys(ed, "\x1b")  // ESC: back to a bare cursor for the next case
+  support.keys(ed, "\x1b")  // ESC: back to a bare cursor for the next case
   let _w2 = recv_after(100)
 
   let p2 = mkfx(24, 80, FIXE)
-  let _q2 = quiesce(p_snk(p2), 2000)
-  keys(p_ed(p2), "Vj@")
-  let e2 = check_str("E2 `V` `j` `@` is ONE script for two lines (a per-line split would be 2 requests)",
+  let _q2 = quiesce(support.p_snk(p2), 2000)
+  support.keys(support.p_ed(p2), "Vj@")
+  let e2 = support.check_str_comma("E2 `V` `j` `@` is ONE script for two lines (a per-line split would be 2 requests)",
     wait_log(p_fx(p2), "<A|20|echo hi\nfoo bar baz\n>", 3000), "<A|20|echo hi\nfoo bar baz\n>")
 
   let p3 = mkfx(24, 80, FIXE)
-  let _q3 = quiesce(p_snk(p3), 2000)
-  keys(p_ed(p3), "vj@")
-  let e3 = check_str("E3 charwise `v` `j` `@` is [lo,hi) verbatim — the middle \"\\n\" included",
+  let _q3 = quiesce(support.p_snk(p3), 2000)
+  support.keys(support.p_ed(p3), "vj@")
+  let e3 = support.check_str_comma("E3 charwise `v` `j` `@` is [lo,hi) verbatim — the middle \"\\n\" included",
     wait_log(p_fx(p3), "<A|9|echo hi\nf>", 3000), "<A|9|echo hi\nf>")
 
   let p4 = mkfx(24, 80, FIXE)
-  let _q4 = quiesce(p_snk(p4), 2000)
-  keys(p_ed(p4), "jw*@")
-  let e4 = check_str("E4 `j` `w` `*` `@` runs `*`'s object itself (3 bytes, not the line)",
+  let _q4 = quiesce(support.p_snk(p4), 2000)
+  support.keys(support.p_ed(p4), "jw*@")
+  let e4 = support.check_str_comma("E4 `j` `w` `*` `@` runs `*`'s object itself (3 bytes, not the line)",
     wait_log(p_fx(p4), "<A|3|bar>", 3000), "<A|3|bar>")
 
   let p5 = mkfx(24, 80, FIXE)
-  let _q5 = quiesce(p_snk(p5), 2000)
-  keys(p_ed(p5), "jjjv@")
-  let e5 = check_str("E5 a WIDE char alone is 3 UTF-8 bytes (never a half char)",
+  let _q5 = quiesce(support.p_snk(p5), 2000)
+  support.keys(support.p_ed(p5), "jjjv@")
+  let e5 = support.check_str_comma("E5 a WIDE char alone is 3 UTF-8 bytes (never a half char)",
     wait_log(p_fx(p5), "<A|3|中>", 3000), "<A|3|中>")
 
   let p6 = mkfx(24, 80, FIXE)
-  let _q6 = quiesce(p_snk(p6), 2000)
-  keys(p_ed(p6), "jjjvl@")
-  let e5b = check_str("E5b two wide chars are 6 bytes (the high end is a boundary too)",
+  let _q6 = quiesce(support.p_snk(p6), 2000)
+  support.keys(support.p_ed(p6), "jjjvl@")
+  let e5b = support.check_str_comma("E5b two wide chars are 6 bytes (the high end is a boundary too)",
     wait_log(p_fx(p6), "<A|6|中文>", 3000), "<A|6|中文>")
 
   // ---- E6/E7: the bare cursor is a no-op WITH a notice, and sends nothing ----
   let p7 = mkfx(24, 80, FIXE)
-  let _q7 = quiesce(p_snk(p7), 2000)
-  let d7a = sdump(p_snk(p7))
-  keys(p_ed(p7), "@")
-  let d7b = wait_dump(p_snk(p7), "at: no selection", 2000)
-  let e6a = check_str("E6 a bare `@` sends ZERO requests", wait_log(p_fx(p7), "", 500), "")
-  let e6b = check_bool("E6 ... and says so in one frame", has(d7b, "at: no selection"))
-  let e6c = check_bool("E6 ... no `+output` window was created (there was nothing to run)",
-    lacks(d7b, "--- [win") && lacks(d7b, "+output"))
-  let e6d = check_str("E6 ... and the buffer is byte-identical to before", whole(p_buf(p7)), FIXE)
+  let _q7 = quiesce(support.p_snk(p7), 2000)
+  let d7a = sdump(support.p_snk(p7))
+  support.keys(support.p_ed(p7), "@")
+  let d7b = wait_dump(support.p_snk(p7), "at: no selection", 2000)
+  let e6a = support.check_str_comma("E6 a bare `@` sends ZERO requests", wait_log(p_fx(p7), "", 500), "")
+  let e6b = support.check_bool("E6 ... and says so in one frame", support.contains(d7b, "at: no selection"))
+  let e6c = support.check_bool("E6 ... no `+output` window was created (there was nothing to run)",
+    support.lacks(d7b, "--- [win") && support.lacks(d7b, "+output"))
+  let e6d = support.check_str_comma("E6 ... and the buffer is byte-identical to before", whole(support.p_buf(p7)), FIXE)
 
   let p8 = mkfx(24, 80, FIXE)
-  let _q8 = quiesce(p_snk(p8), 2000)
-  keys(p_ed(p8), "V\x1b")
+  let _q8 = quiesce(support.p_snk(p8), 2000)
+  support.keys(support.p_ed(p8), "V\x1b")
   let _w8 = recv_after(200)
-  keys(p_ed(p8), "@")
-  let d8 = wait_dump(p_snk(p8), "at: no selection", 2000)
-  let e7a = check_str("E7 `V` ESC `@` sends ZERO requests (ESC really dropped the range)",
+  support.keys(support.p_ed(p8), "@")
+  let d8 = wait_dump(support.p_snk(p8), "at: no selection", 2000)
+  let e7a = support.check_str_comma("E7 `V` ESC `@` sends ZERO requests (ESC really dropped the range)",
     wait_log(p_fx(p8), "", 500), "")
-  let e7b = check_bool("E7 ... and shows the same notice", has(d8, "at: no selection"))
+  let e7b = support.check_bool("E7 ... and shows the same notice", support.contains(d8, "at: no selection"))
 
     // ---- E8: the second `@` is QUEUED behind the first child ----
   // (the first @ collapses the selection per the 2026-11-24 ruling, so the
   // queued @ re-selects with its own V before queueing)
   let p9 = mkfx(24, 80, FIXE)
-  let _q9 = quiesce(p_snk(p9), 2000)
-  keys(p_ed(p9), "V@")
-  let e8a = check_str("E8 the first `@` sends its request",
+  let _q9 = quiesce(support.p_snk(p9), 2000)
+  support.keys(support.p_ed(p9), "V@")
+  let e8a = support.check_str_comma("E8 the first `@` sends its request",
     wait_log(p_fx(p9), "<A|8|echo hi\n>", 3000), "<A|8|echo hi\n>")
-  keys(p_ed(p9), "V@")
+  support.keys(support.p_ed(p9), "V@")
   let _w9 = recv_after(300)
-  let e8b = check_str("E8 a second `@` while that child runs sends NOTHING yet (queued, not concurrent)",
+  let e8b = support.check_str_comma("E8 a second `@` while that child runs sends NOTHING yet (queued, not concurrent)",
     fxlog(p_fx(p9)), "<A|8|echo hi\n>")
   let _f9 = fx_finish_now(p_fx(p9))
-  let e8c = check_str("E8 ... and it goes out after the first exec.ExecExit, in order",
+  let e8c = support.check_str_comma("E8 ... and it goes out after the first exec.ExecExit, in order",
     wait_log(p_fx(p9), "<A|8|echo hi\n><A|8|echo hi\n>", 3000),
     "<A|8|echo hi\n><A|8|echo hi\n>")
 
   // ---- E9/E10/E11: `@` is NOT a key anywhere else ----
   let pa = mkfx(24, 80, FIXE)
-  let _qa = quiesce(p_snk(pa), 2000)
-  keys(p_ed(pa), "i@")
+  let _qa = quiesce(support.p_snk(pa), 2000)
+  support.keys(support.p_ed(pa), "i@")
   let _wa = recv_after(300)
-  let e9 = check_str("E9 INSERT: `@` is an ordinary character (inserted, no request)",
-    whole(p_buf(pa)) <> "|" <> fxlog(p_fx(pa)),
+  let e9 = support.check_str_comma("E9 INSERT: `@` is an ordinary character (inserted, no request)",
+    whole(support.p_buf(pa)) <> "|" <> fxlog(p_fx(pa)),
     "@" <> FIXE <> "|")
 
   let pb = mkfx(24, 80, FIXE)
-  let _qb = quiesce(p_snk(pb), 2000)
-  keys(p_ed(pb), ":@")
-  let db = wait_dump(p_snk(pb), ":@", 2000)
-  let e10a = check_bool("E10 cmdline: `@` is an ordinary character in the minibuffer", has(db, ":@"))
-  let e10b = check_str("E10 ... the buffer is untouched and nothing was requested",
-    whole(p_buf(pb)) <> "|" <> fxlog(p_fx(pb)), FIXE <> "|")
-  keys(p_ed(pb), "\x1b")
+  let _qb = quiesce(support.p_snk(pb), 2000)
+  support.keys(support.p_ed(pb), ":@")
+  let db = wait_dump(support.p_snk(pb), ":@", 2000)
+  let e10a = support.check_bool("E10 cmdline: `@` is an ordinary character in the minibuffer", support.contains(db, ":@"))
+  let e10b = support.check_str_comma("E10 ... the buffer is untouched and nothing was requested",
+    whole(support.p_buf(pb)) <> "|" <> fxlog(p_fx(pb)), FIXE <> "|")
+  support.keys(support.p_ed(pb), "\x1b")
 
   let pc = mkfx(24, 80, FIXE)
-  let _qc = quiesce(p_snk(pc), 2000)
-  keys(p_ed(pc), " @")
+  let _qc = quiesce(support.p_snk(pc), 2000)
+  support.keys(support.p_ed(pc), " @")
   let _wc = recv_after(300)
-  let e11 = check_str("E11 a pending leader absorbs `@` (no request, buffer untouched)",
-    whole(p_buf(pc)) <> "|" <> fxlog(p_fx(pc)), FIXE <> "|")
+  let e11 = support.check_str_comma("E11 a pending leader absorbs `@` (no request, buffer untouched)",
+    whole(support.p_buf(pc)) <> "|" <> fxlog(p_fx(pc)), FIXE <> "|")
 
   // ---- E12: `@` draws ONE frame of its own: the selection collapse (发车即收起) ----
   let pd = mkfx(24, 80, FIXE)
-  let snk_d = p_snk(pd)
+  let snk_d = support.p_snk(pd)
   let _qd = quiesce(snk_d, 2000)
-  keys(p_ed(pd), "V")
+  support.keys(support.p_ed(pd), "V")
   let _wd = recv_after(200)
   let n_before = scount(snk_d)
   let d_before = sdump(snk_d)
-  keys(p_ed(pd), "@")
-  let e12a = check_str("E12 `@` on a good range draws exactly ONE frame of its own: the selection collapse",
+  support.keys(support.p_ed(pd), "@")
+  let e12a = support.check_str_comma("E12 `@` on a good range draws exactly ONE frame of its own: the selection collapse",
     str.from_int(wait_frames(snk_d, n_before + 1, 300)), str.from_int(n_before + 1))
-  let e12b = check_bool("E12 ... the collapse is visible: the frame differs from the pre-@ frame",
+  let e12b = support.check_bool("E12 ... the collapse is visible: the frame differs from the pre-@ frame",
     not(str.eq(sdump(snk_d), d_before)))
-  let e12c = check_bool("E12 ... and `+output` does not exist yet (lazy: the first chunk creates it)",
-    lacks(sdump(snk_d), "+output"))
+  let e12c = support.check_bool("E12 ... and `+output` does not exist yet (lazy: the first chunk creates it)",
+    support.lacks(sdump(snk_d), "+output"))
 
   // ---- E13/E14: real sh — the line ran, then the line INSIDE `+output` ran ----
   let pe = mkex(24, 80, FIXS)
-  let ede = p_ed(pe)
-  let snk_e = p_snk(pe)
+  let ede = support.p_ed(pe)
+  let snk_e = support.p_snk(pe)
   let _qe = quiesce(snk_e, 2000)
-  keys(ede, "V@")
+  support.keys(ede, "V@")
   let d13 = wait_dump(snk_e, "+output", 6000)
-  let e13a = check_bool("E13 `V` `@` with real sh creates `+output` (the line really ran)",
-    has(d13, "+output"))
-  let e13b = check_bool("E13 ... its command text is the output line, and nothing printed \"HI\" yet",
-    has(d13, "printf H; printf I") && lacks(d13, "HI"))
-  let e13c = check_str("E13 ... and the file buffer was not touched by the execution", whole(p_buf(pe)), FIXS)
+  let e13a = support.check_bool("E13 `V` `@` with real sh creates `+output` (the line really ran)",
+    support.contains(d13, "+output"))
+  let e13b = support.check_bool("E13 ... its command text is the output line, and nothing printed \"HI\" yet",
+    support.contains(d13, "printf H; printf I") && support.lacks(d13, "HI"))
+  let e13c = support.check_str_comma("E13 ... and the file buffer was not touched by the execution", whole(support.p_buf(pe)), FIXS)
   // M1.5 U2 B: the run does NOT take the focus. The file window still owns it,
   // the new pane sits below, and getting there is an explicit `SPC w j`. (That
   // is also what keeps `@` from closing an open INSERT txn in the file it was
   // run from: apply_focus settles the buffer the focus LEAVES.)
-  let e13d = check_bool("E13 ... and the run left the focus where it was (the FILE window)",
-    has(d13, "header \"NORMAL t3.txt [1/2]\""))
-  keys(ede, " wj")
+  let e13d = support.check_bool("E13 ... and the run left the focus where it was (the FILE window)",
+    support.contains(d13, "header \"NORMAL t3.txt [1/2]\""))
+  support.keys(ede, " wj")
   let d14a = wait_dump(snk_e, "header \"NORMAL +output [2/2]\"", 3000)
-  let e14a = check_bool("E14 `SPC w j` moves the focus into `+output` (nothing does it for you)",
-    has(d14a, "header \"NORMAL +output [2/2]\""))
+  let e14a = support.check_bool("E14 `SPC w j` moves the focus into `+output` (nothing does it for you)",
+    support.contains(d14a, "header \"NORMAL +output [2/2]\""))
   // dot there starts at 0,0: the line under it IS the command
   // `printf H; printf I`, so one `V@` inside the output runs it again.
-  keys(ede, "V@")
+  support.keys(ede, "V@")
   let d14 = wait_dump(snk_e, "HI", 6000)
-  let e14 = check_bool("E14 `V` `@` on the line INSIDE `+output` ran it again (the G1 loop closes)",
-    has(d14, "HI"))
+  let e14 = support.check_bool("E14 `V` `@` on the line INSIDE `+output` ran it again (the G1 loop closes)",
+    support.contains(d14, "HI"))
 
   // ---- E15: through `@`, the child's output STREAMS ----
   let pf = mkex(24, 80, "printf 'R'; printf 'E'; sleep 1.5; printf 'D'\nplain")
-  let snk_f = p_snk(pf)
+  let snk_f = support.p_snk(pf)
   let _qf = quiesce(snk_f, 2000)
-  keys(p_ed(pf), "V@")
+  support.keys(support.p_ed(pf), "V@")
   let d15a = wait_dump(snk_f, "RE", 6000)
-  let e15a = check_bool("E15 a frame shows the first two bytes while the child is still alive", has(d15a, "RE"))
-  let e15b = check_bool("E15 ... and it does NOT show the third: the output STREAMED",
-    lacks(d15a, "RED"))
-  let e15c = check_bool("E15 ... a later frame has all three, with the exit code",
-    has(wait_dump(snk_f, "RED", 6000), "RED") && has(wait_dump(snk_f, "exec: exit 0", 6000), "exec: exit 0"))
+  let e15a = support.check_bool("E15 a frame shows the first two bytes while the child is still alive", support.contains(d15a, "RE"))
+  let e15b = support.check_bool("E15 ... and it does NOT show the third: the output STREAMED",
+    support.lacks(d15a, "RED"))
+  let e15c = support.check_bool("E15 ... a later frame has all three, with the exit code",
+    support.contains(wait_dump(snk_f, "RED", 6000), "RED") && support.contains(wait_dump(snk_f, "exec: exit 0", 6000), "exec: exit 0"))
 
   // ---- E16: no exec actor linked — the refusal is visible, the editor lives ----
   let pg = mknx(24, 80, FIXE)
-  let snk_g = p_snk(pg)
-  let edg = p_ed(pg)
+  let snk_g = support.p_snk(pg)
+  let edg = support.p_ed(pg)
   let _qg = quiesce(snk_g, 2000)
-  keys(edg, "V@")
+  support.keys(edg, "V@")
   let d16 = wait_dump(snk_g, "exec: no exec actor linked", 3000)
-  let e16a = check_bool("E16 `V` `@` with NO exec actor linked says so in the status line",
-    has(d16, "exec: no exec actor linked"))
-  keys(edg, "\x1b")
+  let e16a = support.check_bool("E16 `V` `@` with NO exec actor linked says so in the status line",
+    support.contains(d16, "exec: no exec actor linked"))
+  support.keys(edg, "\x1b")
   let _wg = recv_after(200)
-  keys(edg, "iZ\x1b")
+  support.keys(edg, "iZ\x1b")
   let _wg2 = recv_after(300)
-  let e16b = check_str("E16 ... and the editor keeps working after the refusal (`iZ` inserts)",
-    whole(p_buf(pg)), "Z" <> FIXE)
+  let e16b = support.check_str_comma("E16 ... and the editor keeps working after the refusal (`iZ` inserts)",
+    whole(support.p_buf(pg)), "Z" <> FIXE)
 
-  keys(ede, "\x1b")
+  support.keys(ede, "\x1b")
   let _q1 = recv_after(200)
-  keys(ede, ":q!\r")
+  support.keys(ede, ":q!\r")
   let _x1 = wait_exit(snk_e, 3000)
 
     // ---- E17/E18: G4 — one `@` run = ONE undo segment in `+output` (M1.5 U1) ----
@@ -580,46 +531,46 @@ fn main() {
   // the stream, so both runs merged into one transaction and one `u`
   // emptied both (E17c's `echo B2 == 1` is exactly what went red).
   let ph = mkex(24, 80, "echo echo B2\nplain")
-  let snk_h = p_snk(ph)
-  let edh = p_ed(ph)
+  let snk_h = support.p_snk(ph)
+  let edh = support.p_ed(ph)
   let _qh = quiesce(snk_h, 500)
-  keys(edh, "V@")
+  support.keys(edh, "V@")
   let d17a = wait_dump(snk_h, "exec: exit 0", 8000)
-  let e17a = check_int("E17 first `@` run: `+output` holds the output line `echo B2`",
+  let e17a = support.check_int_comma("E17 first `@` run: `+output` holds the output line `echo B2`",
     count_sub(d17a, "row \"echo B2\""), 1)
   // U2 B: the focus is still on the FILE after run 1, so run 2 needs the
   // explicit move — then the line under it is `+output`'s `echo B2` line.
-  keys(edh, " wj")
+  support.keys(edh, " wj")
   let _q17a = recv_after(300)
-  keys(edh, "V@")
+  support.keys(edh, "V@")
   let _q17b = quiesce(snk_h, 3000)
   let d17b = sdump(snk_h)
-  let e17b = check_int("E17 second `@` run: its output `B2` is there too",
+  let e17b = support.check_int_comma("E17 second `@` run: its output `B2` is there too",
     count_sub(d17b, "row \"B2\""), 1)
-  keys(edh, "u")
+  support.keys(edh, "u")
   let _q17c = quiesce(snk_h, 1000)
   let d17c = sdump(snk_h)
-  let e17c = check_int("E17 one `u` takes back EXACTLY the second run (two segments)",
+  let e17c = support.check_int_comma("E17 one `u` takes back EXACTLY the second run (two segments)",
     count_sub(d17c, "row \"B2\""), 0)
-  let e17c2 = check_int("E17 ... and keeps the first run's output",
+  let e17c2 = support.check_int_comma("E17 ... and keeps the first run's output",
     count_sub(d17c, "row \"echo B2\""), 1)
-  keys(edh, "u")
+  support.keys(edh, "u")
   let _q17d = quiesce(snk_h, 1000)
   let d17d = sdump(snk_h)
-  let e17d = check_int("E17 ... and the second `u` takes the first run's output",
+  let e17d = support.check_int_comma("E17 ... and the second `u` takes the first run's output",
     count_sub(d17d, "row \"echo B2\""), 0)
   // E18: the exit path ignores the `+output` buffer's (now dirty-tracking)
   // transactions: the FILE buffer is clean, so `:q` must still pass.
-  keys(edh, "\x1b")
+  support.keys(edh, "\x1b")
   let _w17 = recv_after(200)
-  keys(edh, ":q\r")
+  support.keys(edh, ":q\r")
   let _x17 = wait_exit(snk_h, 3000)
-  let e18 = check_int("E18 `:q` after `@` runs exits (isout dirty never blocks)",
+  let e18 = support.check_int_comma("E18 `:q` after `@` runs exits (isout dirty never blocks)",
     sexit(snk_h), 1)
 
-  keys(p_ed(pf), "\x1b")
+  support.keys(support.p_ed(pf), "\x1b")
   let _q2 = recv_after(200)
-  keys(p_ed(pf), ":q!\r")
+  support.keys(support.p_ed(pf), ":q!\r")
   let _x2 = wait_exit(snk_f, 3000)
 
     // ---- E19/E20: U1-FIX — `ctrl+r` in `+output` with an OPEN stream txn ----
@@ -631,29 +582,29 @@ fn main() {
   // said dirty while BDirty said clean, and the next `u` answered "Already at
   // oldest change" — the streamed edit was un-undoable.
   let pi = mkex(24, 80, "printf x; printf y; sleep 2\nplain")
-  let snk_i = p_snk(pi)
-  let edi = p_ed(pi)
+  let snk_i = support.p_snk(pi)
+  let edi = support.p_ed(pi)
   let _qi = quiesce(snk_i, 500)
-  keys(edi, "V@")                      // `+output` is created BELOW (no focus steal, U2 B)
+  support.keys(edi, "V@")                      // `+output` is created BELOW (no focus steal, U2 B)
   let d19a = wait_dump(snk_i, "xy", 8000)
-  let e19a = check_bool("E19 `+output` shows the streamed chunk while the child still runs",
-    has(d19a, "xy"))
+  let e19a = support.check_bool("E19 `+output` shows the streamed chunk while the child still runs",
+    support.contains(d19a, "xy"))
   // into the live output window: `SPC w j` settles the FILE buffer the focus
   // leaves, NOT the `+output` actor — its stream txn stays OPEN, which is the
   // state E19 is about.
-  keys(edi, " wj")
+  support.keys(edi, " wj")
   let _q19a = recv_after(250)
-  keys(edi, "\x12")                    // ctrl+r: nothing to redo, txn open
+  support.keys(edi, "\x12")                    // ctrl+r: nothing to redo, txn open
   let _q19 = quiesce(snk_i, 800)
-  let e19b = check_bool("E19 ... `ctrl+r` there keeps the streamed bytes on screen",
-    has(sdump(snk_i), "xy"))
-  keys(edi, "u")                       // must undo the SETTLED stream txn
+  let e19b = support.check_bool("E19 ... `ctrl+r` there keeps the streamed bytes on screen",
+    support.contains(sdump(snk_i), "xy"))
+  support.keys(edi, "u")                       // must undo the SETTLED stream txn
   let _q19c = quiesce(snk_i, 800)
   let d19c = sdump(snk_i)
-  let e20a = check_bool("E20 ... so `u` afterwards really undoes it (no `Already at oldest change`)",
-    lacks(d19c, "Already at oldest change"))
-  let e20b = check_bool("E20 ... and the streamed `xy` is gone from `+output`",
-    lacks(d19c, "xy"))
+  let e20a = support.check_bool("E20 ... so `u` afterwards really undoes it (no `Already at oldest change`)",
+    support.lacks(d19c, "Already at oldest change"))
+  let e20b = support.check_bool("E20 ... and the streamed `xy` is gone from `+output`",
+    support.lacks(d19c, "xy"))
 
     let total = e1 + e1b + e2 + e3 + e4 + e5 + e5b + e6a + e6b + e6c + e6d +
     e7a + e7b + e8a + e8b + e8c + e9 + e10a + e10b + e11 + e12a + e12b + e12c +

@@ -9,9 +9,9 @@
 # (rename needs dir write permission), which is what this test uses.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/report.sh
 
 fail=0
-say() { printf '%s\n' "$*"; }
 
 # ---- 1. read-only dir :w: error message + buffer intact + disk unchanged --
 p=/tmp/adme-fail-ro/fail_ro.txt

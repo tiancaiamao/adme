@@ -8,6 +8,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -15,7 +16,6 @@ if ! reason=$(pty_available); then
 fi
 
 fail=0
-say() { printf '%s\n' "$*"; }
 d=$(mktemp -d /tmp/adme-c2-theme.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 tty_home_init "$d"

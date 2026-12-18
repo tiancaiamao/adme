@@ -16,10 +16,10 @@
 #       vendor/tinyactor/test/run_crash_tests.sh; nothing in the repo moves.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+. test/lib/report.sh
 root=$(pwd)
 
 fail=0
-say() { printf '%s\n' "$*"; }
 
 # 直跑 CLI 用的工具链：默认 = lock sha 安装根下的 tinyactor CLI（安装根里还有
 # tavm 等其它产物，这里要执行的是 CLI 本身；与 Makefile/scripts/adme **同源

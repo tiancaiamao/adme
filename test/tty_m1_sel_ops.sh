@@ -64,6 +64,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/driver_image.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -82,9 +84,6 @@ ROWS=24
 COLS=80
 NPHASE1=22              # key batches whose frame numbers are fixed
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m1ops.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -191,31 +190,6 @@ run_tty() {
     return 0
 }
 
-split_frames() { # $1 = blob, $2 = output prefix
-    python3 -u - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-first_frame_with() { # $1 = needle, $2 = start frame (default 1) -> number or empty
-    i=${2:-1}
-    while [ "$i" -le "$nf" ]; do
-        if grep -qF -- "$1" "$d/f$i"; then printf '%s\n' "$i"; return 0; fi
-        i=$((i + 1))
-    done
-    return 1
-}
-
 last_frame_with() { # $1 = needle -> highest frame number carrying it
     i=$nf
     while [ "$i" -ge 1 ]; do
@@ -236,44 +210,6 @@ first_frame_lacking() { # $1 = needle, $2 = start frame -> number or empty
 
 count_str() { # $1 = frame no, $2 = needle -> number of occurrences
     grep -oF -- "$2" "$d/f$1" | wc -l | tr -d ' '
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        ok "$3: '$2' on screen (f$1)"
-    else
-        bad "$3: '$2' missing from f$1"
-        LC_ALL=C tail -c 200 "$d/f$1" | od -c | head -6
-    fi
-}
-
-frame_lacks() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/f$1"; then
-        bad "$3: '$2' is on screen (f$1) but must not be"
-        LC_ALL=C tail -c 200 "$d/f$1" | od -c | head -6
-    else
-        ok "$3: no '$2' on screen (f$1)"
-    fi
-}
-
-frame_same() { # $1 $2 = frame nos, $3 = label
-    if cmp -s "$d/f$1" "$d/f$2"; then
-        ok "$3: f$1 and f$2 are byte-identical"
-    else
-        bad "$3: f$1 and f$2 differ"
-        cmp "$d/f$1" "$d/f$2" 2>&1 | head -2
-    fi
-}
-
-frame_caret() { # $1 = frame no, $2 = expected CUP, $3 = label
-    printf '%s\x1b[?25h' "$2" > "$d/want.cup"
-    n=$(wc -c < "$d/want.cup" | tr -d ' ')
-    tail -c "$n" "$d/f$1" > "$d/got.cup"
-    if cmp -s "$d/got.cup" "$d/want.cup"; then
-        ok "$3: caret CUP $2 (f$1)"
-    else
-        bad "$3: caret CUP != $2 in f$1 — got $(LC_ALL=C od -c "$d/got.cup" | head -1)"
-    fi
 }
 
 check_count() { # $1 = frame no, $2 = needle, $3 = want, $4 = label
@@ -301,89 +237,89 @@ if run_tty; then
         fi
 
         # ---------------- phase 1: d / u / x / V d / c ----------------
-        frame_has 1 "NORMAL $d/s.txt" "f1 first draw (header names the file, NORMAL)"
-        frame_has 1 "hello world" "f1 the first line is on screen"
-        frame_has 1 "third line" "f1 ... and so is the last"
-        frame_lacks 1 "$DOT_SGR" "f1 nothing is selected"
-        frame_lacks 1 "+output" "f1 +output does not exist yet"
+        frame_has "$d/f1" "NORMAL $d/s.txt" "f1 first draw (header names the file, NORMAL)"
+        frame_has "$d/f1" "hello world" "f1 the first line is on screen"
+        frame_has "$d/f1" "third line" "f1 ... and so is the last"
+        frame_lacks "$d/f1" "$DOT_SGR" "f1 nothing is selected"
+        frame_lacks "$d/f1" "+output" "f1 +output does not exist yet"
 
-        frame_caret 2 "${ESC}[2;4H" "f2 'l' moved the caret (a motion alone selects nothing)"
-        frame_lacks 2 "$DOT_SGR" "f2 ... no dot run"
+        frame_caret "$d/f2" "${ESC}[2;4H" "f2 'l' moved the caret (a motion alone selects nothing)"
+        frame_lacks "$d/f2" "$DOT_SGR" "f2 ... no dot run"
 
-        frame_has 3 "hllo world" "f3 'd' deleted exactly one character"
-        frame_lacks 3 "hello world" "f3 ... and only that one (the rest of the line is intact)"
-        frame_lacks 3 "$DOT_SGR" "f3 ... no dot run survives the operation"
-        frame_caret 3 "${ESC}[2;4H" "f3 ... the caret stays at the deletion point"
+        frame_has "$d/f3" "hllo world" "f3 'd' deleted exactly one character"
+        frame_lacks "$d/f3" "hello world" "f3 ... and only that one (the rest of the line is intact)"
+        frame_lacks "$d/f3" "$DOT_SGR" "f3 ... no dot run survives the operation"
+        frame_caret "$d/f3" "${ESC}[2;4H" "f3 ... the caret stays at the deletion point"
 
-        frame_has 4 "hello world" "f4 'u' put the character back"
-        frame_same 3 5 "f5 'x' is an ALIAS: it draws the same bytes as 'd'"
-        frame_same 4 6 "f6 'u' after 'x' is the symmetric frame of f4"
+        frame_has "$d/f4" "hello world" "f4 'u' put the character back"
+        frame_same "$d/f3" "$d/f5" "f5 'x' is an ALIAS: it draws the same bytes as 'd'"
+        frame_same "$d/f4" "$d/f6" "f6 'u' after 'x' is the symmetric frame of f4"
 
-        frame_has 7 "${DOT}hello world${RST}" "f7 'V' dotted exactly the whole line"
-        frame_lacks 8 "hello world" "f8 'V d' removed the line from the screen"
-        frame_has 8 "second line" "f8 ... the next line took its place"
-        frame_lacks 8 "$DOT_SGR" "f8 ... and the dot run is gone"
-        frame_has 9 "hello world" "f9 'u' brought the line back"
-        frame_lacks 9 "$DOT_SGR" "f9 ... with no selection left"
+        frame_has "$d/f7" "${DOT}hello world${RST}" "f7 'V' dotted exactly the whole line"
+        frame_lacks "$d/f8" "hello world" "f8 'V d' removed the line from the screen"
+        frame_has "$d/f8" "second line" "f8 ... the next line took its place"
+        frame_lacks "$d/f8" "$DOT_SGR" "f8 ... and the dot run is gone"
+        frame_has "$d/f9" "hello world" "f9 'u' brought the line back"
+        frame_lacks "$d/f9" "$DOT_SGR" "f9 ... with no selection left"
 
-        frame_has 10 "INSERT $d/s.txt" "f10 'c' on an empty selection entered INSERT"
-        frame_has 10 "ello world" "f10 ... after deleting exactly one character"
-        frame_lacks 10 "hello world" "f10 ... (only the first one)"
-        frame_has 11 "Qello world" "f11 the typed byte landed at the deletion point"
-        frame_has 12 "NORMAL $d/s.txt" "f12 Esc left INSERT"
-        frame_has 13 "hello world" "f13 ONE 'u' restored the delete AND the typed byte"
-        frame_lacks 13 "Qello" "f13 ... both halves are gone (they were one transaction)"
+        frame_has "$d/f10" "INSERT $d/s.txt" "f10 'c' on an empty selection entered INSERT"
+        frame_has "$d/f10" "ello world" "f10 ... after deleting exactly one character"
+        frame_lacks "$d/f10" "hello world" "f10 ... (only the first one)"
+        frame_has "$d/f11" "Qello world" "f11 the typed byte landed at the deletion point"
+        frame_has "$d/f12" "NORMAL $d/s.txt" "f12 Esc left INSERT"
+        frame_has "$d/f13" "hello world" "f13 ONE 'u' restored the delete AND the typed byte"
+        frame_lacks "$d/f13" "Qello" "f13 ... both halves are gone (they were one transaction)"
 
         # v l l d: a charwise selection GROWS on screen, then it deletes
-        frame_has 14 "${DOT}h${BASE}" "f14 'v' dotted exactly the character under the cursor"
-        frame_has 14 "NORMAL $d/s.txt" "f14 ... and stayed in NORMAL (a pending operator only)"
-        frame_has 15 "${DOT}he${BASE}" "f15 'l' grew the dot run to two characters"
-        frame_has 16 "${DOT}hel${BASE}" "f16 a second 'l' grew it to three"
-        frame_has 17 "lo world" "f17 'd' deleted exactly the three selected characters"
-        frame_lacks 17 "hello world" "f17 ... and the screen line got shorter"
-        frame_lacks 17 "$DOT_SGR" "f17 ... with the dot run gone"
-        frame_caret 17 "${ESC}[2;3H" "f17 ... and the caret at the deletion start"
-        frame_has 18 "hello world" "f18 ONE 'u' put all three characters back"
-        frame_lacks 18 "$DOT_SGR" "f18 ... with no selection left"
+        frame_has "$d/f14" "${DOT}h${BASE}" "f14 'v' dotted exactly the character under the cursor"
+        frame_has "$d/f14" "NORMAL $d/s.txt" "f14 ... and stayed in NORMAL (a pending operator only)"
+        frame_has "$d/f15" "${DOT}he${BASE}" "f15 'l' grew the dot run to two characters"
+        frame_has "$d/f16" "${DOT}hel${BASE}" "f16 a second 'l' grew it to three"
+        frame_has "$d/f17" "lo world" "f17 'd' deleted exactly the three selected characters"
+        frame_lacks "$d/f17" "hello world" "f17 ... and the screen line got shorter"
+        frame_lacks "$d/f17" "$DOT_SGR" "f17 ... with the dot run gone"
+        frame_caret "$d/f17" "${ESC}[2;3H" "f17 ... and the caret at the deletion start"
+        frame_has "$d/f18" "hello world" "f18 ONE 'u' put all three characters back"
+        frame_lacks "$d/f18" "$DOT_SGR" "f18 ... with no selection left"
 
         # V c: the line goes (with its newline) and INSERT starts there
-        frame_has 19 "${DOT}hello world${RST}" "f19 'V' dotted exactly the whole line"
-        frame_has 20 "INSERT $d/s.txt" "f20 'V c' deleted the line and entered INSERT"
-        frame_lacks 20 "hello world" "f20 ... the line is on screen no longer"
-        frame_has 20 "second line" "f20 ... the next line moved up into row 1"
+        frame_has "$d/f19" "${DOT}hello world${RST}" "f19 'V' dotted exactly the whole line"
+        frame_has "$d/f20" "INSERT $d/s.txt" "f20 'V c' deleted the line and entered INSERT"
+        frame_lacks "$d/f20" "hello world" "f20 ... the line is on screen no longer"
+        frame_has "$d/f20" "second line" "f20 ... the next line moved up into row 1"
         # The typed marker is FOUR bytes on purpose: a single byte would also
         # match the random mktemp suffix in the header path and make the
         # `frame_lacks` below vacuously red.
-        frame_has 21 "xyzw" "f21 the typed bytes landed on the emptied line"
-        frame_lacks 21 "hello world" "f21 ... which is still empty of the old text"
-        frame_has 22 "NORMAL $d/s.txt" "f22 Esc left INSERT"
-        frame_has 22 "xyzw" "f22 ... and kept the typed bytes"
-        frame_has 23 "hello world" "f23 ONE 'u' restored the line AND dropped the typed bytes"
-        frame_lacks 23 "xyzw" "f23 ... both halves are gone (they were one transaction)"
+        frame_has "$d/f21" "xyzw" "f21 the typed bytes landed on the emptied line"
+        frame_lacks "$d/f21" "hello world" "f21 ... which is still empty of the old text"
+        frame_has "$d/f22" "NORMAL $d/s.txt" "f22 Esc left INSERT"
+        frame_has "$d/f22" "xyzw" "f22 ... and kept the typed bytes"
+        frame_has "$d/f23" "hello world" "f23 ONE 'u' restored the line AND dropped the typed bytes"
+        frame_lacks "$d/f23" "xyzw" "f23 ... both halves are gone (they were one transaction)"
 
         # ---------------- phase 2: :kill on a real child ----------------
         # Frame numbering is the child's to decide (its chunks and the exit each
         # draw), so every claim below is anchored on a SEARCH, not an index:
         # `re` (the re-show) is the only frame carrying "o1", and the close is
         # the first frame after the kill with no "+output" on screen at all.
-        if m=$(first_frame_with "+output"); then
+        if m=$(first_frame_with "$d/f" "+output"); then
             ok "f$m 0x0f ran the script: +output exists"
-            frame_has "$m" "NORMAL $d/s.txt [1/2]" "f$m ... below the file window, and the FILE keeps the focus (U2 B)"
+            frame_has "$d/f$m" "NORMAL $d/s.txt [1/2]" "f$m ... below the file window, and the FILE keeps the focus (U2 B)"
             check_count "$m" 'AA' 2 "f$m the child's first chunk is in the pane (AA twice: the line + the row)"
-            if k=$(first_frame_with "exec: killed"); then
+            if k=$(first_frame_with "$d/f" "exec: killed"); then
                 ok "f$k ':kill' reached the status line"
-                frame_has "$k" "+output" "f$k ... the output window is still there (a kill keeps windows)"
+                frame_has "$d/f$k" "+output" "f$k ... the output window is still there (a kill keeps windows)"
                 if aft=$(last_frame_with "+output"); then :
                 fi
                 if re=$(last_frame_with "o1"); then
                     ok "f$re the next append RE-SHOWED the window closed by 'SPC w c'"
-                    frame_has "$re" "NORMAL $d/s.txt [1/2]" "f$re ... as the second window again, without stealing the focus (U2 B)"
-                    frame_has "$re" 'AA' "f$re ... with the text the child put there BEFORE the close"
-                    frame_has "$re" 'o1' "f$re ... and the new append"
+                    frame_has "$d/f$re" "NORMAL $d/s.txt [1/2]" "f$re ... as the second window again, without stealing the focus (U2 B)"
+                    frame_has "$d/f$re" 'AA' "f$re ... with the text the child put there BEFORE the close"
+                    frame_has "$d/f$re" 'o1' "f$re ... and the new append"
                     if s=$(first_frame_lacking '+output' $((k + 1))); then
                         ok "f$s 'SPC w c' closed the focus window (no '+output' left on screen)"
-                        frame_has "$s" "third line" "f$s ... the file window has the full body back"
-                        frame_lacks "$s" "$DOT_SGR" "f$s ... and it is a plain window (no dot run)"
+                        frame_has "$d/f$s" "third line" "f$s ... the file window has the full body back"
+                        frame_lacks "$d/f$s" "$DOT_SGR" "f$s ... and it is a plain window (no dot run)"
                         if [ "$s" -lt "$re" ]; then
                             ok "'SPC w c' hid the window BEFORE the re-show (f$s < f$re)"
                         else
@@ -398,7 +334,7 @@ if run_tty; then
                     if [ "$s" -gt "$((k + 1))" ]; then
                         check_count "$((s - 1))" 'ZZ' 0 \
                             "f$((s - 1)) 5.5s after the kill the 2nd chunk is STILL absent (the tree was TERMed, not awaited)"
-                        frame_has "$((s - 1))" "exec: killed" "f$((s - 1)) ... the status line still says killed, never exit 0"
+                        frame_has "$d/f$((s - 1))" "exec: killed" "f$((s - 1)) ... the status line still says killed, never exit 0"
                     fi
                 else
                     bad "no frame shows 'o1': closing +output threw its buffer away"
@@ -409,7 +345,7 @@ if run_tty; then
         else
             bad "no frame shows '+output': the script never ran"
         fi
-        if [ -z "$(first_frame_with 'exec: exit 0')" ]; then
+        if [ -z "$(first_frame_with "$d/f" 'exec: exit 0')" ]; then
             ok "no frame ever claims 'exec: exit 0' (a killed child is never faked green)"
         else
             bad "a frame shows 'exec: exit 0': the killed child's code was faked"

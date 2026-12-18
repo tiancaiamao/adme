@@ -36,6 +36,7 @@
 import "adme:app/exec"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type SlurpRes { Slurp(text: String, code: Int) }
 
 fn slurp_text(r) { match r { Slurp(t, _) -> t } }
@@ -50,40 +51,6 @@ const BIGLINES = 4000
 const BIGBYTES = 204000
 
 // ---- checks (tab_test / m1_win_test convention) ----
-
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> ": got "
-      <> str.from_int(got) <> ", want " <> str.from_int(want))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_str(label, got, want) {
-  let pass = str.eq(got, want)
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label <> " (strings differ)")
-    print("---- got ----")
-    print(got)
-    print("---- want ----")
-    print(want)
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_bool(label, pass) {
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if pass { 1 } else { 0 }
-}
 
 // ---- the caller side: one request, gather the notes ----
 
@@ -135,19 +102,6 @@ fn n_lines_from(s, i, n) {
   }
 }
 
-// has_sub: plain substring test (same helper b4_keys_test uses).
-fn has_sub(txt, sub) { has_sub_at(txt, sub, 0) }
-
-fn has_sub_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { has_sub_at(txt, sub, i + 1) }
-    }
-  }
-}
-
 fn main() {
   // start() returns the ExecLink (pid + this VM's kill-flag path, M1.1-FIX1);
   // these tests talk to the actor directly, so they need the pid half.
@@ -155,25 +109,25 @@ fn main() {
 
   // ---- E1: the plain case ----
   let a = slurp(ex, "printf hi", exec.XAppend)
-  let t1 = check_str("E1 stdout reaches the caller", slurp_text(a), "hi")
-  let t2 = check_int("E1 a successful child reports code 0", slurp_code(a), 0)
+  let t1 = support.check_str_dump("E1 stdout reaches the caller", slurp_text(a), "hi")
+  let t2 = support.check_int_comma("E1 a successful child reports code 0", slurp_code(a), 0)
 
   // ---- E2: a multi-line request is ONE script (§4.7.1) ----
   // A fresh sh per line would lose `x` on line 2 and print "".
   let b = slurp(ex, "x=XY\nprintf %s $x", exec.XAppend)
-  let t3 = check_str("E2 a multi-line request is ONE script (line 1's variable is visible on line 2)", slurp_text(b), "XY")
-  let t4 = check_int("E2 ... and it exits 0", slurp_code(b), 0)
+  let t3 = support.check_str_dump("E2 a multi-line request is ONE script (line 1's variable is visible on line 2)", slurp_text(b), "XY")
+  let t4 = support.check_int_comma("E2 ... and it exits 0", slurp_code(b), 0)
 
   // ---- E3: the child's own code is reported ----
   let c = slurp(ex, "exit 3", exec.XAppend)
-  let t5 = check_str("E3 a child that fails silently prints nothing", slurp_text(c), "")
-  let t6 = check_int("E3 ... and its exit code 3 is reported, not 'no output'", slurp_code(c), 3)
+  let t5 = support.check_str_dump("E3 a child that fails silently prints nothing", slurp_text(c), "")
+  let t6 = support.check_int_comma("E3 ... and its exit code 3 is reported, not 'no output'", slurp_code(c), 3)
 
   // ---- E4: XReplace is shaped but NOT implemented (§4.7.2's replace row) ----
   let d = slurp(ex, "printf NEVER", exec.XReplace)
-  let t7 = check_int("E4 XReplace answers an error instead of running the child", slurp_code(d), -2)
-  let t8 = check_bool("E4 ... and the error names M1-T4 (the task that implements it)",
-    has_sub(slurp_text(d), "M1-T4"))
+  let t7 = support.check_int_comma("E4 XReplace answers an error instead of running the child", slurp_code(d), -2)
+  let t8 = support.check_bool("E4 ... and the error names M1-T4 (the task that implements it)",
+    support.contains(slurp_text(d), "M1-T4"))
   // The child is never started: the answer is ONE error note and then silence.
   // A "starts anyway" implementation would have streamed the child's output
   // (note 1 would be ExecOut("NEVER"), which is why the code check above and
@@ -181,13 +135,13 @@ fn main() {
   send(ex, exec.ExecReq("printf NEVER", "", exec.XReplace, self()))
   let x1 = wait_note(2000)
   let x2 = wait_note(400)
-  let t9 = check_bool("E4 ... one error note, then silence (nothing was started, nothing streamed)",
-    has_sub(x1, "err:") && str.eq(x2, "<timeout>"))
+  let t9 = support.check_bool("E4 ... one error note, then silence (nothing was started, nothing streamed)",
+    support.contains(x1, "err:") && str.eq(x2, "<timeout>"))
 
   // ---- E5: stderr is merged by the CHILD (§4.7.2, append row) ----
   let e = slurp(ex, "printf O1; printf E1 1>&2; printf O2", exec.XAppend)
-  let t10 = check_str("E5 stderr is merged child-side, in order, on the one pipe", slurp_text(e), "O1E1O2")
-  let t11 = check_int("E5 ... with code 0", slurp_code(e), 0)
+  let t10 = support.check_str_dump("E5 stderr is merged child-side, in order, on the one pipe", slurp_text(e), "O1E1O2")
+  let t11 = support.check_int_comma("E5 ... with code 0", slurp_code(e), 0)
 
   // ---- E6: streaming ----
   send(ex, exec.ExecReq("printf S1; sleep 1; printf S2", "", exec.XAppend, self()))
@@ -195,11 +149,11 @@ fn main() {
   let mid = recv_after(600)
   let n2 = wait_note(5000)
   let n3 = wait_note(5000)
-  let t12 = check_str("E6 the first chunk is out while the child is still alive", n1, "out:S1")
-  let t13 = check_bool("E6 ... and 600ms later nothing else was ready: the child had NOT exited yet",
+  let t12 = support.check_str_dump("E6 the first chunk is out while the child is still alive", n1, "out:S1")
+  let t13 = support.check_bool("E6 ... and 600ms later nothing else was ready: the child had NOT exited yet",
     null?(mid))
-  let t14 = check_str("E6 ... the second chunk arrives as its own note, not glued to the first", n2, "out:S2")
-  let t15 = check_str("E6 ... then the code, after the pipe reached EOF", n3, "exit:0")
+  let t14 = support.check_str_dump("E6 ... the second chunk arrives as its own note, not glued to the first", n2, "out:S2")
+  let t15 = support.check_str_dump("E6 ... then the code, after the pipe reached EOF", n3, "exit:0")
 
   // ---- E7: serialization (the mailbox IS the queue) ----
   send(ex, exec.ExecReq("printf QA; sleep 1; printf QB", "", exec.XAppend, self()))
@@ -210,27 +164,27 @@ fn main() {
   let a3 = wait_note(5000)
   let a4 = wait_note(5000)
   let a5 = wait_note(5000)
-  let t16 = check_str("E7 the first request's chunk is out first", a1, "out:QA")
-  let t17 = check_bool("E7 ... with nothing else ready 600ms later (the queued request has not run)",
+  let t16 = support.check_str_dump("E7 the first request's chunk is out first", a1, "out:QA")
+  let t17 = support.check_bool("E7 ... with nothing else ready 600ms later (the queued request has not run)",
     null?(qmid))
-  let t18 = check_str("E7 ... its tail, then its code", a2 <> "/" <> a3, "out:QB/exit:0")
-  let t19 = check_str("E7 then the QUEUED request runs, and only then: QC, exit 0",
+  let t18 = support.check_str_dump("E7 ... its tail, then its code", a2 <> "/" <> a3, "out:QB/exit:0")
+  let t19 = support.check_str_dump("E7 then the QUEUED request runs, and only then: QC, exit 0",
     a4 <> "/" <> a5, "out:QC/exit:0")
 
   // ---- E8: a big output arrives complete (acceptance 4) ----
   let g = slurp(ex, "awk 'BEGIN{for(i=0;i<4000;i++)print \"0123456789012345678901234567890123456789ABCDEFGHIJ\"}'", exec.XAppend)
   let gt = slurp_text(g)
-  let t19b = check_int("E8 ~200KB arrives byte-complete (no lost last chunk)", str.length(gt), BIGBYTES)
-  let t20 = check_int("E8 ... all 4000 lines", n_lines(gt), BIGLINES)
-  let t21 = check_str("E8 ... and the LAST line is the expected one (the tail is not truncated)",
+  let t19b = support.check_int_comma("E8 ~200KB arrives byte-complete (no lost last chunk)", str.length(gt), BIGBYTES)
+  let t20 = support.check_int_comma("E8 ... all 4000 lines", n_lines(gt), BIGLINES)
+  let t21 = support.check_str_dump("E8 ... and the LAST line is the expected one (the tail is not truncated)",
     str.substr(gt, str.length(gt) - (str.length(PAT) + 1), str.length(PAT) + 1),
     PAT <> "\n")
-  let t22 = check_int("E8 ... exit code 0 (drain-then-wait, not wait-then-drain)", slurp_code(g), 0)
+  let t22 = support.check_int_comma("E8 ... exit code 0 (drain-then-wait, not wait-then-drain)", slurp_code(g), 0)
 
   // ---- E9: no state survives a request ----
   let h = slurp(ex, "printf hi", exec.XAppend)
-  let t23 = check_str("E9 the actor keeps no state between requests", slurp_text(h), "hi")
-  let t24 = check_int("E9 ... and still reports the code", slurp_code(h), 0)
+  let t23 = support.check_str_dump("E9 the actor keeps no state between requests", slurp_text(h), "hi")
+  let t24 = support.check_int_comma("E9 ... and still reports the code", slurp_code(h), 0)
 
   // E8's first check is t19b, NOT t19: its old name shadowed E7's fourth check
   // ("... the QUEUED request runs, and only then"), which then dropped out of

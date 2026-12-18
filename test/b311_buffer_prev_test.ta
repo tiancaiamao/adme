@@ -62,23 +62,13 @@ fn mk(txt, path, cfg) {
   let snk = spawn(fn { sink("", 0) })
   cons(b, cons(snk, cons(editor.start_syntax_cfg(b, snk, path, 0, 24, 80, syntax.off(), cfg, "", ""), nil)))
 }
-fn pbuf(p) { car(p) }
-fn psnk(p) { car(cdr(p)) }
-fn ped(p) { car(cdr(cdr(p))) }
-fn keys(ed, s) { send(ed, editor.Bytes(s)) }
-fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
-fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn fwid(ed) { sn_focus(snap(ed)) }
-fn infos(ed) { sn_wins(snap(ed)) }
-fn body(ed) { let s = snap(ed); whole(wr_bufs(find_info(sn_wins(s), sn_focus(s)))) }
-fn iw(r) { wr_wid(r) }
+fn fwid(ed) { support.sn_focus(support.snap(ed)) }
+fn infos(ed) { support.sn_wins(support.snap(ed)) }
+fn body(ed) { let s = support.snap(ed); whole(support.wr_bufs(find_info(support.sn_wins(s), support.sn_focus(s)))) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
-    cons(r, t) -> if iw(r) == wid { r } else { find_info(t, wid) }
+    cons(r, t) -> if support.wr_wid(r) == wid { r } else { find_info(t, wid) }
   }
 }
 fn whole(pid) {
@@ -94,7 +84,7 @@ fn whole(pid) {
 fn wids(rs) {
   match rs {
     nil -> ""
-    cons(r, t) -> str.from_int(iw(r)) <> "," <> wids(t)
+    cons(r, t) -> str.from_int(support.wr_wid(r)) <> "," <> wids(t)
   }
 }
 
@@ -116,43 +106,43 @@ fn parse_case() {
 // then b p returns to the same buffer. The focus wid and layout never change.
 fn prev_case() {
   let p = mk(TEXT, PF, keyscfg.from_text(CFG))
-  let ed = ped(p)
-  let snk = psnk(p)
+  let ed = support.p_snk(p)
+  let snk = support.p_ed(p)
   let _q = quiesce(snk, 500)
   let f0 = fwid(ed)
 
-  keys(ed, " bc")
+  support.keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
   let rows = infos(ed)
   let f01 = support.ck_int("B1 b c created no second window", list.length(rows), 1)
   let f02 = support.ck("B2 b c displays the scratch in the focused window", body(ed) == "" && fwid(ed) == f0)
 
-  keys(ed, " bp")
+  support.keys(ed, " bp")
   let _q2 = quiesce(snk, 500)
   let f03 = support.ck_str_bracket("B3 user b p walks to the previous CREATED buffer", body(ed), TEXT)
   let f04 = support.ck("B4 previous buffer is the original file, same window", fwid(ed) == f0)
 
-  keys(ed, " bp")
+  support.keys(ed, " bp")
   let _q3 = quiesce(snk, 500)
   let f05 = support.ck_str_bracket("B5 user b p wraps from the first to the last", body(ed), "")
 
-  keys(ed, " bn")
+  support.keys(ed, " bn")
   let _q4 = quiesce(snk, 500)
   let f06 = support.ck_str_bracket("B6 b n from the last wraps to the first", body(ed), TEXT)
-  keys(ed, " bp")
+  support.keys(ed, " bp")
   let _q5 = quiesce(snk, 500)
   let f07 = support.ck_str_bracket("B7 b n then b p returns to the scratch", body(ed), "")
 
   let f08 = support.ck_int("B8 b p created no window", list.length(infos(ed)), 1)
   let f09 = support.ck_str_bracket("B9 b p changed no layout", wids(infos(ed)), wids(rows))
-  keys(ed, " b1")
+  support.keys(ed, " b1")
   let _q6 = quiesce(snk, 500)
   let f10 = support.ck_str_bracket("B10 SPC b 1 displays the first buffer", body(ed), TEXT)
   let f10b = support.ck("B10b numbered display kept the focus", fwid(ed) == f0)
-  keys(ed, " bp")
+  support.keys(ed, " bp")
   let _q7 = quiesce(snk, 500)
   let f12 = support.ck_str_bracket("B12 b p wraps back from the first buffer", body(ed), "")
-  let f13 = support.ck_str_bracket("B13 the file was not edited", whole(pbuf(p)), TEXT)
+  let f13 = support.ck_str_bracket("B13 the file was not edited", whole(support.p_buf(p)), TEXT)
   f01 + f02 + f03 + f04 + f05 + f06 + f07 + f08 + f09 + f10 + f10b + f12 + f13
 }
 
@@ -160,16 +150,16 @@ fn prev_case() {
 // path and SPC b 1 keeps working.
 fn no_default_case() {
   let p = mk(TEXT, PN, keyscfg.empty())
-  let ed = ped(p)
-  let snk = psnk(p)
+  let ed = support.p_snk(p)
+  let snk = support.p_ed(p)
   let _q = quiesce(snk, 500)
   let before = fwid(ed)
-  keys(ed, " bp")
+  support.keys(ed, " bp")
   let _q1 = quiesce(snk, 500)
   let f1 = support.ck_int("D1 no config: b p creates no window", list.length(infos(ed)), 1)
   let f2 = support.ck_int("D2 no config: focus is unchanged", fwid(ed), before)
   let f3 = support.ck_str_bracket("D3 no config: body is unchanged", body(ed), TEXT)
-  keys(ed, " b1")
+  support.keys(ed, " b1")
   let _q2 = quiesce(snk, 500)
   let f4 = support.ck_str_bracket("D4 SPC b 1 still displays the first buffer", body(ed), TEXT)
   let f5 = support.ck("D5 SPC b 1 kept the focus", fwid(ed) == before)

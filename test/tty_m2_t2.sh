@@ -29,6 +29,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
+. test/lib/frames.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -38,9 +40,6 @@ fi
 ROWS=24
 COLS=80
 fail=0
-say() { printf '%s\n' "$*"; }
-ok() { say "PASS $*"; }
-bad() { say "FAIL $*"; fail=1; }
 
 d=$(mktemp -d /tmp/adme-m2t2.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
@@ -57,52 +56,6 @@ n_leave=$(wc -c < "$d/leave.seq" | tr -d ' ')
 # fixture: line 1 is a real command (for `!`), lines 2-4 are plain markers.
 # `:2d` deletes aa2 (4 bytes); `:2a`/`:2i` then insert around line 2 = bb3.
 printf 'printf HH1\naa2\nbb3\ncc4\n' > "$d/f.txt" || exit 1
-
-split_frames() { # $1 = blob, $2 = output prefix; prints the frame count
-    python3 - "$1" "$2" <<'PY'
-import sys
-blob = open(sys.argv[1], 'rb').read()
-marker = b"\x1b[?25h"
-parts = blob.split(marker)
-if not parts or parts[-1] != b"":
-    sys.stderr.write("split_frames: blob does not end with the frame marker\n")
-    sys.exit(1)
-body = parts[:-1]
-for n, p in enumerate(body, 1):
-    open("%s%d" % (sys.argv[2], n), 'wb').write(p + marker)
-print(len(body))
-PY
-}
-
-frame_of() { # $1 = needle -> 1-based index of the FIRST frame holding it ("" if none)
-    n=1
-    while [ -f "$d/t.f$n" ]; do
-        if grep -qF -- "$1" "$d/t.f$n"; then printf '%s' "$n"; return 0; fi
-        n=$((n + 1))
-    done
-    printf ''
-}
-
-frame_has() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/t.f$1"; then
-        ok "$3: '$2' on screen (frame $1)"
-    else
-        bad "$3: '$2' missing from frame $1"
-        LC_ALL=C tail -c 200 "$d/t.f$1" 2>/dev/null | od -c | head -4
-    fi
-}
-
-frame_lacks() { # $1 = frame no, $2 = needle, $3 = label
-    if grep -qF -- "$2" "$d/t.f$1"; then
-        bad "$3: '$2' is on frame $1 but must not be"
-    else
-        ok "$3: no '$2' on frame $1"
-    fi
-}
-
-cnt() { # $1 = frame no, $2 = needle -> occurrences
-    grep -o -F -- "$2" "$d/t.f$1" 2>/dev/null | wc -l | tr -d ' '
-}
 
 bpos() { # $1 = frame no, $2 = needle -> byte offset of its first occurrence
     grep -b -o -m1 -F -- "$2" "$d/t.f$1" 2>/dev/null | head -1 | cut -d: -f1
@@ -164,20 +117,20 @@ else
 fi
 
 # ---- d: the deletion is a SCREEN fact, not just a buffer mutation ----
-fd=$(frame_of 'd: 4 bytes')
+fd=$(frame_of "$d/t.f" 'd: 4 bytes')
 if [ -n "$fd" ]; then
     ok "d: the verb's message reached the message row (frame $fd)"
-    frame_has "$fd" 'bb3' 'd'
-    frame_lacks "$fd" 'aa2' 'd'
+    frame_has "$d/t.f$fd" 'bb3' 'd'
+    frame_lacks "$d/t.f$fd" 'aa2' 'd'
 else
     bad "d: 'd: 4 bytes' never appeared in the frame stream"
 fi
 
 # ---- a: the new line is drawn BELOW the addressed line ----
-fa=$(frame_of 'ZZ9')
+fa=$(frame_of "$d/t.f" 'ZZ9')
 if [ -n "$fa" ]; then
     ok "a: the inserted text is on screen (frame $fa)"
-    frame_has "$fa" 'a: 4 bytes' 'a'
+    frame_has "$d/t.f$fa" 'a: 4 bytes' 'a'
     pa_bb=$(bpos "$fa" 'bb3')
     pa_zz=$(bpos "$fa" 'ZZ9')
     if [ -n "$pa_bb" ] && [ -n "$pa_zz" ] && [ "$pa_bb" -lt "$pa_zz" ]; then
@@ -190,10 +143,10 @@ else
 fi
 
 # ---- i: and ABOVE it (the only difference between a and i on screen) ----
-fi_=$(frame_of 'YY8')
+fi_=$(frame_of "$d/t.f" 'YY8')
 if [ -n "$fi_" ]; then
     ok "i: the inserted text is on screen (frame $fi_)"
-    frame_has "$fi_" 'i: 4 bytes' 'i'
+    frame_has "$d/t.f$fi_" 'i: 4 bytes' 'i'
     pi_yy=$(bpos "$fi_" 'YY8')
     pi_bb=$(bpos "$fi_" 'bb3')
     if [ -n "$pi_yy" ] && [ -n "$pi_bb" ] && [ "$pi_yy" -lt "$pi_bb" ]; then
@@ -206,11 +159,11 @@ else
 fi
 
 # ---- p: the line is drawn twice (file pane + the +output pane) ----
-fp=$(frame_of 'p: 11 bytes')
+fp=$(frame_of "$d/t.f" 'p: 11 bytes')
 if [ -n "$fp" ]; then
     ok "p: the verb's byte count reached the message row (frame $fp)"
-    frame_has "$fp" '+output' 'p'
-    np=$(cnt "$fp" 'printf HH1')
+    frame_has "$d/t.f$fp" '+output' 'p'
+    np=$(cnt "$d/t.f$fp" 'printf HH1')
     if [ "$np" -ge 2 ]; then
         ok "p: 'printf HH1' is drawn $np times (file row + +output row)"
     else
@@ -221,10 +174,10 @@ else
 fi
 
 # ---- !: the line's text ran as a command: HH1 appears a SECOND time ----
-fx=$(frame_of 'exec: exit 0')
+fx=$(frame_of "$d/t.f" 'exec: exit 0')
 if [ -n "$fx" ]; then
     ok "!: the exit code reached the message row (frame $fx)"
-    nx=$(cnt "$fx" 'HH1')
+    nx=$(cnt "$d/t.f$fx" 'HH1')
     if [ "$nx" -ge 2 ]; then
         ok "!: 'HH1' is on screen $nx times (the command row + the command's output)"
     else

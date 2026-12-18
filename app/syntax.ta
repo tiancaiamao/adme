@@ -24,6 +24,7 @@ import "adme:app/view"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+import "tinyactor:lib/str"
 import "tinyactor:lib/time"
 import "adme:lib/ts"
 import "tinyactor:lib/option"
@@ -442,7 +443,7 @@ pub fn runs_from_context(caps, lines, base, vlen, top, cols) {
     // ts_query_cursor_next_capture() emits captures in document order. Use a
     // single forward sweep when that holds; fall back to per-capture lookup
     // for any out-of-order result so later-wins still follows capture order.
-    let rs = if caps_sorted(cs) == 1 { runs_by_line(sp, cs) }
+    let rs = if caps_sorted_from(0, cs) == 1 { runs_by_line(sp, cs) }
              else { runs_of_caps_spans(cs, sp) }
     merge_runs(clip_all(rs, cols))
   }
@@ -469,13 +470,8 @@ fn line_spans_at(lines, off, no, acc) {
   }
 }
 
-fn caps_sorted(cs) {
-  match cs {
-    nil -> 1
-    cons(Cap(s, _, _), rest) -> caps_sorted_from(s, rest)
-  }
-}
-
+// prev starts at 0: capture starts are byte offsets, so the first compare is
+// always true and the empty list is sorted.
 fn caps_sorted_from(prev, cs) {
   match cs {
     nil -> 1

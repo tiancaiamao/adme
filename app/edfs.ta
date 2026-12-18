@@ -68,18 +68,21 @@ fn fs_put_focus(tr, fw, bu, ls, d, t, wio, pa, dy, cf, sl, ae) {
   win.put(tr, fw, edstate.win_refresh(tr, fw, bu, edstate.out_mirror(ls, wio), d, t, wio, pa, dy, cf, sl, ae))
 }
 
+// fs_retree: the focus window's refreshed record rebuilt from a doc — the
+// ONE place the win_refresh argument order lives for the whole-doc setters
+// below (fs_put_focus still takes pieces for paths that hold a split list).
+fn fs_retree(st : edstate.Editor, d2 : edstate.DocState) {
+  fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf, str.split(d2.body, "\n"), d2.dot, d2.top, d2.isout, d2.path, d2.dirty, d2.crlf, d2.sel, d2.ae)
+}
+
 pub fn fs_set_ae(st : edstate.Editor, expr) {
-  edstate.Ed(..st, doc: edstate.Doc(..st.doc, ae: expr),
-    wins: edstate.Wins(..st.wins, tree: fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf,
-      str.split(st.doc.body, "\n"), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty,
-      st.doc.crlf, st.doc.sel, expr)))
+  let d2 = edstate.Doc(..st.doc, ae: expr)
+  edstate.Ed(..st, doc: d2, wins: edstate.Wins(..st.wins, tree: fs_retree(st, d2)))
 }
 
 pub fn fs_set_dot(st : edstate.Editor, d2 : Int) -> edstate.Editor {
-  edstate.Ed(..st, doc: edstate.Doc(..st.doc, dot: d2),
-    wins: edstate.Wins(..st.wins, tree: fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf,
-      str.split(st.doc.body, "\n"), d2, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty,
-      st.doc.crlf, st.doc.sel, st.doc.ae)))
+  let doc2 = edstate.Doc(..st.doc, dot: d2)
+  edstate.Ed(..st, doc: doc2, wins: edstate.Wins(..st.wins, tree: fs_retree(st, doc2)))
 }
 
 fn fs_set_body(st : edstate.Editor, b2, d2, dy2, ae2, cg) {
@@ -155,10 +158,8 @@ pub fn fs_tag_set(st, wid, tag) {
     FsDone(st, err_reply("9p: bad tag"))
   } else {
     FsDone({
-      edstate.Ed(..st, doc: edstate.Doc(..st.doc, path: p),
-        wins: edstate.Wins(..st.wins, tree: fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf,
-          str.split(st.doc.body, "\n"), st.doc.dot, st.doc.top, st.doc.isout, p, st.doc.dirty,
-          st.doc.crlf, st.doc.sel, st.doc.ae)))
+      let d2 = edstate.Doc(..st.doc, path: p)
+      edstate.Ed(..st, doc: d2, wins: edstate.Wins(..st.wins, tree: fs_retree(st, d2)))
     }, ok_reply())
   }
   }
@@ -206,8 +207,6 @@ pub fn fs_put(st : edstate.Editor) {
 }
 
 fn fs_set_cf(st : edstate.Editor, cf2) {
-  edstate.Ed(..st, doc: edstate.Doc(..st.doc, crlf: cf2),
-    wins: edstate.Wins(..st.wins, tree: fs_put_focus(st.wins.tree, st.wins.focus, st.doc.buf,
-      str.split(st.doc.body, "\n"), st.doc.dot, st.doc.top, st.doc.isout, st.doc.path, st.doc.dirty,
-      cf2, st.doc.sel, st.doc.ae)))
+  let d2 = edstate.Doc(..st.doc, crlf: cf2)
+  edstate.Ed(..st, doc: d2, wins: edstate.Wins(..st.wins, tree: fs_retree(st, d2)))
 }

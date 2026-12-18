@@ -9,6 +9,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "adme:app/fs9p"
+import "adme:test/support"
 
 const GOLD = "test/golden_wire/"
 const NCHECKS = 62
@@ -18,26 +19,6 @@ type LeafRes { LeafRes(st, n) }
 type FillRes { FillRes(st, n) }
 
 // ---- tiny check helpers (same convention as test/screen_test.ta) --------
-
-fn check_str(label, got, want) {
-  if str.eq(got, want) {
-    print("ok - " <> label)
-    1
-  } else {
-    print("FAIL - " <> label <> " got '" <> got <> "' want '" <> want <> "'")
-    0
-  }
-}
-
-fn check_int(label, got, want) {
-  if got == want {
-    print("ok - " <> label)
-    1
-  } else {
-    print("FAIL - " <> label <> " got " <> str.from_int(got) <> " want " <> str.from_int(want))
-    0
-  }
-}
 
 fn same(a, b) { if str.eq(a, b) { 1 } else { 0 } }
 
@@ -65,11 +46,11 @@ fn rsp_byte(frame, i) {
 }
 
 fn err_check(label, st, prov, tag, req, msg) {
-  check_str(label, bytes_of(act(st, prov, tag, req)), fs9p.err_bytes(tag, msg))
+  support.check_str_qsp_nocolon(label, bytes_of(act(st, prov, tag, req)), fs9p.err_bytes(tag, msg))
 }
 
 fn read_check(label, st, prov, tag, fid, off, count, want) {
-  check_str(label, bytes_of(act(st, prov, tag, fs9p.read_req(fid, off, count))), fs9p.read_bytes(tag, want))
+  support.check_str_qsp_nocolon(label, bytes_of(act(st, prov, tag, fs9p.read_req(fid, off, count))), fs9p.read_bytes(tag, want))
 }
 
 fn walk_ok(frame) {
@@ -96,7 +77,7 @@ fn golden(label, id, st, prov) {
     GResult(st, 0)
   } else {
     let out = fs9p.step(st, req, prov)
-    GResult(state_of(out), check_str("golden " <> id, bytes_of(out), want))
+    GResult(state_of(out), support.check_str_qsp_nocolon("golden " <> id, bytes_of(out), want))
   }
 }
 
@@ -165,7 +146,7 @@ pub fn main() {
 
   let wctl = act(st4, prov, 90, fs9p.walk_req(1, 3, cons("ctl", nil)))
   let st_ctl = state_of(wctl)
-  let c_wctl = check_int("walk /ctl succeeds", if walk_ok(bytes_of(wctl)) { 1 } else { 0 }, 1)
+  let c_wctl = support.check_int_nocolon("walk /ctl succeeds", if walk_ok(bytes_of(wctl)) { 1 } else { 0 }, 1)
 
   let g5 = golden("read_ctl_far", "read_ctl_far", st_ctl, prov)
   let g6 = golden("write_ctl", "write_ctl", st_ctl, prov)
@@ -193,14 +174,14 @@ pub fn main() {
   let a_cap = act(st1, prov, 119, fs9p.attach_req(1, "u", ""))
   let fills = fill_fids(state_of(a_cap), prov, 120, 2, 0)
   let st_full = fst(fills)
-  let c_cap = check_int("62 walked fids + fid0/fid1 = 64", fcnt(fills), 62)
+  let c_cap = support.check_int_nocolon("62 walked fids + fid0/fid1 = 64", fcnt(fills), 62)
   let c_65 = err_check("65th fid -> too many fids", st_full, prov, 200,
     fs9p.walk_req(1, 64, nil), "9p: too many fids")
   let cl63 = act(st_full, prov, 201, fs9p.clunk_req(63))
   let st_freed = state_of(cl63)
-  let c_cl63 = check_int("clunk frees fid 63", if str.length(bytes_of(cl63)) == 7 && rsp_byte(bytes_of(cl63), 4) == 121 { 1 } else { 0 }, 1)
+  let c_cl63 = support.check_int_nocolon("clunk frees fid 63", if str.length(bytes_of(cl63)) == 7 && rsp_byte(bytes_of(cl63), 4) == 121 { 1 } else { 0 }, 1)
   let re63 = act(st_freed, prov, 202, fs9p.attach_req(63, "u", ""))
-  let c_re63 = check_int("freed fid 63 can be reused", if str.length(bytes_of(re63)) == 20 && rsp_byte(bytes_of(re63), 4) == 105 { 1 } else { 0 }, 1)
+  let c_re63 = support.check_int_nocolon("freed fid 63 can be reused", if str.length(bytes_of(re63)) == 20 && rsp_byte(bytes_of(re63), 4) == 105 { 1 } else { 0 }, 1)
   let cl2 = act(st_freed, prov, 204, fs9p.clunk_req(2))
   let c_clunked = err_check("read clunked fid 2", state_of(cl2), prov, 205,
     fs9p.read_req(2, 0, 8), "9p: no such fid")
@@ -219,7 +200,7 @@ pub fn main() {
   let g25 = golden("err_attach_auth", "err_attach_auth", st0, prov)
   let s_bad_auth = gst(g25)
   let reauth = act(s_bad_auth, prov, 251, fs9p.attach_req(1, "u", ""))
-  let c_auth_reuse = check_int("afid rejection leaves fid 1 reusable",
+  let c_auth_reuse = support.check_int_nocolon("afid rejection leaves fid 1 reusable",
     if str.length(bytes_of(reauth)) == 20 && rsp_byte(bytes_of(reauth), 4) == 105 { 1 } else { 0 }, 1)
   let r_ctl = read_check("read /ctl snapshot", s_idx, prov, 103, 3, 0, 100, "dot 1 1\naddr 1 $\nfocus 0\n")
   let r_log = read_check("read empty /log", s_idx, prov, 104, 4, 0, 100, "")
@@ -239,51 +220,51 @@ pub fn main() {
     fs9p.walk_req(3, 60, cons("x", nil)), "9p: not a directory")
   let leaves = cons("body", cons("addr", cons("data", cons("tag", cons("event", nil)))))
   let lr0 = leaf_checks(s_idx, prov, "0", 400, 40, leaves, 0)
-  let c_leaves0 = check_int("win 0 leaves walk/open/read/write stubs", lcnt(lr0), 20)
+  let c_leaves0 = support.check_int_nocolon("win 0 leaves walk/open/read/write stubs", lcnt(lr0), 20)
   let lr1 = leaf_checks(lst(lr0), prov, "1", 500, 50, cons("body", nil), 0)
-  let c_leaves1 = check_int("win 1 body stub", lcnt(lr1), 4)
+  let c_leaves1 = support.check_int_nocolon("win 1 body stub", lcnt(lr1), 4)
 
   let wdir = act(lst(lr1), prov, 600, fs9p.walk_req(1, 70, cons("0", nil)))
   let stat_root = bytes_of(act(lst(lr1), prov, 601, fs9p.stat_req(1)))
   let stat_dir = bytes_of(act(state_of(wdir), prov, 602, fs9p.stat_req(70)))
   let stat_file = bytes_of(act(state_of(wdir), prov, 603, fs9p.stat_req(3)))
   let stat_leaf = bytes_of(act(state_of(wdir), prov, 604, fs9p.stat_req(40)))
-  let c_stat_root = check_int("stat / is QTDIR", rsp_byte(stat_root, 17), 128)
-  let c_stat_dir = check_int("stat /0 is QTDIR", rsp_byte(stat_dir, 17), 128)
-  let c_stat_file = check_int("stat /ctl is a regular file", rsp_byte(stat_file, 17), 0)
-  let c_stat_leaf = check_int("stat /0/body is a regular file", rsp_byte(stat_leaf, 17), 0)
+  let c_stat_root = support.check_int_nocolon("stat / is QTDIR", rsp_byte(stat_root, 17), 128)
+  let c_stat_dir = support.check_int_nocolon("stat /0 is QTDIR", rsp_byte(stat_dir, 17), 128)
+  let c_stat_file = support.check_int_nocolon("stat /ctl is a regular file", rsp_byte(stat_file, 17), 0)
+  let c_stat_leaf = support.check_int_nocolon("stat /0/body is a regular file", rsp_byte(stat_leaf, 17), 0)
 
   // W6: frame > msize is an error; a big Tread count is silently clamped.
   let huge = fs9p.request(700, fs9p.write_req(3, 0, repeat_byte(8190, 120)))
-  let c_huge = check_str("frame > msize -> msize exceeded",
+  let c_huge = support.check_str_qsp_nocolon("frame > msize -> msize exceeded",
         bytes_of(fs9p.step(fs9p.fresh(8192), huge, prov)), fs9p.err_bytes(700, "9p: msize exceeded"))
   let s_ring = fs9p.log_append(st0, repeat_byte(9000, 90))
   let va = act(s_ring, prov, 701, fs9p.attach_req(1, "u", ""))
   let vw = act(state_of(va), prov, 702, fs9p.walk_req(1, 4, cons("log", nil)))
   let vr = act(state_of(vw), prov, 703, fs9p.read_req(4, 0, 20000))
   let clipped = data_of(bytes_of(vr))
-  let c_clamp = check_int("Tread count clamped to msize-11", str.length(clipped), 8181)
-  let c_clamp_bytes = check_int("clamped bytes are log content",
+  let c_clamp = support.check_int_nocolon("Tread count clamped to msize-11", str.length(clipped), 8181)
+  let c_clamp_bytes = support.check_int_nocolon("clamped bytes are log content",
     if str.char_at(clipped, 0) == 90 && str.char_at(clipped, 8180) == 90 { 1 } else { 0 }, 1)
 
   // W7: the four unsupported requests left fid/state untouched.
-  let c_still = check_str("flush + unsupported four left fid table intact",
+  let c_still = support.check_str_qsp_nocolon("flush + unsupported four left fid table intact",
     bytes_of(act(s_unsup, prov, 7, fs9p.stat_req(1))), file.read(GOLD <> "stat_root.rsp.bin"))
-  let c_log_clean = check_str("flush + unsupported four left log untouched",
+  let c_log_clean = support.check_str_qsp_nocolon("flush + unsupported four left log untouched",
     fs9p.log_read(s_unsup, 0, 100), "")
 
   // A: pure 64KiB ring, whole-line eviction.
   let s_ab = fs9p.log_append(fs9p.log_append(st0, "a\n"), "b")
-  let c_ring1 = check_str("log append keeps lines", fs9p.log_read(s_ab, 0, 100), "a\nb\n")
-  let c_ring2 = check_str("log read offset", fs9p.log_read(s_ab, 2, 1), "b")
-  let c_ring3 = check_str("log read past EOF", fs9p.log_read(s_ab, 100, 1), "")
+  let c_ring1 = support.check_str_qsp_nocolon("log append keeps lines", fs9p.log_read(s_ab, 0, 100), "a\nb\n")
+  let c_ring2 = support.check_str_qsp_nocolon("log read offset", fs9p.log_read(s_ab, 2, 1), "b")
+  let c_ring3 = support.check_str_qsp_nocolon("log read past EOF", fs9p.log_read(s_ab, 100, 1), "")
   let s_big = fs9p.log_append(fs9p.log_append(st0, repeat_byte(65535, 65)), "B\n")
-  let c_evict = check_str("64KiB ring drops the oldest whole line", fs9p.log_read(s_big, 0, 100), "B\n")
+  let c_evict = support.check_str_qsp_nocolon("64KiB ring drops the oldest whole line", fs9p.log_read(s_big, 0, 100), "B\n")
   let s_partial = fs9p.log_append(fs9p.log_append(fs9p.log_append(st0, repeat_byte(10000, 65)), repeat_byte(10000, 66)), repeat_byte(50000, 67))
-  let c_partial = check_int("ring drops only the oldest whole line",
+  let c_partial = support.check_int_nocolon("ring drops only the oldest whole line",
     if str.eq(fs9p.log_read(s_partial, 0, 1), "B") && str.length(fs9p.log_read(s_partial, 0, 100000)) == 60002 { 1 } else { 0 }, 1)
   let s_over = fs9p.log_append(s_ab, repeat_byte(65537, 67))
-  let c_oversize_line = check_str("one line over 64KiB is ignored", fs9p.log_read(s_over, 0, 100), "a\nb\n")
+  let c_oversize_line = support.check_str_qsp_nocolon("one line over 64KiB is ignored", fs9p.log_read(s_over, 0, 100), "a\nb\n")
 
   let total = c_wctl + gcnt(g1) + gcnt(g2) + gcnt(g3) + gcnt(g4) + gcnt(g5) +
     gcnt(g6) + gcnt(g7) + gcnt(g8) + gcnt(g9) + gcnt(g10) + gcnt(g11) + gcnt(g12) +

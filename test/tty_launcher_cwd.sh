@@ -7,11 +7,11 @@
 # is unaffected.)
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
+. "$here/test/lib/report.sh"
 adme="$here/scripts/adme"
 d=$(mktemp -d /tmp/adme-launcher-cwd.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 fail=0
-say() { printf '%s\n' "$*"; }
 
 # 1. relative file positional: the file exists ONLY in the caller's cwd.
 name="only-in-caller-$$.txt"

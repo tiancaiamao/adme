@@ -19,6 +19,7 @@ import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/path"
 import "tinyactor:lib/option"
+import "tinyactor:lib/str"
 
 pub type Rule {
   Rule(name: String, pattern: String, action: String)

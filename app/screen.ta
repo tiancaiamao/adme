@@ -18,6 +18,7 @@ import "adme:app/syntax"
 import "adme:app/view"
 import "adme:app/win"
 import "tinyactor:lib/list"
+import "tinyactor:lib/str"
 
 type Cell { Cell(x: Int, w: Int, text: String, runs: List(StyleRun)) }
 type Vis { Vis(gw: Int, top: Int, lft: Int, lines: List(String)) }

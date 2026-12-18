@@ -25,6 +25,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/fs"
 import "tinyactor:lib/list"
 import "tinyactor:lib/result"
+import "tinyactor:lib/str"
 
 pub type FileData {
   FileData(text: String, crlf: Int, mtime: Int, err: String)

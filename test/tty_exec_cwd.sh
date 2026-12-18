@@ -17,6 +17,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
 . test/lib/tty_home.sh
+. test/lib/report.sh
 
 if ! reason=$(pty_available); then
     echo "SKIP: $reason"
@@ -29,7 +30,6 @@ d=$(mktemp -d /tmp/adme-exec-cwd.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 tty_home_init "$d"
 fail=0
-say() { printf '%s\n' "$*"; }
 
 # --- scenario 1: file in the caller's own directory ------------------------
 name="fixture.txt"
