@@ -1,14 +1,17 @@
-# adme — 三个构建产物：
+# adme — 三个构建产物（外加一个**安装**步骤，见下）：
 #   1. C 模块：src/<mod>.c → lib/<mod>.dylib（macOS）/ lib/<mod>.so（Linux）
 #   2. 字节码镜像：仓库树内**任意目录** *.ta + 工具链 → app/main.tabc（G1 覆盖范围）
 #   3. 镜像的源码集合清单：.build/main.tabc.src（BLOCKER-1 / G1；只列路径不读内容）
 #      ——`.gitignore` 已含 `.build/`
 #
-# C 模块契约：tinyactor docs/c-module.md（模板 lib/demo.c）；运行期由 tavm
-# 从「进程 cwd」懒加载 dlopen lib/<mod>.dylib —— 因此本 Makefile 产出必须
-# 位于项目根的 lib/，且 tinyactor 命令要从项目根跑（核实结论见
-# .pge/progress.md）。dylib 不含 tinyactor 符号，宿主在 dlopen 时提供
-# （macOS -undefined dynamic_lookup / Linux 由 VM 可执行导出）。
+# C 模块契约：tinyactor docs/c-module.md §6.2（模板 lib/demo.c）；运行期由 tavm
+# 懒加载 dlopen **宿主可执行文件旁边**的 lib/<mod>.dylib（`host_module_path`，
+# 唯一查找位置——**不是** cwd 相对，上游 #653 删掉了 cwd 优先查找，理由是同名
+# 旧 ABI dylib 不该劫持 vendored VM）。所以仓库里的 lib/<mod>.dylib 只是**产物**，
+# 运行期要的是装进 $(TA_ROOT)/lib/ 的那一份 ⇒ 本 Makefile 每个库建完就**原子
+# 安装**到宿主旁（$(INSTALLED_LIBS) 规则 + 库 recipe 尾部，同一段 shell 片段
+# `INSTALL_LIB`：内容相同则不动、先写同目录临时名再 mv）。dylib 不含 tinyactor
+# 符号，宿主在 dlopen 时提供（macOS -undefined dynamic_lookup / Linux 由 VM 导出）。
 #
 # 镜像契约（task R2 / design.md §4.6）：scripts/adme 稳态 = 直接
 # `tavm -q app/main.tabc`（无编译半程）；产物缺失/过期时它调
@@ -162,6 +165,10 @@ endif
 
 MODS := text term unixsock ts outq
 DYLIBS := $(MODS:%=lib/%.$(EXT))
+# 宿主旁的**安装副本**（上游 #653：运行期只找 tavm 旁边的 lib/<mod>.<ext>，
+# 仓库 lib/ 只是产物）。scripts/adme 的 stale_targets 用**逐字节比对**判这一份
+# 是否要重装（同源纪律：判断在 launcher、执行在这里）。
+INSTALLED_LIBS := $(MODS:%=$(TA_ROOT)/lib/%.$(EXT))
 IMAGE := app/main.tabc
 # 镜像的「源码集合清单」（R2-FIX / BLOCKER-1）：mtime 只能看出“变新”，看不出
 # “少了一个文件”—— `rm app/buffer.ta` 后所有 `-newer` 都不命中，launcher 就
@@ -231,7 +238,7 @@ TOOLCHAIN := $(TA_ROOT)/tavm $(TA_ROOT)/tinyactor $(TA_ROOT)/lib/bootstrap.tabc 
 # vendor/ 落到磁盘，之后对 dylib 做隐式规则搜索时头文件已存在。串行 make
 # 按 prereq 顺序执行 ⇒ vendor 先完成；`make test`（test-deps）本来就是
 # vendor 在 $(DYLIBS) 之前的顺序。vendor 稳态零写（见下），前置化不引入重编。
-all: ta-gate vendor $(DYLIBS) $(IMAGE)
+all: ta-gate vendor $(DYLIBS) $(INSTALLED_LIBS) $(IMAGE)
 
 
 # vendor/ = `tinyactor vendor`（按 tinyactor.deps 建链接/浅取，已指对且 sha 一致
@@ -255,6 +262,39 @@ TS_PRECHECK = :
 lib/ts.$(EXT): TS_EXTRA := $(TS_STATIC)
 lib/ts.$(EXT): TS_PRECHECK = [ -f "$(TS_STATIC)" ] && [ -f "$(TS_INCLUDE)/tree_sitter/api.h" ] || { echo "make: ERROR tree-sitter 0.25 dev files missing under $(TS_PREFIX); macOS: brew install tree-sitter@0.25; Linux: apt install libtree-sitter-dev" >&2; exit 1; }
 
+# ---------------------------------------------------------------------------
+# 装到宿主旁（上游 #653 之后运行期的**唯一**查找位置：`host_module_path` =
+# <tavm 所在目录>/lib/<mod>.<ext>，docs/c-module.md §6.2；没有 cwd 查找、没有
+# TA_*_PATH 搜索路径）。契约：
+#   · 内容相同 ⇒ 一个字节都不动（不抖 mtime、不惊动正在跑的 tavm/判定）；
+#   · 必须换 ⇒ 先写**同目录**临时名再 mv（同文件系统 rename 原子替换；tavm 随时
+#     可能正在 dlopen 这个文件，读到的要么旧的完整文件要么新的完整文件）；
+#   · 写不进去 = 可读错误 + 非零退出（不静默跳过：那只会退化成运行期的
+#     "cannot load C module"）；报的路径就是 tavm 真去找的那个。
+# 两个调用点，同一段片段（单点定义）：下面库 recipe 的尾巴（重建 ⇒ 顺手装）、
+# 和 $(INSTALLED_LIBS) 真实文件目标（仓库产物没变、但宿主旁缺/旧 ⇒ 只补装，
+# 不重编 C）。`make clean` **不**删宿主旁那一份：$(TA_ROOT) 是**多 checkout 共用**
+# 的安装根（按 lock sha 命名），在 A 仓 clean 掉它会把正在跑的 B 仓打断。
+define INSTALL_LIB
+	@src='lib/$(1).$(EXT)'; dst='$(TA_ROOT)/lib/$(1).$(EXT)'; \
+	if [ ! -d '$(TA_ROOT)/lib' ]; then \
+		mkdir -p '$(TA_ROOT)/lib' || { echo "make: ERROR 装不了 $(1): 建不出 $(TA_ROOT)/lib（TA_ROOT 来自 TINYACTOR=$(TINYACTOR)）" >&2; exit 1; }; \
+	fi; \
+	if [ -f "$$dst" ] && cmp -s "$$src" "$$dst"; then : ; \
+	else \
+		echo "  INSTALL $$dst"; \
+		itmp='$(TA_ROOT)/lib/.$(1).tmp.'$$$$'.$(EXT)'; \
+		if cp "$$src" "$$itmp" && mv -f "$$itmp" "$$dst"; then :; \
+		else rm -f "$$itmp"; echo "make: ERROR 装不了 $$dst（$(TA_ROOT)/lib 不可写？修法: 换一个可写安装根 make toolchain，或 TINYACTOR=<可写树根>）" >&2; exit 1; fi; \
+	fi
+endef
+
+# 仓库产物没变、但宿主旁那一份缺了/被换了 ⇒ 只补这一步（真实文件目标，不是
+# phony：`rm $(TA_ROOT)/lib/text.dylib` 之后 `make` 自己看得出来并装回去，且
+# **不重编 C**）。静态模式规则：目标在 $(TA_ROOT) 下、源在仓里。
+$(INSTALLED_LIBS): $(TA_ROOT)/lib/%.$(EXT): lib/%.$(EXT) | ta-gate
+	$(call INSTALL_LIB,$*)
+
 lib/%.$(EXT): src/%.c $(TA_HDRS) src | ta-gate vendor
 	@echo "  CC    $@"
 	@$(TS_PRECHECK)
@@ -264,6 +304,7 @@ lib/%.$(EXT): src/%.c $(TA_HDRS) src | ta-gate vendor
 	else \
 		rm -f "$$tmp"; exit 1; \
 	fi
+	$(call INSTALL_LIB,$*)
 
 # 镜像 = 编译半程（tinyactor build = tavm 驱动种子跑 tokenize/parse/
 # typecheck/compile），同样先写临时文件再 mv；清单在镜像就位**之后**
@@ -287,7 +328,10 @@ $(IMAGE): $(TA_SRCS) $(TOOLCHAIN) | ta-gate vendor
 		rm -f "$$tmp"; echo "make: cannot write $(MANIFEST)" >&2; exit 1; \
 	fi
 
-# 只删构建产物（含镜像与清单），不碰 lib/*.ta 声明文件、不碰源码/符号链接
+# 只删构建产物（含镜像与清单），不碰 lib/*.ta 声明文件、不碰源码/符号链接。
+# **不删** $(TA_ROOT)/lib/ 里的安装副本：那是多 checkout 共用的安装根（按 lock
+# sha 命名），在 A 仓 clean 掉它会把正在跑的 B 仓打断；仓库产物一没，launcher
+# 的 pre-flight（scripts/adme）会立刻给可读错误，不会静默跑旧库。
 clean:
 	rm -f lib/*.dylib lib/*.so $(IMAGE) $(MANIFEST)
 	# 退役树善后（ta-srcs-stale-view）：旧 checkout 上的悬空 symlink 视图，纯垃圾
@@ -329,7 +373,7 @@ toolchain-check:
 		exit 1; \
 	fi
 
-test-deps: ta-gate toolchain-check $(DYLIBS) vendor
+test-deps: ta-gate toolchain-check $(DYLIBS) $(INSTALLED_LIBS) vendor
 
 
 # 全套：一个 runner 进程跑完所有分组。

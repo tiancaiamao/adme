@@ -3,8 +3,8 @@
 // Pure values only: bytes in, bytes out. No I/O, no socket, no scheduler.
 // The caller threads an explicit State through step(); data arrives through
 // the 4-callback Provider (read/stat/win_ids/write). Only the Provider wiring
-// and the frame_node() introspection helper are project-side additions; the
-// wire format, codec, fid table and tree layout are unchanged.
+// is a project-side addition; the wire format, codec, fid table and tree
+// layout are unchanged.
 //
 // Wire: size[4 LE] | type[1] | tag[2] | payload.  string = u16 len + bytes.
 // qid = {type[1], version[4]=0, path[8]}.  msize is min(client, 8192).
@@ -12,6 +12,8 @@
 // immediately and never records anything.
 //
 // Message numbers follow 9P2000 (Tread=116, Twrite=118, Tclunk=120), not .L.
+
+import "adme:app/prim"
 
 const MMAX = 8192
 const NOTAG = 65535
@@ -52,7 +54,7 @@ const OTRUNC = 16
 // ---- public value shapes ------------------------------------------------
 
 pub type Qid {
-  Qid(kind, path)
+  Qid(kind : Int, path : Int)
 }
 
 pub type Req {
@@ -114,7 +116,7 @@ pub type WriteRes {
 }
 
 pub type State {
-  FsState(msize, fids, log, pending)
+  FsState(msize : Int, fids : List(Fid), log : String, pending : List(Pend))
 }
 
 pub type Step {
@@ -162,15 +164,15 @@ type DelRes {
 // ---- little-endian primitives -------------------------------------------
 
 fn u16(v) {
-  str.concat(str.chr(v % 256), str.chr((v / 256) % 256))
+  str.chr(v % 256) <> str.chr((v / 256) % 256)
 }
 
 fn u32(v) {
-  str.concat(u16(v % 65536), u16(v / 65536))
+  u16(v % 65536) <> u16(v / 65536)
 }
 
 fn u64(v) {
-  str.concat(u32(v % 4294967296), u32(v / 4294967296))
+  u32(v % 4294967296) <> u32(v / 4294967296)
 }
 
 fn u16_at(s, i) {
@@ -186,23 +188,23 @@ fn u64_at(s, i) {
 }
 
 fn pstring(v) {
-  str.concat(u16(str.length(v)), v)
+  u16(str.length(v)) <> v
 }
 
 fn frame(kind, tag, payload) {
-  str.concat(str.concat(str.concat(u32(7 + str.length(payload)), str.chr(kind)), u16(tag)), payload)
+  u32(7 + str.length(payload)) <> str.chr(kind) <> u16(tag) <> payload
 }
 
 fn qid_bytes(q) {
   match q {
-    Qid(kind, path) -> str.concat(str.concat(str.chr(kind), u32(0)), u64(path))
+    Qid(kind, path) -> str.chr(kind) <> u32(0) <> u64(path)
   }
 }
 
 fn qids_bytes(qs, acc) {
   match qs {
     nil -> acc
-    cons(q, t) -> qids_bytes(t, str.concat(acc, qid_bytes(q)))
+    cons(q, t) -> qids_bytes(t, acc <> qid_bytes(q))
   }
 }
 
@@ -213,14 +215,7 @@ fn list_len(xs, n) {
   }
 }
 
-fn append(xs, ys) {
-  match xs {
-    nil -> ys
-    cons(h, t) -> cons(h, append(t, ys))
-  }
-}
-
-fn clip(s, off, n) {
+pub fn clip(s, off, n) {
   let len = str.length(s)
   if off >= len || n <= 0 {
     ""
@@ -379,18 +374,18 @@ fn req_type(req) {
 fn names_payload(names) {
   match names {
     nil -> ""
-    cons(h, t) -> str.concat(pstring(h), names_payload(t))
+    cons(h, t) -> pstring(h) <> names_payload(t)
   }
 }
 
 fn req_payload(req) {
   match req {
-    QVersion(m, v) -> str.concat(u32(m), pstring(v))
-    QAttach(f, u, a) -> str.concat(str.concat(str.concat(u32(f), u32(NOFID)), pstring(u)), pstring(a))
-    QWalk(f, nf, ns) -> str.concat(str.concat(str.concat(u32(f), u32(nf)), u16(list_len(ns, 0))), names_payload(ns))
-    QOpen(f, m) -> str.concat(u32(f), str.chr(m))
-    QRead(f, o, c) -> str.concat(str.concat(u32(f), u64(o)), u32(c))
-    QWrite(f, o, d) -> str.concat(str.concat(str.concat(u32(f), u64(o)), u32(str.length(d))), d)
+    QVersion(m, v) -> u32(m) <> pstring(v)
+    QAttach(f, u, a) -> u32(f) <> u32(NOFID) <> pstring(u) <> pstring(a)
+    QWalk(f, nf, ns) -> u32(f) <> u32(nf) <> u16(list_len(ns, 0)) <> names_payload(ns)
+    QOpen(f, m) -> u32(f) <> str.chr(m)
+    QRead(f, o, c) -> u32(f) <> u64(o) <> u32(c)
+    QWrite(f, o, d) -> u32(f) <> u64(o) <> u32(str.length(d)) <> d
     QClunk(f) -> u32(f)
     QStat(f) -> u32(f)
     QFlush(old) -> u16(old)
@@ -437,23 +432,22 @@ pub fn read_bytes(tag, data) { encode(PRead(tag, data)) }
 // ---- response encoder ---------------------------------------------------
 
 fn stat_bytes(name, kind, qpath, length) {
-  let body = str.concat(
-    str.concat(str.concat(u16(0), u32(0)), str.concat(qid_bytes(Qid(kind, qpath)), u32(if kind == QTDIR { 365 } else { 292 }))),
-    str.concat(str.concat(str.concat(u32(0), u32(0)), u64(length)),
-      str.concat(str.concat(pstring(name), pstring("")), str.concat(pstring(""), pstring("")))))
-  str.concat(u16(str.length(body)), body)
+    let body = u16(0) <> u32(0) <> qid_bytes(Qid(kind, qpath))
+    <> u32(if kind == QTDIR { 365 } else { 292 }) <> u32(0) <> u32(0) <> u64(length)
+    <> pstring(name) <> pstring("") <> pstring("") <> pstring("")
+  u16(str.length(body)) <> body
 }
 
 pub fn encode(resp) {
   match resp {
-    PVersion(tag, m, v) -> frame(RVERSION, tag, str.concat(u32(m), pstring(v)))
+    PVersion(tag, m, v) -> frame(RVERSION, tag, u32(m) <> pstring(v))
     PAttach(tag, q) -> frame(RATTACH, tag, qid_bytes(q))
-    PWalk(tag, qs) -> frame(RWALK, tag, str.concat(u16(list_len(qs, 0)), qids_bytes(qs, "")))
-    POpen(tag, q, unit) -> frame(ROPEN, tag, str.concat(qid_bytes(q), u32(unit)))
-    PRead(tag, data) -> frame(RREAD, tag, str.concat(u32(str.length(data)), data))
+    PWalk(tag, qs) -> frame(RWALK, tag, u16(list_len(qs, 0)) <> qids_bytes(qs, ""))
+    POpen(tag, q, unit) -> frame(ROPEN, tag, qid_bytes(q) <> u32(unit))
+    PRead(tag, data) -> frame(RREAD, tag, u32(str.length(data)) <> data)
     PWrite(tag, n) -> frame(RWRITE, tag, u32(n))
     PClunk(tag) -> frame(RCLUNK, tag, "")
-        PStat(tag, stat) -> frame(RSTAT, tag, str.concat(u16(str.length(stat)), stat))
+        PStat(tag, stat) -> frame(RSTAT, tag, u16(str.length(stat)) <> stat)
     PFlush(tag) -> frame(RFLUSH, tag, "")
     PErr(tag, msg) -> frame(RERROR, tag, pstring(msg))
   }
@@ -498,24 +492,28 @@ fn win_index(wins, win, i) {
 }
 
 fn leaf_index(name) {
-  if str.eq(name, "body") { 0 }
-  else if str.eq(name, "addr") { 1 }
-  else if str.eq(name, "data") { 2 }
-  else if str.eq(name, "tag") { 3 }
-  else if str.eq(name, "event") { 4 }
-  else if str.eq(name, "xdata") { 5 }
-  else { -1 }
+  match name {
+    "body" -> 0
+    "addr" -> 1
+    "data" -> 2
+    "tag" -> 3
+    "event" -> 4
+    "xdata" -> 5
+    _ -> -1
+  }
 }
 
 fn root_child(name, wins) {
-  if str.eq(name, "ctl") { LNode(NSys("ctl", 1), nil) }
-  else if str.eq(name, "log") { LNode(NSys("log", 2), nil) }
-      else if str.eq(name, "index") { LNode(NSys("index", 3), nil) }
-  else if str.eq(name, "buffers") { LNode(NSys("buffers", 4), nil) }
-  else {
-    let i = win_index(wins, name, 0)
-    if i >= 0 { LNode(NWinDir(name, 100 + i), nil) }
-    else { LErr("9p: no such file") }
+  match name {
+    "ctl" -> LNode(NSys("ctl", 1), nil)
+    "log" -> LNode(NSys("log", 2), nil)
+    "index" -> LNode(NSys("index", 3), nil)
+    "buffers" -> LNode(NSys("buffers", 4), nil)
+    _ -> {
+      let i = win_index(wins, name, 0)
+      if i >= 0 { LNode(NWinDir(name, 100 + i), nil) }
+      else { LErr("9p: no such file") }
+    }
   }
 }
 
@@ -537,21 +535,18 @@ fn node_qid(node) {
   }
 }
 
+// The kind is already what node_qid encodes (QTDIR / QTFILE): read it back
+// instead of re-deriving the same four-variant mapping.
 fn node_kind(node) {
-  match node {
-    NRoot -> QTDIR
-    NSys(_, _) -> QTFILE
-    NWinDir(_, _) -> QTDIR
-    NWinFile(_, _, _) -> QTFILE
-  }
+  match node_qid(node) { Qid(k, _) -> k }
 }
 
 fn node_path(node) {
   match node {
     NRoot -> "/"
-    NSys(n, _) -> str.concat("/", n)
-    NWinDir(w, _) -> str.concat("/", w)
-    NWinFile(w, n, _) -> str.concat(str.concat("/", w), str.concat("/", n))
+    NSys(n, _) -> "/" <> n
+    NWinDir(w, _) -> "/" <> w
+    NWinFile(w, n, _) -> "/" <> w <> "/" <> n
   }
 }
 
@@ -619,33 +614,22 @@ fn trim_log(log, need) {
   }
 }
 
-pub fn log_append(st, line) {
-  match st {
-    FsState(m, fids, log, pend) -> {
-      let nl = if str.length(line) == 0 || ends_nl(line) { line } else { str.concat(line, "\n") }
-      if str.length(nl) > LOGCAP { FsState(m, fids, log, pend) } else {
-        let need = str.length(log) + str.length(nl) - LOGCAP
-        let kept = if need > 0 { trim_log(log, need) } else { log }
-        FsState(m, fids, str.concat(kept, nl), pend)
-      }
-    }
+pub fn log_append(st : State, line) {
+  let nl = if str.length(line) == 0 || ends_nl(line) { line } else { line <> "\n" }
+  if str.length(nl) > LOGCAP { st } else {
+    let log = st.log
+    let need = str.length(log) + str.length(nl) - LOGCAP
+    let kept = if need > 0 { trim_log(log, need) } else { log }
+    FsState(..st, log: kept <> nl)
   }
 }
 
-pub fn log_read(st, off, n) {
-  match st {
-    FsState(_, _, log, _) -> clip(log, off, n)
-  }
-}
+pub fn log_read(st : State, off, n) { clip(st.log, off, n) }
 
 // B3-1: replace only the shared-log field, keeping every fid/pend untouched.
 // The router uses this to seed each connection's state from the one shared
 // ring before a step and to publish the resulting log back to all clients.
-pub fn log_set(st, text) {
-  match st {
-    FsState(m, fids, _, pend) -> FsState(m, fids, text, pend)
-  }
-}
+pub fn log_set(st, text) { FsState(..st, log: text) }
 
 // B3-1: decode a SERVER reply for the short-lived CLI. Requests use the
 // private ADT builders above; replies are deliberately plain lists because
@@ -694,41 +678,43 @@ fn t2_ctl() {
 fn t2_index(wins, focus, acc) {
   match wins {
     nil -> acc
-    cons(w, t) -> t2_index(t, focus, str.concat(acc, str.concat(w, str.concat(" - 0 ", str.concat(focus, "\n")))))
+    cons(w, t) -> t2_index(t, focus, acc <> w <> " - 0 " <> focus <> "\n")
   }
 }
 
 fn t2_read(path, off, n) {
-  if str.eq(path, "/ctl") { FReadOk(clip(t2_ctl(), off, n)) }
-  else if str.eq(path, "/index") { FReadOk(clip(t2_index(t2_win_ids(), "0", ""), off, n)) }
   // The frozen wire goldens pin /log as an empty Rread; window leaves keep the
   // T2 "unavailable" error now that QRead asks the Provider instead of
   // hardcoding it. Production paths never use this stub Provider.
-  else if str.eq(path, "/log") { FReadOk("") }
-  else { FReadErr(str.concat("9p: unavailable: ", last_seg(path))) }
+  match path {
+    "/ctl" -> FReadOk(clip(t2_ctl(), off, n))
+    "/index" -> FReadOk(clip(t2_index(t2_win_ids(), "0", ""), off, n))
+    "/log" -> FReadOk("")
+    _ -> FReadErr("9p: unavailable: " <> last_seg(path))
+  }
 }
 
 fn t2_stat(path) {
-  if str.eq(path, "/ctl") { str.length(t2_ctl()) }
-  else if str.eq(path, "/index") { str.length(t2_index(t2_win_ids(), "0", "")) }
-  else { 0 }
+  match path {
+    "/ctl" -> str.length(t2_ctl())
+    "/index" -> str.length(t2_index(t2_win_ids(), "0", ""))
+    _ -> 0
+  }
 }
 
 // T2 wire-golden stub ONLY — production paths must never reach this provider.
-fn last_slash(s, i) {
-  if i < 0 { -1 } else if str.char_at(s, i) == 47 { i } else { last_slash(s, i - 1) }
-}
-
 fn last_seg(s) {
-  let i = last_slash(s, str.length(s) - 1)
+  let i = prim.last_of(s, 47)
   str.substr(s, i + 1, str.length(s) - i - 1)
 }
 
 fn t2_write(path, off, data) {
-  if str.eq(path, "/ctl") { FWriteErr("9p: readonly: ctl") }
-  else if str.eq(path, "/log") { FWriteErr("9p: readonly: log") }
-  else if str.eq(path, "/index") { FWriteErr("9p: readonly: index") }
-  else { FWriteErr(str.concat("9p: unavailable: ", last_seg(path))) }
+  match path {
+    "/ctl" -> FWriteErr("9p: readonly: ctl")
+    "/log" -> FWriteErr("9p: readonly: log")
+    "/index" -> FWriteErr("9p: readonly: index")
+    _ -> FWriteErr("9p: unavailable: " <> last_seg(path))
+  }
 }
 
 // TEST-ONLY: kept because the T2 wire goldens pin these exact bytes.
@@ -744,11 +730,7 @@ pub fn fresh(msize) {
 // parked read. Pure state change — it emits NO reply, so no byte can be
 // written to a dead socket, and a later event cannot resurrect a dead pend.
 // The root fid is restored so a reconnect starts from a genuinely fresh table.
-pub fn drop_client(st) {
-  match st {
-    FsState(m, _, log, _) -> FsState(m, cons(Fid(0, NRoot), nil), log, nil)
-  }
-}
+pub fn drop_client(st) { FsState(..st, fids: cons(Fid(0, NRoot), nil), pending: nil) }
 
 // ---- step ---------------------------------------------------------------
 
@@ -764,13 +746,6 @@ fn err(st, tag, msg) {
 // (socket actor in T5) simply skips the write when the second cell is nil.
 fn no_reply(st) {
   NoReply(st)
-}
-
-fn pend_len(xs, n) {
-  match xs {
-    nil -> n
-    cons(_, t) -> pend_len(t, n + 1)
-  }
 }
 
 fn pend_drop_tag(xs, oldtag) {
@@ -801,13 +776,9 @@ fn pend_count_wid(xs, wid, n) {
   }
 }
 
-pub fn pend_count(st, wid) {
-  match st {
-    FsState(_, _, _, pend) -> pend_count_wid(pend, wid, 0)
-  }
-}
+pub fn pend_count(st : State, wid) { pend_count_wid(st.pending, wid, 0) }
 
-fn str_in(xs, s) {
+pub fn str_in(xs, s) {
   match xs {
     nil -> 0
     cons(h, t) -> if str.eq(h, s) { 1 } else { str_in(t, s) }
@@ -823,11 +794,7 @@ fn pend_wids_acc(xs, acc) {
   }
 }
 
-pub fn pend_wids(st) {
-  match st {
-    FsState(_, _, _, pend) -> pend_wids_acc(pend, nil)
-  }
-}
+pub fn pend_wids(st : State) { pend_wids_acc(st.pending, nil) }
 
 // Take the oldest suspended read for one window; every other Pend survives
 // in its original order. The returned pair is (tag, remaining pendings).
@@ -846,39 +813,28 @@ fn pend_take_wid(xs, wid) {
 
 // One Tread = one event. With no parked event it just suspends; A9 caps the
 // number of suspended reads per connection.
-fn read_event(st, tag, fid, wid) {
-  match st {
-    FsState(m, f, l, pend) ->
-      if pend_len(pend, 0) >= MAXPEND { err(st, tag, "9p: busy") }
-      else { NoReply(FsState(m, f, l, cons(Pend(tag, fid, wid), pend))) }
-  }
+fn read_event(st : State, tag, fid, wid) {
+  let pend = st.pending
+  if list_len(pend, 0) >= MAXPEND { err(st, tag, "9p: busy") }
+  else { NoReply(FsState(..st, pending: cons(Pend(tag, fid, wid), pend))) }
 }
 
 // Editor -> fs wakeup (no frame required): complete the oldest suspended read
 // for this window. With no read there is no delivery and no log line — the
 // editor only calls this when pend_count() > 0. Every delivery leaves
 // `9p: event delivered <wid> <kind> <len>` in /log (M3-T4 E10).
-fn nth(xs, i) {
-  match xs {
-    nil -> ""
-    cons(h, t) -> if i <= 0 { h } else { nth(t, i - 1) }
-  }
-}
-
 fn delivered_line(wid, payload) {
-  let hdr = nth(str.split(payload, "\n"), 0)
-  let kind = nth(str.split(hdr, " "), 1)
-  let len = nth(str.split(hdr, " "), 4)
-  str.concat("9p: event delivered ", str.concat(wid, str.concat(" ", str.concat(kind, str.concat(" ", len)))))
+  let hdr = prim.nth_or(str.split(payload, "\n"), 0, "")
+  let kind = prim.nth_or(str.split(hdr, " "), 1, "")
+  let len = prim.nth_or(str.split(hdr, " "), 4, "")
+  "9p: event delivered " <> wid <> " " <> kind <> " " <> len
 }
 
-pub fn push_event(st, wid, payload) {
-  match st {
-    FsState(m, f, l, pend) -> match pend_take_wid(pend, wid) {
-      Taken(tag, pend2) ->
-        out(log_append(FsState(m, f, l, pend2), delivered_line(wid, payload)), PRead(tag, payload))
-      NoTaken -> no_reply(st)
-    }
+pub fn push_event(st : State, wid, payload) {
+  match pend_take_wid(st.pending, wid) {
+    Taken(tag, pend2) ->
+      out(log_append(FsState(..st, pending: pend2), delivered_line(wid, payload)), PRead(tag, payload))
+    NoTaken -> no_reply(st)
   }
 }
 
@@ -898,166 +854,125 @@ fn sys_name(node) {
   }
 }
 
-fn win_leaf(node) {
-  match node {
-    NWinFile(_, n, _) -> n
-    _ -> ""
+// fid_get plus the shared "no such fid" arm (5 request types); `on_node`
+// handles the hit.
+fn on_fid(fids, fid, st, tag, on_node) {
+  match fid_get(fids, fid) {
+    nil -> err(st, tag, "9p: no such fid")
+    node -> on_node(node)
+  }
+}
+
+// a Tread's byte count, clamped to what one reply frame can carry (msize-11).
+fn clamp_count(msize, count) {
+  let cap = msize - 11
+  if count > cap { cap } else { count }
+}
+
+// a file read/write completed -> the matching reply, or the provider's error
+// (QRead's two file arms and QWrite's two file arms were byte-identical).
+fn read_reply(st, tag, node, off, n, read) {
+  match read(node_path(node), off, n) {
+    FReadOk(data) -> out(st, PRead(tag, data))
+    FReadErr(msg) -> err(st, tag, msg)
+  }
+}
+
+fn write_reply(st, tag, node, off, data, write) {
+  match write(node_path(node), off, data) {
+    FWriteOk(n) -> out(st, PWrite(tag, n))
+    FWriteErr(msg) -> err(st, tag, msg)
   }
 }
 
 fn handle(tag, req, st, prov) {
   match st {
-    FsState(msize, fids, log, pend) -> match prov {
+    FsState(msize, fids, _, pend) -> match prov {
       Provider(read, stat, wins, write, ctl_write_ok) -> match req {
         QVersion(client, ver) -> {
           if client < 7 { err(st, tag, "9p: bad msize") }
           else if str.eq(ver, "9P2000") == false { err(st, tag, "9p: bad version") }
           else {
             let m = if client > MMAX { MMAX } else { client }
-            out(FsState(m, cons(Fid(0, NRoot), nil), log, nil), PVersion(tag, m, "9P2000"))
+            out(FsState(..st, msize: m, fids: cons(Fid(0, NRoot), nil), pending: nil),
+              PVersion(tag, m, "9P2000"))
           }
         }
         QAttach(fid, _, _) -> {
           if null?(fid_get(fids, fid)) == false { err(st, tag, "9p: fid in use") }
           else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
-          else { out(FsState(msize, fid_put(fids, fid, NRoot), log, pend), PAttach(tag, node_qid(NRoot))) }
+          else { out(FsState(..st, fids: fid_put(fids, fid, NRoot)), PAttach(tag, node_qid(NRoot))) }
         }
-        QWalk(fid, newfid, names) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> {
-              if newfid == fid { err(st, tag, "9p: fid in use") }
-              else if null?(fid_get(fids, newfid)) == false { err(st, tag, "9p: fid in use") }
-              else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
-              else {
-                match walk_from(node, names, wins()) {
-                  LErr(msg) -> err(st, tag, msg)
-                  LNode(final, qs) -> out(FsState(msize, fid_put(fids, newfid, final), log, pend), PWalk(tag, qs))
-                }
+        QWalk(fid, newfid, names) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            if newfid == fid { err(st, tag, "9p: fid in use") }
+            else if null?(fid_get(fids, newfid)) == false { err(st, tag, "9p: fid in use") }
+            else if list_len(fids, 0) >= MAXFIDS { err(st, tag, "9p: too many fids") }
+            else {
+              match walk_from(node, names, wins()) {
+                LErr(msg) -> err(st, tag, msg)
+                LNode(final, qs) -> out(FsState(..st, fids: fid_put(fids, newfid, final)), PWalk(tag, qs))
               }
             }
-          }
-        }
-        QOpen(fid, mode) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> match node {
+          })
+        QOpen(fid, mode) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            match node {
               NSys(name, _) -> {
                 let ctl_ok = if str.eq(name, "ctl") { ctl_write_ok } else { 0 }
-                if write_bits(mode) && ctl_ok == 0 { err(st, tag, str.concat("9p: readonly: ", sys_name(node))) }
+                if write_bits(mode) && ctl_ok == 0 { err(st, tag, "9p: readonly: " <> sys_name(node)) }
                 else { out(st, POpen(tag, node_qid(node), msize - 11)) }
               }
               NWinFile(_, name, _) ->
                 if write_bits(mode) && (str.eq(name, "body") || str.eq(name, "event")) {
-                  err(st, tag, str.concat("9p: readonly: ", name))
+                  err(st, tag, "9p: readonly: " <> name)
                 } else { out(st, POpen(tag, node_qid(node), msize - 11)) }
               _ -> out(st, POpen(tag, node_qid(node), msize - 11))
             }
-          }
-        }
-        QRead(fid, off, count) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> match node {
+          })
+        QRead(fid, off, count) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            match node {
               NRoot -> err(st, tag, "9p: not a directory")
               NWinDir(_, _) -> err(st, tag, "9p: not a directory")
-              NWinFile(win, "event", _) ->
-                read_event(FsState(msize, fids, log, pend), tag, fid, win)
-              NWinFile(_, _, _) -> {
-                let cap = msize - 11
-                let n2 = if count > cap { cap } else { count }
-                match read(node_path(node), off, n2) {
-                  FReadOk(data) -> out(st, PRead(tag, data))
-                  FReadErr(msg) -> err(st, tag, msg)
-                }
-              }
-              NSys("log", _) -> {
-                let cap = msize - 11
-                let n = if count > cap { cap } else { count }
-                out(st, PRead(tag, log_read(st, off, n)))
-              }
-              NSys(_, _) -> {
-                let cap = msize - 11
-                let n = if count > cap { cap } else { count }
-                match read(node_path(node), off, n) {
-                  FReadOk(data) -> out(st, PRead(tag, data))
-                  FReadErr(msg) -> err(st, tag, msg)
-                }
-              }
+              NWinFile(win, "event", _) -> read_event(st, tag, fid, win)
+              NWinFile(_, _, _) ->
+                read_reply(st, tag, node, off, clamp_count(msize, count), read)
+              NSys("log", _) ->
+                out(st, PRead(tag, log_read(st, off, clamp_count(msize, count))))
+              NSys(_, _) ->
+                read_reply(st, tag, node, off, clamp_count(msize, count), read)
             }
-          }
-        }
-        QWrite(fid, off, data) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> match node {
-              NWinFile(_, _, _) -> match write(node_path(node), off, data) {
-                FWriteOk(n) -> out(st, PWrite(tag, n))
-                FWriteErr(msg) -> err(st, tag, msg)
-              }
-              NSys(_, _) -> match write(node_path(node), off, data) {
-                FWriteOk(n) -> out(st, PWrite(tag, n))
-                FWriteErr(msg) -> err(st, tag, msg)
-              }
-              _ -> err(st, tag, "9p: not a directory")
-            }
-          }
-        }
+          })
+        QWrite(fid, off, data) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            if node_kind(node) == QTFILE { write_reply(st, tag, node, off, data, write) }
+            else { err(st, tag, "9p: not a directory") }
+          })
         QClunk(fid) -> {
           match fid_del(fids, fid) {
             DDelNone -> err(st, tag, "9p: no such fid")
             // A clunk cancels every suspended read on this fid: no reply can
             // ever be emitted for a fid the client has already forgotten.
-            DDelOk(rest) -> out(FsState(msize, rest, log, pend_drop_fid(pend, fid)), PClunk(tag))
+            DDelOk(rest) -> out(FsState(..st, fids: rest, pending: pend_drop_fid(pend, fid)), PClunk(tag))
           }
         }
-        QStat(fid) -> {
-          match fid_get(fids, fid) {
-            nil -> err(st, tag, "9p: no such fid")
-            node -> out(st, PStat(tag, stat_bytes(node_name(node), node_kind(node),
-              qpath_of(node_qid(node)), stat(node_path(node)))))
-          }
-        }
+        QStat(fid) ->
+          on_fid(fids, fid, st, tag, fn(node) {
+            let q = node_qid(node)
+            out(st, PStat(tag, stat_bytes(node_name(node), node_kind(node),
+              q.path, stat(node_path(node)))))
+          })
         QFlush(oldtag) ->
-          out(FsState(msize, fids, log, pend_drop_tag(pend, oldtag)), PFlush(tag))
+          out(FsState(..st, pending: pend_drop_tag(pend, oldtag)), PFlush(tag))
       }
     }
   }
 }
 
-fn qpath_of(q) {
-  match q {
-    Qid(_, p) -> p
-  }
-}
-
-pub fn step(st, frame, prov) {
-  match decode(frame, state_msize(st)) {
+pub fn step(st : State, frame, prov) {
+  match decode(frame, st.msize) {
     DBad(tag, msg) -> err(st, tag, msg)
     DReq(tag, req) -> handle(tag, req, st, prov)
-  }
-}
-
-// Read-only introspection for the editor bridge: which node does this frame
-// act on? No wire/codec change — it reuses decode(), fid_get() and the public
-// Node shape. Walk needs no body, so only I/O frames are resolved here.
-pub fn frame_node(st, frame) {
-  match decode(frame, state_msize(st)) {
-    DBad(_, _) -> NRoot
-    DReq(_, req) -> match st {
-      FsState(_, fids, _, _) -> match req {
-        QOpen(f, _) -> fid_get(fids, f)
-        QRead(f, _, _) -> fid_get(fids, f)
-        QWrite(f, _, _) -> fid_get(fids, f)
-        QStat(f) -> fid_get(fids, f)
-        _ -> NRoot
-      }
-    }
-  }
-}
-
-fn state_msize(st) {
-  match st {
-    FsState(m, _, _, _) -> m
   }
 }

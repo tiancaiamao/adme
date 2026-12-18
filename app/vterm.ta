@@ -48,7 +48,6 @@ import "adme:app/editor"
 import "tinyactor:lib/os"
 import "adme:app/renderer"
 import "adme:app/screen"
-import "tinyactor:lib/str"
 import "adme:lib/term"
 
 // message a test/T9 driver sends to read the collected state back

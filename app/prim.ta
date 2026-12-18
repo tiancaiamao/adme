@@ -1,0 +1,28 @@
+// app/prim.ta — the leaf primitives every layer kept re-deriving, in one
+// place: a list index with a caller-chosen default and a backward char scan.
+//
+// This file has NO imports on purpose. It is the only home reachable from all
+// the callers without a cycle or a dragged-in dependency: fs9p is the pure
+// protocol core (no imports at all — pulling in view/ would drag the text C
+// module in with it), color imports nothing but option, and screen/renderer/
+// syntax/theme/plumber sit above them. Both helpers are pure: no state, no IO,
+// no clock.
+
+// nth_or: list.nth answers `nil` past the end, and none of the three callers
+// can take that (they want a String / a screen.Row / a Vis). The default is
+// data, not a mode switch: the walk is identical for every caller.
+pub fn nth_or(xs, i, dflt) {
+  match xs {
+    nil -> dflt
+    cons(h, t) -> if i <= 0 { h } else { nth_or(t, i - 1, dflt) }
+  }
+}
+
+// last_of: the index of the LAST `ch` in `s`, or -1 when absent. Every caller
+// scans the whole string (a trailing-marker '.', a path '/', an addr ':'), so
+// the start index is not a parameter — `last_at` is the private tail.
+pub fn last_of(s, ch) { last_at(s, ch, str.length(s) - 1) }
+
+fn last_at(s, ch, i) {
+  if i < 0 { -1 } else { if str.char_at(s, i) == ch { i } else { last_at(s, ch, i - 1) } }
+}

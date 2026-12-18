@@ -154,9 +154,9 @@ fn sexit(snk) {
 fn fx(log, pend, from) {
   receive {
     exec.ExecReq(script, _, dest, who) ->
-      fx(str.concat(log, req_rec_a(dest, script)), 1, who)
+      fx(log <> req_rec_a(dest, script), 1, who)
     exec.ExecReqIn(cmd, input, _, dest, who) ->
-      fx(str.concat(log, req_rec_r(dest, cmd, input)), 1, who)
+      fx(log <> req_rec_r(dest, cmd, input), 1, who)
     FCmdLog(ask) -> {
       send(ask, log)
       fx(log, pend, from)
@@ -171,18 +171,18 @@ fn fx(log, pend, from) {
 }
 
 fn req_rec_a(dest, script) {
-  str.concat("<", str.concat(dmark(dest), str.concat("|", str.concat(
-    str.from_int(str.length(script)), str.concat("|", str.concat(script, ">"))))))
+  "<" <> dmark(dest) <> "|" 
+    <> str.from_int(str.length(script)) <> "|" <> script <> ">"
 }
 
 // the replace record: cmd length, cmd, input length, input — both halves are
 // in the SAME string, so a dropped "\n" or a swapped field turns the expected
 // log string wrong even when it would print the same
 fn req_rec_r(dest, cmd, input) {
-  str.concat("<", str.concat(dmark(dest), str.concat("|", str.concat(
-    str.from_int(str.length(cmd)), str.concat("|", str.concat(cmd,
-      str.concat("|", str.concat(str.from_int(str.length(input)),
-        str.concat("|", str.concat(input, ">"))))))))))
+  "<" <> dmark(dest) <> "|" 
+    <> str.from_int(str.length(cmd)) <> "|" <> cmd
+      <> "|" <> str.from_int(str.length(input))
+        <> "|" <> input <> ">"
 }
 
 fn dmark(dest) {
@@ -253,19 +253,19 @@ fn quiesce(snk, ms) {
 fn check_str(label, got, want) {
   let ok = str.eq(got, want)
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(got, str.concat(", want ", want))))))
+    print("FAIL - " <> label <> ": got "
+      <> got <> ", want " <> want)
   }
   if ok { 1 } else { 0 }
 }
 
 fn check_bool(label, ok) {
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if ok { 1 } else { 0 }
 }
@@ -367,7 +367,7 @@ fn big_str(n) {
     "a"
   } else {
     let h = big_str(n - 1)
-    str.concat(h, h)
+    h <> h
   }
 }
 
@@ -376,7 +376,7 @@ fn up_str(n) {
     "A"
   } else {
     let h = up_str(n - 1)
-    str.concat(h, h)
+    h <> h
   }
 }
 
@@ -449,7 +449,7 @@ fn main() {
   keys(p_ed(p7), "\x1b")
   let _w7c = recv_after(300)
   let f7b = check_str("F7 ... the cmdline really closed: a normal-mode ESC then `iZ` inserts Z",
-    whole(p_buf(p7)), str.concat("Z", FIXE))
+    whole(p_buf(p7)), "Z" <> FIXE)
 
   // ---- F8: queued FIFO, and keys work while a child runs ------------------
   let p8 = mkfx(24, 80, FIXE)
@@ -670,7 +670,7 @@ fn main() {
   // 只把墙钟上界放到与 wait_dump 同一预算（CI 慢机余量）。
   let _wr = wait_dump(snk_r, "exec: timeout", 30000)
   let el_r18 = time.monotonic_ms() - t_r18
-    let r26 = check_bool(str.concat("R18 a grandchild holding the stdout pipe cannot outrun the deadline within 30s (got ", str.concat(str.from_int(el_r18), "ms) (`sh -c` + sleep 300)")),
+    let r26 = check_bool("R18 a grandchild holding the stdout pipe cannot outrun the deadline within 30s (got " <> str.from_int(el_r18) <> "ms) (`sh -c` + sleep 300)",
     has(_wr, "exec: timeout") && el_r18 <= 30000)
   let r27 = check_str("R18b ... and the truncated partial stdout is NOT written into the buffer (143 semantics)",
     wait_whole(p_buf(pr), "abcdefghij\n", 4000), "abcdefghij\n")
@@ -738,8 +738,8 @@ fn main() {
   if total == NCHECKS {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
-      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    print("FAIL: " <> str.from_int(total) <> "/"
+      <> str.from_int(NCHECKS) <> " checks passed")
     os.exit(1)
   }
 }

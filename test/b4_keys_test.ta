@@ -61,6 +61,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeCmd {
   PCExit(from: Pid)
   PCDump(from: Pid)
@@ -172,7 +173,6 @@ fn mkpair_g(txt, path, isload, rows, cols) {
 }
 
 fn mkseed(txt) { mkpair(txt, "f.txt", false) }
-fn mkload(txt) { mkpair(txt, "f.txt", true) }
 fn mkseed10(txt) { mkpair_g(txt, "f.txt", false, 10, 40) }
 
 fn p_buf(p) { car(p) }
@@ -247,32 +247,20 @@ fn vjoin(snk) { join_nl(vrows(snk)) }
 fn join_nl(xs) {
   match xs {
     nil -> ""
-    cons(h, t) -> if null?(t) { h } else { str.concat(h, str.concat("\n", join_nl(t))) }
+    cons(h, t) -> if null?(t) { h } else { h <> "\n" <> join_nl(t) }
   }
 }
 
 fn vrow(snk, i) { list.nth(vrows(snk), i) }
-
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
-    }
-  }
-}
 
 // ---- check helpers ----
 
 fn check_int(label : String, got : Int, want : Int) -> Int {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -280,18 +268,18 @@ fn check_int(label : String, got : Int, want : Int) -> Int {
 fn check_str(label : String, got : String, want : String) -> Int {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+    print("FAIL - " <> label <> ": got " <> got <> " | want " <> want)
   }
   if pass { 1 } else { 0 }
 }
 
 fn check_true(label : String, pass : Bool) -> Int {
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if pass { 1 } else { 0 }
 }
@@ -303,18 +291,18 @@ fn ne_str(a : String, b : String) -> Int { if str.eq(a, b) { 0 } else { 1 } }
 // panfix(k): k lines "l00".."l(k-1)", 3 bytes each, no trailing newline
 fn panfix(k) {
   if k <= 0 { "" } else {
-    if k == 1 { lab0(0) } else { str.concat(panfix(k - 1), str.concat("\n", lab0(k - 1))) }
+    if k == 1 { lab0(0) } else { panfix(k - 1) <> "\n" <> lab0(k - 1) }
   }
 }
 
-fn lab0(i) { str.concat("l", pad2(i)) }
+fn lab0(i) { "l" <> pad2(i) }
 
-fn pad2(i) { if i < 10 { str.concat("0", str.from_int(i)) } else { str.from_int(i) } }
+fn pad2(i) { if i < 10 { "0" <> str.from_int(i) } else { str.from_int(i) } }
 
 // win(lo, hi): the same fixture's lines lo..hi (inclusive), "\n"-joined
 fn win(lo, hi) {
   if lo > hi { "" } else {
-    if lo == hi { lab0(lo) } else { str.concat(lab0(lo), str.concat("\n", win(lo + 1, hi))) }
+    if lo == hi { lab0(lo) } else { lab0(lo) <> "\n" <> win(lo + 1, hi) }
   }
 }
 
@@ -323,22 +311,22 @@ fn rep(s, n) {
   if n <= 0 { "" } else {
     if n == 1 { s } else {
       let h = rep(s, n / 2)
-      let d = str.concat(h, h)
-      if n % 2 == 0 { d } else { str.concat(d, s) }
+      let d = h <> h
+      if n % 2 == 0 { d } else { d <> s }
     }
   }
 }
 
 // line makers: panfix lines are "l00".. (prefix "l"), the A.6 `^` fixture's
 // are "   l00".. (three leading spaces)
-fn lab_pre(pre, j) { str.concat(pre, pad2(j)) }
+fn lab_pre(pre, j) { pre <> pad2(j) }
 
 // wjoin_pre(lo, hi, i, txt, pre): lines lo..hi ("\n"-joined) with line i
 // replaced by txt; i = -1 keeps every line as-is
 fn wjoin_pre(lo, hi, i, txt, pre) {
   if lo > hi { "" } else {
     let ln = if lo == i { txt } else { lab_pre(pre, lo) }
-    if lo == hi { ln } else { str.concat(ln, str.concat("\n", wjoin_pre(lo + 1, hi, i, txt, pre))) }
+    if lo == hi { ln } else { ln <> "\n" <> wjoin_pre(lo + 1, hi, i, txt, pre) }
   }
 }
 
@@ -353,12 +341,12 @@ fn win_patched(lo, hi, i, txt) { wjoin_pre(lo, hi, i, txt, "l") }
 // the `^` fixture: space-indented / tab-indented / all-blank / CJK / empty /
 // all-space / plain lines (line indices 0..6)
 fn bfix() {
-  str.concat("    abc\n",
-    str.concat("\tkeep\n",
-      str.concat("  \t \n",
-        str.concat("  \xe4\xb8\xad\xe6\x96\x87\n",
-          str.concat("\n",
-            str.concat("     \n", "tail"))))))
+  "    abc\n"
+    <> "\tkeep\n"
+      <> "  \t \n"
+        <> "  \xe4\xb8\xad\xe6\x96\x87\n"
+          <> "\n"
+            <> "     \n" <> "tail"
 }
 
 fn main() {
@@ -390,7 +378,7 @@ fn main() {
   let ok152 = check_int("A1: caret col after 'd' = 10 (past the expanded tab)",
     cur_col(sdump(sA)), 10)
   let ok8 = check_true("A1: mode indicator is INSERT",
-    contains(sdump(sA), "header \"INSERT"))
+    support.contains(sdump(sA), "header \"INSERT"))
   let ok9 = check_int("A1: tab + chars are ONE new undo transaction",
     txn_count(bA), tx0 + 1)
 
@@ -425,7 +413,7 @@ fn main() {
   let t0 = quiesce(sA2, 200)
   keys(eA2, "i")
   let t1 = quiesce(sA2, 250)
-  keys(eA2, str.concat(tab(), tab()))
+  keys(eA2, tab() <> tab())
   let t2 = quiesce(sA2, 250)
   let ok16 = check_str("A2: two INSERT tabs = two \\t bytes", whole(bA2), "\t\tx\n")
   let ok19 = check_str("A2: display = both tabs opened to their stops (16 spaces)",
@@ -858,7 +846,7 @@ fn main() {
   let ok128 = check_int("D: ctrl+f in the command line renders no frame",
     scount(sD), cn12)
   let ok129 = check_true("D: ctrl+f in the command line leaves the minibuffer alone",
-    contains(sdump(sD), "cmdline \":\""))
+    support.contains(sdump(sD), "cmdline \":\""))
   keys(eD, "\x1b")
   let n14 = quiesce(sD, 250)
 
@@ -870,7 +858,7 @@ fn main() {
   let ok130 = check_int("D: ctrl+y in the search line renders no frame",
     scount(sD), cn15)
   let ok131 = check_true("D: ctrl+y in the search line leaves the pattern alone",
-    contains(sdump(sD), "cmdline \"/\""))
+    support.contains(sdump(sD), "cmdline \"/\""))
   keys(eD, "\x1b")
   let n17 = quiesce(sD, 250)
   let ok132 = check_int("D: editor alive after the ignored-key walk", sexit(sD), 0)
@@ -911,13 +899,13 @@ fn main() {
 
   // =========== group F: boundaries (A.5) — long line / 100k single line ===========
 
-  let pF = mkseed(str.concat(rep(" ", 99999), "z"))
+  let pF = mkseed(rep(" ", 99999) <> "z")
   let bF = p_buf(pF)
   let eF = p_ed(pF)
   let sF = p_snk(pF)
   let r0 = quiesce(sF, 200)
-  keys(eF, str.concat(str.concat(str.concat(ctrl(6), ctrl(2)),
-    str.concat(ctrl(4), ctrl(21))), str.concat(ctrl(5), ctrl(25))))
+  keys(eF, ctrl(6) <> ctrl(2)
+    <> ctrl(4) <> ctrl(21) <> ctrl(5) <> ctrl(25))
   let r1 = quiesce(sF, 400)
   let ok142 = check_int("A5: 100k single line: all six pan keys are no-ops",
     str.length(whole(bF)), 100000)
@@ -949,7 +937,7 @@ fn main() {
   let ok148 = check_int("A5: ... and that byte is the typed Z",
     str.char_at(whole(bF2), 100000), 90)
 
-  let pF3 = mkseed(str.concat(rep(" ", 60), "deep\n"))
+  let pF3 = mkseed(rep(" ", 60) <> "deep\n")
   let bF3 = p_buf(pF3)
   let eF3 = p_ed(pF3)
   let sF3 = p_snk(pF3)
@@ -961,7 +949,7 @@ fn main() {
   keys(eF3, "x")
   let u2 = quiesce(sF3, 250)
     let ok150 = check_str("A5: ... caret really on byte 60 (x removed the 'd')",
-    whole(bF3), str.concat(rep(" ", 60), "eep\n"))
+    whole(bF3), rep(" ", 60) <> "eep\n")
   let ok151 = check_int("A5: long-line editor alive", sexit(sF3), 0)
 
     // =========== group F: the undo-settle clause (A.6) ===========
@@ -977,7 +965,7 @@ fn main() {
   let v1 = quiesce(sF, 250)
   keys(eF, "x")
   let v2 = quiesce(sF, 250)
-  let mutfix = str.concat("l00\nl01\nl02\nl03\n04\n", win(5, 19))
+  let mutfix = "l00\nl01\nl02\nl03\n04\n" <> win(5, 19)
   let ok159 = check_str("F: control — jjjjx removed the 'l' of line 4", whole(bF), mutfix)
   let t1 = txn_count(bF)
   let ok160 = check_int("F: ... and that x is a NEW undo entry (+1)", t1, tb0 + 1)
@@ -1016,7 +1004,7 @@ fn main() {
     vjoin(sF2), win(11, 19))
   keys(eF2, "x")
   let w3 = quiesce(sF2, 250)
-  let st14 = str.concat(win(0, 13), str.concat("\n14\n", win(15, 19)))
+  let st14 = win(0, 13) <> "\n14\n" <> win(15, 19)
   let ok168 = check_str("F: ... x took the 'l' off line 14", whole(bF2), st14)
   let t2 = txn_count(bF2)
   let ok169 = check_int("F: ... and that x is a NEW undo entry (+1)", t2, tb2 + 1)
@@ -1140,7 +1128,7 @@ fn main() {
   let ok195 = check_int("H: `^C` in INSERT changes the frame (the mode changed)",
     ne_str(sdump(sHa), dPre), 1)
   let ok196 = check_int("H: ... and INSERT is gone from the frame",
-    if contains(sdump(sHa), "INSERT") { 1 } else { 0 }, 0)
+    if support.contains(sdump(sHa), "INSERT") { 1 } else { 0 }, 0)
   let ok197 = check_str("H: ... the typed bytes stay (leaving a mode is not an undo)",
     whole(bHa), "abchello\n")
   let t_c = whole(bHa)
@@ -1183,7 +1171,7 @@ fn main() {
   let hb3 = quiesce(sHb, 250)
   let ok203 = check_int("H: `^C` in the command line renders no frame", scount(sHb), cCB)
   let ok204 = check_int("H: ... and leaves the minibuffer up",
-    if contains(sdump(sHb), "cmdline \":\"") { 0 } else { 1 }, 0)
+    if support.contains(sdump(sHb), "cmdline \":\"") { 0 } else { 1 }, 0)
   keys(eHb, "\x1b")
   let hb4 = quiesce(sHb, 250)
   let ok205 = check_int("H: editor alive after the ^C walk", sexit(sHb), 0)
@@ -1217,8 +1205,8 @@ fn main() {
   if total == NCHECKS {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
-      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    print("FAIL: " <> str.from_int(total) <> "/"
+      <> str.from_int(NCHECKS) <> " checks passed")
     os.exit(1)
   }
 }

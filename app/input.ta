@@ -1,5 +1,4 @@
 import "tinyactor:lib/list"
-import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
 type AnglePair { AnglePair(spelling: String, name: String) }
@@ -118,14 +117,8 @@ fn decode_scan(state, bytes, i, evs) {
       InPaste(body, seq) -> bulk_paste(body, seq, bytes, i, evs)
       _ -> {
         let b = str.char_at(bytes, i)
-        match step(state, b) {
-          Step(st, ev) ->
-            if ev == nil {
-              decode_scan(st, bytes, i + 1, evs)
-            } else {
-              decode_scan(st, bytes, i + 1, cons(ev, evs))
-            }
-        }
+        let nx = step(state, b)
+        decode_scan(nx.state, bytes, i + 1, if nx.ev == nil { evs } else { cons(nx.ev, evs) })
       }
     }
   }
@@ -133,10 +126,10 @@ fn decode_scan(state, bytes, i, evs) {
 
 // step() result: new state + at most one event (nil = none).
 type Step {
-  Step(state, ev)
+  Step(state: DState, ev: Event)
 }
 
-fn step(state, b) {
+fn step(state, b) -> Step {
   match state {
     Ground -> ground_step(b)
     PendingEsc -> esc_step(b)
@@ -150,7 +143,8 @@ fn step(state, b) {
 // Between keys. Control bytes: tab/enter/esc/backspace first (they sit
 // inside the ranges below), then C-a..C-z / C-4..C-7, then printable ASCII,
 // then UTF-8 lead bytes. NUL, lone continuation bytes and 0xF8..0xFF are
-// dropped.
+// dropped. ESC (27) has its own arm above and NUL is below 1, so the control
+// range is ONE `between(b, 1, 31)` — no second door for 28..31.
 // NOTE: nested ifs in bootstrap style, NOT `match ... c when lo && hi` —
 // repeated pattern variable names across guard arms miscompile (only the
 // first `c when` arm binds), and `&&` requires bool operands while all
@@ -171,26 +165,22 @@ fn ground_step(b) {
           if b == 127 {
             Step(Ground, Key("bspace"))
           } else {
-            if between(b, 1, 26) {
+            if between(b, 1, 31) {
               Step(Ground, Ctrl(b))
             } else {
-              if between(b, 28, 31) {
-                Step(Ground, Ctrl(b))
+              if between(b, 32, 126) {
+                Step(Ground, KeyCh(str.chr(b)))
               } else {
-                if between(b, 32, 126) {
-                  Step(Ground, KeyCh(str.chr(b)))
+                if between(b, 194, 223) {
+                  Step(Utf8(1, str.chr(b)), nil)
                 } else {
-                  if between(b, 194, 223) {
-                    Step(Utf8(1, str.chr(b)), nil)
+                  if between(b, 224, 239) {
+                    Step(Utf8(2, str.chr(b)), nil)
                   } else {
-                    if between(b, 224, 239) {
-                      Step(Utf8(2, str.chr(b)), nil)
+                    if between(b, 240, 247) {
+                      Step(Utf8(3, str.chr(b)), nil)
                     } else {
-                      if between(b, 240, 247) {
-                        Step(Utf8(3, str.chr(b)), nil)
-                      } else {
-                        Step(Ground, nil)
-                      }
+                      Step(Ground, nil)
                     }
                   }
                 }
@@ -236,7 +226,7 @@ fn csi_step(buf, b) {
     } else {
       if between(b, 32, 63) {
         if str.length(buf) < CSI_MAX {
-          Step(Csi(str.concat(buf, str.chr(b))), nil)
+          Step(Csi(buf <> str.chr(b)), nil)
         } else {
           Step(Ground, nil)
         }
@@ -253,16 +243,8 @@ fn csi_step(buf, b) {
 // ("<0;12;10M") land here with a non-empty buf and a non-~ final: dropped.
 fn csi_final(buf, fin) {
   if str.eq(buf, "") {
-    match fin {
-      65 -> Step(Ground, Key("up"))
-      66 -> Step(Ground, Key("down"))
-      67 -> Step(Ground, Key("right"))
-      68 -> Step(Ground, Key("left"))
-      72 -> Step(Ground, Key("home"))
-      70 -> Step(Ground, Key("end"))
-      90 -> Step(Ground, Key("backtab"))
-      _ -> Step(Ground, nil)
-    }
+    let nm = pair_lookup(csi_table(), str.from_int(fin))
+    if str.eq(nm, "") { Step(Ground, nil) } else { Step(Ground, Key(nm)) }
   } else {
     if fin == 126 {
       csi_tilde(buf)
@@ -286,35 +268,27 @@ fn csi_tilde(buf) {
   }
 }
 
-fn tilde_key(buf) {
-  if str.eq(buf, "1") {
-    "home"
-  } else {
-    if str.eq(buf, "7") {
-      "home"
-    } else {
-      if str.eq(buf, "4") {
-        "end"
-      } else {
-        if str.eq(buf, "8") {
-          "end"
-        } else {
-          if str.eq(buf, "3") {
-            "del"
-          } else {
-            if str.eq(buf, "5") {
-              "pgup"
-            } else {
-              if str.eq(buf, "6") {
-                "pgdn"
-              } else {
-                ""
-              }
-            }
-          }
-        }
-      }
-    }
+// the `N~` escape table: sequence number -> key name, one row per key (both
+// Home and End have two encodings). No row = not a tilde key ("" = dropped).
+fn tilde_table() {
+  [["1", "home"], ["7", "home"], ["4", "end"], ["8", "end"],
+   ["3", "del"], ["5", "pgup"], ["6", "pgdn"]]
+}
+
+fn tilde_key(buf) { pair_lookup(tilde_table(), buf) }
+
+// the bare-CSI table: final byte -> key name, one row per key. Same shape as
+// the `N~` table above; no row = not a key (dropped).
+fn csi_table() {
+  [["65", "up"], ["66", "down"], ["67", "right"], ["68", "left"],
+   ["72", "home"], ["70", "end"], ["90", "backtab"]]
+}
+
+// first field is the key, second the value: one scan serves both tables.
+fn pair_lookup(xs, k) {
+  match xs {
+    nil -> ""
+    cons(p, rest) -> if str.eq(car(p), k) { car(cdr(p)) } else { pair_lookup(rest, k) }
   }
 }
 
@@ -323,7 +297,7 @@ fn tilde_key(buf) {
 // start a new key).
 fn utf8_step(need, acc, b) {
   if between(b, 128, 191) {
-    let acc2 = str.concat(acc, str.chr(b))
+    let acc2 = acc <> str.chr(b)
     if need <= 1 {
       Step(Ground, KeyCh(acc2))
     } else {
@@ -339,7 +313,7 @@ fn utf8_step(need, acc, b) {
 // keeps step() total). Terminator-prefix matching: bytes that turn out not
 // to extend ESC[201~ stay in the paste body verbatim.
 fn paste_byte(body, seq, b) {
-  let cand = str.concat(seq, str.chr(b))
+  let cand = seq <> str.chr(b)
   if str.eq(cand, PASTE_TERM) {
     Step(Ground, Paste(paste_normalize(body)))
   } else {
@@ -347,9 +321,9 @@ fn paste_byte(body, seq, b) {
       Step(InPaste(body, cand), nil)
     } else {
       if b == 27 {
-        Step(InPaste(str.concat(body, seq), "\x1b"), nil)
+        Step(InPaste(body <> seq, "\x1b"), nil)
       } else {
-        Step(InPaste(str.concat(str.concat(body, seq), str.chr(b)), ""), nil)
+        Step(InPaste(body <> seq <> str.chr(b), ""), nil)
       }
     }
   }
@@ -359,10 +333,10 @@ fn paste_byte(body, seq, b) {
 // terminator-tracking tail from the previous chunk plus the new bytes.
 fn bulk_paste(body, seq, bytes, i, evs) {
   let rest = str.substr(bytes, i, str.length(bytes) - i)
-  let work = str.concat(seq, rest)
+  let work = seq <> rest
   let k = str.index_of(work, PASTE_TERM)
   if k >= 0 {
-    let ev = Paste(paste_normalize(str.concat(body, str.substr(work, 0, k))))
+    let ev = Paste(paste_normalize(body <> str.substr(work, 0, k)))
     let after = str.substr(work, k + 6, str.length(work) - k - 6)
     decode_scan(Ground, after, 0, cons(ev, evs))
   } else {
@@ -370,7 +344,7 @@ fn bulk_paste(body, seq, bytes, i, evs) {
     // seq, everything before it becomes body.
     let tlen = term_suffix_len(work)
     let wl = str.length(work)
-    let body2 = str.concat(body, str.substr(work, 0, wl - tlen))
+    let body2 = body <> str.substr(work, 0, wl - tlen)
     Decoded(InPaste(body2, str.substr(work, wl - tlen, tlen)), list.reverse(evs))
   }
 }
@@ -462,28 +436,23 @@ fn named_angle(tok) {
   }
 }
 
-fn angle_pairs() {
-  cons(AnglePair("<enter>", "enter"), cons(AnglePair("<cr>", "enter"),
-  cons(AnglePair("<return>", "enter"), cons(AnglePair("<tab>", "tab"),
-  cons(AnglePair("<bspace>", "bspace"), cons(AnglePair("<bs>", "bspace"),
-  cons(AnglePair("<backspace>", "bspace"), cons(AnglePair("<esc>", "esc"),
-  cons(AnglePair("<up>", "up"), cons(AnglePair("<down>", "down"),
-  cons(AnglePair("<left>", "left"), cons(AnglePair("<right>", "right"),
-  cons(AnglePair("<home>", "home"), cons(AnglePair("<end>", "end"),
-  cons(AnglePair("<pgup>", "pgup"), cons(AnglePair("<page-up>", "pgup"),
-  cons(AnglePair("<pgdn>", "pgdn"), cons(AnglePair("<page-down>", "pgdn"),
-  cons(AnglePair("<del>", "del"), cons(AnglePair("<backtab>", "backtab"), nil))))))))))))))))))))
+fn angle_pairs() -> List(AnglePair) {
+  [AnglePair("<enter>", "enter"), AnglePair("<cr>", "enter"),
+   AnglePair("<return>", "enter"), AnglePair("<tab>", "tab"),
+   AnglePair("<bspace>", "bspace"), AnglePair("<bs>", "bspace"),
+   AnglePair("<backspace>", "bspace"), AnglePair("<esc>", "esc"),
+   AnglePair("<up>", "up"), AnglePair("<down>", "down"),
+   AnglePair("<left>", "left"), AnglePair("<right>", "right"),
+   AnglePair("<home>", "home"), AnglePair("<end>", "end"),
+   AnglePair("<pgup>", "pgup"), AnglePair("<page-up>", "pgup"),
+   AnglePair("<pgdn>", "pgdn"), AnglePair("<page-down>", "pgdn"),
+   AnglePair("<del>", "del"), AnglePair("<backtab>", "backtab")]
 }
 
-fn angle_lookup(xs, tok) {
+fn angle_lookup(xs : List(AnglePair), tok) {
   match xs {
     nil -> option.None
-    cons(pair, rest) -> {
-      match pair {
-        AnglePair(spelling, nm) -> if str.eq(tok, spelling) { option.Some(nm) } else { angle_lookup(rest, tok) }
-        _ -> angle_lookup(rest, tok)
-      }
-    }
+    cons(pair, rest) -> if str.eq(tok, pair.spelling) { option.Some(pair.name) } else { angle_lookup(rest, tok) }
   }
 }
 
@@ -518,9 +487,9 @@ pub fn event_name(ev) {
     KeyCh(ch) -> if str.eq(ch, " ") { "space" } else { ch }
     Key(nm) -> nm
     Ctrl(code) -> if code >= 1 && code <= 26 {
-                    str.concat("C-", str.substr(LOWER_ABC, code - 1, 1))
+                    "C-" <> str.substr(LOWER_ABC, code - 1, 1)
                   } else if code >= 28 && code <= 31 {
-                    str.concat("C-", str.substr("4567", code - 28, 1))
+                    "C-" <> str.substr("4567", code - 28, 1)
                   } else { "" }
     _ -> ""
   }

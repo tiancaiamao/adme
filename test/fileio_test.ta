@@ -46,9 +46,9 @@ fn sfind(t, p, from) {
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '", str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+    print("FAIL - " <> label <> ": got '" <> got <> "', want '" <> want <> "'")
   }
   if pass { 1 } else { 0 }
 }
@@ -56,15 +56,15 @@ fn check_str(label, got, want) {
 fn check_int(label, got, want) {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
 
 fn join(a, b) {
-  str.concat(str.concat(a, "/"), b)
+  a <> "/" <> b
 }
 
 // byte-identical comparison of two files on disk
@@ -94,7 +94,7 @@ fn cleanup(paths) {
 }
 
 fn main() {
-  let root = str.concat("/tmp/adme_fileio_", str.from_int(vm.time_us()))
+  let root = "/tmp/adme_fileio_" <> str.from_int(vm.time_us())
   let ok0 = check_int("mkdir fixture root", file.mkdir_p(root), 1)
 
   // ============ 1. CRLF round trip ============
@@ -122,7 +122,7 @@ fn main() {
 
   // ============ 3. \xff byte fidelity ============
   let ff_path = join(root, "ff.txt")
-  let ff_raw = str.concat("a", str.concat("\xff", str.concat("b\r\n", str.concat("\xff", "end"))))
+  let ff_raw = "a" <> "\xff" <> "b\r\n" <> "\xff" <> "end"
   let ok13 = check_int("write \\xff fixture", file.write(ff_path, ff_raw), 1)
   let fr = fileio.open_file(ff_path)
   let ff_text = fileio.fd_text(fr)
@@ -139,7 +139,7 @@ fn main() {
   let bad_err = fileio.save_file(bad_path, "new content", 0)
     let ok19 = check_int("bad save returns non-empty err", if str.length(bad_err) > 0 { 1 } else { 0 }, 1)
   let ok20 = check_str("original untouched after failed save", file.read(orig_path), "original")
-  let ok21 = check_int("no temp file left behind", file.exists(str.concat(bad_path, ".adme.tmp")), 0)
+  let ok21 = check_int("no temp file left behind", file.exists(bad_path <> ".adme.tmp"), 0)
 
   // ============ 5. open failures ============
   let missing = fileio.open_file(join(root, "missing.txt"))
@@ -183,7 +183,7 @@ fn main() {
   let ok40 = check_str("directory open err empty", fileio.fd_err(dr), "")
   let ok41 = check_str("directory listing sorted", fileio.fd_text(dr), "a.txt\nb.txt")
   let ok42 = check_int("directory crlf off", fileio.fd_crlf(dr), 0)
-  let ok43 = check_str("save to directory refused", fileio.save_file(droot, "x", 0), str.concat("cannot write ", droot))
+  let ok43 = check_str("save to directory refused", fileio.save_file(droot, "x", 0), "cannot write " <> droot)
   let emptydir = join(root, "emptydir")
   let ok44 = check_int("mkdir empty directory", file.mkdir_p(emptydir), 1)
   let er2 = fileio.open_file(emptydir)
@@ -204,7 +204,7 @@ fn main() {
     if total == 46 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(46 - total), " of 46 checks failed")))
+    print("FAIL - " <> str.from_int(46 - total) <> " of 46 checks failed")
 
     os.exit(1)
   }

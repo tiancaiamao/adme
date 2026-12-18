@@ -43,9 +43,9 @@ import "tinyactor:lib/os"
 fn check_int(label, got, want) {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -53,9 +53,9 @@ fn check_int(label, got, want) {
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+    print("FAIL - " <> label <> " (strings differ)")
     print("---- got ----")
     print(got)
     print("---- want ----")
@@ -69,16 +69,16 @@ fn check_str(label, got, want) {
 fn check_golden(label, got, path) {
   let want = file.read(path)
   if null?(want) {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": golden missing/unreadable: ", path))))
+    print("FAIL - " <> label <> ": golden missing/unreadable: " <> path)
     print("---- got ----")
     print(got)
     0
   } else {
     if str.eq(got, want) {
-      print(str.concat("ok - ", label))
+      print("ok - " <> label)
       1
     } else {
-      print(str.concat("FAIL - ", str.concat(label, str.concat(": golden mismatch: ", path))))
+      print("FAIL - " <> label <> ": golden mismatch: " <> path)
       print("---- got ----")
       print(got)
       print("---- want ----")
@@ -95,7 +95,7 @@ fn join_nl(xs) {
     nil -> ""
     cons(h, t) -> match t {
       nil -> h
-      _ -> str.concat(h, str.concat("\n", join_nl(t)))
+      _ -> h <> "\n" <> join_nl(t)
     }
   }
 }
@@ -104,7 +104,7 @@ fn mk_from(i, n) {
   if i >= n {
     nil
   } else {
-    cons(str.concat("l", str.from_int(i)), mk_from(i + 1, n))
+    cons("l" <> str.from_int(i), mk_from(i + 1, n))
   }
 }
 
@@ -158,7 +158,7 @@ fn drop_at(s, sub, i, n, m) {
     if i + m <= n && str.eq(str.substr(s, i, m), sub) {
       drop_at(s, sub, i + m, n, m)
     } else {
-      str.concat(str.substr(s, i, 1), drop_at(s, sub, i + 1, n, m))
+      str.substr(s, i, 1) <> drop_at(s, sub, i + 1, n, m)
     }
   }
 }
@@ -315,7 +315,7 @@ fn strip_at(s, i, n) {
         strip_at(s, i + 1, n)
       }
     } else {
-      str.concat(str.substr(s, i, 1), strip_at(s, i + 1, n))
+      str.substr(s, i, 1) <> strip_at(s, i + 1, n)
     }
   }
 }
@@ -367,7 +367,7 @@ fn dtext(dump) {
 fn dlines(lines) {
   match lines {
     nil -> ""
-    cons(h, t) -> str.concat(quoted(h), dlines(t))
+    cons(h, t) -> quoted(h) <> dlines(t)
   }
 }
 
@@ -692,7 +692,7 @@ fn main() {
 
   // ===== C1 color layer: acquisition mines =====
   let rc = renderer.render(sc)
-  let c1_frames = str.concat(r2a, str.concat(renderer.render(g6()), rc))
+  let c1_frames = r2a <> renderer.render(g6()) <> rc
   let ok111 = check_int("no inverse SGR 7m anywhere", has(c1_frames, "\x1b[7m"), 0)
   let ok112 = check_int("no indexed fg 38;5;", has(c1_frames, "38;5;"), 0)
   let ok113 = check_int("no indexed bg 48;5;", has(c1_frames, "48;5;"), 0)
@@ -725,7 +725,7 @@ fn main() {
   if total == 119 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(119 - total), " of 119 checks failed")))
+    print("FAIL - " <> str.from_int(119 - total) <> " of 119 checks failed")
     os.exit(1)
   }
 }

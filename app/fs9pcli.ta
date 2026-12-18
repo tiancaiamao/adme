@@ -6,11 +6,10 @@
 // polled by TA code. No actor is spawned: main() stays in this call until the
 // whole command has finished and then exits with its status.
 import "adme:app/fs9p"
+import "adme:lib/unixsock"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/net"
-import "tinyactor:lib/os"
-import "tinyactor:lib/str"
 
 const MSIZE = 8192
 const CHUNK = 8000 // Twrite frame = 23 bytes header + data; stay under msize
@@ -23,8 +22,8 @@ type Reply {
 pub fn run(path, verb, target, argdata) {
   let fd = unixsock.connect(path)
   if fd <= 0 {
-    err_line(str.concat("adme: 9p: cannot connect ", str.concat(path,
-      str.concat(" (errno=", str.concat(str.from_int(unixsock.errno()), ")")))))
+    err_line("adme: 9p: cannot connect " <> path <> " (errno="
+      <> str.from_int(unixsock.errno()) <> ")")
   } else {
     match handshake(fd) {
       Reply(f, _, "err", msg) -> { let _c = net.close(f); err_line(msg) }
@@ -38,16 +37,12 @@ pub fn run(path, verb, target, argdata) {
             Reply(_, _, _, _) -> io(f, 2, verb, payload(argdata))
           }
         } {
-          Reply(c, t, "err", msg) -> {
-            let fid = if null?(names) { 1 } else { 2 }
-            let _cl = rpc(c, 7, fs9p.clunk_req(fid))
-            let _x = net.close(c)
+          Reply(c, _, "err", msg) -> {
+            shut(c, names)
             err_line(msg)
           }
-          Reply(c, t, kind, txt) -> {
-            let fid = if null?(names) { 1 } else { 2 }
-            let _cl = rpc(c, 7, fs9p.clunk_req(fid))
-            let _x = net.close(c)
+          Reply(c, _, kind, txt) -> {
+            shut(c, names)
             if str.eq(kind, "text") {
               let _w = file.write("/dev/stdout", txt)
               0
@@ -59,6 +54,14 @@ pub fn run(path, verb, target, argdata) {
   }
 }
 
+// shut: end a finished call — clunk the fid this run used (1 = root, 2 = after
+// the walk) and drop the connection. Both reply arms end the same way.
+fn shut(c, names) {
+  let fid = if null?(names) { 1 } else { 2 }
+  let _cl = rpc(c, 7, fs9p.clunk_req(fid))
+  net.close(c)
+}
+
 fn payload(argdata) {
   if str.length(argdata) > 0 { argdata } else { stdin_all("") }
 }
@@ -68,7 +71,7 @@ fn stdin_all(acc) {
     'eof -> acc
     -1 -> acc
     nil -> { let _t = recv_after(5); stdin_all(acc) }
-    chunk -> stdin_all(str.concat(acc, chunk))
+    chunk -> stdin_all(acc <> chunk)
   }
 }
 
@@ -99,7 +102,7 @@ fn read_all(fd, fid, off, acc) {
   match rpc(fd, 5, fs9p.read_req(fid, off, MSIZE)) {
     Reply(f, _, "err", msg) -> Reply(f, 5, "err", msg)
     Reply(f, _, "data", "") -> Reply(f, 5, "text", acc)
-    Reply(f, _, "data", chunk) -> read_all(f, fid, off + str.length(chunk), str.concat(acc, chunk))
+    Reply(f, _, "data", chunk) -> read_all(f, fid, off + str.length(chunk), acc <> chunk)
     Reply(f, _, _, _) -> Reply(f, 5, "err", "9p: bad read reply")
   }
 }
@@ -149,7 +152,7 @@ fn recv_frame(fd, pending) {
         'eof -> nil
         -1 -> nil
         "" -> nil
-        chunk -> recv_frame(fd, str.concat(buf, chunk))
+        chunk -> recv_frame(fd, buf <> chunk)
       }
     } else {
       cons(fs9p.frame1(buf), cons(fs9p.frame_rest(buf), nil))
@@ -181,11 +184,10 @@ fn path_names2(xs, acc) {
   match xs {
     nil -> list.reverse(acc)
     cons(h, t) -> if str.length(h) == 0 { path_names2(t, acc) } else { path_names2(t, cons(h, acc)) }
-    _ -> list.reverse(acc)
   }
 }
 
 fn err_line(msg) {
-  let _w = file.write("/dev/stderr", str.concat(msg, "\n"))
+  let _w = file.write("/dev/stderr", msg <> "\n")
   1
 }

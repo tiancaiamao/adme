@@ -27,8 +27,6 @@
 // contract as a lone `d` in §5.1 ("d 单按"). There is NO timeout: pending waits
 // for the next key indefinitely (no which-key prompt before M4).
 
-import "tinyactor:lib/str"
-
 pub type LBind {
   LGroup(path: String, key: String)
   LCommand(path: String, key: String, name: String)
@@ -59,7 +57,7 @@ fn lookup(tbl, path, key) {
     nil -> LCancel
     cons(h, t) -> match h {
       LGroup(p, k) -> if str.eq(p, path) && str.eq(k, key) {
-                        LMore(str.concat(p, k))
+                        LMore(p <> k)
                       } else { lookup(t, path, key) }
       LCommand(p, k, nm) -> if str.eq(p, path) && str.eq(k, key) {
                               LRun(nm)
@@ -88,7 +86,7 @@ fn hint_walk(tbl, path, acc) {
 
 fn hint_add(acc, p, k, path) {
   if str.eq(p, path) {
-    if str.length(acc) == 0 { k } else { str.concat(acc, str.concat(" ", k)) }
+    if str.length(acc) == 0 { k } else { acc <> " " <> k }
   } else { acc }
 }
 
@@ -100,6 +98,6 @@ pub fn prompt(path) {
   if str.eq(path, "") {
     "SPC"
   } else {
-    str.concat("SPC ", path)
+    "SPC " <> path
   }
 }

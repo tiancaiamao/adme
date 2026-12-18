@@ -85,5 +85,5 @@ fn send_n(ed, chunk, n) {
 }
 
 fn grow(s, k) {
-  if k > 0 { grow(str.concat(s, s), k - 1) } else { s }
+  if k > 0 { grow(s <> s, k - 1) } else { s }
 }

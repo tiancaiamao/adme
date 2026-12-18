@@ -26,7 +26,6 @@
 // The cmdline grammar is the ONLY thing that parses `:w`-style input; `:`
 // addresses and `/` patterns are app/addr.ta's business (M2-T1).
 
-import "tinyactor:lib/str"
 
 // design §5.1 command ADT; Unknown(msg) carries the offending word (or ""
 // for an empty cmdline) for the status line.
@@ -86,8 +85,9 @@ fn lex_cmd(s) {
   }
 }
 
-// word_break: byte offset of the first whitespace in s (or its length).
-fn word_break(s, i) {
+// word_break: byte offset of the first whitespace in s (or its length). The
+// address layer's first_word uses this same one (addr imports cmd for it).
+pub fn word_break(s, i) {
   let n = str.length(s)
   if i >= n {
     n

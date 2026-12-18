@@ -36,9 +36,9 @@ const STRESS_N = 1000 // alternating buffer.BInsert/buffer.BView rounds (accepta
 fn check_int(label, got, want) {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -46,9 +46,9 @@ fn check_int(label, got, want) {
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, " (strings differ)")))
+    print("FAIL - " <> label <> " (strings differ)")
   }
   if pass { 1 } else { 0 }
 }
@@ -66,7 +66,7 @@ fn join_nl(xs) {
     nil -> ""
     cons(h, t) -> match t {
       nil -> h
-      _ -> str.concat(h, str.concat("\n", join_nl(t)))
+      _ -> h <> "\n" <> join_nl(t)
     }
   }
 }
@@ -99,7 +99,7 @@ fn undo_rp(pid) {
     "<timeout>"
   } else {
         match r {
-            buffer.BUndone(o, p, _dr) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
+            buffer.BUndone(o, p, _dr) -> str.from_int(o) <> "/" <> str.from_int(p)
       _ -> "<unexpected-reply>"
     }
   }
@@ -114,7 +114,7 @@ fn redo_rp(pid) {
     "<timeout>"
   } else {
     match r {
-      buffer.BRedoned(o, p, _dr) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
+      buffer.BRedoned(o, p, _dr) -> str.from_int(o) <> "/" <> str.from_int(p)
       _ -> "<unexpected-reply>"
     }
   }
@@ -137,8 +137,8 @@ fn redo_dirty(pid) {
 
 fn op_str(o) {
   match o {
-    buffer.UndoIns(p, s) -> str.concat("ins(", str.concat(str.from_int(p), str.concat(",", str.concat(s, ")"))))
-    buffer.UndoDel(p, s) -> str.concat("del(", str.concat(str.from_int(p), str.concat(",", str.concat(s, ")"))))
+    buffer.UndoIns(p, s) -> "ins(" <> str.from_int(p) <> "," <> s <> ")"
+    buffer.UndoDel(p, s) -> "del(" <> str.from_int(p) <> "," <> s <> ")"
   }
 }
 
@@ -147,14 +147,14 @@ fn ops_str(ops) {
     nil -> ""
     cons(h, t) -> match t {
       nil -> op_str(h)
-      _ -> str.concat(op_str(h), str.concat(",", ops_str(t)))
+      _ -> op_str(h) <> "," <> ops_str(t)
     }
   }
 }
 
 fn txn_str(t) {
   match t {
-    buffer.UndoTxn(_, ops) -> str.concat("txn[", str.concat(ops_str(ops), "]"))
+    buffer.UndoTxn(_, ops) -> "txn[" <> ops_str(ops) <> "]"
   }
 }
 
@@ -163,7 +163,7 @@ fn logs_str(ts) {
     nil -> ""
     cons(h, t) -> match t {
       nil -> txn_str(h)
-      _ -> str.concat(txn_str(h), str.concat(" ", logs_str(t)))
+      _ -> txn_str(h) <> " " <> logs_str(t)
     }
   }
 }
@@ -181,7 +181,7 @@ fn ids_str(ts) {
     nil -> ""
     cons(h, t) -> match t {
       nil -> txn_id_str(h)
-      _ -> str.concat(txn_id_str(h), str.concat(" ", ids_str(t)))
+      _ -> txn_id_str(h) <> " " <> ids_str(t)
     }
   }
 }
@@ -206,8 +206,8 @@ fn writer(pid, i, pos) {
   if i >= WRITER_N {
     0
   } else {
-    let line = str.concat("L", str.from_int(i))
-    send(pid, buffer.BInsert(pos, str.concat(line, "\n")))
+    let line = "L" <> str.from_int(i)
+    send(pid, buffer.BInsert(pos, line <> "\n"))
     recv_after(1)
     writer(pid, i + 1, pos + str.length(line) + 1)
   }
@@ -221,7 +221,7 @@ fn prefix_ok(xs, j) {
   match xs {
     nil -> true
     cons(h, t) ->
-      if str.eq(h, str.concat("L", str.from_int(j))) {
+      if str.eq(h, "L" <> str.from_int(j)) {
         prefix_ok(t, j + 1)
       } else {
         match t {
@@ -708,7 +708,7 @@ fn main() {
   if total == 119 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(119 - total), " of 119 checks failed")))
+    print("FAIL - " <> str.from_int(119 - total) <> " of 119 checks failed")
     os.exit(1)
   }
 }

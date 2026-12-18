@@ -15,6 +15,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+import "adme:test/support"
 type ProbeRep {
   PR2(a: String, b: Int)
 }
@@ -29,11 +30,6 @@ fn rep1(r) {
     PR2(_, b) -> b
   }
 }
-fn rep2(r) {
-  match r {
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -105,23 +101,12 @@ fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
 fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
 fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
-fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
 fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
 fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
 fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
 fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
 fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
-fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
 fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
-fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
-fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
-fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
-fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
-fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
-
 fn fwid(ed) { sn_focus(snap(ed)) }
 fn infos(ed) { sn_wins(snap(ed)) }
 fn body(ed) { let s = snap(ed); whole(wr_bufs(find_info(sn_wins(s), sn_focus(s)))) }
@@ -129,7 +114,6 @@ fn iw(r) { wr_wid(r) }
 fn inm(r) { wr_path(r) }
 fn idy(r) { wr_dirty(r) }
 fn iio(r) { wr_isout(r) }
-fn idot(r) { wr_dot(r) }
 fn find_info(rs, wid) {
   match rs {
     nil -> nil
@@ -142,17 +126,6 @@ fn find_named(rs, nm) {
     cons(r, t) -> if str.eq(inm(r), nm) { r } else { find_named(t, nm) }
   }
 }
-// The DFS ring: after the last leaf, wrap to the first — exactly what
-// win.next_focus does. Computed from the observed snapshot order, not assumed.
-fn ring_next(rs, wid, first) {
-  match rs {
-    nil -> first
-    cons(r, t) ->
-      if iw(r) == wid {
-        match t { nil -> first; cons(h, _) -> iw(h) }
-      } else { ring_next(t, wid, first) }
-  }
-}
 fn whole(pid) {
   send(pid, buffer.BView(0, 1000000, 999, self()))
   match recv_after(5000) {
@@ -163,21 +136,21 @@ fn whole(pid) {
 
 // ---- 9p frame helpers (fs9pedge.step is the real /ctl write gate) ---------
 fn u32(n) {
-  str.concat(str.chr(n % 256), str.concat(str.chr((n / 256) % 256),
-    str.concat(str.chr((n / 65536) % 256), str.chr((n / 16777216) % 256))))
+  str.chr(n % 256) <> str.chr((n / 256) % 256)
+    <> str.chr((n / 65536) % 256) <> str.chr((n / 16777216) % 256)
 }
-fn u16(n) { str.concat(str.chr(n % 256), str.chr((n / 256) % 256)) }
+fn u16(n) { str.chr(n % 256) <> str.chr((n / 256) % 256) }
 fn u32_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216 }
 fn u16_at(s, i) { str.char_at(s, i) + str.char_at(s, i + 1) * 256 }
 fn resp_type(out) { str.char_at(out, 4) }
 fn resp_err_msg(out) { str.substr(out, 9, u16_at(out, 7)) }
 fn resp_read(out, tag) {
-  if resp_type(out) != 117 { str.concat("<ERR:", resp_err_msg(out)) } else {
+  if resp_type(out) != 117 { "<ERR:" <> resp_err_msg(out) } else {
     str.substr(out, 11, u32_at(out, 7))
   }
 }
 fn resp_write(out, tag, n) {
-    str.eq(out, str.concat(u32(11), str.concat(str.chr(119), str.concat(u16(tag), u32(n)))))
+    str.eq(out, u32(11) <> str.chr(119) <> u16(tag) <> u32(n))
 }
 fn path_names(p) { names_acc(p, 1, nil) }
 fn names_acc(p, i, acc) {
@@ -217,25 +190,9 @@ fn index(ed) { resp_read(fs_read(ed, "/index"), 5) }
 fn buffers(ed) { resp_read(fs_read(ed, "/buffers"), 5) }
 
 // ---- checks --------------------------------------------------------------
-fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 }
-  else { print(str.concat("FAIL - ", name)); 1 }
-}
-fn ck_int(name, got, want) {
-  if got == want { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat(str.concat("FAIL - ", name), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
-    1
-  }
-}
-fn ck_str(name, got, want) {
-  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat(str.concat("FAIL - ", name), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
-    1
-  }
-}
 fn ck_has(name, txt, sub) {
-  if has(txt, sub) { print(str.concat("ok - ", name)); 0 }
-  else { print(str.concat(str.concat("FAIL - ", name), str.concat(": missing ", sub))); 1 }
+  if has(txt, sub) { print("ok - " <> name); 0 }
+  else { print("FAIL - " <> name <> ": missing " <> sub); 1 }
 }
 
 // 1. The three user bindings go through whitelist + named handler; no kernel
@@ -253,42 +210,42 @@ fn binding_case() {
   let s1 = snap(ed)
   let f1 = fwid(ed)
   let row1 = find_info(sn_wins(s1), f1)
-  let f01 = ck_int("B1 user b c adds a buffer, not a window", list.length(sn_wins(s1)), 1)
-  let f02 = ck("B2 user b c keeps the focus", f1 == f0)
-  let f03 = ck_str("B3 the new buffer has no name", inm(row1), "")
-  let f04 = ck_int("B4 the new buffer is not +output", iio(row1), 0)
-  let f05 = ck_str("B5 the new scratch body is empty", body(ed), "")
-  let f06 = ck_int("B6 the new scratch is not dirty", idy(row1), 0)
-  let f06b = ck_str("B6b both buffers are listed in creation order", buffers(ed),
-    str.concat("1 ", str.concat(PF, " 0 0\n2  0 1\n")))
+  let f01 = support.ck_int("B1 user b c adds a buffer, not a window", list.length(sn_wins(s1)), 1)
+  let f02 = support.ck("B2 user b c keeps the focus", f1 == f0)
+  let f03 = support.ck_str_bracket("B3 the new buffer has no name", inm(row1), "")
+  let f04 = support.ck_int("B4 the new buffer is not +output", iio(row1), 0)
+  let f05 = support.ck_str_bracket("B5 the new scratch body is empty", body(ed), "")
+  let f06 = support.ck_int("B6 the new scratch is not dirty", idy(row1), 0)
+  let f06b = support.ck_str_bracket("B6b both buffers are listed in creation order", buffers(ed),
+    "1 " <> PF <> " 0 0\n2  0 1\n")
 
   // Creation-order ring INSIDE the one window: scratch(2) -> file(1) ->
   // scratch(2). The old buffer stays alive in the registry, not in a new leaf.
   keys(ed, " bn")
   let _q2 = quiesce(snk, 500)
-  let f07 = ck_str("B7 user b n walks to the previously created buffer", body(ed), TEXT)
-  let f07b = ck("B7b b n did not move the focus", fwid(ed) == f1)
+  let f07 = support.ck_str_bracket("B7 user b n walks to the previously created buffer", body(ed), TEXT)
+  let f07b = support.ck("B7b b n did not move the focus", fwid(ed) == f1)
   keys(ed, " bn")
   let _q3 = quiesce(snk, 500)
-  let f08 = ck_str("B8 user b n wraps to the last created buffer", body(ed), "")
-  let f09 = ck_int("B9 b n created no window", list.length(infos(ed)), 1)
+  let f08 = support.ck_str_bracket("B8 user b n wraps to the last created buffer", body(ed), "")
+  let f09 = support.ck_int("B9 b n created no window", list.length(infos(ed)), 1)
   keys(ed, " b1")
   let _q3b = quiesce(snk, 500)
-  let f11 = ck_str("B11 SPC b 1 displays the first buffer in the same window", body(ed), TEXT)
-  let f11b = ck("B11b the numbered display kept the focus", fwid(ed) == f1)
+  let f11 = support.ck_str_bracket("B11 SPC b 1 displays the first buffer in the same window", body(ed), TEXT)
+  let f11b = support.ck("B11b the numbered display kept the focus", fwid(ed) == f1)
 
   // No new `:` members: :new must stay Unknown. `@` must stay ExecuteDot.
   keys(ed, ":new\r")
   let _q4 = quiesce(snk, 500)
   let f12 = ck_has("B12 :new is still Unknown", msg(snk), "Unknown command: new")
-  let f13 = ck_int("B13 :new changed no window", list.length(infos(ed)), 1)
+  let f13 = support.ck_int("B13 :new changed no window", list.length(infos(ed)), 1)
   keys(ed, "V@")
   let _q5 = quiesce(snk, 500)
   let f14 = ck_has("B14 @ still dispatches ExecuteDot", msg(snk), "exec: no exec actor linked")
-  let f15 = ck_int("B15 @ drew no new buffer", list.length(infos(ed)), 1)
-  let f16 = ck_str("B16 the file was not edited", whole(pbuf(p)), TEXT)
-  let f17 = ck_str("B17 the registry still holds both buffers", buffers(ed),
-    str.concat("1 ", str.concat(PF, " 0 1\n2  0 0\n")))
+  let f15 = support.ck_int("B15 @ drew no new buffer", list.length(infos(ed)), 1)
+  let f16 = support.ck_str_bracket("B16 the file was not edited", whole(pbuf(p)), TEXT)
+  let f17 = support.ck_str_bracket("B17 the registry still holds both buffers", buffers(ed),
+    "1 " <> PF <> " 0 1\n2  0 0\n")
 
   f01 + f02 + f03 + f04 + f05 + f06 + f06b + f07 + f07b + f08 + f09 + f11 + f11b + f12 + f13 + f14 + f15 + f16 + f17
 }
@@ -307,13 +264,13 @@ fn no_default_case() {
   let _q2 = quiesce(snk, 500)
   keys(ed, " bb")
   let _q3 = quiesce(snk, 500)
-  let f1 = ck_int("D1 no config: b c/n create no window", list.length(infos(ed)), 1)
-  let f2 = ck_int("D2 no config: focus is unchanged", fwid(ed), before)
-  let f3 = ck_str("D3 no config: body is unchanged", body(ed), TEXT)
+  let f1 = support.ck_int("D1 no config: b c/n create no window", list.length(infos(ed)), 1)
+  let f2 = support.ck_int("D2 no config: focus is unchanged", fwid(ed), before)
+  let f3 = support.ck_str_bracket("D3 no config: body is unchanged", body(ed), TEXT)
   keys(ed, " b1")
   let _q4 = quiesce(snk, 500)
-  let f4 = ck_str("D4 SPC b 1 still displays the first buffer", body(ed), TEXT)
-  let f5 = ck_int("D5 SPC b 1 kept the only window", fwid(ed), before)
+  let f4 = support.ck_str_bracket("D4 SPC b 1 still displays the first buffer", body(ed), TEXT)
+  let f5 = support.ck_int("D5 SPC b 1 kept the only window", fwid(ed), before)
   f1 + f2 + f3 + f4 + f5
 }
 
@@ -327,30 +284,30 @@ fn ctl_case() {
   let _q = quiesce(snk, 500)
   let file_wid = fwid(ed)
   let i0 = index(ed)
-  let f1 = ck_str("F1 /index keeps <wid> <path> <dirty> <focus>", i0,
-    str.concat(str.from_int(file_wid), str.concat(" ", str.concat(PS, " 0 1\n"))))
+  let f1 = support.ck_str_bracket("F1 /index keeps <wid> <path> <dirty> <focus>", i0,
+    str.from_int(file_wid) <> " " <> PS <> " 0 1\n")
 
   keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
   let i1 = index(ed)
-  let f2 = ck_str("F2 a scratch row has an empty path column in the same window", i1,
-    str.concat(str.from_int(file_wid), "  0 1\n"))
+  let f2 = support.ck_str_bracket("F2 a scratch row has an empty path column in the same window", i1,
+    str.from_int(file_wid) <> "  0 1\n")
   let bufs1 = buffers(ed)
-  let f2b = ck_str("F2b /buffers keeps the scratch even though no window was added", bufs1,
-    str.concat("1 ", str.concat(PS, " 0 0\n2  0 1\n")))
+  let f2b = support.ck_str_bracket("F2b /buffers keeps the scratch even though no window was added", bufs1,
+    "1 " <> PS <> " 0 0\n2  0 1\n")
 
   let a1 = ctl_write(ed, "display 1\n")
   let _q2 = quiesce(snk, 500)
-  let f3 = ck("F3 ctl display on a named buffer is acked", resp_write(a1, 6, str.length("display 1")))
-  let f4 = ck_str("F4 display restored the background file in the same window", body(ed), TEXT)
-  let f4b = ck_str("F4b /buffers now shows bid 1", buffers(ed),
-    str.concat("1 ", str.concat(PS, " 0 1\n2  0 0\n")))
+  let f3 = support.ck("F3 ctl display on a named buffer is acked", resp_write(a1, 6, str.length("display 1")))
+  let f4 = support.ck_str_bracket("F4 display restored the background file in the same window", body(ed), TEXT)
+  let f4b = support.ck_str_bracket("F4b /buffers now shows bid 1", buffers(ed),
+    "1 " <> PS <> " 0 1\n2  0 0\n")
   let a2 = ctl_write(ed, "display 2\n")
   let _q3 = quiesce(snk, 500)
-  let f5 = ck("F5 ctl display on the ANONYMOUS scratch is acked", resp_write(a2, 6, str.length("display 2")))
-  let f6 = ck_str("F6 display reached the anonymous scratch", body(ed), "")
-  let f7 = ck_int("F7 display changed no window", list.length(infos(ed)), 1)
-  let f8 = ck("F8 display did not move the focus", fwid(ed) == file_wid)
+  let f5 = support.ck("F5 ctl display on the ANONYMOUS scratch is acked", resp_write(a2, 6, str.length("display 2")))
+  let f6 = support.ck_str_bracket("F6 display reached the anonymous scratch", body(ed), "")
+  let f7 = support.ck_int("F7 display changed no window", list.length(infos(ed)), 1)
+  let f8 = support.ck("F8 display did not move the focus", fwid(ed) == file_wid)
 
   // +output is a buffer too: it gets a window, but `display` reaches its
   // registry id, and the legacy `focus <wid>` still reaches its window.
@@ -360,32 +317,32 @@ fn ctl_case() {
   let out_wid = iw(out)
   let a3 = ctl_write(ed, "display 3\n")
   let _q5 = quiesce(snk, 500)
-  let f9 = ck("F9 ctl display reaches +output by bid", resp_write(a3, 6, str.length("display 3")))
-  let f10 = ck_str("F10 display restored the output bytes", body(ed), "out\n")
-  let a4 = ctl_write(ed, str.concat("focus ", str.concat(str.from_int(out_wid), "\n")))
+  let f9 = support.ck("F9 ctl display reaches +output by bid", resp_write(a3, 6, str.length("display 3")))
+  let f10 = support.ck_str_bracket("F10 display restored the output bytes", body(ed), "out\n")
+  let a4 = ctl_write(ed, "focus " <> str.from_int(out_wid) <> "\n")
   let _q6 = quiesce(snk, 500)
-  let f10b = ck("F10b ctl focus on +output by wid is acked", resp_write(a4, 6, str.length(str.concat("focus ", str.from_int(out_wid)))))
-  let f11 = ck_int("F10c ctl focus reached +output", fwid(ed), out_wid)
-    let f11b = ck_int("F11 +output is a non-dirty surface (io=1 never counts as dirty)", iio(find_info(infos(ed), out_wid)), 1)
+  let f10b = support.ck("F10b ctl focus on +output by wid is acked", resp_write(a4, 6, str.length("focus " <> str.from_int(out_wid))))
+  let f11 = support.ck_int("F10c ctl focus reached +output", fwid(ed), out_wid)
+    let f11b = support.ck_int("F11 +output is a non-dirty surface (io=1 never counts as dirty)", iio(find_info(infos(ed), out_wid)), 1)
 
   // Invalid ids: 9p errors, focus / index / layout untouched.
   let bad_before = fwid(ed)
   let idx_before = index(ed)
   let bad1 = ctl_write(ed, "display 999\n")
   let _q7 = quiesce(snk, 500)
-  let f12 = ck("F12 absent bid is a 9p error", str.eq(bad1, fs9p.err_bytes(6, "9p: display: no such buffer")))
+  let f12 = support.ck("F12 absent bid is a 9p error", str.eq(bad1, fs9p.err_bytes(6, "9p: display: no such buffer")))
   let b2 = ctl_write(ed, "display xx\n")
   let _q8 = quiesce(snk, 500)
-  let f13 = ck("F13 non-numeric bid is a 9p error", str.eq(b2, fs9p.err_bytes(6, "9p: display: bad bid")))
+  let f13 = support.ck("F13 non-numeric bid is a 9p error", str.eq(b2, fs9p.err_bytes(6, "9p: display: bad bid")))
   let b3 = ctl_write(ed, "display \n")
   let _q9 = quiesce(snk, 500)
-  let f14 = ck("F14 empty bid is a 9p error", str.eq(b3, fs9p.err_bytes(6, "9p: display: bad bid")))
+  let f14 = support.ck("F14 empty bid is a 9p error", str.eq(b3, fs9p.err_bytes(6, "9p: display: bad bid")))
   let b4 = ctl_write(ed, "focus 999\n")
   let _q10 = quiesce(snk, 500)
-  let f14b = ck("F14b absent wid is still a 9p error", str.eq(b4, fs9p.err_bytes(6, "9p: focus: no such window")))
-  let f15 = ck_int("F15 rejected ids kept the focus", fwid(ed), bad_before)
-  let f16 = ck_str("F16 rejected ids kept /index byte-identical", index(ed), idx_before)
-  let f17 = ck_int("F17 rejected ids kept the layout", list.length(infos(ed)), 2)
+  let f14b = support.ck("F14b absent wid is still a 9p error", str.eq(b4, fs9p.err_bytes(6, "9p: focus: no such window")))
+  let f15 = support.ck_int("F15 rejected ids kept the focus", fwid(ed), bad_before)
+  let f16 = support.ck_str_bracket("F16 rejected ids kept /index byte-identical", index(ed), idx_before)
+  let f17 = support.ck_int("F17 rejected ids kept the layout", list.length(infos(ed)), 2)
 
   f1 + f2 + f2b + f3 + f4 + f4b + f5 + f6 + f7 + f8 + f9 + f10 + f10b + f11 + f11b + f12 + f13 + f14 + f14b + f15 + f16 + f17
 }
@@ -395,10 +352,10 @@ fn main() {
   let _b = file.remove(PN)
   let _c = file.remove(PS)
   let cfg = keyscfg.from_text(CFG)
-  let p1 = ck_int("C1 both kebab verbs parse", list.length(keyscfg.bindings(cfg)), 2)
-  let p2 = ck_int("C2 no config errors for the two verbs", list.length(keyscfg.errors(cfg)), 0)
-  let p3 = ck_str("C3 buf-create payload keeps its config spelling", keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("c", nil)))), "buf-create")
-  let p4 = ck_str("C4 buf-next payload keeps its config spelling", keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("n", nil)))), "buf-next")
+  let p1 = support.ck_int("C1 both kebab verbs parse", list.length(keyscfg.bindings(cfg)), 2)
+  let p2 = support.ck_int("C2 no config errors for the two verbs", list.length(keyscfg.errors(cfg)), 0)
+  let p3 = support.ck_str_bracket("C3 buf-create payload keeps its config spelling", keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("c", nil)))), "buf-create")
+  let p4 = support.ck_str_bracket("C4 buf-next payload keeps its config spelling", keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("n", nil)))), "buf-next")
 
   let f1 = binding_case()
   let f2 = no_default_case()
@@ -408,7 +365,7 @@ fn main() {
   let _e = file.remove(PN)
   let _g = file.remove(PS)
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }

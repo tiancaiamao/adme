@@ -15,24 +15,9 @@ import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "tinyactor:lib/vm"
+import "adme:test/support"
 type ProbeRep {
   PR3(a: screen.Screen, b: Int, c: Int)
-}
-
-fn rep0(r) {
-  match r {
-    PR3(a, _, _) -> a
-  }
-}
-fn rep1(r) {
-  match r {
-    PR3(_, b, _) -> b
-  }
-}
-fn rep2(r) {
-  match r {
-    PR3(_, _, c) -> c
-  }
 }
 
 type ProbeCmd {
@@ -116,12 +101,8 @@ fn wait_mtime(path, old, data) {
   if mtime(path) != old { 1 } else { 0 }
 }
 
-fn ck(name, ok) {
-  if ok { 1 } else { print(str.concat("FAIL ", name)) 0 }
-}
-
 fn main() {
-  let path = str.concat("/tmp/adme_wconflict_", str.concat(str.from_int(vm.time_us()), ".txt"))
+  let path = "/tmp/adme_wconflict_" <> str.from_int(vm.time_us()) <> ".txt"
   let initial = "alpha\nbeta\n"
   let _mk = file.write(path, initial)
   let fd = fileio_open(path)
@@ -129,7 +110,7 @@ fn main() {
   let _s = seed(b, initial)
   let snk = spawn(fn { dump(screen.Screen(0, 0, nil, "", screen.Cursor(0, 0), screen.Row("", nil), screen.Row("", nil), "", screen.Disp(nil, screen.Cursor(0, 0))), 0, 0) })
   let ed = editor.start(b, snk, path, 0, 24, 80)
-  let _ready = waits(snk, str.concat("NORMAL ", path), 5000)
+  let _ready = waits(snk, "NORMAL " <> path, 5000)
 
   // A real edit: `x` deletes the first byte and leaves dot at 0.
   let _k = send(ed, editor.Bytes("x"))
@@ -144,36 +125,36 @@ fn main() {
   let _w1 = send(ed, editor.Bytes(":w\r"))
   let _t1 = recv_after(500)
   let refused = frame(snk)
-  let ok1 = ck("external mtime really changed", changed == 1)
-  let ok2 = ck("conflict :w is refused with an explicit hint",
+  let ok1 = support.ck_fail("external mtime really changed", changed == 1)
+  let ok2 = support.ck_fail("conflict :w is refused with an explicit hint",
     str.index_of(msg(refused), "File changed on disk") >= 0 && str.index_of(msg(refused), ":w!") >= 0)
-  let ok3 = ck("refused :w did NOT overwrite the external bytes",
+  let ok3 = support.ck_fail("refused :w did NOT overwrite the external bytes",
     str.eq(file.read(path), "EXTERNAL\n"))
-  let ok4 = ck("refused :w left the buffer body alone", str.eq(body(b, 10), "lpha\nbeta\n"))
-  let ok5 = ck("refused :w left dot alone", str.eq(cursor(before), cursor(refused)))
-  let ok6 = ck("refused :w left the dirty star", str.index_of(refused, str.concat("NORMAL ", str.concat(path, " *"))) >= 0)
-  let ok7 = ck("refused :w left the undo log alone", undo_len(b) == u0)
-  let ok8 = ck("refused :w left no temp file", file.exists(str.concat(path, ".adme.tmp")) == 0)
+  let ok4 = support.ck_fail("refused :w left the buffer body alone", str.eq(body(b, 10), "lpha\nbeta\n"))
+  let ok5 = support.ck_fail("refused :w left dot alone", str.eq(cursor(before), cursor(refused)))
+  let ok6 = support.ck_fail("refused :w left the dirty star", str.index_of(refused, "NORMAL " <> path <> " *") >= 0)
+  let ok7 = support.ck_fail("refused :w left the undo log alone", undo_len(b) == u0)
+  let ok8 = support.ck_fail("refused :w left no temp file", file.exists(path <> ".adme.tmp") == 0)
 
   let _w2 = send(ed, editor.Bytes(":w!\r"))
   let _t2 = recv_after(500)
   let forced = frame(snk)
-  let ok9 = ck(":w! overwrote the external bytes", str.eq(file.read(path), "lpha\nbeta\n"))
-  let ok10 = ck(":w! cleared the conflict message", str.index_of(msg(forced), "File changed on disk") < 0)
-  let ok11 = ck(":w! cleared the dirty bit", str.index_of(forced, str.concat("NORMAL ", str.concat(path, " *"))) < 0)
+  let ok9 = support.ck_fail(":w! overwrote the external bytes", str.eq(file.read(path), "lpha\nbeta\n"))
+  let ok10 = support.ck_fail(":w! cleared the conflict message", str.index_of(msg(forced), "File changed on disk") < 0)
+  let ok11 = support.ck_fail(":w! cleared the dirty bit", str.index_of(forced, "NORMAL " <> path <> " *") < 0)
 
   let _w3 = send(ed, editor.Bytes(":w\r"))
   let _t3 = recv_after(500)
   let again = frame(snk)
-  let ok12 = ck("a later :w is normal (no stale conflict)", str.index_of(msg(again), "File changed on disk") < 0)
-  let ok13 = ck("a later :w still writes the same bytes", str.eq(file.read(path), "lpha\nbeta\n"))
+  let ok12 = support.ck_fail("a later :w is normal (no stale conflict)", str.index_of(msg(again), "File changed on disk") < 0)
+  let ok13 = support.ck_fail("a later :w still writes the same bytes", str.eq(file.read(path), "lpha\nbeta\n"))
 
   let _rm = file.remove(path)
   let total = ok1 + ok2 + ok3 + ok4 + ok5 + ok6 + ok7 + ok8 + ok9 + ok10 + ok11 + ok12 + ok13
   if total == 13 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(13 - total), " of 13 checks failed")))
+    print("FAIL - " <> str.from_int(13 - total) <> " of 13 checks failed")
     os.exit(1)
   }
 }

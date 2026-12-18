@@ -12,25 +12,16 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+import "adme:test/support"
 type ProbeRep {
   PR2(a: String, b: Int)
 }
 
-fn rep0(r) {
-  match r {
-    PR2(a, _) -> a
-  }
-}
 fn rep1(r) {
   match r {
     PR2(_, b) -> b
   }
 }
-fn rep2(r) {
-  match r {
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -78,23 +69,8 @@ fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
 fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
 fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
-fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
 fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
-fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
 fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
-fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
-fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
-fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
-fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
-fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
-fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
-fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
-fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
-
 fn fwid(ed) { sn_focus(snap(ed)) }
 fn infos(ed) { sn_wins(snap(ed)) }
 fn body(ed) { let s = snap(ed); whole(wr_bufs(find_info(sn_wins(s), sn_focus(s)))) }
@@ -118,24 +94,7 @@ fn whole(pid) {
 fn wids(rs) {
   match rs {
     nil -> ""
-    cons(r, t) -> str.concat(str.from_int(iw(r)), str.concat(",", wids(t)))
-  }
-}
-
-fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)); 0 }
-  else { print(str.concat("FAIL - ", name)); 1 }
-}
-fn ck_int(name, got, want) {
-  if got == want { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat(str.concat("FAIL - ", name), str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want))))))
-    1
-  }
-}
-fn ck_str(name, got, want) {
-  if str.eq(got, want) { print(str.concat("ok - ", name)); 0 } else {
-    print(str.concat(str.concat("FAIL - ", name), str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]"))))))
-    1
+    cons(r, t) -> str.from_int(iw(r)) <> "," <> wids(t)
   }
 }
 
@@ -144,11 +103,11 @@ fn ck_str(name, got, want) {
 // whitelist and the binding count would drop to 2.
 fn parse_case() {
   let cfg = keyscfg.from_text(CFG)
-  let f1 = ck_int("P1 three bindings parse", list.length(keyscfg.bindings(cfg)), 3)
-  let f2 = ck_int("P2 no config errors", list.length(keyscfg.errors(cfg)), 0)
-  let f3 = ck_str("P3 buf-prev keeps its config spelling",
+  let f1 = support.ck_int("P1 three bindings parse", list.length(keyscfg.bindings(cfg)), 3)
+  let f2 = support.ck_int("P2 no config errors", list.length(keyscfg.errors(cfg)), 0)
+  let f3 = support.ck_str_bracket("P3 buf-prev keeps its config spelling",
     keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("p", nil)))), "buf-prev")
-  let f4 = ck_str("P4 buf-next still parses",
+  let f4 = support.ck_str_bracket("P4 buf-next still parses",
     keyscfg.bind_payload(keyscfg.match_path(cfg, cons("b", cons("n", nil)))), "buf-next")
   f1 + f2 + f3 + f4
 }
@@ -165,35 +124,35 @@ fn prev_case() {
   keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
   let rows = infos(ed)
-  let f01 = ck_int("B1 b c created no second window", list.length(rows), 1)
-  let f02 = ck("B2 b c displays the scratch in the focused window", body(ed) == "" && fwid(ed) == f0)
+  let f01 = support.ck_int("B1 b c created no second window", list.length(rows), 1)
+  let f02 = support.ck("B2 b c displays the scratch in the focused window", body(ed) == "" && fwid(ed) == f0)
 
   keys(ed, " bp")
   let _q2 = quiesce(snk, 500)
-  let f03 = ck_str("B3 user b p walks to the previous CREATED buffer", body(ed), TEXT)
-  let f04 = ck("B4 previous buffer is the original file, same window", fwid(ed) == f0)
+  let f03 = support.ck_str_bracket("B3 user b p walks to the previous CREATED buffer", body(ed), TEXT)
+  let f04 = support.ck("B4 previous buffer is the original file, same window", fwid(ed) == f0)
 
   keys(ed, " bp")
   let _q3 = quiesce(snk, 500)
-  let f05 = ck_str("B5 user b p wraps from the first to the last", body(ed), "")
+  let f05 = support.ck_str_bracket("B5 user b p wraps from the first to the last", body(ed), "")
 
   keys(ed, " bn")
   let _q4 = quiesce(snk, 500)
-  let f06 = ck_str("B6 b n from the last wraps to the first", body(ed), TEXT)
+  let f06 = support.ck_str_bracket("B6 b n from the last wraps to the first", body(ed), TEXT)
   keys(ed, " bp")
   let _q5 = quiesce(snk, 500)
-  let f07 = ck_str("B7 b n then b p returns to the scratch", body(ed), "")
+  let f07 = support.ck_str_bracket("B7 b n then b p returns to the scratch", body(ed), "")
 
-  let f08 = ck_int("B8 b p created no window", list.length(infos(ed)), 1)
-  let f09 = ck_str("B9 b p changed no layout", wids(infos(ed)), wids(rows))
+  let f08 = support.ck_int("B8 b p created no window", list.length(infos(ed)), 1)
+  let f09 = support.ck_str_bracket("B9 b p changed no layout", wids(infos(ed)), wids(rows))
   keys(ed, " b1")
   let _q6 = quiesce(snk, 500)
-  let f10 = ck_str("B10 SPC b 1 displays the first buffer", body(ed), TEXT)
-  let f10b = ck("B10b numbered display kept the focus", fwid(ed) == f0)
+  let f10 = support.ck_str_bracket("B10 SPC b 1 displays the first buffer", body(ed), TEXT)
+  let f10b = support.ck("B10b numbered display kept the focus", fwid(ed) == f0)
   keys(ed, " bp")
   let _q7 = quiesce(snk, 500)
-  let f12 = ck_str("B12 b p wraps back from the first buffer", body(ed), "")
-  let f13 = ck_str("B13 the file was not edited", whole(pbuf(p)), TEXT)
+  let f12 = support.ck_str_bracket("B12 b p wraps back from the first buffer", body(ed), "")
+  let f13 = support.ck_str_bracket("B13 the file was not edited", whole(pbuf(p)), TEXT)
   f01 + f02 + f03 + f04 + f05 + f06 + f07 + f08 + f09 + f10 + f10b + f12 + f13
 }
 
@@ -207,13 +166,13 @@ fn no_default_case() {
   let before = fwid(ed)
   keys(ed, " bp")
   let _q1 = quiesce(snk, 500)
-  let f1 = ck_int("D1 no config: b p creates no window", list.length(infos(ed)), 1)
-  let f2 = ck_int("D2 no config: focus is unchanged", fwid(ed), before)
-  let f3 = ck_str("D3 no config: body is unchanged", body(ed), TEXT)
+  let f1 = support.ck_int("D1 no config: b p creates no window", list.length(infos(ed)), 1)
+  let f2 = support.ck_int("D2 no config: focus is unchanged", fwid(ed), before)
+  let f3 = support.ck_str_bracket("D3 no config: body is unchanged", body(ed), TEXT)
   keys(ed, " b1")
   let _q2 = quiesce(snk, 500)
-  let f4 = ck_str("D4 SPC b 1 still displays the first buffer", body(ed), TEXT)
-  let f5 = ck("D5 SPC b 1 kept the focus", fwid(ed) == before)
+  let f4 = support.ck_str_bracket("D4 SPC b 1 still displays the first buffer", body(ed), TEXT)
+  let f5 = support.ck("D5 SPC b 1 kept the focus", fwid(ed) == before)
   f1 + f2 + f3 + f4 + f5
 }
 
@@ -224,7 +183,7 @@ fn main() {
   let _c = file.remove(PF)
   let _d = file.remove(PN)
   if fails == 0 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(fails), " checks failed")))
+    print("FAIL: " <> str.from_int(fails) <> " checks failed")
     os.exit(1)
   }
 }

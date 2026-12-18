@@ -48,7 +48,6 @@
 // slot that acks + clears dirty — see .pge/progress.md for the T6 hookup.
 
 import "adme:lib/text"
-import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 
 // design §4.2, verbatim — first five messages. Added: BLoad (R3: the open
@@ -115,12 +114,8 @@ pub type UndoTxn {
   UndoTxn(id: Int, ops: List(UndoOp))
 }
 
-// close_txn / dot_apply used to return heterogeneous two-cell lists; the
-// current typechecker rejects those, so they return named records instead.
-pub type CloseResult {
-  CloseResult(closed: List(UndoTxn), next: Int)
-}
-
+// dot_apply used to return a heterogeneous two-cell list; the current
+// typechecker rejects those, so it returns a named record instead.
 pub type DotResult {
   DotResult(pos: Int, ops: List(UndoOp))
 }
@@ -166,15 +161,14 @@ fn buffer_init() {
 fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
   match recv() {
         BInsert(pos, t) -> {
-      let newlen = text.insert(h, pos, t)
+      text.insert(h, pos, t)
       let op = UndoIns(pos, t)
       // grp: inside an explicit group every op joins the open transaction
-      let merge = if grp == 1 { true } else { ins_merges(cur, pos, t) }
+      let merge = if grp == 1 { true } else { ins_merges(cur, pos) }
       if merge {
         edited(h, closed, cons(op, cur), grp, saved, next, dot)
       } else {
-        let r = close_txn(cur, closed, next)
-        edited(h, close_closed(r), cons(op, nil), grp, saved, close_next(r), dot)
+        edited(h, closed_after(cur, closed, next), cons(op, nil), grp, saved, next_after(cur, next), dot)
       }
     }
         BLoad(t) -> {
@@ -212,8 +206,7 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
         if merge {
           edited(h, closed, cons(op, cur), grp, saved, next, dot)
         } else {
-          let r = close_txn(cur, closed, next)
-          edited(h, close_closed(r), cons(op, nil), grp, saved, close_next(r), dot)
+          edited(h, closed_after(cur, closed, next), cons(op, nil), grp, saved, next_after(cur, next), dot)
         }
       }
     }
@@ -222,8 +215,7 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
       // inverted first, then the delete re-inserts the removed bytes.
       let removed = if len > 0 { text.delete(h, pos, len) } else { "" }
       let _n = if str.length(t) > 0 { text.insert(h, pos, t) } else { 0 }
-      let r = close_txn(cur, closed, next)
-      edited(h, close_closed(r), cons(UndoIns(pos, t), cons(UndoDel(pos, removed), nil)), grp, saved, close_next(r), dot)
+      edited(h, closed_after(cur, closed, next), cons(UndoIns(pos, t), cons(UndoDel(pos, removed), nil)), grp, saved, next_after(cur, next), dot)
     }
     BView(from_line, count, epoch, reply) -> {
       let start = if from_line < 0 { 0 } else { from_line }
@@ -240,9 +232,8 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
       // transaction, then record the top txn id (G3/G7 / U1-FIX1). A later
       // `u` therefore reads dirty again exactly when the buffer leaves the
       // saved bytes.
-      let r = close_txn(cur, closed, next)
-      let closed2 = close_closed(r)
-      let next2 = close_next(r)
+      let closed2 = closed_after(cur, closed, next)
+      let next2 = next_after(cur, next)
       send(reply, BSaved(path))
       buffer_loop(h, closed2, nil, grp, und, top_id(closed2), next2, dot)
     }
@@ -252,11 +243,10 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
     }
     // BUndoSettle closes the open transaction AND any explicit group.
     BUndoSettle -> {
-      let r = close_txn(cur, closed, next)
       // THE B5 update point: only this settle records a text change. `u`,
       // redo, BReplace (`@`/`|`/`<` output) and a no-op settle never touch it.
-      let dot2 = if cur == nil { dot } else { dot_action(h, cur) }
-      buffer_loop(h, close_closed(r), nil, 0, und, saved, close_next(r), dot2)
+      let dot2 = if cur == nil { dot } else { dot_action(cur) }
+      buffer_loop(h, closed_after(cur, closed, next), nil, 0, und, saved, next_after(cur, next), dot2)
     }
     BUndoGroup -> buffer_loop(h, closed, cur, 1, und, saved, next, dot)
         BUndoLog(reply) -> {
@@ -267,23 +257,21 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
     // applies the ONE record at the current dot; `times` repetitions build a
     // single forward op list, which becomes a single undo transaction.
     BDotRepeat(pos, times, reply) -> {
-      let r = close_txn(cur, closed, next)
       let rr = dot_apply(h, dot, pos, times, nil)
-      let ops = dot_ops(rr)
-      let newpos = dot_pos(rr)
+      let ops = rr.ops
+      let newpos = rr.pos
       if null?(ops) {
         send(reply, BDotRepeated(pos, nil))
-        buffer_loop(h, close_closed(r), nil, 0, und, saved, close_next(r), dot)
+        buffer_loop(h, closed_after(cur, closed, next), nil, 0, und, saved, next_after(cur, next), dot)
       } else {
         send(reply, BDotRepeated(newpos, ops))
-        edited(h, close_closed(r), list.reverse(ops), 0, saved, close_next(r), dot)
+        edited(h, closed_after(cur, closed, next), list.reverse(ops), 0, saved, next_after(cur, next), dot)
       }
     }
     BUndo(reply) -> {
 
-      let r = close_txn(cur, closed, next)
-      let closed2 = close_closed(r)
-      let next2 = close_next(r)
+      let closed2 = closed_after(cur, closed, next)
+      let next2 = next_after(cur, next)
       match closed2 {
         nil -> {
           send(reply, BUndone(0, -1, dirty_int(nil, nil, saved)))
@@ -311,20 +299,18 @@ fn buffer_loop(h, closed, cur, grp, und, saved, next, dot) {
           // still be open. Closing it into a value and then dropping that
           // value moves the bytes while the log forgets them: the ack says
           // dirty, a later BDirty says clean, and `u` can never take the edit
-                    // back. Settle it into `closed` instead (close_closed/close_next)
+                    // back. Settle it into `closed` instead (closed_after/next_after)
           // and thread the fresh `next`; `grp` is passed through unchanged — a
           // no-op redo is no reason to end an explicit `c` group.
-          let r = close_txn(cur, closed, next)
-          let closed2 = close_closed(r)
-          let next2 = close_next(r)
+          let closed2 = closed_after(cur, closed, next)
+          let next2 = next_after(cur, next)
           send(reply, BRedoned(0, -1, dirty_int(closed2, nil, saved)))
           buffer_loop(h, closed2, nil, grp, nil, saved, next2, dot)
         }
         cons(UndoTxn(id, ops), rest) -> {
           apply_redo(h, ops)
-          let r = close_txn(cur, closed, next)
-          let closed2 = cons(UndoTxn(id, ops), close_closed(r))
-          let next2 = close_next(r)
+          let closed2 = cons(UndoTxn(id, ops), closed_after(cur, closed, next))
+          let next2 = next_after(cur, next)
           send(reply, BRedoned(count_ops(ops), anchor(ops), dirty_int(closed2, nil, saved)))
           buffer_loop(h, closed2, nil, 0, rest, saved, next2, dot)
         }
@@ -365,29 +351,15 @@ fn top_id(txs) {
   }
 }
 
-// Close the open transaction (cons it onto the closed list with a fresh id);
-// nil stays nil. The record carries the closed list and the next free id.
-fn close_txn(cur, closed, next) {
-  match cur {
-    nil -> CloseResult(closed, next)
-    _ -> CloseResult(cons(UndoTxn(next, cur), closed), next + 1)
-  }
+// Closing the open transaction is TWO independent derivations, not one
+// two-field record: the log gains the txn under id `next`, and `next` moves
+// past it. nil cur = nothing open = both are the identity.
+fn closed_after(cur, closed, next) {
+  if null?(cur) { closed } else { cons(UndoTxn(next, cur), closed) }
 }
 
-fn close_closed(r) {
-  match r { CloseResult(cs, _) -> cs }
-}
-
-fn close_next(r) {
-  match r { CloseResult(_, n) -> n }
-}
-
-fn dot_pos(r) {
-  match r { DotResult(p, _) -> p }
-}
-
-fn dot_ops(r) {
-  match r { DotResult(_, o) -> o }
+fn next_after(cur, next) {
+  if null?(cur) { next } else { next + 1 }
 }
 
 
@@ -397,7 +369,7 @@ fn dot_ops(r) {
 // Patterns deliberately look only at the first one/two ops: a `3.` replay
 // contains the same shape three times, and a later settle must keep it.
 
-fn dot_action(h, ops) {
+fn dot_action(ops) {
   // The settle closes a transaction whose per-byte inserts are still
   // separate ops (newest-first). Walk them FORWARD and aggregate the typed
   // run into ONE semantic action: "insert this fragment", "delete N", etc.
@@ -416,7 +388,7 @@ fn dot_action(h, ops) {
         let txt = ins_run_text(rest)
         if first_ins_pos(rest) == p { DotOpen(1, txt) } else { DotOpen(0, txt) }
       } else {
-        DotIns(str.concat(first, ins_run_text(rest)))
+        DotIns(first <> ins_run_text(rest))
       }
     _ -> DotNone
   }
@@ -428,7 +400,7 @@ fn dot_action(h, ops) {
 fn ins_run_text(ops) {
   match ops {
     nil -> ""
-    cons(UndoIns(_, t), rest) -> str.concat(t, ins_run_text(rest))
+    cons(UndoIns(_, t), rest) -> t <> ins_run_text(rest)
     _ -> ""
   }
 }
@@ -444,7 +416,7 @@ fn first_ins_pos(ops) {
 
 // Apply the record `times` times at `pos`. `acc` is newest-first; the reply
 // gets the reversed (forward) list so the editor can mirror bytes verbatim.
-fn dot_apply(h, act, pos, times, acc) {
+fn dot_apply(h, act, pos, times, acc) -> DotResult {
   if times <= 0 {
     DotResult(pos, list.reverse(acc))
   } else {
@@ -481,7 +453,7 @@ fn dot_apply(h, act, pos, times, acc) {
       }
       DotOpen(above, txt) -> {
         let p = if above == 1 { line_start(h, pos) } else { line_end(h, pos) }
-        let ins = if above == 1 { str.concat(txt, "\n") } else { str.concat("\n", txt) }
+        let ins = if above == 1 { txt <> "\n" } else { "\n" <> txt }
         let _n = text.insert(h, p, ins)
         let np = if above == 1 { p + str.length(txt) } else { p + 1 + str.length(txt) }
         dot_apply(h, act, np, times - 1, cons(UndoIns(p, ins), acc))
@@ -494,8 +466,7 @@ fn dot_apply(h, act, pos, times, acc) {
 // DelLines(start, removed_bytes).
 fn del_lines(h, pos, n) {
   let len = text.length(h)
-  let p0 = if pos < 0 { 0 } else { if pos > len { len } else { pos } }
-  let ln = text.line_of(h, p0)
+  let ln = text.line_of(h, clamp_pos(pos, len))
   let start = if ln < 0 { len } else { text.pos_of_line(h, ln) }
   let nx = if ln < 0 { -1 } else { text.pos_of_line(h, ln + n) }
   let end = if nx < 0 { len } else { nx }
@@ -504,27 +475,30 @@ fn del_lines(h, pos, n) {
   DelLines(start, rem)
 }
 
+// clamp_pos: `pos` bounded to [0, len]. The line helpers below all start with
+// it, so a stale negative/oversized position cannot walk off the text.
+fn clamp_pos(pos, len) {
+  if pos < 0 { 0 } else { if pos > len { len } else { pos } }
+}
+
 fn line_start(h, pos) {
   let len = text.length(h)
-  let p0 = if pos < 0 { 0 } else { if pos > len { len } else { pos } }
-  let ln = text.line_of(h, p0)
+  let ln = text.line_of(h, clamp_pos(pos, len))
   if ln < 0 { len } else { text.pos_of_line(h, ln) }
 }
 
 fn line_end(h, pos) {
   let len = text.length(h)
-  let p0 = if pos < 0 { 0 } else { if pos > len { len } else { pos } }
-  let ln = text.line_of(h, p0)
+  let ln = text.line_of(h, clamp_pos(pos, len))
   if ln < 0 {
     len
   } else {
-    let st = text.pos_of_line(h, ln)
     let nx = text.pos_of_line(h, ln + 1)
     if nx < 0 { len } else { nx - 1 }
   }
 }
 
-fn has_nl(s) { count_nl(s, 0) > 0 }
+fn has_nl(s) { str.index_of_char(s, 0, 10) >= 0 }
 
 fn count_nl(s, i) {
   if i >= str.length(s) {
@@ -541,11 +515,11 @@ fn removed_lines(s) {
 
 // Insert merge: contiguous with the last inserted op (appendix A:
 // "相邻同方向 insert 且光标位置连续").
-fn ins_merges(cur, p, s) {
+fn ins_merges(cur, p) {
   match cur {
     nil -> false
     cons(hd, _) -> match hd {
-      UndoIns(lp, ls) -> if p == lp + str.length(ls) { true } else { false }
+      UndoIns(lp, ls) -> p == lp + str.length(ls)
       _ -> false
     }
   }
@@ -558,61 +532,40 @@ fn del_merges(cur, p, s) {
     nil -> false
     cons(hd, _) -> match hd {
       UndoDel(lp, ls) ->
-        if p == lp {
-          true
-        } else {
-          if p + str.length(s) == lp { true } else { false }
-        }
+        if p == lp { true } else { p + str.length(s) == lp }
       _ -> false
     }
   }
 }
 
-// Invert one op against the CURRENT buffer state; called in reverse
-// application order (ops list order), so each inversion sees the exact
-// state its op was applied to. text.insert -> int (new length) but
-// text.delete -> string (removed bytes), so the results are normalized
-// to a plain 1: the callers only need "done".
-fn invert(h, op) {
+// Undo and redo are ONE replay over mirrored ops. A transaction is stored
+// newest-first, so undo flips every op in place (each inversion then sees the
+// exact state its op was applied to) while redo reverses the list first and
+// re-applies the ops as recorded.
+fn flip(op) {
   match op {
-    UndoIns(p, s) -> {
-      let removed = text.delete(h, p, str.length(s))
-      1
-    }
-    UndoDel(p, s) -> {
-      let newlen = text.insert(h, p, s)
-      1
-    }
+    UndoIns(p, s) -> UndoDel(p, s)
+    UndoDel(p, s) -> UndoIns(p, s)
   }
 }
 
-fn apply_undo(h, ops) {
-  match ops {
-    nil -> 1
-    cons(op, rest) -> {
-      invert(h, op)
-      apply_undo(h, rest)
-    }
-  }
-}
+fn apply_undo(h, ops) { apply_ops(h, list.map(flip, ops)) }
 
 // Redo replays the transaction FORWARD: ops are stored newest-first, so the
 // replay order is the reversed list, each op re-applied as recorded.
-fn apply_redo(h, ops) {
-  apply_fwd(h, list.reverse(ops))
-}
+fn apply_redo(h, ops) { apply_ops(h, list.reverse(ops)) }
 
-fn apply_fwd(h, ops) {
+fn apply_ops(h, ops) {
   match ops {
     nil -> 1
     cons(op, rest) -> {
-      redo_op(h, op)
-      apply_fwd(h, rest)
+      let _pos = apply_op(h, op)
+      apply_ops(h, rest)
     }
   }
 }
 
-fn redo_op(h, op) {
+fn apply_op(h, op) {
   // Replay only needs the side effect: both text operations answer a position,
   // but that value was already discarded by the old list-based caller. Return
   // one uniform sentinel so insert/delete branches share a single type.

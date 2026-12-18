@@ -27,11 +27,6 @@ fn rep1(r) {
     PR2(_, b) -> b
   }
 }
-fn rep2(r) {
-  match r {
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -109,15 +104,15 @@ fn main() {
   let scr = get(snk)
   let cur = screen.disp_cursor(scr)
   let found = inv(scr)
-  print(str.concat("inverse body row=", str.from_int(car(found))))
+  print("inverse body row=" <> str.from_int(car(found)))
   match cur {
     screen.Cursor(r, c) -> {
       match found {
         cons(i, cons(ic, cons(il, _))) -> {
                     if i != 15 || r != 15 || c != 3 || ic + il - 1 != 3 {
-            let gotc = str.concat(str.from_int(r), str.concat(",", str.from_int(c)))
-            let invc = str.concat(str.from_int(i), str.concat(",", str.from_int(ic + il - 1)))
-            print(str.concat(str.concat("FAIL: cursor ", gotc), str.concat(" inverse ", invc)))
+            let gotc = str.from_int(r) <> "," <> str.from_int(c)
+            let invc = str.from_int(i) <> "," <> str.from_int(ic + il - 1)
+            print("FAIL: cursor " <> gotc <> " inverse " <> invc)
             print("FAIL: want cursor 15,3 inverse 15,3")
             os.exit(1)
           }

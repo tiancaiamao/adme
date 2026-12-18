@@ -22,7 +22,6 @@
 //     char boundaries anyway).
 
 import "adme:lib/text"
-import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 
 // One decoded character: Unicode codepoint + bytes consumed (>=1 whenever
@@ -259,7 +258,7 @@ fn sp_at(n, acc) {
   if n <= 0 {
     acc
   } else {
-    sp_at(n - 1, str.concat(acc, " "))
+    sp_at(n - 1, acc <> " ")
   }
 }
 

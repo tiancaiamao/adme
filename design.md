@@ -607,7 +607,9 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   解析的；只重编该模块的库，镜像 mtime 不动，行为立即生效。所以两个库与镜像的过期判定互相独立。
 - **缺 C 模块库 ≠ 过期**：`scripts/adme` 先按 L1 给可读错误 + 非零 rc
   （`adme: C module library missing: lib/text.dylib (run make in <repo>)`），**不**自动重建 —— 冷启动的正路是 `make`
-  （正是 `test/smoke_no_dylib.sh` 断言的语义）；镜像缺失或过期则会自动重建。
+  （正是 `test/smoke_no_dylib.sh` 断言的语义，它的第 2 段用**临时安装根**制造「宿主旁缺库」那个
+    更贴近运行期的事实）；镜像缺失或过期则会自动重建。这里说的是**仓库产物**缺；**宿主旁那份安装
+  副本**缺/旧则是相反的（自动装回，见下面「C 函数的运行期查找名」那条）。
 - **已知限制**：① 产物是本机本 checkout 的，跨机器/跨 checkout/换 tavm 架构不可复用
   （mtime/清单只保证本树一致，不保证字节码格式/ABI 兼容）→ 换地方 `make clean && make`；
   ② **内容**失效靠 mtime：内容变了而 mtime 未变（如 `git checkout` 带回旧时间戳）看不见 → `touch` 它或 `make -B <目标>`。
@@ -666,8 +668,9 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   是工具链当前唯一的可用拼写：
   1. `lib/text.ta` 里 `external fn` 的拼写（`text.new` …）必须和运行期 C 注册表**逐字
      相同**——`find_cfunc_autoload` 取名字里第一个 `.` 之前那段去
-     `dlopen("lib/<mod>.<ext>")`（macOS `dylib` / Linux `so`，cwd 相对），所以 C 模块名
-     **就是** `text`。
+     `dlopen("lib/<mod>.<ext>")`（macOS `dylib` / Linux `so`，位置固定为**宿主可执行文件
+     旁边**的 `lib/`，`host_module_path`，docs/c-module.md §6.2——上游 #653 删掉了 cwd
+     优先查找），所以 C 模块名 **就是** `text`。
   2. 引用头在 lowered 产物里被 mangle 成 `qual_prefix(名字)`（含 `: / .` 就压成
      `末段~<hash>`），**唯一例外是 `SELF_IDENTITY` 树的 `lib/` 之下**——只有那里前缀
      保持 verbatim，才与 `external fn` 的拼写对齐。第三方树名下不成立：写成
@@ -681,10 +684,18 @@ find . \( -path ./.git -o -path ./.pge \) -prune -o \( -name '*.ta' -o -type d \
   （前缀 = 声明的模块名）后，本仓就能把两处 `tinyactor:lib/{text,term}` 改回
   `github.com/tiancaiamao/adme:lib/{text,term}`，删掉派生树那一层。
 - **C 函数的运行期查找名不受引用形态影响**：仍 `dlopen("lib/text.<ext>")` /
-    `dlopen("lib/term.<ext>")`，所以 `scripts/adme` 让 **VM 的真实 cwd = 仓根** 这条不变。
+    `dlopen("lib/term.<ext>")`，但**查找位置不再是 cwd**：上游 #653 之后只看宿主
+    可执行文件旁边的 `lib/<mod>.<ext>`（`host_module_path`，唯一位置，没有 `TA_*_PATH`
+    之类的搜索路径）。仓库里的 `lib/<mod>.<ext>` 只是**产物**，本仓那 5 个 C 模块
+    （`MODS := text term unixsock ts outq`）必须**装到 `$(TINYACTOR)/lib/`**：`make` 装
+    （Makefile 的 `INSTALL_LIB` 片段，两个调用点共用：`$(INSTALLED_LIBS)` 真实文件目标 +
+    库 recipe 尾部；内容相同不动、先写同目录临时名再 `mv`），`scripts/adme` 只**判**
+    （stale_targets (d)：安装副本缺了/与仓库产物不逐字节相同 ⇒ 过期 ⇒ `make -B` 顺手装回去）。
+    `scripts/adme` 仍让 **VM 的真实 cwd = 仓根**，但理由只剩 `app/main.tabc` 的相对路径与
+    编译半程，与 dylib 无关。
   用户侧的“工作目录”另由 launcher 导出 `ADME_CWD`（调用方物理 cwd）：CLI 相对
   路径、9p `open <path>`、plumber 解析、tmux popup /
-  new-window 一律按它解析或启动；只有 tavm 的模块加载还看真实 cwd。直接
+  new-window 一律按它解析或启动。直接
   `tinyactor run`（无 `ADME_CWD`）保持旧语义。**`@`/`|`/`<`/`>`/`!` 的 shell 子进程例外**
     （acme 语义，cwd 跟随焦点 buffer）：文件 buffer ⇒ 该文件所在目录，目录视图 ⇒ 所列
   目录本身，无路径 buffer ⇒ 回退调用方 cwd（实现为**协议字段而非脚本前缀**：`ExecReq`

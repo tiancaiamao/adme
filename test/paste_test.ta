@@ -14,6 +14,7 @@ import "adme:app/buffer"
 import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeRep {
   PR3(a: String, b: Int, c: Int)
 }
@@ -28,12 +29,6 @@ fn rep1(r) {
     PR3(_, b, _) -> b
   }
 }
-fn rep2(r) {
-  match r {
-    PR3(_, _, c) -> c
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -99,43 +94,31 @@ fn p_snk(p) { car(cdr(cdr(p))) }
 fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn paste(ed, text) {
-  keys(ed, str.concat("\x1b[200~", str.concat(text, "\x1b[201~")))
-}
-
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
-    }
-  }
+  keys(ed, "\x1b[200~" <> text <> "\x1b[201~")
 }
 
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
-  if pass { print(str.concat("ok - ", label)) } else {
-        print(str.concat("FAIL - ", str.concat(label, str.concat(": got [", str.concat(got, str.concat("] want [", str.concat(want, "]")))))))
+  if pass { print("ok - " <> label) } else {
+        print("FAIL - " <> label <> ": got [" <> got <> "] want [" <> want <> "]")
   }
   if pass { 1 } else { 0 }
 }
 
 fn check_true(label, pass) {
-  if pass { print(str.concat("ok - ", label)) } else { print(str.concat("FAIL - ", label)) }
+  if pass { print("ok - " <> label) } else { print("FAIL - " <> label) }
   if pass { 1 } else { 0 }
 }
 
 // byte-doubling instead of a deep recursion: 10240 bytes for the bulk path.
 fn grow(n, s) {
-  if n == 0 { s } else { grow(n - 1, str.concat(s, s)) }
+  if n == 0 { s } else { grow(n - 1, s <> s) }
 }
 
 fn main() {
   let payload = "i:\n\t\x1bZ中文"
   let base = "AB\n"
-  let want = str.concat(payload, base)
+  let want = payload <> base
 
   // ---- 1. INSERT: verbatim payload, mode and landing cursor -------------
   let p1 = mkpair(base)
@@ -148,8 +131,8 @@ fn main() {
   let q2 = quiesce(s1, 200)
   let n1 = check_str("1: INSERT payload inserted verbatim", whole(p_buf(p1)), want)
   let d1 = sdump(s1)
-  let n2 = check_true("1: INSERT mode kept (payload 'i:' was not a key)", contains(d1, "header \"INSERT f.txt"))
-  let n3 = check_true("1: cursor lands just after the payload", contains(d1, "cursor 2 14"))
+  let n2 = check_true("1: INSERT mode kept (payload 'i:' was not a key)", support.contains(d1, "header \"INSERT f.txt"))
+  let n3 = check_true("1: cursor lands just after the payload", support.contains(d1, "cursor 2 14"))
 
   // ---- 2. NORMAL: insert, do not execute; stay NORMAL -------------------
   let p2 = mkpair(base)
@@ -160,8 +143,8 @@ fn main() {
   let q4 = quiesce(s2, 200)
   let n4 = check_str("2: NORMAL payload inserted verbatim", whole(p_buf(p2)), want)
   let d2 = sdump(s2)
-  let n5 = check_true("2: NORMAL mode kept (no command executed)", contains(d2, "header \"NORMAL f.txt"))
-  let n6 = check_true("2: NORMAL cursor lands just after the payload", contains(d2, "cursor 2 14"))
+  let n5 = check_true("2: NORMAL mode kept (no command executed)", support.contains(d2, "header \"NORMAL f.txt"))
+  let n6 = check_true("2: NORMAL cursor lands just after the payload", support.contains(d2, "cursor 2 14"))
 
   // ---- 3. CMDLINE: verbatim into the buffer, no key handler -------------
   let p3 = mkpair(base)
@@ -173,8 +156,8 @@ fn main() {
   paste(e3, "i:\x1bZcmdpaste")
   let q7 = quiesce(s3, 200)
   let d3 = sdump(s3)
-  let n7 = check_true("3: payload is in the cmdline buffer", contains(d3, "cmdline \":i:\x1bZcmdpaste\""))
-  let n8 = check_true("3: still in CMD mode (ESC in payload did not exit)", contains(d3, "header \"CMD f.txt"))
+  let n7 = check_true("3: payload is in the cmdline buffer", support.contains(d3, "cmdline \":i:\x1bZcmdpaste\""))
+  let n8 = check_true("3: still in CMD mode (ESC in payload did not exit)", support.contains(d3, "header \"CMD f.txt"))
   let n9 = check_str("3: document untouched by the cmdline paste", whole(p_buf(p3)), base)
 
   // ---- 4. large payload arriving in chunks (terminator split too) ------
@@ -183,8 +166,8 @@ fn main() {
   let e4 = p_ed(p4)
   let s4 = p_snk(p4)
   let q8 = quiesce(s4, 120)
-  keys(e4, str.concat("\x1b[200~", str.substr(big, 0, 5120)))
-  keys(e4, str.concat(str.substr(big, 5120, 5120), "\x1b[20"))
+  keys(e4, "\x1b[200~" <> str.substr(big, 0, 5120))
+  keys(e4, str.substr(big, 5120, 5120) <> "\x1b[20")
   keys(e4, "1~")
   let q9 = quiesce(s4, 300)
   let n10 = check_str("4: chunked 10240-byte bulk paste is byte-exact", whole(p_buf(p4)), big)

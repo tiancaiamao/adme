@@ -18,7 +18,6 @@ import "adme:app/buffer"
 import "adme:app/editor"
 import "adme:app/fs9p"
 import "adme:app/view"
-import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 
 const BODY_LINES = 1000000
@@ -49,57 +48,22 @@ fn ask_sync(pid, msg) {
   }
 }
 
+// win row = (wid,path,dirty,bufs,ae,dot,lines,isout,cf)
+// buf row = (bid,path,dirty,isout,pid)
 
-// snapshot = (focus, wins, body, buffers); win row = (wid,path,dirty,bufs,ae,dot,lines,isout,cf)
-// buf row = (bid,path,dirty,isout,bufs)
-fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
-fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
-fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
-fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
-fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
-fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
-fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
-fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
-fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
-fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
-fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
-fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
-fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
-fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
+fn info_of(snap : editor.Snapshot, wid) { find_info(snap.wins, wid) }
 
-fn snap_focus(s) { sn_focus(s) }
-fn snap_wins(s) { sn_wins(s) }
-fn snap_body(s) { sn_body(s) }
-fn snap_bufs(s) { sn_bufs(s) }
-
-fn win_wid(w) { wr_wid(w) }
-fn win_path(w) { wr_path(w) }
-fn win_dirty(w) { wr_dirty(w) }
-fn win_bufs(w) { wr_bufs(w) }
-fn win_ae(w) { wr_ae(w) }
-fn win_dot(w) { wr_dot(w) }
-fn win_lines(w) { wr_lines(w) }
-fn win_isout(w) { wr_isout(w) }
-fn win_cf(w) { wr_cf(w) }
-
-fn info_of(snap, wid) { find_info(snap_wins(snap), wid) }
-
-fn find_info(ws, wid) {
+fn find_info(ws : List(editor.WinRow), wid) -> List(editor.WinRow) {
   match ws {
     nil -> nil
-    cons(w, t) -> if str.eq(str.from_int(win_wid(w)), wid) { cons(w, nil) } else { find_info(t, wid) }
-    _ -> nil
+    cons(w, t) -> if str.eq(str.from_int(w.wid), wid) { cons(w, nil) } else { find_info(t, wid) }
   }
 }
 
 // Per-request, per-window: focus body is already in the snapshot; a non-focus
 // body is one EdBody + one BView to that window's bufs actor, never a scan.
-fn body_of(ed, snap, wid) {
-  if str.eq(wid, str.from_int(snap_focus(snap))) { snap_body(snap) } else {
+fn body_of(ed, snap : editor.Snapshot, wid) {
+  if str.eq(wid, str.from_int(snap.focus)) { snap.body } else {
     match ask(ed, editor.EdBody(str.to_int(wid), self())) {
       cons("body", cons(txt, _)) -> txt
       cons("buf", cons(bu, _)) -> {
@@ -114,18 +78,19 @@ fn body_of(ed, snap, wid) {
   }
 }
 
-fn wids_of(snap) { map_wids(snap_wins(snap), nil) }
+fn wids_of(snap : editor.Snapshot) { map_wids(snap.wins, nil) }
 
 fn map_wids(ws, acc) {
   match ws {
     nil -> list.reverse(acc)
-    cons(w, t) -> map_wids(t, cons(str.from_int(win_wid(w)), acc))
-    _ -> list.reverse(acc)
+    cons(w, t) -> map_wids(t, cons(str.from_int(w.wid), acc))
   }
 }
 
+// the command word of a /ctl line: everything before the first space
 fn first_word(s, i) {
-  if i >= str.length(s) { s } else if str.char_at(s, i) == 32 { str.substr(s, 0, i) } else { first_word(s, i + 1) }
+  let k = str.index_of_char(s, i, 32)
+  if k < 0 { s } else { str.substr(s, 0, k) }
 }
 
 fn trim_nl(s) {
@@ -136,10 +101,10 @@ fn trim_nl(s) {
 
 fn seg_start(s) { if str.length(s) > 0 && str.char_at(s, 0) == 47 { 1 } else { 0 } }
 
+// index of the end of the segment starting at i: its '/' or the string end
 fn seg_end(s, i) {
-  if i >= str.length(s) { str.length(s) }
-  else if str.char_at(s, i) == 47 { i }
-  else { seg_end(s, i + 1) }
+  let k = str.index_of_char(s, i, 47)
+  if k < 0 { str.length(s) } else { k }
 }
 
 // "/0/data" -> ("0", "data"); "/ctl" -> ("", "ctl").
@@ -167,32 +132,35 @@ fn addr_text(expr, body, d) {
   if str.eq(str.trim(expr), "1,$") { "1,$" } else { addr_interval_text(expr, body, d) }
 }
 
-fn addr_interval_text(expr, body, d) {
-  // "1,$" is the whole buffer by definition (including a trailing newline);
-  // addr.eval's last-line range excludes the newline, so pin the default.
-  if str.eq(str.trim(expr), "1,$") {
-    str.concat("0,", str.from_int(str.length(body)))
-  } else {
-    match addr.parse(expr) {
-      addr.AParsed(a) -> match addr.eval(a, body, d) {
-        addr.AAt(lo, hi, _) -> str.concat(str.from_int(lo), str.concat(",", str.from_int(hi)))
-        addr.AFailed(_) -> "0,0"
-      }
-      addr.ABadAddr(_) -> "0,0"
-    }
-  }
-}
-
-fn addr_range(expr, body, d) {
+// The ONE parse -> eval -> [lo, hi) pair for an expression; nil means "it does
+// not evaluate", so each caller keeps its own default (the range pins the whole
+// buffer, the text says "0,0").
+// "1,$" is the whole buffer by definition (including a trailing newline);
+// addr.eval's last-line range excludes the newline, so pin the default.
+fn addr_pair(expr, body, d) {
   if str.eq(str.trim(expr), "1,$") { cons(0, cons(str.length(body), nil)) }
   else {
     match addr.parse(expr) {
       addr.AParsed(a) -> match addr.eval(a, body, d) {
         addr.AAt(lo, hi, _) -> cons(lo, cons(hi, nil))
-        addr.AFailed(_) -> cons(0, cons(str.length(body), nil))
+        addr.AFailed(_) -> nil
       }
-      addr.ABadAddr(_) -> cons(0, cons(str.length(body), nil))
+      addr.ABadAddr(_) -> nil
     }
+  }
+}
+
+fn addr_interval_text(expr, body, d) {
+  match addr_pair(expr, body, d) {
+    nil -> "0,0"
+    cons(lo, cons(hi, _)) -> str.from_int(lo) <> "," <> str.from_int(hi)
+  }
+}
+
+fn addr_range(expr, body, d) {
+  match addr_pair(expr, body, d) {
+    nil -> cons(0, cons(str.length(body), nil))
+    r -> r
   }
 }
 
@@ -201,104 +169,99 @@ fn range_text(body, r) {
   match r { cons(lo, cons(hi, _)) -> str.substr(body, lo, hi - lo); _ -> body }
 }
 
-fn tag_text(w) {
-  str.concat(win_path(w), if win_dirty(w) == 1 { " *" } else { " -" })
+fn tag_text(w : editor.WinRow) {
+  w.path <> (if w.dirty == 1 { " *" } else { " -" })
 }
 
-fn cat3(a, b, c) { str.concat(str.concat(a, b), c) }
-fn cat4(a, b, c, d) { str.concat(str.concat(str.concat(a, b), c), d) }
-fn cat5(a, b, c, d, e) { str.concat(str.concat(str.concat(str.concat(a, b), c), d), e) }
-
-fn index_text(snap) { idx_acc(snap_wins(snap), snap_focus(snap), "") }
+fn index_text(snap : editor.Snapshot) { idx_acc(snap.wins, snap.focus, "") }
 
 fn idx_acc(ws, fw, acc) {
   match ws {
     nil -> acc
-    cons(w, t) -> idx_acc(t, fw, str.concat(acc, cat5(str.from_int(win_wid(w)), " ", win_path(w), " ",
-      cat3(str.from_int(win_dirty(w)), " ",
-        str.concat(str.from_int(if win_wid(w) == fw { 1 } else { 0 }), "\n")))))
-    _ -> acc
+    cons(w, t) -> idx_acc(t, fw, acc <> str.from_int(w.wid) <> " "
+      <> w.path <> " " <> str.from_int(w.dirty) <> " "
+      <> str.from_int(if w.wid == fw { 1 } else { 0 }) <> "\n")
   }
 }
 
-fn buffers_text(snap) { buf_acc(snap_bufs(snap), snap_wins(snap), "") }
+fn buffers_text(snap : editor.Snapshot) { buf_acc(snap.bufs, snap.wins, "") }
 
-fn buf_acc(br, ws, acc) {
+fn buf_acc(br : List(editor.BufRow), ws, acc) {
   match br {
     nil -> acc
     cons(r, tl) -> {
-      let bid = br_bid(r)
-      let path = br_path(r)
-      let dy = br_dirty(r)
-      let pid = br_pid(r)
+      let bid = r.bid
+      let path = r.path
+      let dy = r.dirty
+      let pid = r.pid
       let shown = if buf_shown(ws, pid) { 1 } else { 0 }
-      buf_acc(tl, ws, str.concat(acc, cat5(str.from_int(bid), " ", path, " ",
-        cat3(str.from_int(dy), " ", str.concat(str.from_int(shown), "\n")))))
+      buf_acc(tl, ws, acc <> str.from_int(bid) <> " " <> path <> " "
+        <> str.from_int(dy) <> " " <> str.from_int(shown) <> "\n")
     }
-    _ -> acc
   }
 }
 
-fn buf_shown(ws, pid) {
+fn buf_shown(ws : List(editor.WinRow), pid) {
   match ws {
     nil -> false
-    cons(w, tl) -> if win_bufs(w) == pid { true } else { buf_shown(tl, pid) }
-    _ -> false
+    cons(w, tl) -> if w.bufs == pid { true } else { buf_shown(tl, pid) }
   }
 }
 
-fn ctl_text(snap) {
-  let body = snap_body(snap)
-  match info_of(snap, str.from_int(snap_focus(snap))) {
+fn ctl_text(snap : editor.Snapshot) {
+  let body = snap.body
+  match info_of(snap, str.from_int(snap.focus)) {
     cons(w, _) -> {
-      let d = win_dot(w)
-      cat4("dot ", str.from_int(d), str.concat(" ", str.from_int(d)),
-        cat3("\naddr ", addr_interval_text(win_ae(w), body, d),
-          cat3("\nfocus ", str.from_int(snap_focus(snap)), "\n")))
+      let d = w.dot
+      "dot " <> str.from_int(d) <> " " <> str.from_int(d)
+      <> "\naddr " <> addr_interval_text(w.ae, body, d)
+      <> "\nfocus " <> str.from_int(snap.focus) <> "\n"
     }
     _ -> ""
   }
 }
 
-
-fn clip(s, off, n) {
-  if off >= str.length(s) { "" }
-  else if n < 0 { "" }
-  else { str.substr(s, off, if off + n > str.length(s) { str.length(s) - off } else { n }) }
-}
-
-fn readonly(name) { fs9p.FWriteErr(str.concat("9p: readonly: ", name)) }
+fn readonly(name) { fs9p.FWriteErr("9p: readonly: " <> name) }
 
 fn read_data(ed, snap, logtext, path, off, n) {
   let wid = win_part(path)
   let leaf = leaf_part(path)
-  if str.eq(path, "/index") { fs9p.FReadOk(clip(index_text(snap), off, n)) }
-  else if str.eq(path, "/buffers") { fs9p.FReadOk(clip(buffers_text(snap), off, n)) }
-  else if str.eq(path, "/ctl") { fs9p.FReadOk(clip(ctl_text(snap), off, n)) }
-  else if str.eq(path, "/log") { fs9p.FReadOk(clip(logtext, off, n)) }
-  else if is_num(wid) {
-    if str.eq(leaf, "tag") {
-      match info_of(snap, wid) {
-        cons(w, _) -> fs9p.FReadOk(clip(tag_text(w), off, n))
-        _ -> fs9p.FReadErr("9p: no such file")
+  match path {
+    "/index" -> fs9p.FReadOk(fs9p.clip(index_text(snap), off, n))
+    "/buffers" -> fs9p.FReadOk(fs9p.clip(buffers_text(snap), off, n))
+    "/ctl" -> fs9p.FReadOk(fs9p.clip(ctl_text(snap), off, n))
+    "/log" -> fs9p.FReadOk(fs9p.clip(logtext, off, n))
+    _ -> if is_num(wid) {
+      match leaf {
+        "tag" -> {
+          match info_of(snap, wid) {
+            cons(w, _) -> fs9p.FReadOk(fs9p.clip(tag_text(w), off, n))
+            _ -> fs9p.FReadErr("9p: no such file")
+          }
+        }
+        "xdata" -> xdata_data(ed, str.to_int(wid), off, n)
+        _ -> {
+          let body = body_of(ed, snap, wid)
+          match leaf {
+            "addr" -> {
+              match info_of(snap, wid) {
+                cons(w, _) -> fs9p.FReadOk(fs9p.clip(addr_text(w.ae, body, w.dot), off, n))
+                _ -> fs9p.FReadErr("9p: no such file")
+              }
+            }
+            "body" -> fs9p.FReadOk(fs9p.clip(body, off, n))
+            "data" -> {
+              match info_of(snap, wid) {
+                cons(w, _) -> fs9p.FReadOk(fs9p.clip(range_text(body, addr_range(w.ae, body, w.dot)), off, n))
+                _ -> fs9p.FReadErr("9p: no such file")
+              }
+            }
+            _ -> fs9p.FReadErr("9p: no such file")
+          }
+        }
       }
-    } else if str.eq(leaf, "xdata") { xdata_data(ed, str.to_int(wid), off, n) }
-    else {
-      let body = body_of(ed, snap, wid)
-      if str.eq(leaf, "addr") {
-        match info_of(snap, wid) {
-          cons(w, _) -> fs9p.FReadOk(clip(addr_text(win_ae(w), body, win_dot(w)), off, n))
-          _ -> fs9p.FReadErr("9p: no such file")
-        }
-      } else if str.eq(leaf, "body") { fs9p.FReadOk(clip(body, off, n)) }
-      else if str.eq(leaf, "data") {
-        match info_of(snap, wid) {
-          cons(w, _) -> fs9p.FReadOk(clip(range_text(body, addr_range(win_ae(w), body, win_dot(w))), off, n))
-          _ -> fs9p.FReadErr("9p: no such file")
-        }
-      } else { fs9p.FReadErr("9p: no such file") }
-    }
-  } else { fs9p.FReadErr("9p: no such file") }
+    } else { fs9p.FReadErr("9p: no such file") }
+  }
 }
 
 fn reply_data(ed, msg, okmsg) {
@@ -311,7 +274,7 @@ fn reply_data(ed, msg, okmsg) {
 
 fn xdata_data(ed, wid, off, n) {
   match ask(ed, editor.EdXData(wid, self())) {
-    cons("xdata", cons(txt, _)) -> fs9p.FReadOk(clip(txt, off, n))
+    cons("xdata", cons(txt, _)) -> fs9p.FReadOk(fs9p.clip(txt, off, n))
     _ -> fs9p.FReadErr("9p: xdata failed")
   }
 }
@@ -321,16 +284,23 @@ fn ctl_prefix(c, prefix) {
   else { str.eq(str.substr(c, 0, str.length(prefix)), prefix) }
 }
 
+// the /ctl verbs the editor takes whole: the bare verbs plus the ones whose
+// argument rides after a space. (Both arms of ctl_write's chain below sent the
+// same reply_data — they differ only in which verbs they accept.)
+fn ctl_ok(c) {
+  list.member(c, ["put", "get", "del", "dot=addr", "new", "focus", "display"]) ||
+    ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "open-here ") ||
+    ctl_prefix(c, "echo ") || ctl_prefix(c, "focus ") || ctl_prefix(c, "display ")
+}
+
 fn ctl_write(ed, data) {
   let c = trim_nl(data)
-  if str.eq(c, "put") || str.eq(c, "get") || str.eq(c, "del") || str.eq(c, "dot=addr") {
-    reply_data(ed, editor.EdCtl(c, self()), c)
-    } else if str.eq(c, "new") || ctl_prefix(c, "new ") || ctl_prefix(c, "open ") || ctl_prefix(c, "open-here ") || ctl_prefix(c, "echo ") || str.eq(c, "focus") || ctl_prefix(c, "focus ") || str.eq(c, "display") || ctl_prefix(c, "display ") {
+  if ctl_ok(c) {
     reply_data(ed, editor.EdCtl(c, self()), c)
   } else {
     match str.split(c, "=") {
       cons("addr", cons(expr, _)) -> reply_data(ed, editor.EdCtl(c, self()), expr)
-      _ -> fs9p.FWriteErr(str.concat("9p: unsupported: ", first_word(c, 0)))
+      _ -> fs9p.FWriteErr("9p: unsupported: " <> first_word(c, 0))
     }
   }
 }
@@ -341,7 +311,7 @@ fn ctl_write(ed, data) {
 fn tag_ok(snap, wid, raw) {
   match info_of(snap, wid) {
     cons(w, _) -> {
-      if win_isout(w) == 1 { false } else {
+      if w.isout == 1 { false } else {
         let name = tag_name(raw)
                 str.length(name) > 0 && str.length(name) <= 255 &&
                     tag_name_ok(name) && str.index_of(name, "/") < 0 && tag_no_c0(raw, 0) && tag_utf8_ok(name, 0)
@@ -361,7 +331,7 @@ fn tag_name(raw) {
 }
 
 fn tag_name_ok(name) {
-  if str.eq(name, ".") || str.eq(name, "..") { false } else { true }
+  !(str.eq(name, ".") || str.eq(name, ".."))
 }
 
 fn tag_no_c0(s, i) {
@@ -383,50 +353,62 @@ fn tag_utf8_ok(s, i) {
 }
 
 fn write_data(ed, snap, path, data) {
-  if str.eq(path, "/ctl") { ctl_write(ed, data) }
-  else if str.eq(path, "/log") { readonly("log") }
-  else if str.eq(path, "/index") { readonly("index") }
-  else if str.eq(path, "/buffers") { readonly("buffers") }
-  else {
-    let wid = win_part(path)
-    let leaf = leaf_part(path)
-    if is_num(wid) {
-      if str.eq(leaf, "body") || str.eq(leaf, "event") || str.eq(leaf, "xdata") { readonly(leaf) }
-      else if str.eq(leaf, "addr") { reply_data(ed, editor.EdAddrSet(str.to_int(wid), trim_nl(data), self()), data) }
-      else if str.eq(leaf, "data") { reply_data(ed, editor.EdDataSet(str.to_int(wid), data, self()), data) }
-      else if str.eq(leaf, "tag") {
-        if tag_ok(snap, wid, data) { reply_data(ed, editor.EdTagSet(str.to_int(wid), trim_nl(data), self()), data) }
-        else { fs9p.FWriteErr("9p: bad tag") }
-      }
-      else { fs9p.FWriteErr("9p: no such file") }
-    } else { fs9p.FWriteErr("9p: no such file") }
+  match path {
+    "/ctl" -> ctl_write(ed, data)
+    "/log" -> readonly("log")
+    "/index" -> readonly("index")
+    "/buffers" -> readonly("buffers")
+    _ -> {
+      let wid = win_part(path)
+      let leaf = leaf_part(path)
+      if is_num(wid) {
+        match leaf {
+          "body" -> readonly(leaf)
+          "event" -> readonly(leaf)
+          "xdata" -> readonly(leaf)
+          "addr" -> reply_data(ed, editor.EdAddrSet(str.to_int(wid), trim_nl(data), self()), data)
+          "data" -> reply_data(ed, editor.EdDataSet(str.to_int(wid), data, self()), data)
+          "tag" -> {
+            if tag_ok(snap, wid, data) { reply_data(ed, editor.EdTagSet(str.to_int(wid), trim_nl(data), self()), data) }
+            else { fs9p.FWriteErr("9p: bad tag") }
+          }
+          _ -> fs9p.FWriteErr("9p: no such file")
+        }
+      } else { fs9p.FWriteErr("9p: no such file") }
+    }
   }
 }
 
 fn stat_data(ed, snap, path) {
-  if str.eq(path, "/ctl") { str.length(ctl_text(snap)) }
-  else if str.eq(path, "/index") { str.length(index_text(snap)) }
-  else if str.eq(path, "/buffers") { str.length(buffers_text(snap)) }
-  else if str.eq(path, "/log") { 0 }
-  else {
-    let wid = win_part(path)
-    let leaf = leaf_part(path)
-    if is_num(wid) {
-      if str.eq(leaf, "tag") {
-        match info_of(snap, wid) { cons(w, _) -> str.length(tag_text(w)); _ -> 0 }
-      } else if str.eq(leaf, "event") || str.eq(leaf, "xdata") { 0 }
-      else {
-        let body = body_of(ed, snap, wid)
-        match info_of(snap, wid) {
-          cons(w, _) ->
-            if str.eq(leaf, "addr") { str.length(addr_text(win_ae(w), body, win_dot(w))) }
-            else if str.eq(leaf, "data") { range_len(addr_range(win_ae(w), body, win_dot(w))) }
-            else if str.eq(leaf, "body") { str.length(body) }
-            else { 0 }
-          _ -> 0
+  match path {
+    "/ctl" -> str.length(ctl_text(snap))
+    "/index" -> str.length(index_text(snap))
+    "/buffers" -> str.length(buffers_text(snap))
+    "/log" -> 0
+    _ -> {
+      let wid = win_part(path)
+      let leaf = leaf_part(path)
+      if is_num(wid) {
+        match leaf {
+          "tag" -> match info_of(snap, wid) { cons(w, _) -> str.length(tag_text(w)); _ -> 0 }
+          "event" -> 0
+          "xdata" -> 0
+          _ -> {
+            let body = body_of(ed, snap, wid)
+            match info_of(snap, wid) {
+              cons(w, _) ->
+                match leaf {
+                  "addr" -> str.length(addr_text(w.ae, body, w.dot))
+                  "data" -> range_len(addr_range(w.ae, body, w.dot))
+                  "body" -> str.length(body)
+                  _ -> 0
+                }
+              _ -> 0
+            }
+          }
         }
-      }
-    } else { 0 }
+      } else { 0 }
+    }
   }
 }
 
@@ -456,18 +438,11 @@ pub fn push_event(ed, fsst, wid, payload) {
   out
 }
 
-fn wid_seen(xs, w) {
-  match xs {
-    nil -> 0
-    cons(h, t) -> if str.eq(h, w) { 1 } else { wid_seen(t, w) }
-  }
-}
-
 fn sync_watch_acc(ed, wids, seen, newst) {
   match wids {
     nil -> seen
     cons(w, t) ->
-      if wid_seen(seen, w) == 1 { sync_watch_acc(ed, t, seen, newst) } else {
+      if list.member(w, seen) { sync_watch_acc(ed, t, seen, newst) } else {
         let _s = send(ed, editor.EdEventListen(str.to_int(w), self(), fs9p.pend_count(newst, w)))
         sync_watch_acc(ed, t, cons(w, seen), newst)
       }

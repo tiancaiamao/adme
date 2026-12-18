@@ -14,9 +14,10 @@ import "adme:app/toml"
 import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
-import "tinyactor:lib/str"
 import "tinyactor:lib/option"
 
+// `tokens` is never nil (make_bind's `null?(canon_tokens(...))` skip), so the
+// car/cdr tests below are total without a nil-safe wrapper.
 pub type Bind {
   Bind(tokens: List(String), kind: String, payload: String)
 }
@@ -27,42 +28,18 @@ pub type Config {
 
 pub fn empty() { Config(nil, nil, plumber.empty()) }
 
-pub fn bindings(c) {
-  match c {
-    Config(bs, _, _) -> bs
-  }
-}
+pub fn bindings(c : Config) -> List(Bind) { c.bindings }
 
-pub fn errors(c) {
-  match c {
-    Config(_, es, _) -> es
-  }
-}
+pub fn errors(c : Config) -> List(String) { c.errors }
 
 // plumb_config: B3-3's [plumber] table from the SAME file as [keys.normal].
-pub fn plumb_config(c) {
-  match c {
-    Config(_, _, p) -> p
-  }
-}
+pub fn plumb_config(c : Config) -> plumber.PConfig { c.plumb }
 
-pub fn bind_tokens(b) {
-  match b {
-    Bind(ts, _, _) -> ts
-  }
-}
+pub fn bind_tokens(b : Bind) -> List(String) { b.tokens }
 
-pub fn bind_kind(b) {
-  match b {
-    Bind(_, k, _) -> k
-  }
-}
+pub fn bind_kind(b : Bind) -> String { b.kind }
 
-pub fn bind_payload(b) {
-  match b {
-    Bind(_, _, p) -> p
-  }
-}
+pub fn bind_payload(b : Bind) -> String { b.payload }
 
 // load: the real entry point. A missing file is a quiet no-op (same contract
 // as theme.load); the caller gates it to md=="term".
@@ -70,7 +47,7 @@ pub fn load() {
   match os.getenv("HOME") {
     option.None -> empty()
     option.Some(home) -> {
-      let p = str.concat(home, "/.adme/config.toml")
+      let p = home <> "/.adme/config.toml"
       if file.exists(p) != 1 { empty() } else { from_text(file.read(p)) }
     }
   }
@@ -83,7 +60,7 @@ pub fn from_text(text) {
   let doc = toml.parse(text)
   match doc {
     toml.TomlDoc(es, errs) -> {
-      let built = build(es, errs, nil, nil)
+      let built = build(es, errs, nil)
       Config(bindings(built), join_errs(errors(built), plumber.errors(pb)), pb)
     }
   }
@@ -96,16 +73,16 @@ fn join_errs(base, extra) {
   }
 }
 
-fn build(es, errs, acc, bad) {
+fn build(es, errs, acc) {
   match es {
     nil -> Config(list.reverse(acc), list.reverse(errs), plumber.empty())
     cons(e, rest) -> {
       match normal_key(e) {
-        option.None -> build(rest, errs, acc, bad)
+        option.None -> build(rest, errs, acc)
         option.Some(key) -> {
           match make_bind(key, toml.entry_val(e)) {
-            option.Some(b) -> build(rest, errs, cons(b, acc), bad)
-            option.None -> build(rest, cons(str.concat("keys: ", str.concat(key, ": unsupported binding")), errs), acc, bad)
+            option.Some(b) -> build(rest, errs, cons(b, acc))
+            option.None -> build(rest, cons("keys: " <> key <> ": unsupported binding", errs), acc)
           }
         }
       }
@@ -125,21 +102,13 @@ fn normal_key(e) {
 
 fn make_bind(key, val) {
   let raw = split_tokens(key)
-  match raw {
-    nil -> option.None
-    cons(first, tail) -> {
-      let cs = canon_tokens(raw)
-      match cs {
-        nil -> option.None
-        _ -> {
-          if str.eq(first, "<space>") {
-            if null?(tail) { option.None } else { make_action(cs, val) }
-          } else {
-            if null?(tail) { make_action(cs, val) } else { option.None }
-          }
-        }
-      }
-    }
+  let cs = canon_tokens(raw)
+  // canon_tokens is nil for an unknown name AND for an empty path, so this
+  // one test covers both "nothing to bind" cases.
+  if null?(cs) { option.None } else {
+    // A `<space>` path is a leader binding and needs a tail; any other path
+    // is a direct key and must have exactly one token.
+    if null?(cdr(raw)) == str.eq(car(raw), "<space>") { option.None } else { make_action(cs, val) }
   }
 }
 
@@ -159,31 +128,30 @@ fn make_action2(ts, fs) {
   let rf = find_field(fs, "run")
   let sf = find_field(fs, "send_keys")
   let bf = find_field(fs, "builtin")
-  match bf {
-    option.Some(verb) -> {
-      match rf {
+  // "Exactly one action field" said once as a count: more than one is the
+  // same skip as none, so the dispatch below never needs a conflict arm.
+  if how_many(rf, sf, bf) > 1 { option.None } else {
+    match bf {
+      option.Some(verb) -> if builtin_verb(verb) { option.Some(Bind(ts, "builtin", verb)) } else { option.None }
+      option.None -> match rf {
+        option.Some(prog) -> if str.eq(prog, "") { option.None } else { option.Some(Bind(ts, "run", prog)) }
         option.None -> match sf {
-          option.None -> if builtin_verb(verb) { option.Some(Bind(ts, "builtin", verb)) } else { option.None }
-          option.Some(_) -> option.None
+          option.Some(seq) -> {
+            if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { option.None } else { option.Some(Bind(ts, "send", seq)) }
+          }
+          option.None -> option.None
         }
-        option.Some(_) -> option.None
-      }
-    }
-    option.None -> match rf {
-      option.Some(prog) -> {
-        match sf {
-          option.None -> if str.eq(prog, "") { option.None } else { option.Some(Bind(ts, "run", prog)) }
-          option.Some(_) -> option.None
-        }
-      }
-      option.None -> match sf {
-        option.Some(seq) -> {
-          if str.eq(seq, "") || null?(decode_tokens(split_tokens(seq))) { option.None } else { option.Some(Bind(ts, "send", seq)) }
-        }
-        option.None -> option.None
       }
     }
   }
+}
+
+// how_many: how many of the three action fields an entry carries.
+fn how_many(a, b, c) {
+  let n = if option.is_some(a) { 1 } else { 0 }
+  let m = if option.is_some(b) { 1 } else { 0 }
+  let k = if option.is_some(c) { 1 } else { 0 }
+  n + m + k
 }
 
 // B3-6: the builtin verb whitelist is EVERY built-in leader handler — the
@@ -194,53 +162,16 @@ fn make_action2(ts, fs) {
 // Keep this list in sync with editor.leader_handlers() (two pure-data lists,
 // same reason the leader table and its design.md §5.1 rows are twins).
 fn builtin_verb(v) {
-  verb_hit(str.replace(v, "-", "_"))
+  list.member(str.replace(v, "-", "_"), verb_names())
 }
 
-fn verb_hit(v) {
-  if str.eq(v, "plumb") { true } else {
-    if str.eq(v, "open_file") { true } else {
-      if str.eq(v, "sel_to_term") { true } else {
-        if str.eq(v, "buf_create") { true } else {
-          if str.eq(v, "buf_next") { true } else {
-            if str.eq(v, "buf_prev") { true } else {
-              if str.eq(v, "buf_delete") { true } else {
-                if str.eq(v, "buf_reload") { true } else { win_verb(v) }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-fn win_verb(v) {
-  if str.eq(v, "win_next") { true } else {
-    if str.eq(v, "win_up") { true } else {
-      if str.eq(v, "win_down") { true } else {
-        if str.eq(v, "win_left") { true } else {
-          if str.eq(v, "win_right") { true } else {
-            if str.eq(v, "win_split_h") { true } else {
-              if str.eq(v, "win_split_v") { true } else {
-                if str.eq(v, "win_grow_h") { true } else {
-                  if str.eq(v, "win_shrink_h") { true } else {
-                    if str.eq(v, "win_grow_w") { true } else {
-                      if str.eq(v, "win_shrink_w") { true } else {
-                        if str.eq(v, "win_equalize") { true } else {
-                          str.eq(v, "win_close")
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+// The whitelist IS this list — the same shape as editor.leader_handlers(), so
+// the two twins are compared by reading names, not by tracing nested ifs.
+fn verb_names() {
+  ["plumb", "open_file", "sel_to_term", "buf_create", "buf_next", "buf_prev",
+   "buf_delete", "buf_reload", "win_next", "win_up", "win_down", "win_left",
+   "win_right", "win_split_h", "win_split_v", "win_grow_h", "win_shrink_h",
+   "win_grow_w", "win_shrink_w", "win_equalize", "win_close"]
 }
 
 // A field that exists but is not a string invalidates the whole entry; it
@@ -268,8 +199,6 @@ fn find_field(fs, name) {
                      } else { find_field(rest, name) }
   }
 }
-
-fn present(x) { if null?(x) { false } else { true } }
 
 // split_tokens: ASCII space separated; empty segments from repeated spaces
 // are dropped so `"<space>  f f"` still reads as three tokens.
@@ -352,14 +281,10 @@ pub fn match_single(c, ev) {
   if str.eq(nm, "") { nil } else { find_single(bindings(c), nm) }
 }
 
-fn find_single(bs, nm) {
+fn find_single(bs : List(Bind), nm) {
   match bs {
     nil -> nil
-    cons(b, rest) -> {
-      match b {
-        Bind(ts, _, _) -> if tokens_eq(ts, cons(nm, nil)) { b } else { find_single(rest, nm) }
-      }
-    }
+    cons(b, rest) -> if tokens_eq(b.tokens, cons(nm, nil)) { b } else { find_single(rest, nm) }
   }
 }
 
@@ -367,14 +292,10 @@ fn find_single(bs, nm) {
 // match_path: the leader tail AFTER `<space>` (path tokens + this key).
 pub fn match_path(c, tail) { find_exact(bindings(c), tail) }
 
-fn find_exact(bs, want) {
+fn find_exact(bs : List(Bind), want) {
   match bs {
     nil -> nil
-    cons(b, rest) -> {
-      match b {
-        Bind(ts, _, _) -> if tokens_eq(ks_cdr(ts), want) { b } else { find_exact(rest, want) }
-      }
-    }
+    cons(b, rest) -> if tokens_eq(cdr(b.tokens), want) { b } else { find_exact(rest, want) }
   }
 }
 
@@ -382,38 +303,28 @@ fn find_exact(bs, want) {
 // with it)? The editor keeps the sequence pending instead of cancelling it.
 pub fn has_group(c, prefix) { group_scan(bindings(c), prefix) }
 
-fn group_scan(bs, prefix) {
+fn group_scan(bs : List(Bind), prefix) {
   match bs {
     nil -> false
     cons(b, rest) -> {
-      match b {
-        Bind(ts, _, _) -> {
-          let tail = ks_cdr(ts)
-          if str.eq(ks_car(ts), "space") && longer_prefix(tail, prefix) {
-            true
-          } else { group_scan(rest, prefix) }
-        }
-      }
+      let tail = cdr(b.tokens)
+      if str.eq(car(b.tokens), "space") && longer_prefix(tail, prefix) {
+        true
+      } else { group_scan(rest, prefix) }
     }
   }
 }
 
+// longer_prefix: `tail` continues `prefix` with at least one token left over.
+// A plain token-list prefix test counts the equal case as a prefix, so "strictly
+// longer" is the walk itself: the prefix running out first is the answer, and a
+// tail that runs out first (or matches to the end) is not.
 fn longer_prefix(tail, prefix) {
-  if tokens_eq(tail, prefix) {
-    false
-  } else {
-    starts_with(tail, prefix)
-  }
-}
-
-fn starts_with(xs, ys) {
-  match ys {
-    nil -> true
-    cons(y, rest) -> {
-      match xs {
-        nil -> false
-        cons(x, xrest) -> if str.eq(x, y) { starts_with(xrest, rest) } else { false }
-      }
+  match prefix {
+    nil -> if null?(tail) { false } else { true }
+    cons(y, rest) -> match tail {
+      nil -> false
+      cons(x, xrest) -> if str.eq(x, y) { longer_prefix(xrest, rest) } else { false }
     }
   }
 }
@@ -430,20 +341,6 @@ fn tokens_eq(xs, ys) {
   }
 }
 
-fn ks_cdr(xs) {
-  match xs {
-    nil -> nil
-    cons(_, rest) -> rest
-  }
-}
-
-fn ks_car(xs) {
-  match xs {
-    nil -> ""
-    cons(x, _) -> x
-  }
-}
-
 // status_join: startup errors go into a ONE-row status line. Keep every
 // message checkable, but separate with a visible inline marker instead of a
 // bare newline (which the terminal renderer treats as a screen scroll).
@@ -455,7 +352,7 @@ fn join_status(es, acc) {
     cons(e, rest) -> if str.eq(acc, "") {
                        join_status(rest, e)
                      } else {
-                       join_status(rest, str.concat(acc, str.concat(" | ", e)))
+                       join_status(rest, acc <> " | " <> e)
                      }
   }
 }
@@ -464,14 +361,10 @@ fn join_status(es, acc) {
 // in front of the user's program. Absent values are omitted, never set empty.
 pub fn env_prefix(np, cli) {
   let a = if str.eq(np, "") { "" } else {
-    str.concat("export ADME_9P_PATH=", str.concat(sh_quote(np), "; "))
+    "export ADME_9P_PATH=" <> plumber.sh_quote(np) <> "; "
   }
   let b = if str.eq(cli, "") { "" } else {
-    str.concat("export ADME_CLI_CMD=", str.concat(sh_quote(cli), "; "))
+    "export ADME_CLI_CMD=" <> plumber.sh_quote(cli) <> "; "
   }
-  str.concat(a, b)
-}
-
-fn sh_quote(s) {
-  str.concat("'", str.concat(str.replace(s, "'", "'\\''"), "'"))
+  a <> b
 }

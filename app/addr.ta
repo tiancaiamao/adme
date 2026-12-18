@@ -30,9 +30,10 @@
 // 不做 UTF-8 解码；`. ` 之外的正则字符类按引擎原样（. 也吃 '\n'——引擎没有
 // 多行模式，这条写在 design §4.8 的 `/` 行里）。
 
+import "adme:app/cmd"
 import "tinyactor:lib/mpc"
-import "tinyactor:lib/str"
 import "tinyactor-pkgs:regexp/regexp"
+import "tinyactor:lib/list"
 
 // ---- 文法结果 ----
 
@@ -171,7 +172,7 @@ fn tail(a, rest0) {
       if hang_word(w) == 1 {
         AAddrCmd(a, w)
       } else {
-        if str.eq(h, "") { ABadLine(str.concat("Unknown command: ", w)) } else { AAddrCmd(a, h) }
+        if str.eq(h, "") { ABadLine("Unknown command: " <> w) } else { AAddrCmd(a, h) }
       }
     }
   }
@@ -179,14 +180,16 @@ fn tail(a, rest0) {
 
 // parse: 整串必须正好是一个地址（测试 / T2 的 `:s` 复用）。
 pub fn parse(s) {
-  let t = strip_colon(str.trim(s))
+  // str.trim already ate the trailing blanks, so the leading-only strip of
+  // strip_colon_l is the same thing here (and it is the only colon rule left).
+  let t = strip_colon_l(str.trim(s))
   match run(t) {
     PreBad(m) -> ABadAddr(m)
     PreOk(a, i) -> {
       if i == str.length(t) {
         AParsed(a)
       } else {
-        ABadAddr(str.concat("trailing text: ", str.substr(t, i, str.length(t) - i)))
+        ABadAddr("trailing text: " <> str.substr(t, i, str.length(t) - i))
       }
     }
   }
@@ -199,10 +202,6 @@ pub fn run(s) {
     mpc.Ok(a, i) -> PreOk(a, i)
     mpc.Err(_, _) -> PreBad(mpc.fmt_err(s, r))
   }
-}
-
-fn strip_colon(s) {
-  if and(str.length(s) > 0, str.char_at(s, 0) == 58) { str.trim(str.substr(s, 1, str.length(s) - 1)) } else { s }
 }
 
 // strip_colon_l: 冒号可有可无；**只去前导**空白（句尾字节是 payload 的一部分）。
@@ -240,76 +239,36 @@ fn rtrim_at(s, n) {
 // addr_start: 这个字节能让地址文法起头吗？(sam: . $ / n + - ,)
 fn addr_start(s) {
   let c = str.char_at(s, 0)
-  if c == 46 { 1 } else {
-    if c == 36 { 1 } else {
-      if c == 47 { 1 } else {
-        if c == 43 { 1 } else {
-          if c == 45 { 1 } else {
-            if c == 44 { 1 } else { if is_digit_ch(c) { 1 } else { 0 } }
-          }
-        }
-      }
-    }
-  }
+  if list.member(c, ['.', '$', '/', '+', '-', ',']) { 1 } else { if is_digit_ch(c) { 1 } else { 0 } }
 }
 
 // hang_word: 句法上认识的单字母动词 / 词头。T2 接上了 d a i p !，T3 接上 s
 // （见各自口径），剩下的 x g v 仍是挂账（T4）。
 // `!` 没有参数（命令文本来自地址 range），所以它也只占一个字母。
 fn hang_word(w) {
-  if str.eq(w, "a") { 1 } else {
-    if str.eq(w, "i") { 1 } else {
-      if str.eq(w, "d") { 1 } else {
-        if str.eq(w, "p") { 1 } else {
-          if str.eq(w, "!") { 1 } else {
-            if str.eq(w, "s") { 1 } else {
-              if str.eq(w, "x") { 1 } else {
-                if str.eq(w, "g") { 1 } else { if str.eq(w, "v") { 1 } else { 0 } }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+  if list.member(w, ["a", "i", "d", "p", "!", "s", "x", "g", "v"]) { 1 } else { 0 }
 }
 
 // t2_verb: T2 已经实现的动词 —— 允许裸写（地址默认 dot）。s 的余文是它自己
 // 的文法（`s/pat/repl/[g]`），在 line/tail 里单独整段上送；x g v 不在这里。
 fn t2_verb(w) {
-  if str.eq(w, "a") { 1 } else {
-    if str.eq(w, "i") { 1 } else {
-      if str.eq(w, "d") { 1 } else {
-        if str.eq(w, "p") { 1 } else { if str.eq(w, "!") { 1 } else { 0 } }
-      }
-    }
-  }
+  if list.member(w, ["a", "i", "d", "p", "!"]) { 1 } else { 0 }
 }
 
 // payload_verb: 动词后面还带命令行余文的那些（`2a hello`：插入文本就是
 // "hello"）。只有 a / i —— d / p / ! 不吃参数。
 pub fn payload_verb(w) {
-  if str.eq(w, "a") { 1 } else { if str.eq(w, "i") { 1 } else { 0 } }
+  if list.member(w, ["a", "i"]) { 1 } else { 0 }
 }
 
 // noarg_verb: **不吃参数**的 T2 动词 d / p / !。任何一个字节的余文都算用户
 // 多打了字 ⇒ 分派层报 `trailing text: …`、零副作用（FIX1-F3）。
 pub fn noarg_verb(w) {
-  if str.eq(w, "d") { 1 } else {
-    if str.eq(w, "p") { 1 } else { if str.eq(w, "!") { 1 } else { 0 } }
-  }
-}
-
-// mut_verb: 真的改文本的动词 d / a / i / s —— 只读的 `+output` 窗口只拒这四个
-// （p 只追加 output、! 不碰缓冲，两个都照旧可用；见 editor 的 ro_refuse）。
-pub fn mut_verb(w) {
-  if str.eq(w, "d") { 1 } else {
-    if str.eq(w, "a") { 1 } else { if str.eq(w, "i") { 1 } else { if str.eq(w, "s") { 1 } else { 0 } } }
-  }
+  if list.member(w, ["d", "p", "!"]) { 1 } else { 0 }
 }
 
 fn first_word(s) {
-  str.substr(s, 0, word_break(s, 0))
+  str.substr(s, 0, cmd.word_break(s, 0))
 }
 
 // hang_head: 动词词头（单字母动词后面直接接参数：`s/a/b/` 的 head 是 's'，
@@ -332,16 +291,6 @@ pub fn hang_head(s) {
 
 fn is_alnum_ch(c) {
   if is_digit_ch(c) { true } else { if and(c >= 65, c <= 90) { true } else { and(c >= 97, c <= 122) } }
-}
-
-fn word_break(s, i) {
-  let n = str.length(s)
-  if i >= n {
-    n
-  } else {
-    let c = str.char_at(s, i)
-    if c == 32 { i } else { if c == 9 { i } else { word_break(s, i + 1) } }
-  }
 }
 
 // ---- 文法（mpc 组合子）----
@@ -707,7 +656,7 @@ fn mark_cand(i) {
 fn mark_byte(k, mul, add, n) {
   let d = (k * mul + add) % 255 + 1
   let b = str.pad_start("", 1, d)
-  if n <= 1 { b } else { str.concat(b, mark_byte(k, mul * 7 + 11, add + 29, n - 1)) }
+  if n <= 1 { b } else { b <> mark_byte(k, mul * 7 + 11, add + 29, n - 1) }
 }
 
 // search_back: `-/re/` = base 头之前**最后一次**匹配（不回卷）。
@@ -889,9 +838,9 @@ fn unesc_at(s, i, acc) {
     acc
   } else {
     if str.char_at(s, i) == 92 {
-      unesc_at(s, i + 2, str.concat(acc, "/"))
+      unesc_at(s, i + 2, acc <> "/")
     } else {
-      unesc_at(s, i + 1, str.concat(acc, str.substr(s, i, 1)))
+      unesc_at(s, i + 1, acc <> str.substr(s, i, 1))
     }
   }
 }
@@ -937,7 +886,7 @@ pub fn subst(t, lo, hi, pat, repl, g, ln) {
                 LDone(out, k, flo) -> if k == 0 {
                   SNone
                 } else {
-                  let t2 = str.concat(str.substr(t, 0, lo), str.concat(out, str.substr(t, lo, str.length(t) - lo)))
+                  let t2 = str.substr(t, 0, lo) <> out <> str.substr(t, lo, str.length(t) - lo)
                   SDone(t2, out, k, lo + flo)
                 }
               }
@@ -955,11 +904,11 @@ pub fn subst(t, lo, hi, pat, repl, g, ln) {
 fn subst_lines(t, lo, hi, pat, repl, g, i, i1, pos, acc, cnt, first) {
   let n = str.length(t)
   if or(i > i1, pos >= hi) {
-    let reg = if pos < hi { str.concat(acc, str.substr(t, pos, hi - pos)) } else { acc }
+    let reg = if pos < hi { acc <> str.substr(t, pos, hi - pos) } else { acc }
     if cnt == 0 {
       SNone
     } else {
-      let t2 = str.concat(str.substr(t, 0, lo), str.concat(reg, str.substr(t, hi, n - hi)))
+      let t2 = str.substr(t, 0, lo) <> reg <> str.substr(t, hi, n - hi)
       SDone(t2, reg, cnt, first)
     }
   } else {
@@ -971,7 +920,7 @@ fn subst_lines(t, lo, hi, pat, repl, g, i, i1, pos, acc, cnt, first) {
     let gap = if a > pos { str.substr(t, pos, a - pos) } else { "" }
     match line_subs(str.substr(t, a, b - a), pat, repl, g, 0, "", 0, 0 - 1, 0) {
       LFail(f) -> SFail(f)
-      LDone(out, k, flo) -> subst_lines(t, lo, hi, pat, repl, g, i + 1, i1, b, str.concat(str.concat(acc, gap), out), cnt + k, if and(first < 0, flo >= 0) { a + flo } else { first })
+      LDone(out, k, flo) -> subst_lines(t, lo, hi, pat, repl, g, i + 1, i1, b, acc <> gap <> out, cnt + k, if and(first < 0, flo >= 0) { a + flo } else { first })
     }
   }
 }
@@ -991,24 +940,24 @@ fn line_subs(slice, pat, repl, g, pos, acc, k, flo, zw) {
   } else {
         match find_from(slice, pat, pos) {
       // 这一行没有匹配 = 正常（别的行可能有）：行文本原样交回去（含 [pos,n) 尾巴）
-      AFailed(ANoMatch) -> LDone(str.concat(acc, str.substr(slice, pos, n - pos)), k, flo)
+      AFailed(ANoMatch) -> LDone(acc <> str.substr(slice, pos, n - pos), k, flo)
       AFailed(f) -> LFail(f)
       AAt(mlo, mhi, _e) -> {
         if and(mhi == mlo, zw == 1) {
           // 这一行的零宽名额用掉了：跳过、推进 1 字节（必终止）；跳过的那个
           // 字节要随身携带（零宽匹配不消耗字节）
-          line_subs(slice, pat, repl, g, mlo + 1, str.concat(acc, str.substr(slice, pos, mlo + 1 - pos)), k, flo, 1)
+          line_subs(slice, pat, repl, g, mlo + 1, acc <> str.substr(slice, pos, mlo + 1 - pos), k, flo, 1)
         } else {
-          let acc2 = str.concat(str.concat(acc, str.substr(slice, pos, mlo - pos)), repl)
+          let acc2 = acc <> str.substr(slice, pos, mlo - pos) <> repl
           let k2 = k + 1
           let flo2 = if flo < 0 { mlo } else { flo }
                     if g == 0 {
             // 缺省 = 每行第一个匹配：换完即停（匹配之后的行尾尾巴要带上）
-            LDone(str.concat(acc2, str.substr(slice, mhi, n - mhi)), k2, flo2)
+            LDone(acc2 <> str.substr(slice, mhi, n - mhi), k2, flo2)
           } else {
             if mhi == mlo {
               // 换了一个零宽匹配：这一行的名额用掉，下一个字节原样携带
-              line_subs(slice, pat, repl, g, mlo + 1, str.concat(acc2, str.substr(slice, mlo, 1)), k2, flo2, 1)
+              line_subs(slice, pat, repl, g, mlo + 1, acc2 <> str.substr(slice, mlo, 1), k2, flo2, 1)
             } else {
               line_subs(slice, pat, repl, g, mhi, acc2, k2, flo2, zw)
             }
@@ -1025,8 +974,8 @@ pub fn fail_msg(f) {
   match f {
     ANoMatch -> "Pattern not found"
     ARangeOut -> "Address out of range"
-    ABadRe(why) -> str.concat("Bad regex: ", why)
-    AUnsupFail(what) -> str.concat("Not supported yet: ", what)
+    ABadRe(why) -> "Bad regex: " <> why
+    AUnsupFail(what) -> "Not supported yet: " <> what
   }
 }
 

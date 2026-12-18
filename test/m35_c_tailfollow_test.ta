@@ -13,6 +13,7 @@ import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeRep {
   PR3(a: String, b: Int, c: Int)
 }
@@ -22,17 +23,6 @@ fn rep0(r) {
     PR3(a, _, _) -> a
   }
 }
-fn rep1(r) {
-  match r {
-    PR3(_, b, _) -> b
-  }
-}
-fn rep2(r) {
-  match r {
-    PR3(_, _, c) -> c
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -64,52 +54,31 @@ fn fx() {
   if true { "f00\nf01\nf02\nf03\nf04" } else { "" }
 }
 
-fn ck(name, ok) {
-  if ok { print(str.concat("ok - ", name)) } else { print(str.concat("FAIL ", name)) }
-  if ok { 1 } else { 0 }
-}
-
 // ---- read-only editor observations --------------------------------------
 fn layout(ed) { send(ed, editor.EdLayout(self())); recv_after(5000) }
 fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
 fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
-fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
 fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
-fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
-fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
 fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
-fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
-fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
-fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
-fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
-fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
-fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
-fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
-
 
 fn pad3(i) {
-  if i < 10 { str.concat("00", str.from_int(i)) } else {
-    if i < 100 { str.concat("0", str.from_int(i)) } else { str.from_int(i) }
+  if i < 10 { "00" <> str.from_int(i) } else {
+    if i < 100 { "0" <> str.from_int(i) } else { str.from_int(i) }
   }
 }
-fn oline(i) { str.concat("O", pad3(i)) }
+fn oline(i) { "O" <> pad3(i) }
 // trailing "\n" on every line, so split(body, "\n") has one trailing empty line
 fn orange(a, b) {
   if a > b { "" } else {
-    let head = str.concat(oline(a), "\n")
-    if a == b { head } else { str.concat(head, orange(a + 1, b)) }
+    let head = oline(a) <> "\n"
+    if a == b { head } else { head <> orange(a + 1, b) }
   }
 }
 fn nlines(txt) { list.length(str.split(txt, "\n")) }
 
 fn lines(s) { str.split(s, "\n") }
 fn leaf_line(wid, ls) {
-  let key = str.concat("wid=", str.concat(str.from_int(wid), " "))
+  let key = "wid=" <> str.from_int(wid) <> " "
   match ls {
     nil -> ""
     cons(h, t) -> if str.index_of(h, key) >= 0 { h } else { leaf_line(wid, t) }
@@ -152,8 +121,8 @@ fn main() {
   let h = out_h(ed)
   let t0 = out_top(ed)
   let n = 0
-  let n = n + ck("output pane has a height", h > 0)
-  let n = n + ck("new output window starts at top 0", t0 == 0)
+  let n = n + support.ck_sum("output pane has a height", h > 0)
+  let n = n + support.ck_sum("new output window starts at top 0", t0 == 0)
 
   // Put a non-zero dot in the output window, then leave the pane: an append
   // to a non-focused output window must not touch that dot.
@@ -164,7 +133,7 @@ fn main() {
   let _f3 = send(ed, editor.Bytes(" wk"))
   let _w3 = recv_after(150)
   let d0 = out_dot(ed)
-  let n = n + ck("output dot moved off 0 before append", d0 > 0)
+  let n = n + support.ck_sum("output dot moved off 0 before append", d0 > 0)
 
   // Multi-screen append (40 rows >> pane height), non-focused. Since the tail
   // was visible before it, top must land on ntot-h exactly.
@@ -173,11 +142,11 @@ fn main() {
   let _k2 = send(ed, editor.Bytes("j"))          // any frame request; does not touch output
   let _r2 = waits(snk, "O043", 5000)
   let t2 = out_top(ed)
-  let want2 = nlines(str.concat(c1, c2)) - h
-  let n = n + ck("tail-visible append follows by exactly ntot-h", t2 == want2)
-  let n = n + ck("followed append shows the new last line", str.index_of(disp(snk), "O043") >= 0)
-  let n = n + ck("followed append scrolled past the old first line", str.index_of(disp(snk), "O001") < 0)
-  let n = n + ck("non-focused append does not move dot", out_dot(ed) == d0)
+  let want2 = nlines(c1 <> c2) - h
+  let n = n + support.ck_sum("tail-visible append follows by exactly ntot-h", t2 == want2)
+  let n = n + support.ck_sum("followed append shows the new last line", str.index_of(disp(snk), "O043") >= 0)
+  let n = n + support.ck_sum("followed append scrolled past the old first line", str.index_of(disp(snk), "O001") < 0)
+  let n = n + support.ck_sum("non-focused append does not move dot", out_dot(ed) == d0)
 
   // User scrolls to the top himself: the last line is now OUT of view.
   let _f4 = send(ed, editor.Bytes(" wj"))
@@ -188,8 +157,8 @@ fn main() {
   let d3 = out_dot(ed)
   let _f5 = send(ed, editor.Bytes(" wk"))
   let _w6 = recv_after(150)
-  let n = n + ck("gg still scrolls output to the top", t3 == 0)
-  let n = n + ck("gg still moves dot to the first line", d3 == 0)
+  let n = n + support.ck_sum("gg still scrolls output to the top", t3 == 0)
+  let n = n + support.ck_sum("gg still moves dot to the first line", d3 == 0)
 
   // Same-size append while the tail is NOT visible: top must stay put.
   let c3 = orange(44, 73)
@@ -198,10 +167,10 @@ fn main() {
   let _r3 = recv_after(300)
   let t4 = out_top(ed)
   let d4 = out_dot(ed)
-  let n = n + ck("user-scrolled append keeps top unchanged", t4 == t3)
-  let n = n + ck("user-scrolled append does not show the new tail", str.index_of(disp(snk), "O073") < 0)
-  let n = n + ck("user-scrolled append keeps the old history in view", str.index_of(disp(snk), "O001") >= 0)
-  let n = n + ck("user-scrolled append does not move dot", d4 == d3)
+  let n = n + support.ck_sum("user-scrolled append keeps top unchanged", t4 == t3)
+  let n = n + support.ck_sum("user-scrolled append does not show the new tail", str.index_of(disp(snk), "O073") < 0)
+  let n = n + support.ck_sum("user-scrolled append keeps the old history in view", str.index_of(disp(snk), "O001") >= 0)
+  let n = n + support.ck_sum("user-scrolled append does not move dot", d4 == d3)
 
   // Focused append path: G restores tail visibility, then a big append must
   // follow too, without moving the dot that G left on the last line.
@@ -216,14 +185,14 @@ fn main() {
   let _r4 = waits(snk, "O093", 5000)
   let t6 = out_top(ed)
   let d6 = out_dot(ed)
-  let want6 = nlines(str.concat(str.concat(c1, c2), str.concat(c3, c4))) - h
-  let n = n + ck("G still scrolls output to the tail", t5 > 0)
-  let n = n + ck("focused append follows by exactly ntot-h", t6 == want6)
-  let n = n + ck("focused append shows its last line", str.index_of(disp(snk), "O093") >= 0)
-  let n = n + ck("focused append does not move dot", d6 == d5)
+  let want6 = nlines(c1 <> c2 <> c3 <> c4) - h
+  let n = n + support.ck_sum("G still scrolls output to the tail", t5 > 0)
+  let n = n + support.ck_sum("focused append follows by exactly ntot-h", t6 == want6)
+  let n = n + support.ck_sum("focused append shows its last line", str.index_of(disp(snk), "O093") >= 0)
+  let n = n + support.ck_sum("focused append does not move dot", d6 == d5)
 
     if n == 17 { print("PASS") } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(n), str.concat("/17", ""))))
+    print("FAIL: " <> str.from_int(n) <> "/17" <> "")
     os.exit(1)
   }
 }

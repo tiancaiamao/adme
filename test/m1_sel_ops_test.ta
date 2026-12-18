@@ -201,13 +201,6 @@ fn has_at(txt, sub, i) {
   }
 }
 
-fn nth(l, k) {
-  match l {
-    nil -> "<none>"
-    cons(h, t) -> if k == 0 { h } else { nth(t, k - 1) }
-  }
-}
-
 // the header line of the dump: "header \"NORMAL f.txt\" -" -> NORMAL f.txt
 fn hdr(snk) { hdr_walk(str.split(sdump(snk), "\n")) }
 
@@ -284,7 +277,7 @@ fn whole(pid) {
 fn redo_rp(pid) {
   send(pid, buffer.BRedo(self()))
   match recv_after(5000) {
-    buffer.BRedoned(o, p, _dr) -> str.concat(str.from_int(o), str.concat("/", str.from_int(p)))
+    buffer.BRedoned(o, p, _dr) -> str.from_int(o) <> "/" <> str.from_int(p)
     _ -> "<timeout>"
   }
 }
@@ -359,7 +352,7 @@ fn esc(ed) {
 // then `s` as ONE batch (§4.4: one frame per batch), returning that frame
 fn at(ed, snk, s) {
   esc(ed)
-  keys(ed, str.concat("gg", s))
+  keys(ed, "gg" <> s)
   recv_after(350)
   sdump(snk)
 }
@@ -376,10 +369,10 @@ fn type_esc(ed, s) {
 fn check_str(label, got, want) {
   let ok = str.eq(got, want)
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(got, str.concat(", want ", want))))))
+    print("FAIL - " <> label <> ": got "
+      <> got <> ", want " <> want)
   }
   if ok { 1 } else { 0 }
 }
@@ -387,19 +380,19 @@ fn check_str(label, got, want) {
 fn check_int(label, got, want) {
   let ok = got == want
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if ok { 1 } else { 0 }
 }
 
 fn check_bool(label, ok) {
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if ok { 1 } else { 0 }
 }
@@ -703,7 +696,7 @@ fn main() {
     msg(sK0), "exec: no exec actor linked")
 
   // (2) a real child: `@` it, kill it, its output and window survive
-  let pK1 = mkex(str.concat(OUTL, "\n"))
+  let pK1 = mkex(OUTL <> "\n")
   let bK1 = p_buf(pK1)
   let eK1 = p_ed(pK1)
   let sK1 = p_snk(pK1)
@@ -869,7 +862,7 @@ fn main() {
   let eK2 = p_ed(pK2)
   let sK2 = p_snk(pK2)
   let _k8 = at(eK2, sK2, "")
-  keys(eK2, str.concat("V|", str.concat(PIPE_KILL, "\r")))
+  keys(eK2, "V|" <> PIPE_KILL <> "\r")
   let ok78 = check_int("K11 a `|` job is running (the child reported in)",
     wait_file("/tmp/adme-m11-kstart", "x", 4000), 1)
   keys(eK2, ":kill\r")
@@ -927,8 +920,8 @@ fn main() {
   if total == NCHECKS {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(NCHECKS - total),
-      str.concat(" of ", str.concat(str.from_int(NCHECKS), " checks failed")))))
+    print("FAIL - " <> str.from_int(NCHECKS - total)
+      <> " of " <> str.from_int(NCHECKS) <> " checks failed")
     os.exit(1)
   }
 }

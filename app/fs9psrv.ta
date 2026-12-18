@@ -12,7 +12,7 @@ import "adme:app/editor"
 import "adme:app/fs9p"
 import "adme:app/fs9pedge"
 import "tinyactor:lib/net"
-import "tinyactor:lib/str"
+import "tinyactor:lib/option"
 
 const MAXCLIENTS = 8
 
@@ -49,17 +49,16 @@ pub fn start(ed, lfd) {
 
 fn cli_of(cs, fd) {
   match cs {
-    nil -> nil
+    nil -> option.None
     cons(Cli(f, p, st), t) ->
-      if f == fd { cons(Cli(f, p, st), nil) } else { cli_of(t, fd) }
-    _ -> nil
+      if f == fd { option.Some(Cli(f, p, st)) } else { cli_of(t, fd) }
   }
 }
 
 fn cli_st(cs, fd) {
   match cli_of(cs, fd) {
-    cons(Cli(_, _, st), _) -> st
-    _ -> fs9p.fresh(8192)
+    option.Some(Cli(_, _, st)) -> st
+    option.None -> fs9p.fresh(8192)
   }
 }
 
@@ -68,7 +67,6 @@ fn cli_put(cs, fd, st) {
     nil -> nil
     cons(Cli(f, p, old), t) ->
       if f == fd { cons(Cli(f, p, st), t) } else { cons(Cli(f, p, old), cli_put(t, fd, st)) }
-    _ -> nil
   }
 }
 
@@ -76,7 +74,6 @@ fn cli_drop(cs, fd) {
   match cs {
     nil -> nil
     cons(Cli(f, p, st), t) -> if f == fd { t } else { cons(Cli(f, p, st), cli_drop(t, fd)) }
-    _ -> nil
   }
 }
 
@@ -84,26 +81,17 @@ fn publish(cs, text) {
   match cs {
     nil -> nil
     cons(Cli(f, p, st), t) -> cons(Cli(f, p, fs9p.log_set(st, text)), publish(t, text))
-    _ -> nil
-  }
-}
-
-fn str_in(xs, s) {
-  match xs {
-    nil -> 0
-    cons(h, t) -> if str.eq(h, s) { 1 } else { str_in(t, s) }
   }
 }
 
 fn wids_add(xs, w) {
-  if str_in(xs, w) == 1 { xs } else { cons(w, xs) }
+  if fs9p.str_in(xs, w) == 1 { xs } else { cons(w, xs) }
 }
 
 fn wids_of_cs(cs, acc) {
   match cs {
     nil -> acc
     cons(Cli(_, _, st), t) -> wids_of_cs(t, wids_append(fs9p.pend_wids(st), acc))
-    _ -> acc
   }
 }
 
@@ -111,7 +99,6 @@ fn wids_append(xs, acc) {
   match xs {
     nil -> acc
     cons(w, t) -> wids_append(t, wids_add(acc, w))
-    _ -> acc
   }
 }
 
@@ -119,7 +106,6 @@ fn pend_total(cs, wid, n) {
   match cs {
     nil -> n
     cons(Cli(_, _, st), t) -> pend_total(t, wid, n + fs9p.pend_count(st, wid))
-    _ -> n
   }
 }
 
@@ -130,7 +116,6 @@ fn watch_wids(ed, ws, cs) {
       let _s = fs9pedge.watch_sync(ed, str.to_int(w), pend_total(cs, w, 0))
       watch_wids(ed, t, cs)
     }
-    _ -> nil
   }
 }
 
@@ -153,7 +138,7 @@ fn router_loop(ed, cs, shared) {
     }
     FsFrame(frame, fd, who) -> {
       match cli_of(cs, fd) {
-        nil -> {
+        option.None -> {
           // Registration is an earlier message from this same connection, so
           // this only happens after a teardown raced a residual frame.
           send(who, 0)
@@ -210,7 +195,6 @@ fn cs_log(cs, fallback) {
   match cs {
     nil -> fallback
     cons(Cli(_, _, st), _) -> fs9p.log_read(st, 0, 65536)
-    _ -> fallback
   }
 }
 
@@ -224,7 +208,6 @@ fn fanout(ed, wid, payload, cs, shared, acc) {
       let st2 = drain(ed, wid, payload, fd, fs9p.log_set(st, shared))
       fanout(ed, wid, payload, t, fs9p.log_read(st2, 0, 65536), cons(Cli(fd, pid, st2), acc))
     }
-    _ -> acc
   }
 }
 
@@ -280,7 +263,7 @@ fn conn_loop(cfd, reg, router, pending) {
     nil -> conn_loop(cfd, reg, router, pending)
     'eof -> finish(cfd, reg, router, pending)
     -1 -> finish(cfd, reg, router, pending)
-    chunk -> pump(cfd, reg, router, str.concat(pending, chunk))
+    chunk -> pump(cfd, reg, router, pending <> chunk)
   }
 }
 

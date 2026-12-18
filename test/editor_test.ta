@@ -43,6 +43,7 @@ import "adme:app/screen"
 import "tinyactor:lib/file"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type SnkCmd {
   SCmdGet(from: Pid)
   SCmdDump(from: Pid)
@@ -199,25 +200,13 @@ fn cur_walk(ls) {
   }
 }
 
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
-    }
-  }
-}
-
 // check helpers (buffer_test style)
 fn check_int(label, got, want) {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -225,18 +214,18 @@ fn check_int(label, got, want) {
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-        print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(got, str.concat(" | want ", want))))))
+        print("FAIL - " <> label <> ": got " <> got <> " | want " <> want)
   }
   if pass { 1 } else { 0 }
 }
 
 fn check_true(label, pass) {
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if pass { 1 } else { 0 }
 }
@@ -269,7 +258,7 @@ fn main() {
 
   keys(e1, "u")
   let q4 = quiesce(s1, 200)
-  let ok6 = check_true("1: second u reports already-oldest", contains(sdump(s1), "Already at oldest change"))
+  let ok6 = check_true("1: second u reports already-oldest", support.contains(sdump(s1), "Already at oldest change"))
 
   // ================= 2. async consistency (delayed proxy vs direct) =================
   let pa = mkpair_proxy("ab\ncd", "f.txt")
@@ -381,7 +370,7 @@ fn main() {
   keys(e3, "n")
   let n_n = quiesce(s3, 150)
   let ok28 = check_int("3: n frame (no pattern)", n_n, n_u + 1)
-  let ok29 = check_true("3: n without pattern says so", contains(sdump(s3), "No search pattern"))
+  let ok29 = check_true("3: n without pattern says so", support.contains(sdump(s3), "No search pattern"))
 
   keys(e3, "i")
   let n_i = quiesce(s3, 150)
@@ -400,13 +389,13 @@ fn main() {
 
   keys(e3, ":")
   let n_col = quiesce(s3, 150)
-  let ok32 = check_true("3: : echoes cmdline", contains(sdump(s3), "\":\""))
+  let ok32 = check_true("3: : echoes cmdline", support.contains(sdump(s3), "\":\""))
   keys(e3, "\x1b")
   let w8 = wait_esc()
   let n_ce = quiesce(s3, 150)
   keys(e3, "/")
   let n_sl = quiesce(s3, 150)
-  let ok33 = check_true("3: / echoes cmdline", contains(sdump(s3), "\"/\""))
+  let ok33 = check_true("3: / echoes cmdline", support.contains(sdump(s3), "\"/\""))
   keys(e3, "\x1b")
   let w9 = wait_esc()
   let n_se = quiesce(s3, 150)
@@ -448,9 +437,9 @@ fn main() {
 
   keys(e4, ":w /nonexistent-xyz/f.txt\r")
   let m3 = quiesce(s4, 250)
-  let ok38 = check_true("4: :w failure message row", contains(sdump(s4), "cannot write /nonexistent-xyz/f.txt"))
+  let ok38 = check_true("4: :w failure message row", support.contains(sdump(s4), "cannot write /nonexistent-xyz/f.txt"))
   let ok39 = check_str("4: buffer intact after failed :w", whole(b4), "Zhi")
-  let ok40 = check_true("4: header still dirty after failed :w", contains(sdump(s4), "f.txt *"))
+  let ok40 = check_true("4: header still dirty after failed :w", support.contains(sdump(s4), "f.txt *"))
 
   keys(e4, ":w /tmp/adme-t7-w.txt\r")
   let m4 = quiesce(s4, 250)
@@ -459,8 +448,8 @@ fn main() {
   // M3.5: an explicit path is an EXPORT — the file appears on disk but the
   // buffer keeps its own path and its dirty bit (section 8/9 use a bare
   // `:w` to pin the save-point path).
-  let ok42 = check_true("4: :w <path> keeps the buffer path", contains(sdump(s4), "NORMAL f.txt"))
-  let ok43 = check_true("4: :w <path> keeps the dirty bit", contains(sdump(s4), "f.txt *"))
+  let ok42 = check_true("4: :w <path> keeps the buffer path", support.contains(sdump(s4), "NORMAL f.txt"))
+  let ok43 = check_true("4: :w <path> keeps the dirty bit", support.contains(sdump(s4), "f.txt *"))
   let rm1 = file.remove("/tmp/adme-t7-w.txt")
 
   // ================= 5. :q dirty -> stays; :q! -> exits =================
@@ -478,7 +467,7 @@ fn main() {
   keys(e5, ":q\r")
   let k3 = quiesce(s5, 250)
   let ok44 = check_int("5: :q on dirty buffer does not exit", sexit(s5), 0)
-  let ok45 = check_true("5: :q dirty message shown", contains(sdump(s5), "No write since last change"))
+  let ok45 = check_true("5: :q dirty message shown", support.contains(sdump(s5), "No write since last change"))
   keys(e5, "h")
   let k4 = quiesce(s5, 200)
   let ok46 = check_int("5: editor alive after refused :q", k4, k3 + 1)
@@ -537,7 +526,7 @@ fn main() {
   let cb3 = cur_of(sdump(sb))
   let ok54 = check_int("7: join cursor row 1", car(cb3), 1)
   let ok55 = check_int("7: join cursor col 2 (end of prev line)", car(cdr(cb3)), 2)
-  let ok56 = check_true("7: screen body shows joined line", contains(sdump(sb), "row \"abcd\""))
+  let ok56 = check_true("7: screen body shows joined line", support.contains(sdump(sb), "row \"abcd\""))
 
   keys(eb, "\x1b")
   let b4 = quiesce(sb, 250)
@@ -642,19 +631,19 @@ fn main() {
   keys(e8, "x")
   let g1 = quiesce(s8, 200)
   let ok67 = check_str("8: x deletes the char", whole(p_buf(p8)), "b\ncd")
-  let ok68 = check_true("8: header shows dirty after x", contains(sdump(s8), "u1-t8.txt *"))
+  let ok68 = check_true("8: header shows dirty after x", support.contains(sdump(s8), "u1-t8.txt *"))
 
   keys(e8, "u")
   let g2 = quiesce(s8, 200)
   let ok69 = check_str("8: u restores the bytes", whole(p_buf(p8)), "ab\ncd")
       let ok70 = check_true("8: undo back to the saved state clears the star",
-    contains(sdump(s8), "u1-t8.txt *") == false)
+    support.contains(sdump(s8), "u1-t8.txt *") == false)
 
   keys(e8, "\x12")
   let g3 = quiesce(s8, 250)
   let ok71 = check_str("8: ctrl+r redoes the delete", whole(p_buf(p8)), "b\ncd")
   let ok72 = check_true("8: redo past the save point marks dirty again",
-    contains(sdump(s8), "u1-t8.txt *"))
+    support.contains(sdump(s8), "u1-t8.txt *"))
 
   keys(e8, "u")
   let g4 = quiesce(s8, 200)
@@ -691,7 +680,7 @@ fn main() {
   let n5 = quiesce(s9, 200)
   let ok75 = check_str("9: u u walks back to the saved bytes", whole(p_buf(p9)), "abcd")
   let ok76 = check_true("9: undo to the save point clears the star",
-    contains(sdump(s9), "u1-w9.txt *") == false)
+    support.contains(sdump(s9), "u1-w9.txt *") == false)
   // Re-save at a deeper state, then undo below it and make TWO fresh edits:
   // back at the saved depth, different bytes.
   keys(e9, "x")
@@ -701,7 +690,7 @@ fn main() {
   keys(e9, ":w\r")                     // save point = the "cd" stack
   let n8 = quiesce(s9, 250)
   let ok77 = check_true("9: re-saved at the deeper state (star gone)",
-    contains(sdump(s9), "u1-w9.txt *") == false)
+    support.contains(sdump(s9), "u1-w9.txt *") == false)
   keys(e9, "u")
   let n9 = quiesce(s9, 200)
   keys(e9, "u")
@@ -716,24 +705,24 @@ fn main() {
   let w92 = wait_esc()
   let ok78 = check_str("9: same depth as the save point, different bytes",
     whole(p_buf(p9)), "abcdQW")
-  let ok79 = check_true("9: ... the header shows dirty", contains(sdump(s9), "u1-w9.txt *"))
+  let ok79 = check_true("9: ... the header shows dirty", support.contains(sdump(s9), "u1-w9.txt *"))
   keys(e9, ":q\r")
   let n13 = quiesce(s9, 250)
   let ok80 = check_int("9: :q is REFUSED at the same-depth dirty state", sexit(s9), 0)
   let ok81 = check_true("9: ... with the guard message",
-    contains(sdump(s9), "No write since last change"))
+    support.contains(sdump(s9), "No write since last change"))
     // W5: u + ctrl+r each once. The ack's anchor is where the replayed txn
   // sits, so the dot must MOVE there — park it at col 0 first, otherwise a
   // stale dot would satisfy the check and a lost anchor would go unnoticed.
   keys(e9, ":w\r")                     // save point = the newest txn
   let n14 = quiesce(s9, 250)
-  let ok82 = check_true("9: re-save clears the star", contains(sdump(s9), "u1-w9.txt *") == false)
+  let ok82 = check_true("9: re-save clears the star", support.contains(sdump(s9), "u1-w9.txt *") == false)
   keys(e9, "0")                        // park the dot at col 0
   let n14b = quiesce(s9, 150)
   keys(e9, "u")
   let n15 = quiesce(s9, 200)
   let ok83 = check_true("9: u past the save point dirties again",
-    contains(sdump(s9), "u1-w9.txt *"))
+    support.contains(sdump(s9), "u1-w9.txt *"))
   let cu9 = cur_of(sdump(s9))
   let ok84 = check_int("9: u anchors the dot at the undone insert (col 5)", car(cdr(cu9)), 5)
   keys(e9, "0")                        // park again for the redo
@@ -741,7 +730,7 @@ fn main() {
   keys(e9, "\x12")
   let n16 = quiesce(s9, 250)
   let ok85 = check_true("9: ctrl+r back to the save point clears the star",
-    contains(sdump(s9), "u1-w9.txt *") == false)
+    support.contains(sdump(s9), "u1-w9.txt *") == false)
   let ok86 = check_str("9: ... the redone bytes are back", whole(p_buf(p9)), "abcdQW")
   let cr9 = cur_of(sdump(s9))
   let ok87 = check_int("9: redo anchors the dot at the replayed insert (col 5)", car(cdr(cr9)), 5)
@@ -790,16 +779,16 @@ fn main() {
   // invariant moved to `:s` (ok99) and to test/m2_t2_test.ta §B.
   keys(e10, ":2d\r")
   let u14 = quiesce(s10, 250)
-  let ok96 = check_true("10: :2d reports the deleted bytes", contains(sdump(s10), "d: 5 bytes"))
+  let ok96 = check_true("10: :2d reports the deleted bytes", support.contains(sdump(s10), "d: 5 bytes"))
   let ok97 = check_str("10: ... and line 2 is gone from the buffer", whole(p_buf(p10)), "alpha\ngamma\n")
 
   keys(e10, ":9\r")
   let u15 = quiesce(s10, 250)
-  let ok98 = check_true("10: :9 is out of range", contains(sdump(s10), "Address out of range"))
+  let ok98 = check_true("10: :9 is out of range", support.contains(sdump(s10), "Address out of range"))
 
     keys(e10, ":1,2s/a/b/\r")
   let u16 = quiesce(s10, 250)
-  let ok99 = check_true("10: :1,2s/a/b/ substitutes (M2-T3; was `Not supported yet: s`)", contains(sdump(s10), "s: 2 subs"))
+  let ok99 = check_true("10: :1,2s/a/b/ substitutes (M2-T3; was `Not supported yet: s`)", support.contains(sdump(s10), "s: 2 subs"))
 
   // s 真的改了文本，先撤回去，让下面的 `:w` 断言还是原三条文本。
   keys(e10, "u")
@@ -829,7 +818,7 @@ fn main() {
   if total == 110 {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), "/110 checks passed")))
+    print("FAIL: " <> str.from_int(total) <> "/110 checks passed")
     os.exit(1)
   }
 }

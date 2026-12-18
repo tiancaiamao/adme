@@ -8,9 +8,13 @@
 # only when a product is missing/stale — see stale_targets() below, whose
 # dependency set must stay in sync with the Makefile's prerequisites.
 #
-# dylib loading is cwd-relative (tavm dlopens "lib/<mod>.<ext>"), so the
-# editor MUST run from the repository root — derived from this script's own
-# location, never hardcoded.
+# dylib loading is NOT cwd-relative: tavm resolves "lib/<mod>.<ext>" **next to
+# the host executable** (host_module_path, docs/c-module.md §6.2 — upstream
+# #653 removed the cwd-first lookup). The launcher still cds to the repository
+# root, but now only for `app/main.tabc` (relative image path) and the compile
+# half; adme's own C modules must be installed into <tinyactor-tree>/lib/ by
+# `make` (Makefile: INSTALL_LIB / $(INSTALLED_LIBS)) — this script only *judges*
+# whether that copy is missing/stale, and rebuilds through make.
 #
 # TINYACTOR 语义（R2-FIX / DEFECT-2）——与 Makefile 的 TA_ROOT 规则**逐字同源**
 # （改一边必须同步另一边；两边注释互相点名）：
@@ -27,9 +31,10 @@ set -eu
 ADME_CLI_CMD=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 export ADME_CLI_CMD
 # CWD contract: CLI path arguments (file / --replay / --record / -9p=<sock>)
-# are relative to the CALLER's directory, but tavm must stay in the repo root
-# for cwd-relative dlopen("lib/<mod>.<ext>"). Hand the original cwd to the
-# editor; app/main.ta resolves relative paths against it. 9p client-mode
+# are relative to the CALLER's directory, but the launcher must stay in the repo
+# root for `app/main.tabc` and the compile half (dylib lookup is NOT a reason
+# any more — it happens next to tavm, see the header). Hand the original cwd to
+# the editor; app/main.ta resolves relative paths against it. 9p client-mode
 # targets are NOT filesystem paths and stay untouched there.
 ADME_CWD=$(pwd -P)
 export ADME_CWD
@@ -58,7 +63,10 @@ case "$(uname -s)" in
 Darwin) ext=dylib ;;
 *) ext=so ;;
 esac
-mods="text term unixsock ts"
+# 模块清单 = Makefile 的 MODS（**逐字同源**，改一处必须同步另一处；`make help`/
+# MODS 变了这里就漏判）。它同时决定三件事：pre-flight 的缺库检查、过期判定里的
+# 库输入、以及「宿主旁那份安装副本是否要重装」。
+mods="text term unixsock ts outq"
 
 # image_srcs — 打印「生成 app/main.tabc 的源码集合」，每行一个路径。
 # 本文件是这份集合的**唯一定义**：Makefile 用 `--print-image-srcs` 让这里
@@ -111,7 +119,9 @@ if [ "${1:-}" = "--print-image-srcs" ]; then
 fi
 
 # ---- spec L1 pre-flight（保留）：C 模块库**缺失** = 可读错误 + 非零 rc，
-# 绝不让运行期崩。冷启动的正路是 `make`（它现编这些库，design §4.6）。
+# 绝不让运行期崩。冷启动的正路是 `make`（它现编**并安装**这些库，design §4.6）。
+# 这里查的是**仓库产物**（构建输入）；宿主旁那份安装副本缺失/过期不在这里拦
+# —— 走 stale_targets 的 (d)，由 make 装回来（那才是可自愈的路径）。
 missing=
 for m in $mods; do
     [ -e "lib/$m.$ext" ] || missing="$missing lib/$m.$ext"
@@ -149,6 +159,13 @@ fi
 #   (c) **工具链换树**：toolchain_srcs() 与清单里的绝对路径行（`^/`）**集合相等**——
 #       换 TINYACTOR 树/换种子时新树路径不会「变新」（可能 mtime 更旧）而旧路径
 #       还在，只有集合比对能抓到（design.md R8）。
+#   (d) **宿主旁的安装副本缺/旧**（上游 #653）：tavm 只在 <tavm 所在目录>/lib/
+#       找 C 模块（host_module_path，docs/c-module.md §6.2）。所以 `$tree/lib/$m.$ext`
+#       必须存在、且与仓库产物 `lib/$m.$ext` **逐字节相同** —— 判据用 `cmp`，
+#       不用 mtime：内容是**唯一**正确的谓词（同样的字节就是同样的库，重装是无用
+#       功；不同就是必须重装）。命中也报仓库产物名 `lib/$m.$ext`：`make -B` 重建它
+#       时 Makefile 的 INSTALL_LIB 会顺手把宿主旁那份换掉（与 `make`/`make all`
+#       走同一条规则，两端只有一处实现）。
 #
 # **不再把「新增」当过期**（HOT-3；这是本文件唯一一处契约变更，原因写清）：
 #   编译器的输入是**从 identity 根出发的 import 图**，而 import 只有一种形态
@@ -190,7 +207,8 @@ stale_targets() {
         if [ -n "$(find src vendor/tinyactor -maxdepth 1 \
             \( -path src -o -path vendor/tinyactor -o -path "src/$m.c" \
                -o -path vendor/tinyactor/ta.h -o -path vendor/tinyactor/ta_inline.h \) \
-            -newer "lib/$m.$ext" -print -quit 2>/dev/null)" ]; then
+            -newer "lib/$m.$ext" -print -quit 2>/dev/null)" ] \
+        || [ ! -f "$tree/lib/$m.$ext" ] || ! cmp -s "lib/$m.$ext" "$tree/lib/$m.$ext"; then
             printf 'lib/%s.%s\n' "$m" "$ext"
         fi
     done

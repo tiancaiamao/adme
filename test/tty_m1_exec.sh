@@ -52,6 +52,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . test/lib/pty_ready.sh
+. test/lib/driver_image.sh
 . test/lib/tty_home.sh
 
 if ! reason=$(pty_available); then
@@ -72,6 +73,11 @@ d="/tmp/t3exec.$$"
 rm -rf "$d"
 mkdir -p "$d" || exit 1
 trap 'rm -rf "$d"' EXIT
+
+# B16: compile the test-only driver ONCE per run and have every pty exec the
+# cached image (tinyactor run <img>.tabc = no compile); tty_driver_image
+# rebuilds it when any app/lib/test .ta is newer than the image.
+drv_img=$(tty_driver_image test/m1_driver.ta) || exit 1
 tty_home_init "$d"
 if [ ! -x "$TINYACTOR" ]; then
     echo "SKIP: tinyactor not found or not executable: $TINYACTOR (TINYACTOR=/path/to/tinyactor)"
@@ -111,7 +117,7 @@ run_tty() {
         --send 'j' --sleep 2.5 \
         --send ':q\r' \
         --shell "stty rows $ROWS cols $COLS
-            '$TINYACTOR' run '$PWD/test/m1_driver.ta' 2>'$d/t.err'
+            '$TINYACTOR' run '$PWD/$drv_img' 2>'$d/t.err'
             echo M1-RC=\$? > '$d/rc'" 2> "$d/drive.err" || drive_rc=$?
     if [ "$drive_rc" -ne 0 ]; then
         bad "pty session rc=$drive_rc (readiness handshake or session timeout)"

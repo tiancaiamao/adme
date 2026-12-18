@@ -57,6 +57,7 @@ import "tinyactor:lib/str"
 import "tinyactor:lib/list"
 import "tinyactor:lib/option"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type SnkCmd {
   SCmdDump(from: Pid)
   SCmdCount(from: Pid)
@@ -157,21 +158,21 @@ fn ctrl(c) { str.chr(c) }
 
 // ---- fixtures ----
 
-fn pad2(i) { if i < 10 { str.concat("0", str.from_int(i)) } else { str.from_int(i) } }
+fn pad2(i) { if i < 10 { "0" <> str.from_int(i) } else { str.from_int(i) } }
 
-fn fline(i) { str.concat("f", pad2(i)) }
+fn fline(i) { "f" <> pad2(i) }
 
 // fx(k): "f00".."f(k-1)", "\n"-joined
 fn fx(k) {
   if k <= 0 { "" } else {
-    if k == 1 { fline(0) } else { str.concat(fx(k - 1), str.concat("\n", fline(k - 1))) }
+    if k == 1 { fline(0) } else { fx(k - 1) <> "\n" <> fline(k - 1) }
   }
 }
 
 // fwin(lo, hi): lines lo..hi inclusive, "\n"-joined
 fn fwin(lo, hi) {
   if lo > hi { "" } else {
-    if lo == hi { fline(lo) } else { str.concat(fline(lo), str.concat("\n", fwin(lo + 1, hi))) }
+    if lo == hi { fline(lo) } else { fline(lo) <> "\n" <> fwin(lo + 1, hi) }
   }
 }
 
@@ -205,14 +206,14 @@ fn vrow(snk, i) { list.nth(vrows(snk), i) }
 // the body rows lo..hi inclusive, "\n"-joined (one pane's visible lines)
 fn vrange(snk, lo, hi) {
   if lo > hi { "" } else {
-    if lo == hi { vrow(snk, lo) } else { str.concat(vrow(snk, lo), str.concat("\n", vrange(snk, lo + 1, hi))) }
+    if lo == hi { vrow(snk, lo) } else { vrow(snk, lo) <> "\n" <> vrange(snk, lo + 1, hi) }
   }
 }
 
 fn join_nl(xs) {
   match xs {
     nil -> ""
-    cons(h, t) -> if null?(t) { h } else { str.concat(h, str.concat("\n", join_nl(t))) }
+    cons(h, t) -> if null?(t) { h } else { h <> "\n" <> join_nl(t) }
   }
 }
 
@@ -292,19 +293,7 @@ fn cur_walk(ls) {
 fn cur_row(snk) { car(cur_of(sdump(snk))) }
 fn cur_col(snk) { car(cdr(cur_of(sdump(snk)))) }
 
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
-    }
-  }
-}
-
-fn has(txt, sub) { if contains(txt, sub) { 1 } else { 0 } }
+fn has(txt, sub) { if support.contains(txt, sub) { 1 } else { 0 } }
 
 // same(snk, dump): did the frame really stay the same?
 fn same(snk, d) { if str.eq(sdump(snk), d) { 1 } else { 0 } }
@@ -312,14 +301,14 @@ fn same(snk, d) { if str.eq(sdump(snk), d) { 1 } else { 0 } }
 // the visible text rows lo..hi of the body, "|"-joined (one pane's rows)
 fn vbar(snk, lo, hi) {
   if lo > hi { "" } else {
-    if lo == hi { vrow(snk, lo) } else { str.concat(vrow(snk, lo), str.concat("|", vbar(snk, lo + 1, hi))) }
+    if lo == hi { vrow(snk, lo) } else { vrow(snk, lo) <> "|" <> vbar(snk, lo + 1, hi) }
   }
 }
 
 // the separator row for `cols` and `tag` (the tag padded with dashes)
-fn sep_expect(cols, tag) { str.concat(tag, dashes(cols - str.length(tag))) }
+fn sep_expect(cols, tag) { tag <> dashes(cols - str.length(tag)) }
 
-fn dashes(k) { if k <= 0 { "" } else { str.concat("-", dashes(k - 1)) } }
+fn dashes(k) { if k <= 0 { "" } else { "-" <> dashes(k - 1) } }
 
 // ---- window model helpers (group G) ----
 
@@ -427,10 +416,10 @@ fn split_share(a, b, wa, wb, avail, dir) {
 fn check_int(label : String, got : Int, want : Int) -> Int {
   let pass = got == want
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if pass { 1 } else { 0 }
 }
@@ -438,19 +427,10 @@ fn check_int(label : String, got : Int, want : Int) -> Int {
 fn check_str(label : String, got : String, want : String) -> Int {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(got, str.concat(" | want ", want))))))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_true(label : String, pass : Bool) -> Int {
-  if pass {
-    print(str.concat("ok - ", label))
-  } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label <> ": got "
+      <> got <> " | want " <> want)
   }
   if pass { 1 } else { 0 }
 }
@@ -534,12 +514,12 @@ fn main() {
   keys(eA, " ")
   let cA11 = quiesce(sA, 250)
   let t30 = check_str("A30 INSERT: `space` inserts a space (no leader)",
-    whole(bA), str.concat(" ", fx(30)))
+    whole(bA), " " <> fx(30))
   keys(eA, "\x1b")
   wait_esc()
   let cA12 = quiesce(sA, 250)
   let t31 = check_str("A31 back in NORMAL the inserted space is still there",
-    whole(bA), str.concat(" ", fx(30)))
+    whole(bA), " " <> fx(30))
   let t32 = check_str("A32 ... and the file window is shown as dirty", hdr(sA), "NORMAL f.txt *")
 
   keys(eA, ":")
@@ -775,7 +755,7 @@ fn main() {
   wait_esc()
   let zD11 = quiesce(sD, 250)
   let t78 = check_str("D3 ... while the focus is on the file window they act on the FILE buffer",
-    whole(bD), str.concat(fx(13), str.concat("\n", str.concat("YY", fwin(13, 29)))))
+    whole(bD), fx(13) <> "\n" <> "YY" <> fwin(13, 29))
   let t79 = check_str("D4 ... and the OUTPUT buffer is untouched by the FILE edit", vrow(sD, 14), "ZZo1")
 
   keys(eD, " wj")
@@ -785,9 +765,9 @@ fn main() {
   let t80 = check_str("D5 `0x` in the output window deletes the first char now",
     vrow(sD, 14), "Zo1")
   let t81 = check_str("D6 ... and the file buffer is still what it was",
-    whole(bD), str.concat(fx(13), str.concat("\n", str.concat("YY", fwin(13, 29)))))
+    whole(bD), fx(13) <> "\n" <> "YY" <> fwin(13, 29))
   let t82 = check_str("D7 both windows are drawn from their own content",
-    str.concat(vrow(sD, 0), str.concat("|", vrow(sD, 14))), "YYf13|Zo1")
+    vrow(sD, 0) <> "|" <> vrow(sD, 14), "YYf13|Zo1")
   // ================= E. `+output` (§2.5) =================
 
   let pE = mk(30, 24, 80)
@@ -807,7 +787,7 @@ fn main() {
   let t86 = check_str("E4 the first append creates the window below the focus WITHOUT taking it",
     hdr(sE), "NORMAL f.txt [1/2]")
   let t86b = check_str("E4 ... `+output` is the new pane at position 2 (it is on screen, just not focused)",
-    str.concat(vbar(sE, 14, 16), str.concat("|", str.from_int(has(sdump(sE), "--- [win 2/2] +output")))),
+    vbar(sE, 14, 16) <> "|" <> str.from_int(has(sdump(sE), "--- [win 2/2] +output")),
     "o1|o2|o3|1")
   let t87 = check_str("E5 ... with the edit window still drawn above", vrow(sE, 0), "f00")
   let t88 = check_str("E6 ... and the appended text visible in the output pane",
@@ -948,7 +928,7 @@ fn main() {
   let t125 = check_int("G9 ... and the focus lands on the sibling subtree's DFS-first leaf", close_fw(gtree(), 3), 1)
   let sub = win.LSplit(0, 1, 1, win.LLeaf(wof(1, "A")), win.LSplit(1, 1, 1, win.LLeaf(wof(2, "B")), win.LLeaf(wof(3, "C"))))
   let t126 = check_str("G10 close with a subtree sibling hands the focus to ITS DFS-first leaf",
-    str.concat(njoin(close_tree(sub, 1)), str.concat("/", str.from_int(close_fw(sub, 1)))), "B/C/2")
+    njoin(close_tree(sub, 1)) <> "/" <> str.from_int(close_fw(sub, 1)), "B/C/2")
   let t127 = check_int("G11 closing the root leaf is nothing to close (None -> the caller says Only one window)",
     match win.close_at(win.LLeaf(wof(1, "A")), 1) {
       option.None -> 1
@@ -978,8 +958,8 @@ fn main() {
   if total == NCHECKS {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(total), str.concat("/",
-      str.concat(str.from_int(NCHECKS), " checks passed")))))
+    print("FAIL: " <> str.from_int(total) <> "/"
+      <> str.from_int(NCHECKS) <> " checks passed")
     os.exit(1)
   }
 }

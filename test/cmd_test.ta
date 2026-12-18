@@ -25,19 +25,9 @@ import "tinyactor:lib/os"
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '", str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
-  }
-  if pass { 1 } else { 0 }
-}
-
-fn check_int(label, got, want) {
-  let pass = got == want
-  if pass {
-    print(str.concat("ok - ", label))
-  } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ", str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got '" <> got <> "', want '" <> want <> "'")
   }
   if pass { 1 } else { 0 }
 }
@@ -46,13 +36,13 @@ fn check_int(label, got, want) {
 // is the comparison vehicle (same pattern as T5's Style key).
 fn cmd_repr(c) {
   match c {
-        cmd.Write(p) -> str.concat("Write(", str.concat(p, ")"))
-    cmd.ForceWrite(p) -> str.concat("ForceWrite(", str.concat(p, ")"))
-    cmd.Quit(f) -> str.concat("Quit(", str.concat(str.from_int(f), ")"))
+        cmd.Write(p) -> "Write(" <> p <> ")"
+    cmd.ForceWrite(p) -> "ForceWrite(" <> p <> ")"
+    cmd.Quit(f) -> "Quit(" <> str.from_int(f) <> ")"
     cmd.WriteQuit -> "WriteQuit"
-    cmd.Search(p) -> str.concat("Search(", str.concat(p, ")"))
+    cmd.Search(p) -> "Search(" <> p <> ")"
     cmd.Kill -> "Kill"
-    cmd.Unknown(m) -> str.concat("Unknown(", str.concat(m, ")"))
+    cmd.Unknown(m) -> "Unknown(" <> m <> ")"
   }
 }
 
@@ -120,7 +110,7 @@ fn main() {
   if total == 36 {
     print("PASS")
   } else {
-    print(str.concat("FAIL - ", str.concat(str.from_int(36 - total), " of 36 checks failed")))
+    print("FAIL - " <> str.from_int(36 - total) <> " of 36 checks failed")
     os.exit(1)
   }
 }

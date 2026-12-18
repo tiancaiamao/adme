@@ -44,12 +44,6 @@ fn rep1(r) {
     PR3(_, b, _) -> b
   }
 }
-fn rep2(r) {
-  match r {
-    PR3(_, _, c) -> c
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -82,7 +76,7 @@ fn scount(snk) { rep1(sget(snk)) }
 
 // pathological-input builder: >= n copies of `ch`, by doubling
 fn pad_cr(n, ch) {
-  if str.length(ch) >= n { ch } else { pad_cr(n, str.concat(ch, ch)) }
+  if str.length(ch) >= n { ch } else { pad_cr(n, ch <> ch) }
 }
 
 fn quiesce(snk, idle) {
@@ -95,10 +89,10 @@ fn quiesce(snk, idle) {
 fn check_str(label, got, want) {
   let ok = str.eq(got, want)
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got '",
-      str.concat(got, str.concat("', want '", str.concat(want, "'")))))))
+    print("FAIL - " <> label <> ": got '"
+      <> got <> "', want '" <> want <> "'")
   }
   if ok { 1 } else { 0 }
 }
@@ -106,19 +100,19 @@ fn check_str(label, got, want) {
 fn check_int(label, got, want) {
   let ok = got == want
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", str.concat(label, str.concat(": got ",
-      str.concat(str.from_int(got), str.concat(", want ", str.from_int(want)))))))
+    print("FAIL - " <> label <> ": got "
+      <> str.from_int(got) <> ", want " <> str.from_int(want))
   }
   if ok { 1 } else { 0 }
 }
 
 fn check_bool(label, ok) {
   if ok {
-    print(str.concat("ok - ", label))
+    print("ok - " <> label)
   } else {
-    print(str.concat("FAIL - ", label))
+    print("FAIL - " <> label)
   }
   if ok { 1 } else { 0 }
 }
@@ -183,7 +177,7 @@ fn p_snk(p) { car(cdr(cdr(p))) }
 fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 
 fn cmd(st, line) {
-  keys(p_ed(st), str.concat(":", str.concat(line, "\r")))
+  keys(p_ed(st), ":" <> line <> "\r")
   quiesce(p_snk(st), 250)
 }
 
@@ -293,8 +287,6 @@ fn wait_msg_at(snk, sub, n) {
   }
 }
 
-fn wait_msg(snk, sub) { wait_msg_at(snk, sub, 100) }
-
 fn main() {
   let t0 = "one two\nthree\nfour\n"
 
@@ -386,7 +378,7 @@ fn main() {
   cmd(p1, "1,2<printf 'XY\\n'")
   let _w1 = wait_whole_sub(p_buf(p1), "XY")
   let ok10 = check_str("B1 `<` inserts stdout at the range's START, range text kept", whole(p_buf(p1)), "XY\none two\nthree\nfour\n")
-  let ok11 = check_str("B2 ... dot = the START of the inserted text (row 1, col 0)", str.concat(str.from_int(row(p1)), str.concat(":", str.from_int(col(p1)))), "1:0")
+  let ok11 = check_str("B2 ... dot = the START of the inserted text (row 1, col 0)", str.from_int(row(p1)) <> ":" <> str.from_int(col(p1)), "1:0")
   let ok12 = check_int("B3 ... the buffer is dirty", dirty(p_buf(p1)), 1)
   let ok13 = check_int("B4 ... exactly ONE undo transaction", txn_count(p_buf(p1)), txn10 + 1)
   keys(p_ed(p1), "u")
@@ -417,7 +409,7 @@ fn main() {
   cmd(p1, "1,2<echo nope")
   let dB11 = sdump(p_snk(p1))
   let ok20 = check_str("B11 `<` in +output runs like in a file window: no read-only row, stdout landed",
-    str.concat(b01(lacks(dB11, "只读")), b01(has(dB11, "nope"))), "11")
+    b01(lacks(dB11, "只读")) <> b01(has(dB11, "nope")), "11")
   let ok21 = check_str("B12 ... the file buffer untouched", whole(p_buf(p1)), t0)
   let ok22 = check_int("B13 ... no transaction in the FILE buffer", txn_count(p_buf(p1)), txn10)
 
@@ -448,7 +440,7 @@ fn main() {
   let ok25 = check_bool("C1 `>` with stdout only: exit 0 reported, no +output window", and(has(d3, "exec: exit 0"), lacks(d3, "+output")))
   let ok26 = check_str("C2 ... the body is untouched", whole(p_buf(p3)), t0)
   let ok27 = check_int("C3 ... no transaction", txn_count(p_buf(p3)), txn30)
-  let ok28 = check_str("C4 ... dot untouched", str.concat(str.from_int(row(p3)), str.concat(":", str.from_int(col(p3)))), str.concat(str.from_int(car(cur30)), str.concat(":", str.from_int(car(cdr(cur30))))))
+  let ok28 = check_str("C4 ... dot untouched", str.from_int(row(p3)) <> ":" <> str.from_int(col(p3)), str.from_int(car(cur30)) <> ":" <> str.from_int(car(cdr(cur30))))
 
   cmd(p3, "1,2>sh -c 'echo errE >&2'")
   let d5 = wait_dump(p_snk(p3), "errE")
@@ -704,7 +696,7 @@ fn main() {
   // a second. Lone `\r` bytes and empty strings are identity.
   let big = pad_cr(100000, "\r")
   let ht0 = time.monotonic_ms()
-  let bigr = editor.dev_acc(str.concat(big, "\n"))
+  let bigr = editor.dev_acc(big <> "\n")
   let hdt = time.monotonic_ms() - ht0
   let th1 = check_str("H1 FIX5b byte table: \\r\\n -> \\n", editor.dev_acc("\r\n"), "\n")
   let th2 = check_str("H2 FIX5b byte table: \\r\\r\\n -> \\n", editor.dev_acc("\r\r\n"), "\n")
@@ -714,13 +706,13 @@ fn main() {
   let th6 = check_str("H6 FIX5b byte table: lone \\r -> \\r", editor.dev_acc("\r"), "\r")
   let th7 = check_str("H7 FIX5b byte table: \\n -> \\n", editor.dev_acc("\n"), "\n")
   let th8 = check_str("H8 FIX5b byte table: empty -> empty", editor.dev_acc(""), "")
-  let th9 = check_str("H9 FIX5b pathology: 131072 \\r + \\n converges in <2000ms (old loop: ~60s)", str.concat(bigr, str.concat("@", str.from_int(hdt))), str.concat("\n", str.concat("@", str.from_int(hdt))))
+  let th9 = check_str("H9 FIX5b pathology: 131072 \\r + \\n converges in <2000ms (old loop: ~60s)", bigr <> "@" <> str.from_int(hdt), "\n" <> "@" <> str.from_int(hdt))
 
   let total = ok1 + ok1b + ok2 + ok3 + ok4 + ok5 + ok6 + ok6b + ok7 + ok8 + ok9 + ok10 + ok11 + ok12 + ok13 + ok14 + ok15 + ok16 + ok17 + ok18 + ok19 + ok20 + ok21 + ok22 + ok23 + ok24 + ok25 + ok26 + ok27 + ok28 + ok29 + ok30 + ok31 + ok32 + e1 + e2 + e3 + e4 + e5 + e6 + e7 + e7b + e7c + e8 + e8b + e8c + ok33 + ok34 + ok35 + ok36 + f1 + f2 + f3 + f4 + f5 + f5b + f5c + g1 + g2 + g3 + g4 + g5 + th1 + th2 + th3 + th4 + th5 + th6 + th7 + th8 + th9
   if total == 71 {
     print("PASS")
   } else {
-    print(str.concat("FAIL: ", str.concat(str.from_int(71 - total), " of 71 checks failed")))
+    print("FAIL: " <> str.from_int(71 - total) <> " of 71 checks failed")
   }
 }
 

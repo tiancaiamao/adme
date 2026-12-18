@@ -1,7 +1,10 @@
 #!/bin/sh
 # test/tty_exec_cwd.sh — a shell command run by @/| sees the FOCUSED BUFFER's
-# directory, not the repo root tavm needs for cwd-relative dlopen("lib/<mod>.<ext>")
-# and not blindly the caller's cwd (design §4.6, acme semantics):
+# directory — not the repo root the launcher sits in for `app/main.tabc`/the
+# compile half, and not blindly the caller's cwd (design §4.6, acme semantics).
+# (The old "repo root tavm needs for cwd-relative dlopen" reason is obsolete:
+# since upstream #653 tavm resolves C modules next to its own executable —
+# docs/c-module.md §6.2. The assertion is unchanged.)
 #   1. file buffer opened from its own directory  ⇒ cwd = the caller's cwd
 #      (buffer dir == caller dir here, the pre-B3-19 contract shape);
 #   2. file buffer opened from a DIFFERENT caller cwd ⇒ cwd = the file's dir;

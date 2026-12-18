@@ -18,7 +18,7 @@ fn main() {
   let args = os.args()
   let n = str.to_int(car(cdr(args)))
   let want = str.to_int(car(cdr(cdr(args))))
-  let script = str.concat("seq 1 ", str.from_int(n))
+  let script = "seq 1 " <> str.from_int(n)
     let ex = exec.link_pid(exec.start())
 
   send(ex, exec.ExecReq(script, "", exec.XAppend, self()))
@@ -26,11 +26,11 @@ fn main() {
   let bytes = car(r)
   let chunks = car(cdr(r))
   let code = car(cdr(cdr(r)))
-    let s1 = str.concat("PROBE n=", str.from_int(n))
-  let s2 = str.concat(s1, str.concat(" bytes=", str.from_int(bytes)))
-  let s3 = str.concat(s2, str.concat(" expect=", str.from_int(want)))
-  let s4 = str.concat(s3, str.concat(" chunks=", str.from_int(chunks)))
-  let s5 = str.concat(s4, str.concat(" exit=", str.from_int(code)))
+    let s1 = "PROBE n=" <> str.from_int(n)
+  let s2 = s1 <> " bytes=" <> str.from_int(bytes)
+  let s3 = s2 <> " expect=" <> str.from_int(want)
+  let s4 = s3 <> " chunks=" <> str.from_int(chunks)
+  let s5 = s4 <> " exit=" <> str.from_int(code)
   print(s5)
 
   if bytes == want && chunks > 0 && code == 0 {
