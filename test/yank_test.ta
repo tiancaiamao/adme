@@ -15,6 +15,7 @@ import "adme:app/buffer"
 import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type ProbeRep {
   PR3(a: String, b: Int, c: Int)
 }
@@ -111,17 +112,6 @@ fn cur_walk(ls) {
       }
   }
 }
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true } else {
-    if i + ls > lt { false } else {
-      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
-    }
-  }
-}
-
 fn check_str(label, got, want) {
   let pass = str.eq(got, want)
   if pass { print("ok - " <> label) } else {
@@ -233,7 +223,7 @@ fn main() {
   keys(e7, "yq")
   let q72 = quiesce(s7, 250)
   let ok16 = check_str("7: invalid y motion leaves the document", whole(b7), "bc\n")
-  let ok17 = check_true("7: invalid y motion did not enter INSERT", contains(sdump(s7), "NORMAL"))
+  let ok17 = check_true("7: invalid y motion did not enter INSERT", support.contains(sdump(s7), "NORMAL"))
   keys(e7, "p")
   let q73 = quiesce(s7, 250)
   let ok18 = check_str("7: invalid y motion keeps the old register", whole(b7), "abc\n")

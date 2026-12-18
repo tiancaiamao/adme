@@ -42,6 +42,7 @@ import "adme:app/buffer"
 import "adme:app/screen"
 import "tinyactor:lib/str"
 import "tinyactor:lib/os"
+import "adme:test/support"
 type SnkCmd {
   SCmdDump(from: Pid)
   SCmdCount(from: Pid)
@@ -159,14 +160,7 @@ fn has_at(txt, sub, i) {
 // cmdline, cursor, message. A row line is `row "<text>" <runs>` with runs "-"
 // when the row has none, so the runs are what follows the LAST quote.
 
-fn nth(l, k) {
-  match l {
-    nil -> "<none>"
-    cons(h, t) -> if k == 0 { h } else { nth(t, k - 1) }
-  }
-}
-
-fn row_i(d, i) { nth(str.split(d, "\n"), 3 + i) }
+fn row_i(d, i) { support.nth_or_none(str.split(d, "\n"), 3 + i) }
 
 fn lastq(s) { lastq_at(s, 0, 0 - 1) }
 
@@ -332,7 +326,7 @@ fn main() {
   let dL5 = at(ed, snk, "GV")
   let l5 = check_str("L5 `G` `V` on the last line (no \"\\n\") => 0:15:dot, no invented row",
     runs_i(dL5, 10), "0:15:dot")
-  let l6 = check_str("L5 ... the body is still 11 rows", nth(str.split(dL5, "\n"), 2), "body 11")
+  let l6 = check_str("L5 ... the body is still 11 rows", support.nth_or_none(str.split(dL5, "\n"), 2), "body 11")
 
   let _dL7 = at(ed, snk, "V")
   let dL8 = again(ed, snk, "V")

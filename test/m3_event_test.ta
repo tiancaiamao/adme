@@ -14,6 +14,7 @@ import "tinyactor:lib/fs"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+import "adme:test/support"
 type ProbeCmd {
   PCFxcount(from: Pid)
   PCCount(from: Pid)
@@ -47,13 +48,6 @@ fn fails_of(xs, n) {
   match xs {
     nil -> n
     cons(r, t) -> fails_of(t, if r == 1 { n } else { n + 1 })
-  }
-}
-
-fn nth(xs, i) {
-  match xs {
-    nil -> ""
-    cons(h, t) -> if i <= 0 { h } else { nth(t, i - 1) }
   }
 }
 
@@ -218,7 +212,7 @@ fn expected_payload(kind, src, dst, data) {
 }
 
 fn ev_header(p) { car(str.split(p, "\n")) }
-fn ev_field(p, i) { nth(str.split(ev_header(p), " "), i) }
+fn ev_field(p, i) { support.nth_or_empty(str.split(ev_header(p), " "), i) }
 fn ev_data(p) { str.substr(p, str.length(ev_header(p)) + 1, str.to_int(ev_field(p, 4))) }
 fn ev_kind(p) { ev_field(p, 1) }
 fn ev_len(p) { ev_field(p, 4) }

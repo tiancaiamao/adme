@@ -201,13 +201,6 @@ fn has_at(txt, sub, i) {
   }
 }
 
-fn nth(l, k) {
-  match l {
-    nil -> "<none>"
-    cons(h, t) -> if k == 0 { h } else { nth(t, k - 1) }
-  }
-}
-
 // the header line of the dump: "header \"NORMAL f.txt\" -" -> NORMAL f.txt
 fn hdr(snk) { hdr_walk(str.split(sdump(snk), "\n")) }
 

@@ -1,0 +1,108 @@
+// test/support.ta — the assertion/helper bag the acceptance tests kept
+// re-writing (B15): ck/ck_str/ck_int/contains/nth were defined in 60+ files,
+// 15+ of them verbatim.
+//
+// NOT a test case: no `main`, and the `ta` group runs `test/*_test.ta` only,
+// so this file is never picked up as a case (it IS in the image manifest —
+// every repo-root `.ta` is — which is harmless: it compiles as a module).
+// Tests reach it by `import "adme:test/support"`, the same repo-root identity
+// rewrite as `adme:app/*`.
+//
+// One name = one *behaviour*. Where two copies had drifted they keep separate
+// names (failure text, pass/fail polarity, empty-list answer) — only copies
+// with the same behaviour were folded, so no test's output changes:
+//   ck(name, ok)              "ok - n" / "FAIL - n", returns 0 ok / 1 fail
+//   ck_sum(name, ok)          same prints, returns 1 ok / 0 fail (callers
+//                             add the result to a pass counter)
+//   ck_fail(name, ok)         silent on ok, "FAIL n" on fail, returns 1 ok / 0 fail
+//   ck_eq(name, got, want)    Int equality: "FAIL n: got N want M"
+//   ck_str / ck_str_comma / ck_str_bracket — String equality, 3 fail formats
+//   ck_int / ck_int_bar                     — Int equality, 2 fail formats
+//   contains(txt, sub)        substring test (private contains_at walker)
+//   nth_head / nth_or_none / nth_or_empty   — 4 list lookups, 3 empty answers
+
+import "tinyactor:lib/str"
+
+pub fn ck(name, ok) {
+  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
+}
+
+pub fn ck_sum(name, ok) {
+  if ok { print("ok - " <> name) } else { print("FAIL " <> name) }
+  if ok { 1 } else { 0 }
+}
+
+pub fn ck_fail(name, ok) {
+  if ok { 1 } else { print("FAIL " <> name) 0 }
+}
+
+pub fn ck_eq(name, got, want) {
+  if got == want { 1 } else {
+    print("FAIL " <> name <> ": got " <> str.from_int(got) <> " want " <> str.from_int(want))
+    0
+  }
+}
+
+pub fn ck_str(name, got, want) {
+  if str.eq(got, want) { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want)
+    1
+  }
+}
+
+pub fn ck_str_comma(name, got, want) {
+  if str.eq(got, want) { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> got <> ", want " <> want)
+    1
+  }
+}
+
+pub fn ck_str_bracket(name, got, want) {
+  if str.eq(got, want) { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got [" <> got <> "] want [" <> want <> "]")
+    1
+  }
+}
+
+pub fn ck_int(name, got, want) {
+  if got == want { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
+    1
+  }
+}
+
+pub fn ck_int_bar(name, got, want) {
+  if got == want { print("ok - " <> name); 0 } else {
+    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> " | want " <> str.from_int(want))
+    1
+  }
+}
+
+pub fn contains(txt, sub) { contains_at(txt, sub, 0) }
+
+fn contains_at(txt, sub, i) {
+  let lt = str.length(txt)
+  let ls = str.length(sub)
+  if ls == 0 { true } else {
+    if i + ls > lt { false } else {
+      if str.eq(str.substr(txt, i, ls), sub) { true } else { contains_at(txt, sub, i + 1) }
+    }
+  }
+}
+
+// nth_head: past the end is car(nil) — only callers that never overrun use it.
+pub fn nth_head(r, n) { if n <= 0 { car(r) } else { nth_head(cdr(r), n - 1) } }
+
+pub fn nth_or_none(l, k) {
+  match l {
+    nil -> "<none>"
+    cons(h, t) -> if k == 0 { h } else { nth_or_none(t, k - 1) }
+  }
+}
+
+pub fn nth_or_empty(xs, i) {
+  match xs {
+    nil -> ""
+    cons(h, t) -> if i <= 0 { h } else { nth_or_empty(t, i - 1) }
+  }
+}

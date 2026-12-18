@@ -10,22 +10,8 @@ import "tinyactor:lib/os"
 import "tinyactor:lib/path"
 import "tinyactor:lib/str"
 import "tinyactor:lib/vm"
+import "adme:test/support"
 
-fn ck(name, ok) {
-  if ok { print("ok - " <> name); 0 } else { print("FAIL - " <> name); 1 }
-}
-fn ck_str(name, got, want) {
-  if str.eq(got, want) { print("ok - " <> name); 0 } else {
-    print("FAIL - " <> name <> ": got " <> got <> " | want " <> want)
-    1
-  }
-}
-fn ck_int(name, got, want) {
-  if got == want { print("ok - " <> name); 0 } else {
-    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> " | want " <> str.from_int(want))
-    1
-  }
-}
 // Action rendering is the test's own projection: prod only ever matches the
 // action ADT (editor.ta dispatches on it), so it stays out of plumber's API.
 fn act_str(a) {
@@ -36,7 +22,7 @@ fn act_str(a) {
     plumber.NoRule -> "none"
   }
 }
-fn ck_act(name, got, want) { ck_str(name, act_str(got), want) }
+fn ck_act(name, got, want) { support.ck_str(name, act_str(got), want) }
 fn cat(a, b) { a <> b }
 fn len(xs) {
   match xs {
@@ -50,16 +36,6 @@ fn err_join(es, acc) {
     cons(e, t) -> err_join(t, if str.eq(acc, "") { e } else { cat(cat(acc, " | "), e) })
   }
 }
-fn contains(txt, sub) { contains_at(txt, sub, 0) }
-fn contains_at(txt, sub, i) {
-  let lt = str.length(txt)
-  let ls = str.length(sub)
-  if ls == 0 { true }
-  else if i + ls > lt { false }
-  else if str.eq(str.substr(txt, i, ls), sub) { true }
-  else { contains_at(txt, sub, i + 1) }
-}
-
 fn main() {
   let root = cat("/tmp/adme_plumber_", str.from_int(vm.time_us()))
   let _m0 = file.mkdir_p(root)
@@ -88,18 +64,18 @@ fn main() {
     plumber.choose(def, "dup.txt", "/no/such/cwd", buf), cat("open:", dup_buf))
   let fails = fails + ck_act("no rule is a distinct action",
     plumber.choose(def, "zzz???", "", ""), "none")
-  let fails = fails + ck_str("no-rule message reports a bounded prefix",
+  let fails = fails + support.ck_str("no-rule message reports a bounded prefix",
     plumber.no_rule_msg("abcdefghijklmnopqrstuvwxyz012345"),
     "plumb: no rule for abcdefghijklmnopqrstuvwx")
-  let fails = fails + ck_str("%s is shell-quoted at every occurrence",
+  let fails = fails + support.ck_str("%s is shell-quoted at every occurrence",
     plumber.subst("echo %s && echo %s", "a'b c"), "echo 'a'\\''b c' && echo 'a'\\''b c'")
 
   let text = "[plumber]\nopen_cmd = \"xdg-open\"\n\n[plumber.rule.user]\npattern = \"^zzz\"\naction = \"exec echo %s\"\n\n[plumber.rule.badpat]\npattern = \"*\"\naction = \"open\"\n\n[plumber.rule.badact]\npattern = \"^bad\"\naction = \"jump\"\n"
   let c = plumber.from_text(text)
   let errors = err_join(plumber.errors(c), "")
-  let fails = fails + ck_int("two bad rule entries are skipped", len(plumber.errors(c)), 2)
-  let fails = fails + ck("bad pattern names its rule", contains(errors, "plumber: badpat: bad pattern"))
-  let fails = fails + ck("bad action names its rule", contains(errors, "plumber: badact: bad action"))
+  let fails = fails + support.ck_int_bar("two bad rule entries are skipped", len(plumber.errors(c)), 2)
+  let fails = fails + support.ck("bad pattern names its rule", support.contains(errors, "plumber: badpat: bad pattern"))
+  let fails = fails + support.ck("bad action names its rule", support.contains(errors, "plumber: badact: bad action"))
   let fails = fails + ck_act("user rule wins over built-ins",
     plumber.choose(c, "zzz thing", "", ""), "exec:echo 'zzz thing'")
   let fails = fails + ck_act("URL command is configurable",
@@ -110,8 +86,8 @@ fn main() {
 
   // keyscfg loads one config file; the plumber table travels in the same Config.
   let kc = keyscfg.from_text("[keys.normal]\n\"N\" = { run = \"echo hi\" }\n[plumber.rule.user]\npattern = \"^hi\"\naction = \"exec echo %s\"\n")
-  let fails = fails + ck_int("key bindings still parse", len(keyscfg.bindings(kc)), 1)
-  let fails = fails + ck_int("no error from the good plumber rule", len(keyscfg.errors(kc)), 0)
+  let fails = fails + support.ck_int_bar("key bindings still parse", len(keyscfg.bindings(kc)), 1)
+  let fails = fails + support.ck_int_bar("no error from the good plumber rule", len(keyscfg.errors(kc)), 0)
   let fails = fails + ck_act("keyscfg carries the plumber table",
     plumber.choose(keyscfg.plumb_config(kc), "hi there", "", ""), "exec:echo 'hi there'")
 
@@ -119,11 +95,11 @@ fn main() {
   // pattern-match across the module boundary, so no accessors exist.
   let line_act = plumber.choose(def, "target.txt:12", "/no/such/cwd", buf)
   let exec_act = plumber.choose(def, "https://x/y", "", "")
-  let fails = fails + ck_str("action path: open-line", match line_act { plumber.ActOpenLine(p, _) -> p; _ -> "" }, target)
-  let fails = fails + ck_str("action line: open-line", match line_act { plumber.ActOpenLine(_, l) -> l; _ -> "" }, "12")
-  let fails = fails + ck_int("action kind: open-line", match line_act { plumber.ActOpenLine(_, _) -> 1; _ -> 0 }, 1)
-  let fails = fails + ck_int("action kind: exec", match exec_act { plumber.ActExec(_) -> 1; _ -> 0 }, 1)
-  let fails = fails + ck_str("action script: exec", match exec_act { plumber.ActExec(s) -> s; _ -> "" }, "open 'https://x/y'")
+  let fails = fails + support.ck_str("action path: open-line", match line_act { plumber.ActOpenLine(p, _) -> p; _ -> "" }, target)
+  let fails = fails + support.ck_str("action line: open-line", match line_act { plumber.ActOpenLine(_, l) -> l; _ -> "" }, "12")
+  let fails = fails + support.ck_int_bar("action kind: open-line", match line_act { plumber.ActOpenLine(_, _) -> 1; _ -> 0 }, 1)
+  let fails = fails + support.ck_int_bar("action kind: exec", match exec_act { plumber.ActExec(_) -> 1; _ -> 0 }, 1)
+  let fails = fails + support.ck_str("action script: exec", match exec_act { plumber.ActExec(s) -> s; _ -> "" }, "open 'https://x/y'")
 
   let _r0 = file.remove(target)
   let _r1 = file.remove(dup_buf)

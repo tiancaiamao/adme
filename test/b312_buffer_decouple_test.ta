@@ -13,6 +13,7 @@ import "tinyactor:lib/file"
 import "tinyactor:lib/list"
 import "tinyactor:lib/os"
 import "tinyactor:lib/str"
+import "adme:test/support"
 type ProbeRep {
   PR2(a: String, b: Int)
 }
@@ -68,7 +69,6 @@ fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
 fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
 fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
 fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
-fn nth(r, n) { if n <= 0 { car(r) } else { nth(cdr(r), n - 1) } }
 fn fwid(ed) { sn_focus(snap(ed)) }
 fn infos(ed) { sn_wins(snap(ed)) }
 fn bregs(ed) { sn_bufs(snap(ed)) }
@@ -149,23 +149,6 @@ fn index(ed) { resp_read(fs_read(ed, "/index"), 5) }
 fn buffers(ed) { resp_read(fs_read(ed, "/buffers"), 5) }
 fn ctl(ed, cmd) { fs_write(ed, "/ctl", cmd) }
 
-fn ck(name, ok) {
-  if ok { print("ok - " <> name); 0 }
-  else { print("FAIL - " <> name); 1 }
-}
-fn ck_int(name, got, want) {
-  if got == want { print("ok - " <> name); 0 } else {
-    print("FAIL - " <> name <> ": got " <> str.from_int(got) <> ", want " <> str.from_int(want))
-    1
-  }
-}
-fn ck_str(name, got, want) {
-  if str.eq(got, want) { print("ok - " <> name); 0 } else {
-    print("FAIL - " <> name <> ": got [" <> got <> "] want [" <> want <> "]")
-    1
-  }
-}
-
 fn open_here_case() {
   let p = mk(PF, keyscfg.from_text(CFG))
   let ed = ped(p)
@@ -177,22 +160,22 @@ fn open_here_case() {
 
   let r1 = ctl(ed, "open-here " <> PN <> "\n")
   let _q1 = quiesce(snk, 500)
-  let f1 = ck("H1 ctl open-here is acked", resp_write(r1, 6, str.length("open-here " <> PN)))
-  let f2 = ck_str("H2 the focused buffer now holds the new file", body(ed), "replacement\nbeta")
-  let f3 = ck_int("H3 no window was created", list.length(infos(ed)), 1)
-  let f4 = ck_int("H4 the wid never changed", fwid(ed), w0)
-  let f5 = ck("H5 a new buffer actor displays the file", ipid(find_info(infos(ed), w0)) != pid0)
-  let f6 = ck_str("H6 /buffers keeps the old buffer and adds the new one", buffers(ed),
+  let f1 = support.ck("H1 ctl open-here is acked", resp_write(r1, 6, str.length("open-here " <> PN)))
+  let f2 = support.ck_str_bracket("H2 the focused buffer now holds the new file", body(ed), "replacement\nbeta")
+  let f3 = support.ck_int("H3 no window was created", list.length(infos(ed)), 1)
+  let f4 = support.ck_int("H4 the wid never changed", fwid(ed), w0)
+  let f5 = support.ck("H5 a new buffer actor displays the file", ipid(find_info(infos(ed), w0)) != pid0)
+  let f6 = support.ck_str_bracket("H6 /buffers keeps the old buffer and adds the new one", buffers(ed),
     "1 " <> PF <> " 0 0\n2 " <> PN <> " 0 1\n")
-  let f7 = ck("H7 the old bid is unchanged", br_bid(nth(bregs(ed), 0)) == 1)
-  let f8 = ck_str("H8 /index names the new path in the same window", index(ed),
+  let f7 = support.ck("H7 the old bid is unchanged", br_bid(support.nth_head(bregs(ed), 0)) == 1)
+  let f8 = support.ck_str_bracket("H8 /index names the new path in the same window", index(ed),
     str.from_int(w0) <> " " <> PN <> " 0 1\n")
-  let f9 = ck("H9 the new buffer's bid is 2", br_bid(nth(bregs(ed), 1)) == 2)
+  let f9 = support.ck("H9 the new buffer's bid is 2", br_bid(support.nth_head(bregs(ed), 1)) == 2)
   let r2 = ctl(ed, "open-here /tmp/adme-b312-missing.txt\n")
   let _q2 = quiesce(snk, 500)
-  let f10 = ck("H10 a missing path is an Rerror", str.eq(r2, fs9p.err_bytes(6, "cannot open /tmp/adme-b312-missing.txt")))
-  let f11 = ck_str("H11 a failed open-here left the body alone", body(ed), "replacement\nbeta")
-  let f12 = ck_str("H12 a failed open-here left /index alone", index(ed),
+  let f10 = support.ck("H10 a missing path is an Rerror", str.eq(r2, fs9p.err_bytes(6, "cannot open /tmp/adme-b312-missing.txt")))
+  let f11 = support.ck_str_bracket("H11 a failed open-here left the body alone", body(ed), "replacement\nbeta")
+  let f12 = support.ck_str_bracket("H12 a failed open-here left /index alone", index(ed),
     str.from_int(w0) <> " " <> PN <> " 0 1\n")
   let _r = file.remove(PN)
   f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12
@@ -207,26 +190,26 @@ fn decouple_case() {
   let _q = quiesce(snk, 500)
   let w0 = fwid(ed)
 
-  let f1 = ck_str("A1 /buffers starts with the file buffer", buffers(ed),
+  let f1 = support.ck_str_bracket("A1 /buffers starts with the file buffer", buffers(ed),
     "1 " <> PF <> " 0 1\n")
-  let f2 = ck_int("A2 registry has one buffer", list.length(bregs(ed)), 1)
+  let f2 = support.ck_int("A2 registry has one buffer", list.length(bregs(ed)), 1)
 
   keys(ed, " bc")
   let _q1 = quiesce(snk, 500)
-  let f3 = ck_int("A3 buf-create adds no window", list.length(infos(ed)), 1)
-  let f4 = ck_int("A4 buf-create keeps the focused wid", fwid(ed), w0)
-  let f5 = ck_str("A5 buf-create displays the empty scratch", body(ed), "")
-  let f6 = ck_str("A6 /index still names the same wid with an empty path", index(ed),
+  let f3 = support.ck_int("A3 buf-create adds no window", list.length(infos(ed)), 1)
+  let f4 = support.ck_int("A4 buf-create keeps the focused wid", fwid(ed), w0)
+  let f5 = support.ck_str_bracket("A5 buf-create displays the empty scratch", body(ed), "")
+  let f6 = support.ck_str_bracket("A6 /index still names the same wid with an empty path", index(ed),
     str.from_int(w0) <> "  0 1\n")
-  let f7 = ck_str("A7 /buffers is creation-ordered and shows the old buffer in background", buffers(ed),
+  let f7 = support.ck_str_bracket("A7 /buffers is creation-ordered and shows the old buffer in background", buffers(ed),
     "1 " <> PF <> " 0 0\n2  0 1\n")
   let _s1 = set_body(ed, "first")
   let _qs1 = quiesce(snk, 500)
 
   keys(ed, " bc")
   let _q2 = quiesce(snk, 500)
-  let f8 = ck_int("A8 a second buf-create still adds no window", list.length(infos(ed)), 1)
-  let f9 = ck_str("A9 three buffer rows in creation order", buffers(ed),
+  let f8 = support.ck_int("A8 a second buf-create still adds no window", list.length(infos(ed)), 1)
+  let f9 = support.ck_str_bracket("A9 three buffer rows in creation order", buffers(ed),
     "1 " <> PF <> " 0 0\n2  1 0\n3  0 1\n")
   let _s2 = set_body(ed, "second")
   let _qs2 = quiesce(snk, 500)
@@ -236,40 +219,40 @@ fn decouple_case() {
 
   keys(ed, " bn")
   let _q4 = quiesce(snk, 500)
-  let f10 = ck_int("A10 buf-next wraps last -> first, not to another window", fwid(ed), w0)
-  let f11 = ck_str("A11 buf-next restored the file body", body(ed), TEXT)
-  let f12 = ck_int("A12 buf-next created no window", list.length(infos(ed)), 1)
+  let f10 = support.ck_int("A10 buf-next wraps last -> first, not to another window", fwid(ed), w0)
+  let f11 = support.ck_str_bracket("A11 buf-next restored the file body", body(ed), TEXT)
+  let f12 = support.ck_int("A12 buf-next created no window", list.length(infos(ed)), 1)
   keys(ed, " bn")
   let _q5 = quiesce(snk, 500)
-  let f13 = ck_str("A13 buf-next follows creation order (buffer 2)", body(ed), "first")
+  let f13 = support.ck_str_bracket("A13 buf-next follows creation order (buffer 2)", body(ed), "first")
   keys(ed, " bn")
   let _q6 = quiesce(snk, 500)
-  let f14 = ck_str("A14 buf-next follows creation order (buffer 3)", body(ed), "second")
-  let f15 = ck_int("A15 background buffer restored its viewport dot", dot(ed), d3)
-  let f16 = ck_int("A16 every buffer switch kept the focused wid", fwid(ed), w0)
+  let f14 = support.ck_str_bracket("A14 buf-next follows creation order (buffer 3)", body(ed), "second")
+  let f15 = support.ck_int("A15 background buffer restored its viewport dot", dot(ed), d3)
+  let f16 = support.ck_int("A16 every buffer switch kept the focused wid", fwid(ed), w0)
 
   keys(ed, " bp")
   let _q7 = quiesce(snk, 500)
-  let f17 = ck_str("A17 buf-prev is the creation-order inverse", body(ed), "first")
+  let f17 = support.ck_str_bracket("A17 buf-prev is the creation-order inverse", body(ed), "first")
   keys(ed, " bp")
   let _q8 = quiesce(snk, 500)
-  let f18 = ck_str("A18 buf-prev wraps first -> last", body(ed), TEXT)
+  let f18 = support.ck_str_bracket("A18 buf-prev wraps first -> last", body(ed), TEXT)
   keys(ed, " bp")
   let _q9 = quiesce(snk, 500)
-  let f19 = ck_str("A19 buf-prev reaches the last buffer again", body(ed), "second")
+  let f19 = support.ck_str_bracket("A19 buf-prev reaches the last buffer again", body(ed), "second")
 
   keys(ed, " b2")
   let _q10 = quiesce(snk, 500)
-  let f20 = ck_str("A20 SPC b 2 shows the second created buffer", body(ed), "first")
+  let f20 = support.ck_str_bracket("A20 SPC b 2 shows the second created buffer", body(ed), "first")
   keys(ed, " b3")
   let _q11 = quiesce(snk, 500)
-  let f21 = ck_int("A21 SPC b 3 restores that buffer's viewport", dot(ed), d3)
+  let f21 = support.ck_int("A21 SPC b 3 restores that buffer's viewport", dot(ed), d3)
   keys(ed, " b1")
   let _q12 = quiesce(snk, 500)
-  let f22 = ck_str("A22 SPC b 1 shows the first created buffer", body(ed), TEXT)
-  let f23 = ck_int("A23 SPC b N never changed focus", fwid(ed), w0)
-  let f24 = ck_int("A24 SPC b N never changed the layout", list.length(infos(ed)), 1)
-  let f25 = ck_str("A25 /buffers still lists every buffer, only one shown", buffers(ed),
+  let f22 = support.ck_str_bracket("A22 SPC b 1 shows the first created buffer", body(ed), TEXT)
+  let f23 = support.ck_int("A23 SPC b N never changed focus", fwid(ed), w0)
+  let f24 = support.ck_int("A24 SPC b N never changed the layout", list.length(infos(ed)), 1)
+  let f25 = support.ck_str_bracket("A25 /buffers still lists every buffer, only one shown", buffers(ed),
     "1 " <> PF <> " 0 1\n2  1 0\n3  1 0\n")
   f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14 + f15 + f16 +
     f17 + f18 + f19 + f20 + f21 + f22 + f23 + f24 + f25
@@ -286,26 +269,26 @@ fn close_case() {
 
   keys(ed, " w-")
   let _q1 = quiesce(snk, 500)
-  let f1 = ck_int("C1 split gives two views", list.length(infos(ed)), 2)
+  let f1 = support.ck_int("C1 split gives two views", list.length(infos(ed)), 2)
   keys(ed, " bc")
   let _q2 = quiesce(snk, 500)
-  let f2 = ck_int("C2 buf-create displays in the focused view, no new window", list.length(infos(ed)), 2)
-  let f3 = ck_int("C3 focused wid did not move", fwid(ed), w0)
+  let f2 = support.ck_int("C2 buf-create displays in the focused view, no new window", list.length(infos(ed)), 2)
+  let f3 = support.ck_int("C3 focused wid did not move", fwid(ed), w0)
   keys(ed, " wc")
   let _q3 = quiesce(snk, 500)
-  let f4 = ck_int("C4 close removed one window", list.length(infos(ed)), 1)
-    let f5 = ck("C5 close moved focus to the surviving view", fwid(ed) != w0)
-  let f6 = ck_str("C6 surviving view still shows the other buffer", body(ed), TEXT)
-  let f7 = ck_str("C7 the closed buffer survives in /buffers", buffers(ed),
+  let f4 = support.ck_int("C4 close removed one window", list.length(infos(ed)), 1)
+    let f5 = support.ck("C5 close moved focus to the surviving view", fwid(ed) != w0)
+  let f6 = support.ck_str_bracket("C6 surviving view still shows the other buffer", body(ed), TEXT)
+  let f7 = support.ck_str_bracket("C7 the closed buffer survives in /buffers", buffers(ed),
     "1 " <> PF <> " 0 1\n2  0 0\n")
 
   let a1 = ctl(ed, "display 2\n")
   let _q4 = quiesce(snk, 500)
-  let f8 = ck("C8 display <bid> is acked", resp_write(a1, 6, str.length("display 2")))
-  let f9 = ck_int("C9 display reuses the focused window", list.length(infos(ed)), 1)
-    let f10 = ck("C10 display left the focus wid alone", fwid(ed) != w0)
-  let f11 = ck_str("C11 display restored the background buffer", body(ed), "")
-  let f12 = ck_str("C12 /buffers marked the re-displayed buffer", buffers(ed),
+  let f8 = support.ck("C8 display <bid> is acked", resp_write(a1, 6, str.length("display 2")))
+  let f9 = support.ck_int("C9 display reuses the focused window", list.length(infos(ed)), 1)
+    let f10 = support.ck("C10 display left the focus wid alone", fwid(ed) != w0)
+  let f11 = support.ck_str_bracket("C11 display restored the background buffer", body(ed), "")
+  let f12 = support.ck_str_bracket("C12 /buffers marked the re-displayed buffer", buffers(ed),
     "1 " <> PF <> " 0 0\n2  0 1\n")
   f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12
 }
@@ -319,8 +302,8 @@ fn output_case() {
   let _q = quiesce(snk, 500)
   send(ed, editor.EdOutput("out\n"))
   let _q1 = quiesce(snk, 500)
-  let f1 = ck_int("O1 +output got its own window", list.length(infos(ed)), 2)
-  let f2 = ck_str("O2 +output is present in /buffers", buffers(ed),
+  let f1 = support.ck_int("O1 +output got its own window", list.length(infos(ed)), 2)
+  let f2 = support.ck_str_bracket("O2 +output is present in /buffers", buffers(ed),
     "1 " <> PF <> " 0 1\n2 +output 0 1\n")
   // `+output` opens BELOW the focus without stealing it: walk there before
   // `SPC w c` so the close removes the output view, not the file view.
@@ -328,18 +311,18 @@ fn output_case() {
   let _q2 = quiesce(snk, 500)
   keys(ed, " wc")
   let _q3 = quiesce(snk, 500)
-  let f5 = ck_int("O5 closing +output removes only its window", list.length(infos(ed)), 1)
-  let f6 = ck_str("O6 closed +output remains in /buffers with shown=0", buffers(ed),
+  let f5 = support.ck_int("O5 closing +output removes only its window", list.length(infos(ed)), 1)
+  let f6 = support.ck_str_bracket("O6 closed +output remains in /buffers with shown=0", buffers(ed),
     "1 " <> PF <> " 0 1\n2 +output 0 0\n")
   let a1 = ctl(ed, "display 2\n")
   let _q4 = quiesce(snk, 500)
-  let f3 = ck("O3 ctl display reaches +output", resp_write(a1, 6, str.length("display 2")))
-  let f4 = ck_str("O4 display restored the background output in the focused window", body(ed), "out\n")
-  let f9 = ck_int("O9 display created no second window", list.length(infos(ed)), 1)
+  let f3 = support.ck("O3 ctl display reaches +output", resp_write(a1, 6, str.length("display 2")))
+  let f4 = support.ck_str_bracket("O4 display restored the background output in the focused window", body(ed), "out\n")
+  let f9 = support.ck_int("O9 display created no second window", list.length(infos(ed)), 1)
   let a2 = ctl(ed, "display 2\n")
   let _q5 = quiesce(snk, 500)
-  let f7 = ck("O7 re-displaying +output is acked", resp_write(a2, 6, str.length("display 2")))
-  let f8 = ck_str("O8 re-displayed +output kept its output", body(ed), "out\n")
+  let f7 = support.ck("O7 re-displaying +output is acked", resp_write(a2, 6, str.length("display 2")))
+  let f8 = support.ck_str_bracket("O8 re-displayed +output kept its output", body(ed), "out\n")
   f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9
 }
 
@@ -355,16 +338,16 @@ fn twin_case() {
   keys(ed, "iX\x1b")
   let _q2 = quiesce(snk, 500)
   let idx = index(ed)
-  let t1 = ck_int("T1 both views stay in /index", list.length(str.split(idx, "\n")) - 1, 2)
-  let t2 = ck("T2 dirty is broadcast to the twin view",
+  let t1 = support.ck_int("T1 both views stay in /index", list.length(str.split(idx, "\n")) - 1, 2)
+  let t2 = support.ck("T2 dirty is broadcast to the twin view",
     has_sub(idx, PF <> " 1 "))
   keys(ed, " bc")
   let _q3 = quiesce(snk, 500)
-  let t3 = ck_str("T3 the other twin still shows the edited buffer", buffers(ed),
+  let t3 = support.ck_str_bracket("T3 the other twin still shows the edited buffer", buffers(ed),
     "1 " <> PF <> " 1 1\n2  0 1\n")
-  let t4 = ck_int("T4 switching buffers kept both windows", list.length(infos(ed)), 2)
-  let t5 = ck_str("T5 the twin view still has the edited buffer",
-    whole(ipid(nth(infos(ed), 1))), "X" <> TEXT)
+  let t4 = support.ck_int("T4 switching buffers kept both windows", list.length(infos(ed)), 2)
+  let t5 = support.ck_str_bracket("T5 the twin view still has the edited buffer",
+    whole(ipid(support.nth_head(infos(ed), 1))), "X" <> TEXT)
   t1 + t2 + t3 + t4 + t5
 }
 fn has_sub(txt, sub) { has_at(txt, sub, 0) }
@@ -389,18 +372,18 @@ fn gate_case() {
   let before = index(ed)
   let b1 = ctl(ed, "display 999\n")
   let _q1 = quiesce(snk, 500)
-  let f1 = ck("G1 absent bid is a 9p error", str.eq(b1, fs9p.err_bytes(6, "9p: display: no such buffer")))
+  let f1 = support.ck("G1 absent bid is a 9p error", str.eq(b1, fs9p.err_bytes(6, "9p: display: no such buffer")))
   let b2 = ctl(ed, "display xx\n")
   let _q2 = quiesce(snk, 500)
-  let f2 = ck("G2 non-numeric bid is a 9p error", str.eq(b2, fs9p.err_bytes(6, "9p: display: bad bid")))
+  let f2 = support.ck("G2 non-numeric bid is a 9p error", str.eq(b2, fs9p.err_bytes(6, "9p: display: bad bid")))
   let b3 = ctl(ed, "display \n")
   let _q3 = quiesce(snk, 500)
-  let f3 = ck("G3 empty bid is a 9p error", str.eq(b3, fs9p.err_bytes(6, "9p: display: bad bid")))
-  let f4 = ck_str("G4 refusals left /index byte-identical", index(ed), before)
-  let f5 = ck_int("G5 refusals left the focus alone", fwid(ed), w0)
-  let f6 = ck_str("G6 /index format is still <wid> <path> <dirty> <focus>", before,
+  let f3 = support.ck("G3 empty bid is a 9p error", str.eq(b3, fs9p.err_bytes(6, "9p: display: bad bid")))
+  let f4 = support.ck_str_bracket("G4 refusals left /index byte-identical", index(ed), before)
+  let f5 = support.ck_int("G5 refusals left the focus alone", fwid(ed), w0)
+  let f6 = support.ck_str_bracket("G6 /index format is still <wid> <path> <dirty> <focus>", before,
     str.from_int(w0) <> " " <> PF <> " 0 1\n")
-  let f7 = ck("G7 /buffers is read-only", str.eq(fs_write(ed, "/buffers", "x"), fs9p.err_bytes(6, "9p: readonly: buffers")))
+  let f7 = support.ck("G7 /buffers is read-only", str.eq(fs_write(ed, "/buffers", "x"), fs9p.err_bytes(6, "9p: readonly: buffers")))
   f1 + f2 + f3 + f4 + f5 + f6 + f7
 }
 
@@ -429,15 +412,15 @@ fn delete_case() {
   keys(ed, " bd")
   let _q5 = quiesce(snk, 500)
 
-  let f1 = ck_str("D1 buf-delete falls back to the next created buffer", body(ed), "second")
-  let f2 = ck_int("D2 deleted row is gone from the registry", list.length(bregs(ed)), 2)
-  let f3 = ck_str("D3 /buffers no longer names the deleted bid", buffers(ed),
+  let f1 = support.ck_str_bracket("D1 buf-delete falls back to the next created buffer", body(ed), "second")
+  let f2 = support.ck_int("D2 deleted row is gone from the registry", list.length(bregs(ed)), 2)
+  let f3 = support.ck_str_bracket("D3 /buffers no longer names the deleted bid", buffers(ed),
     "1 " <> PF <> " 0 0\n3  1 1\n")
-  let f4 = ck_int("D4 no window was created or destroyed", list.length(infos(ed)), 1)
-  let f5 = ck_int("D5 focus wid never moved", fwid(ed), w0)
+  let f4 = support.ck_int("D4 no window was created or destroyed", list.length(infos(ed)), 1)
+  let f5 = support.ck_int("D5 focus wid never moved", fwid(ed), w0)
   send(old, buffer.BView(0, 1, 1, self()))
   let reply = recv_after(300)
-  let f6 = ck("D6 deleted buffer actor no longer answers", reply == nil)
+  let f6 = support.ck("D6 deleted buffer actor no longer answers", reply == nil)
   f1 + f2 + f3 + f4 + f5 + f6
 }
 
@@ -457,11 +440,11 @@ fn delete_twin_case() {
   keys(ed, " bd")
   let _q3 = quiesce(snk, 500)
 
-  let f1 = ck_int("E1 both windows survive", list.length(infos(ed)), 2)
-  let f2 = ck_int("E2 focus wid stays put", fwid(ed), w0)
-  let f3 = ck_str("E3 focused view falls back to the file", body(ed), TEXT)
-  let f4 = ck_str("E4 the other view still shows the file", whole(ipid(nth(infos(ed), 1))), TEXT)
-  let f5 = ck_str("E5 /buffers keeps exactly the file row", buffers(ed),
+  let f1 = support.ck_int("E1 both windows survive", list.length(infos(ed)), 2)
+  let f2 = support.ck_int("E2 focus wid stays put", fwid(ed), w0)
+  let f3 = support.ck_str_bracket("E3 focused view falls back to the file", body(ed), TEXT)
+  let f4 = support.ck_str_bracket("E4 the other view still shows the file", whole(ipid(support.nth_head(infos(ed), 1))), TEXT)
+  let f5 = support.ck_str_bracket("E5 /buffers keeps exactly the file row", buffers(ed),
     "1 " <> PF <> " 0 1\n")
   f1 + f2 + f3 + f4 + f5
 }
@@ -477,11 +460,11 @@ fn delete_last_case() {
 
   keys(ed, " bd")
   let _q1 = quiesce(snk, 500)
-  let f1 = ck_str("L1 the fresh scratch is empty", body(ed), "")
-  let f2 = ck_str("L2 /buffers has one fresh scratch row", buffers(ed), "2  0 1\n")
-  let f3 = ck_int("L3 still one window", list.length(infos(ed)), 1)
-  let f4 = ck_int("L4 focus wid unchanged", fwid(ed), w0)
-  let f5 = ck_int("L5 registry length is one", list.length(bregs(ed)), 1)
+  let f1 = support.ck_str_bracket("L1 the fresh scratch is empty", body(ed), "")
+  let f2 = support.ck_str_bracket("L2 /buffers has one fresh scratch row", buffers(ed), "2  0 1\n")
+  let f3 = support.ck_int("L3 still one window", list.length(infos(ed)), 1)
+  let f4 = support.ck_int("L4 focus wid unchanged", fwid(ed), w0)
+  let f5 = support.ck_int("L5 registry length is one", list.length(bregs(ed)), 1)
   f1 + f2 + f3 + f4 + f5
 }
 
