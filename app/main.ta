@@ -72,8 +72,10 @@ import "tinyactor:lib/result"
 const USAGE = "usage: adme [-9p[=<path>]] [--no-9p] [--virtual] [--headless] [--replay <file>] [--record <file>] [--bench] [file]\n"
 
 // Relative CLI paths belong to the caller's cwd, not to the repo root the
-// launcher must cd into for cwd-relative dylib loading. scripts/adme exports
-// ADME_CWD; direct tavm runs (no env) keep the old, literal behaviour.
+// launcher must cd into for `app/main.tabc` and the compile half. (Dylib
+// loading is no longer a reason: since upstream #653 tavm looks next to its
+// own executable — docs/c-module.md §6.2.) scripts/adme exports ADME_CWD;
+// direct tavm runs (no env) keep the old, literal behaviour.
 fn caller_path(s) {
   if str.length(s) == 0 { s }
   else if str.eq(str.substr(s, 0, 1), "/") { s }

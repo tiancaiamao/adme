@@ -9,6 +9,9 @@
 #      下一次启动白等一次全量重建。
 #   C. **仍然 fail-closed**：清单内文件变新、清单条目消失（删/改名）、工具链换树
 #      ⇒ 真启动必须重建；绝不静默跑旧镜像（BLOCKER-1）。
+#   D. **宿主旁的安装副本缺/旧 ⇒ 重建**（stale_targets 的 (d)，上游 #653）：
+#      tavm 只在 <tavm 所在目录>/lib/ 找 C 模块，那一份缺了/与仓库产物不同就
+#      必须让 make 装回去（判定在 launcher、安装执行在 Makefile 的 INSTALL_LIB）。
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -30,12 +33,14 @@ cp "$here/scripts/adme" "$repo/scripts/adme"
 cp "$here/tinyactor.lock" "$repo/tinyactor.lock"
 printf 'fn main() {\n  1\n}\n' > "$repo/app/main.ta"
 printf 'fn helper() {\n  2\n}\n' > "$repo/app/helper.ta"
-for m in text term unixsock ts; do
+# MODS 与 Makefile 的 `MODS :=` 逐字同源（scripts/adme 的 mods 变量同上）。
+MODS="text term unixsock ts outq"
+for m in $MODS; do
     printf '/* %s */\n' "$m" > "$repo/src/$m.c"
 done
 printf '/* ta.h */\n' > "$repo/vendor/tinyactor/ta.h"
 printf '/* ta_inline.h */\n' > "$repo/vendor/tinyactor/ta_inline.h"
-for m in text term unixsock ts; do
+for m in $MODS; do
     printf 'fakedylib\n' > "$repo/lib/$m.$ext"
 done
 
@@ -44,6 +49,10 @@ printf '#!/bin/sh\nexit 0\n' > "$tree/tinyactor"
 printf 'seed\n' > "$tree/lib/bootstrap.tabc"
 printf 'fn str() { 1 }\n' > "$tree/lib/str.ta"
 printf 'fn list() { 1 }\n' > "$tree/lib/list.ta"
+# 宿主旁的安装副本（与仓库产物同内容 ⇒ 稳态不重建；见 case D）。
+for m in $MODS; do
+    cp "$repo/lib/$m.$ext" "$tree/lib/$m.$ext"
+done
 chmod +x "$tree/tavm" "$tree/tinyactor"
 
 # 假 make：只记账 + 模拟 recipe 的效果（touch 目标；镜像则连清单一起重落）。
@@ -67,7 +76,9 @@ for a in "$@"; do
             sh scripts/adme --print-image-srcs > .build/main.tabc.src.tmp \
                 && mv .build/main.tabc.src.tmp .build/main.tabc.src
             printf "image\n" > app/main.tabc ;;
-        lib/*) : > "$a" ;;
+                # lib/<mod>.<ext>：假装 CC 出产物，再**装**到宿主旁（Makefile 的
+        # INSTALL_LIB 的等价物；TINYACTOR 传来的是树根）。
+        lib/*) : > "$a"; cp "$a" "$TINYACTOR/lib/${a##*/}" 2>/dev/null || true ;;
     esac
 done
 EOF
@@ -150,6 +161,25 @@ touch "$repo/app/main.ta"
 adme -- -9p write >/dev/null 2>&1 || true
 rebuilt || fail "A7 \`--\` 之后是位置参数（app has_9p_token 同口径），却没判过期重建"
 printf "image\n" > "$repo/app/main.tabc"
+
+# --- D. 宿主旁的安装副本缺/旧 ⇒ 判过期重建（(d)；上游 #653） --------------
+# 只删安装副本（仓库产物不动）：判定必须命中，且报的 target 仍是仓库产物名
+# lib/text.$ext（make -B 重建它时顺手装回去）。
+printf "image\n" > "$repo/app/main.tabc"
+rm -f "$tree/lib/text.$ext"
+adme "$tmp/note.txt" || { cat "$tmp/err.log" >&2; fail "D1 启动 rc!=0"; }
+rebuilt || fail "D1 宿主旁的安装副本缺失却没重建（tavm 会直接 cannot load C module）"
+grep -qF "lib/text.$ext" "$makelog" \
+    || fail "D1 缺安装副本时报的 target 不对: $(cat "$makelog")"
+# 内容被换过（不是缺失）同样算过期 —— 判据是逐字节比对，不是 mtime。
+printf "image\n" > "$repo/app/main.tabc"
+printf 'other dylib\n' > "$tree/lib/text.$ext"
+adme "$tmp/note.txt" || { cat "$tmp/err.log" >&2; fail "D2 启动 rc!=0"; }
+rebuilt || fail "D2 安装副本内容与仓库产物不同却没重建"
+# 装回与仓库产物一致 ⇒ 稳态（B1 语义不会被 (d) 弄坏）。
+clean_logs
+adme "$tmp/note.txt" || { cat "$tmp/err.log" >&2; fail "D3 启动 rc!=0"; }
+rebuilt && fail "D3 内容已一致，稳态不该重建"
 
 # --- A5. 镜像缺失时 client 走可读错误（不静默） -----------------------------
 rm -f "$repo/app/main.tabc"
