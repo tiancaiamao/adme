@@ -446,15 +446,6 @@ fn check_str(label : String, got : String, want : String) -> Int {
   if pass { 1 } else { 0 }
 }
 
-fn check_true(label : String, pass : Bool) -> Int {
-  if pass {
-    print("ok - " <> label)
-  } else {
-    print("FAIL - " <> label)
-  }
-  if pass { 1 } else { 0 }
-}
-
 // ============================ checks ============================
 
 fn main() {

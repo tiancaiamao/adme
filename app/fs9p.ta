@@ -13,6 +13,8 @@
 //
 // Message numbers follow 9P2000 (Tread=116, Twrite=118, Tclunk=120), not .L.
 
+import "adme:app/prim"
+
 const MMAX = 8192
 const NOTAG = 65535
 const NOFID = 4294967295
@@ -213,7 +215,7 @@ fn list_len(xs, n) {
   }
 }
 
-fn clip(s, off, n) {
+pub fn clip(s, off, n) {
   let len = str.length(s)
   if off >= len || n <= 0 {
     ""
@@ -701,12 +703,8 @@ fn t2_stat(path) {
 }
 
 // T2 wire-golden stub ONLY — production paths must never reach this provider.
-fn last_slash(s, i) {
-  if i < 0 { -1 } else if str.char_at(s, i) == 47 { i } else { last_slash(s, i - 1) }
-}
-
 fn last_seg(s) {
-  let i = last_slash(s, str.length(s) - 1)
+  let i = prim.last_of(s, 47)
   str.substr(s, i + 1, str.length(s) - i - 1)
 }
 
@@ -825,17 +823,10 @@ fn read_event(st : State, tag, fid, wid) {
 // for this window. With no read there is no delivery and no log line — the
 // editor only calls this when pend_count() > 0. Every delivery leaves
 // `9p: event delivered <wid> <kind> <len>` in /log (M3-T4 E10).
-fn nth(xs, i) {
-  match xs {
-    nil -> ""
-    cons(h, t) -> if i <= 0 { h } else { nth(t, i - 1) }
-  }
-}
-
 fn delivered_line(wid, payload) {
-  let hdr = nth(str.split(payload, "\n"), 0)
-  let kind = nth(str.split(hdr, " "), 1)
-  let len = nth(str.split(hdr, " "), 4)
+  let hdr = prim.nth_or(str.split(payload, "\n"), 0, "")
+  let kind = prim.nth_or(str.split(hdr, " "), 1, "")
+  let len = prim.nth_or(str.split(hdr, " "), 4, "")
   "9p: event delivered " <> wid <> " " <> kind <> " " <> len
 }
 

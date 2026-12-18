@@ -74,12 +74,6 @@ fn first_row_after_sep(ls, seen) {
     nil -> ""
   }
 }
-fn cks(name, got, want) {
-  if str.eq(got, want) { 1 } else {
-    print("FAIL " <> name <> ": got [" <> got <> "] want [" <> want <> "]")
-    0
-  }
-}
 fn starts(s, p) { str.eq(str.substr(s, 0, str.length(p)), p) }
 fn gutter3(s) { if starts(s, "row \" 1 ") { 1 } else { 0 } }
 

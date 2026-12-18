@@ -29,11 +29,6 @@ fn rep1(r) {
     PR2(_, b) -> b
   }
 }
-fn rep2(r) {
-  match r {
-  }
-}
-
 type ProbeCmd {
   PCGet(from: Pid)
 }
@@ -55,8 +50,6 @@ fn sget(snk) {
   if null?(r) { PR2("<timeout>", -1) } else { r }
 }
 fn sdump(snk) { rep0(sget(snk)) }
-fn scount(snk) { rep1(sget(snk)) }
-
 // Wait for the editor's frame to reach the sink. Messages already sent to the
 // editor are processed before this query because the editor mailbox is FIFO.
 fn settle(snk) { let _w = recv_after(90); sdump(snk) }
@@ -92,25 +85,9 @@ fn txns(pid) {
 
 // ---- editor snapshot helpers (for the read-only output buffer) ----
 fn snap(ed) { send(ed, editor.EdSnapshot(self())); recv_after(5000) }
-fn sn_focus(s) { match s { editor.Snapshot(f, _, _, _) -> f } }
 fn sn_wins(s) { match s { editor.Snapshot(_, w, _, _) -> w } }
-fn sn_body(s) { match s { editor.Snapshot(_, _, b, _) -> b } }
-fn sn_bufs(s) { match s { editor.Snapshot(_, _, _, bs) -> bs } }
-fn wr_wid(r) { match r { editor.WinRow(w, _, _, _, _, _, _, _, _) -> w } }
-fn wr_path(r) { match r { editor.WinRow(_, p, _, _, _, _, _, _, _) -> p } }
-fn wr_dirty(r) { match r { editor.WinRow(_, _, d, _, _, _, _, _, _) -> d } }
 fn wr_bufs(r) { match r { editor.WinRow(_, _, _, b, _, _, _, _, _) -> b } }
-fn wr_ae(r) { match r { editor.WinRow(_, _, _, _, a, _, _, _, _) -> a } }
-fn wr_dot(r) { match r { editor.WinRow(_, _, _, _, _, d, _, _, _) -> d } }
-fn wr_lines(r) { match r { editor.WinRow(_, _, _, _, _, _, l, _, _) -> l } }
 fn wr_isout(r) { match r { editor.WinRow(_, _, _, _, _, _, _, o, _) -> o } }
-fn wr_cf(r) { match r { editor.WinRow(_, _, _, _, _, _, _, _, c) -> c } }
-fn br_bid(r) { match r { editor.BufRow(b, _, _, _, _) -> b } }
-fn br_path(r) { match r { editor.BufRow(_, p, _, _, _) -> p } }
-fn br_dirty(r) { match r { editor.BufRow(_, _, d, _, _) -> d } }
-fn br_isout(r) { match r { editor.BufRow(_, _, _, o, _) -> o } }
-fn br_pid(r) { match r { editor.BufRow(_, _, _, _, p) -> p } }
-
 fn infos(ed) { sn_wins(snap(ed)) }
 fn io_of(r) { wr_isout(r) }
 fn find_out(rs) {
@@ -136,7 +113,6 @@ fn mkpair(txt, isload) {
   cons(b, cons(ed, cons(snk, nil)))
 }
 fn mkload(txt) { mkpair(txt, 1) }
-fn mkseed(txt) { mkpair(txt, 0) }
 fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }

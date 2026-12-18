@@ -11,6 +11,7 @@
 // `[...]`, `^`, `$`, `|`, groups, `*`/`+`/`?`); there are no backslash escapes
 // or `\d`-style classes. Patterns are searched anywhere unless anchored.
 
+import "adme:app/prim"
 import "adme:app/toml"
 import "tinyactor-pkgs:regexp/regexp"
 import "tinyactor:lib/file"
@@ -214,15 +215,11 @@ fn is_url(s) {
 // contain colons; only the last colon is considered.
 fn parse_line(s) {
   let n = str.length(s)
-  let c = last_colon(s, n - 1)
+  let c = prim.last_of(s, 58)
   if c < 1 || c >= n - 1 { nil } else {
     let digits = str.substr(s, c + 1, n - c - 1)
     if positive_digits(digits) { cons(str.substr(s, 0, c), cons(digits, nil)) } else { nil }
   }
-}
-
-fn last_colon(s, i) {
-  if i < 0 { -1 } else if str.char_at(s, i) == 58 { i } else { last_colon(s, i - 1) }
 }
 
 fn positive_digits(s) {

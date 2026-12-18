@@ -100,14 +100,6 @@ fn seed(pid, txt) {
   recv_after(5000)
 }
 
-fn whole(pid) {
-  send(pid, buffer.BView(0, 1000000, 999, self()))
-  match recv_after(5000) {
-    buffer.BViewOk(lines, _e) -> str.join(lines, "\n")
-    _ -> "<timeout>"
-  }
-}
-
 // ---- pairs: (buf, ed, snk) as nested cons ----
 
 fn mkp(n, path, rows, cols) {
@@ -120,7 +112,6 @@ fn mkp(n, path, rows, cols) {
 
 fn mk(n) { mkp(n, "f.txt", 12, 40) }
 
-fn p_buf(p) { car(p) }
 fn p_ed(p) { car(cdr(p)) }
 fn p_snk(p) { car(cdr(cdr(p))) }
 
@@ -130,8 +121,6 @@ fn keys(ed, s) { send(ed, editor.Bytes(s)) }
 fn inj(ed, txt) { send(ed, editor.EdOutput(txt)) }
 
 // esc disambiguation window (input.ESC_TIMEOUT_MS = 40)
-fn wait_esc() { recv_after(250) }
-
 fn ctrl(c) { str.chr(c) }
 
 // ---- fixtures ----

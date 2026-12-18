@@ -136,11 +136,6 @@ fn reselect(ed, snk) {
 // ---- fake client frames --------------------------------------------------
 
 
-fn u32(n) {
-  str.chr(n % 256) <> str.chr((n / 256) % 256)
-    <> str.chr((n / 65536) % 256) <> str.chr((n / 16777216) % 256)
-}
-fn u16(n) { str.chr(n % 256) <> str.chr((n / 256) % 256) }
 fn u32_at(s, i) {
   str.char_at(s, i) + str.char_at(s, i + 1) * 256 + str.char_at(s, i + 2) * 65536 + str.char_at(s, i + 3) * 16777216
 }
@@ -227,8 +222,6 @@ fn ev_field(p, i) { nth(str.split(ev_header(p), " "), i) }
 fn ev_data(p) { str.substr(p, str.length(ev_header(p)) + 1, str.to_int(ev_field(p, 4))) }
 fn ev_kind(p) { ev_field(p, 1) }
 fn ev_len(p) { ev_field(p, 4) }
-fn ev_wid(p) { ev_field(p, 2) }
-
 fn pushed(m) {
   match m {
     editor.EdEventPush(w, p) -> p

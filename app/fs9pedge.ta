@@ -221,27 +221,21 @@ fn ctl_text(snap : editor.Snapshot) {
   }
 }
 
-fn clip(s, off, n) {
-  if off >= str.length(s) { "" }
-  else if n < 0 { "" }
-  else { str.substr(s, off, if off + n > str.length(s) { str.length(s) - off } else { n }) }
-}
-
 fn readonly(name) { fs9p.FWriteErr("9p: readonly: " <> name) }
 
 fn read_data(ed, snap, logtext, path, off, n) {
   let wid = win_part(path)
   let leaf = leaf_part(path)
   match path {
-    "/index" -> fs9p.FReadOk(clip(index_text(snap), off, n))
-    "/buffers" -> fs9p.FReadOk(clip(buffers_text(snap), off, n))
-    "/ctl" -> fs9p.FReadOk(clip(ctl_text(snap), off, n))
-    "/log" -> fs9p.FReadOk(clip(logtext, off, n))
+    "/index" -> fs9p.FReadOk(fs9p.clip(index_text(snap), off, n))
+    "/buffers" -> fs9p.FReadOk(fs9p.clip(buffers_text(snap), off, n))
+    "/ctl" -> fs9p.FReadOk(fs9p.clip(ctl_text(snap), off, n))
+    "/log" -> fs9p.FReadOk(fs9p.clip(logtext, off, n))
     _ -> if is_num(wid) {
       match leaf {
         "tag" -> {
           match info_of(snap, wid) {
-            cons(w, _) -> fs9p.FReadOk(clip(tag_text(w), off, n))
+            cons(w, _) -> fs9p.FReadOk(fs9p.clip(tag_text(w), off, n))
             _ -> fs9p.FReadErr("9p: no such file")
           }
         }
@@ -251,14 +245,14 @@ fn read_data(ed, snap, logtext, path, off, n) {
           match leaf {
             "addr" -> {
               match info_of(snap, wid) {
-                cons(w, _) -> fs9p.FReadOk(clip(addr_text(w.ae, body, w.dot), off, n))
+                cons(w, _) -> fs9p.FReadOk(fs9p.clip(addr_text(w.ae, body, w.dot), off, n))
                 _ -> fs9p.FReadErr("9p: no such file")
               }
             }
-            "body" -> fs9p.FReadOk(clip(body, off, n))
+            "body" -> fs9p.FReadOk(fs9p.clip(body, off, n))
             "data" -> {
               match info_of(snap, wid) {
-                cons(w, _) -> fs9p.FReadOk(clip(range_text(body, addr_range(w.ae, body, w.dot)), off, n))
+                cons(w, _) -> fs9p.FReadOk(fs9p.clip(range_text(body, addr_range(w.ae, body, w.dot)), off, n))
                 _ -> fs9p.FReadErr("9p: no such file")
               }
             }
@@ -280,7 +274,7 @@ fn reply_data(ed, msg, okmsg) {
 
 fn xdata_data(ed, wid, off, n) {
   match ask(ed, editor.EdXData(wid, self())) {
-    cons("xdata", cons(txt, _)) -> fs9p.FReadOk(clip(txt, off, n))
+    cons("xdata", cons(txt, _)) -> fs9p.FReadOk(fs9p.clip(txt, off, n))
     _ -> fs9p.FReadErr("9p: xdata failed")
   }
 }

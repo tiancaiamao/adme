@@ -142,8 +142,6 @@ fn check_bool(label, ok) {
 
 fn has(txt, sub) { has_at(txt, sub, 0) }
 
-fn lacks(txt, sub) { if has(txt, sub) { false } else { true } }
-
 fn has_at(txt, sub, i) {
   let lt = str.length(txt)
   let ls = str.length(sub)
