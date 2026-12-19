@@ -328,8 +328,10 @@ if selected ta || [ -n "$TA_CHUNK_N" ]; then
             SIGD="${TA_SIG_CACHE_DIR:-$ROOT/.build/ta-sig}/s$TA_SLOT"
             mkdir -p "$SIGD" || exit 3
             (
+                _ts0=$(date +%s)
                 TA_SIG_CACHE_DIR="$SIGD" "$TINYACTOR" run "$t" > "$TA_DIR/$b.out" 2>&1
                 echo $? > "$TA_DIR/$b.rc"
+                echo $(( $(date +%s) - _ts0 )) > "$TA_DIR/$b.time"
             ) &
             if [ -z "$TA_PIDS" ]; then TA_PIDS="$!"; else TA_PIDS="$TA_PIDS $!"; fi
             TA_RUN=$((TA_RUN + 1))
@@ -344,14 +346,14 @@ if selected ta || [ -n "$TA_CHUNK_N" ]; then
         for p in $TA_PIDS; do wait "$p" || true; done
         for t in $TA_LIST; do
             b=$(basename "$t")
-            echo "== $t"
+            echo "== $t  [$(cat "$TA_DIR/$b.time" 2>/dev/null)s]"
             if [ -f "$TA_DIR/$b.rc" ]; then
                 ta_verdict "ta:$t" "$TA_DIR/$b.out" "$(cat "$TA_DIR/$b.rc")"
             else
                 ta_verdict "ta:$t" "$TA_DIR/$b.out" 1
             fi
         done
-        rm -f "$TA_DIR"/*.out "$TA_DIR"/*.rc
+        rm -f "$TA_DIR"/*.out "$TA_DIR"/*.rc "$TA_DIR"/*.time
     fi
 fi
 
