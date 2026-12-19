@@ -95,4 +95,13 @@ jobs:
         run: make
 
       - name: make test
-        run: make test SHARD="${{ matrix.shard }}"
+        run: |
+          echo "hw.ncpu=$(sysctl -n hw.ncpu) TA_PAR=$TA_PAR"
+          make test SHARD="${{ matrix.shard }}"
+        env:
+          # ta 组片内并发度（test/run_all.sh 的 TA_PAR）：一个 job 只拿一个 ta
+          # 片，串行会把每个案例里 quiesce 的等待（全套 ≈1000 次 × 250ms）串联
+          # 起来；并发让一个案例的等待与另一个案例的编译互相重叠。案例之间无
+          # 共享状态（各起各的 actor），且实测 run 段几乎不吃 CPU（b4 墙钟 74s
+          # 对 user 1.07s）⇒ 并发度按 vCPU 数给，不是按墙钟给。
+          TA_PAR: 4

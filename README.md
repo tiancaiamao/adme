@@ -250,6 +250,10 @@ fid 与挂起读，重连是全新 fid 表。
   `COV_TA_GROUPS=` 换分组，`COV_TA_MIN=<n>` 卡 `app/` 函数覆盖率下限。
 - `make test SHARD='ta@1/4'`（或 `tty@1/4`）：组切片（CI 矩阵按它拆 job；
   各片合起来 = 全量，不跳过任何案例）。
+- `TA_PAR=4 make test SHARD='ta@1/5'`：ta 组**片内**并发（默认 1 = 串行）。
+  一个案例的墙钟大半是 `quiesce()` 的等待（run 段几乎不吃 CPU：b4 墙钟 74s
+  对 user 1.07s），串行就把这些等待全串起来；置 TA_PAR>1 让一个案例的等待
+  与另一个案例的编译重叠。CI 每个 job 就设 `TA_PAR=4`。
 
 ## 工具链钉版本（上游标准钉法）
 
