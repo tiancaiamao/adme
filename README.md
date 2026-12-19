@@ -240,10 +240,12 @@ fid 与挂起读，重连是全新 fid 表。
 - `make test_m1`：M1 竖切一条命令 = 7 个 `test/m1_*_test.ta` +
   7 条真 pty 脚本（含 `tty_m1_e2e.sh` 端到端闭环）+ 2 条 M1 replay fixture。
 - `make test_ta` / `test_golden` / `test_tty` / `test_replay` / `test_bench`：单组。
-- `make coverage-ta`：TA 程序覆盖率（**不属于** `make test`）：现编插桩镜像 → 跑
-  `ta`(6 shard) + `golden` + `replay` + `tty` → 还原明文镜像；结果落
+- `make coverage-ta`：TA 程序覆盖率（**不属于** `make test`）：现编插桩镜像 → 并发跑
+  `ta`(6 shard) + `tty`(4 shard) + `golden` + `replay` → 还原明文镜像；结果落
   `coverage/ta/report.txt`、未覆盖位置清单 `coverage/ta/misses.txt`。
   `COV_TA_GROUPS=` 换分组，`COV_TA_MIN=<n>` 卡 `app/` 函数覆盖率下限。
+- `make test SHARD='ta@1/4'`（或 `tty@1/4`）：组切片（CI 矩阵按它拆 job；
+  各片合起来 = 全量，不跳过任何案例）。
 
 ## 工具链钉版本（上游标准钉法）
 
