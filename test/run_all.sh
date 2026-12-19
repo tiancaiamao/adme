@@ -8,6 +8,7 @@
 #   sh test/run_all.sh ta golden      # only the named groups
 #   sh test/run_all.sh 'ta@1/3'       # ta 组切片 I/N（CI 矩阵并行用；切片合起来 = 全量）
 #   sh test/run_all.sh 'tty@1/4'      # tty 组切片 I/N（同上；可和 ta@ 一起给）
+#   TA_PAR=4 sh test/run_all.sh ta@1/5  # ta 片内并发 4（CI 用；默认 1 = 串行）
 #
 # Groups are an EXCLUSIVE partition (every case runs exactly once):
 #   ta      test/*_test.ta minus the golden one
@@ -52,6 +53,15 @@ if [ ! -x "$TINYACTOR" ]; then
     echo "hint:  TINYACTOR=/path/to/tinyactor sh test/run_all.sh $*" >&2
     exit 2
 fi
+
+# TA_PAR：ta 组**片内**并发度（默认 1 = 串行，行为不变）。CI 每个 job 只有
+# 一个 ta 片，串行会把每个案例里 quiesce 的等待（250ms 一档，全套 ≈1000 次）
+# 串联起来；并发让一个案例的等待与另一个案例的编译互相重叠。
+TA_PAR="${TA_PAR:-1}"
+case "$TA_PAR" in
+    ''|*[!0-9]*) echo "error: TA_PAR must be a positive integer (got '$TA_PAR')" >&2; exit 2 ;;
+esac
+[ "$TA_PAR" -ge 1 ] || { echo "error: TA_PAR must be >= 1 (got '$TA_PAR')" >&2; exit 2; }
 
 ALL_GROUPS="ta golden tty contrib replay bench"
 if [ "$#" -eq 0 ]; then
@@ -110,19 +120,26 @@ record() { RESULTS="$RESULTS$1 $2
 # ---- case runners --------------------------------------------------------
 # .ta: exit 0 AND a bare PASS line (tinyactor harness convention: FAIL detail
 # lines never hide behind a zero exit).
-case_ta() { # $1 = path, $2 = case id
-    out=$("$TINYACTOR" run "$1" 2>&1)
-    st=$?
-    printf '%s\n' "$out"
-    if [ "$st" -ne 0 ]; then
-        echo "FAIL $2 (exit $st)"
-        record red "$2"
-    elif ! printf '%s\n' "$out" | grep -q '^PASS$'; then
-        echo "FAIL $2 (no PASS line)"
-        record red "$2"
+# ta_verdict 单列出来：并发跑时判定只能回到父壳做（record 写的是父壳的
+# RESULTS，子壳里改不到），串行路径也走它，两条路径一个判据。
+ta_verdict() { # $1 = case id, $2 = output file, $3 = exit status
+    cat "$2"
+    if [ "$3" -ne 0 ]; then
+        echo "FAIL $1 (exit $3)"
+        record red "$1"
+    elif ! grep -q '^PASS$' "$2"; then
+        echo "FAIL $1 (no PASS line)"
+        record red "$1"
     else
-        record pass "$2"
+        record pass "$1"
     fi
+}
+case_ta() { # $1 = path, $2 = case id
+    _ct_out=$(mktemp "${TMPDIR:-/tmp}/adme-ta-case.XXXXXX") || exit 1
+    "$TINYACTOR" run "$1" > "$_ct_out" 2>&1
+    st=$?
+    ta_verdict "$2" "$_ct_out" "$st"
+    rm -f "$_ct_out"
 }
 
 # .sh: exit 0 = PASS. Exit 77 = "an unverified part of this script could not
@@ -276,7 +293,8 @@ case_replay() { # $1 = fixture, $2 = case id
 
 # ---- ta: every test/*_test.ta except the golden one ----------------------
 if selected ta || [ -n "$TA_CHUNK_N" ]; then
-    echo "== group ta: tinyactor unit tests (test/*_test.ta)${TA_CHUNK_N:+ [shard $TA_CHUNK_I/$TA_CHUNK_N]}"
+    echo "== group ta: tinyactor unit tests (test/*_test.ta)${TA_CHUNK_N:+ [shard $TA_CHUNK_I/$TA_CHUNK_N]}${TA_PAR:+ [par $TA_PAR]}"
+    TA_LIST=""
     idx=0
     for t in $(by_size_desc test/*_test.ta); do
         if [ "$t" = "test/screen_test.ta" ]; then
@@ -286,9 +304,57 @@ if selected ta || [ -n "$TA_CHUNK_N" ]; then
         if [ -n "$TA_CHUNK_N" ] && [ $((idx % TA_CHUNK_N)) -ne $((TA_CHUNK_I - 1)) ]; then
             continue    # 切片：体积降序轮转（列表 = 同一 by_size_desc，各 shard 一致）
         fi
-        echo "== $t"
-        case_ta "$t" "ta:$t"
+        TA_LIST="$TA_LIST $t"
     done
+    if [ "$TA_PAR" -le 1 ]; then
+        for t in $TA_LIST; do
+            echo "== $t"
+            case_ta "$t" "ta:$t"
+        done
+    else
+        # 片内并发：每案一个后台子壳，输出/退出码落 $TA_DIR/<base>.{out,rc}；
+        # 滚动窗口（等最老的那个）而不是按批等，长短案例互相补位。收齐后按
+        # 原列表顺序回放输出并判定（输出顺序与串行一致，可读性不变）。
+        TA_DIR=.build/ta-par-$$
+        mkdir -p "$TA_DIR" || exit 3
+        TA_PIDS=""
+        TA_RUN=0
+        TA_SLOT=0
+        for t in $TA_LIST; do
+            b=$(basename "$t")
+            # 每个并发槽一把 TA_SIG_CACHE_DIR：签名缓存默认落工具链安装根,
+            # 并发写会打架（同 scripts/test_par.sh 的理由）。槽固定 ⇒ 冷一次，
+            # 之后同一槽内重用缓存。
+            SIGD="${TA_SIG_CACHE_DIR:-$ROOT/.build/ta-sig}/s$TA_SLOT"
+            mkdir -p "$SIGD" || exit 3
+            (
+                _ts0=$(date +%s)
+                TA_SIG_CACHE_DIR="$SIGD" "$TINYACTOR" run "$t" > "$TA_DIR/$b.out" 2>&1
+                echo $? > "$TA_DIR/$b.rc"
+                echo $(( $(date +%s) - _ts0 )) > "$TA_DIR/$b.time"
+            ) &
+            if [ -z "$TA_PIDS" ]; then TA_PIDS="$!"; else TA_PIDS="$TA_PIDS $!"; fi
+            TA_RUN=$((TA_RUN + 1))
+            TA_SLOT=$((TA_SLOT + 1))
+            [ "$TA_SLOT" -ge "$TA_PAR" ] && TA_SLOT=0
+            if [ "$TA_RUN" -ge "$TA_PAR" ]; then
+                wait "${TA_PIDS%% *}" || true
+                TA_PIDS="${TA_PIDS#* }"
+                TA_RUN=$((TA_RUN - 1))
+            fi
+        done
+        for p in $TA_PIDS; do wait "$p" || true; done
+        for t in $TA_LIST; do
+            b=$(basename "$t")
+            echo "== $t  [$(cat "$TA_DIR/$b.time" 2>/dev/null)s]"
+            if [ -f "$TA_DIR/$b.rc" ]; then
+                ta_verdict "ta:$t" "$TA_DIR/$b.out" "$(cat "$TA_DIR/$b.rc")"
+            else
+                ta_verdict "ta:$t" "$TA_DIR/$b.out" 1
+            fi
+        done
+        rm -f "$TA_DIR"/*.out "$TA_DIR"/*.rc "$TA_DIR"/*.time
+    fi
 fi
 
 # ---- golden: screen structure goldens (test/golden/*.txt) ----------------
