@@ -9,7 +9,7 @@
 #      退化成「全 0」或明文模式）。
 #   2. 把 app/main.tabc 现编成插桩版（tty driver 镜像由 test/lib/driver_image.sh
 #      的既有缓存路径现编，缓存落到 coverage/ta/work/tty-drivers ⇒ 也是插桩版）。
-#   3. 跑分组：默认 `ta@1/3 ta@2/3 ta@3/3`（3 shard **并发**）+ `golden` + `replay`
+#   3. 跑分组：默认 `ta@1/6 … ta@6/6`（6 shard **并发**）+ `golden` + `replay`
 #      + `tty`（顺序）。`COV_TA_GROUPS` 可覆盖（空格分隔）。
 #   4. 成功后合并、出 coverage/ta/report.txt 与 coverage/ta/misses.txt。
 #   5. **无论成功/失败/中断**（EXIT/INT/TERM/HUP）都还原明文 app/main.tabc 与
@@ -18,7 +18,7 @@
 # 除 coverage/（已 .gitignore）外，工作树不留任何痕迹。
 #
 # 环境变量：
-#   COV_TA_GROUPS  覆盖分组列表（默认 "ta@1/3 ta@2/3 ta@3/3 golden replay tty"）
+#   COV_TA_GROUPS  覆盖分组列表（默认 "ta@1/6 ta@2/6 ta@3/6 ta@4/6 ta@5/6 ta@6/6 golden replay tty"）
 #   COV_TA_MIN     app/ 函数覆盖率下限（百分比，如 95）；不设 = 只报告不卡
 #   TINYACTOR      真工具链（树根或 <root>/tinyactor；默认 = lock sha 的安装根）
 #
@@ -29,7 +29,7 @@ _sh=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 3
 . "$_sh/common.sh"
 REPO=$(CDPATH= cd -- "$_sh/../.." && pwd) || exit 3
 OUT=$REPO/coverage/ta          # 唯一的输出根（固定：只许写这里）
-COV_SEL=${COV_TA_GROUPS:-"ta@1/3 ta@2/3 ta@3/3 golden replay tty"}
+COV_SEL=${COV_TA_GROUPS:-"ta@1/6 ta@2/6 ta@3/6 ta@4/6 ta@5/6 ta@6/6 golden replay tty"}
 cd "$REPO" || exit 3
 
 command -v python3 >/dev/null 2>&1 || cov_die "需要 python3（合并/报告用；只依赖标准库）"

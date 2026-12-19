@@ -24,16 +24,23 @@ concurrency:
 jobs:
   test:
     runs-on: macos-latest
-    # CI 上 ta 组占 ~31m（107 个 .ta 逐个起工具链，串行），tty 组 ~11m。
-    # 矩阵把 ta 轮转切成 3 片并行，其余组一个 job —— 墙钟 ≈ max(片) ≈ 12m。
-    # 切片语义见 test/run_all.sh（ta@I/N，三片合起来 = 全量，不跳过任何案例）。
+    # CI 实测（macos-latest，PR #20 的 run）：3 片时每片 ≈ 22m 测试 + 2m
+    # bootstrap（整组串行推算 ≈ 65m：62 个 .ta，均 65s/个上下一档），
+    # 其余组挤在一个 job ≈ 10.5m —— 墙钟 24.4m，瓶颈是 ta 片。
+    # ⚠ 这台账号的 macOS 并发上限 = 5 个 job（实测：4 push job 占用时 PR 的第 5
+    #   个 job 才能起，完成后才放行下一个）。所以矩阵总 job 数必须 ≤ 5，多出来
+    #   的进第二波反而更慢（6 片 + 其余组 = 7 job 要两波 ≈ 27m）。
+    # 取 4 片 ta + 其余组 1 job = 5 job 一波：ta 片 ≈ 15-16 个案例，预计
+    # 墙钟 ≈ 18-19m。
+    # 切片语义见 test/run_all.sh（ta@I/N，各片合起来 = 全量，不跳过任何案例）。
     strategy:
       fail-fast: false
       matrix:
         shard:
-          - "ta@1/3"
-          - "ta@2/3"
-          - "ta@3/3"
+          - "ta@1/4"
+          - "ta@2/4"
+          - "ta@3/4"
+          - "ta@4/4"
           - "golden tty contrib replay bench"
     name: "test (${{ matrix.shard }})"
     steps:
