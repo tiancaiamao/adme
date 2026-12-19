@@ -414,6 +414,16 @@ coverage-ta:
 # META 组（不进 `make test` 的全量互斥划分，单独选中才跑）；组内有 16 案的
 # 登记闸（case 数漂移即红 = test/run_all.sh 的 M1_EXPECTED）。pty 脚本外层
 # 硬超时 TTY_HARD_TMO（默240s）。
+# 本地并行全套（**不属于** `make test` 的替代语义，只是同一批分组切片的并发
+# 跑法）：CI 靠矩阵拆 job 并行，本地没矩阵 —— 这条命令把 `make test` 的
+# TEST_GROUPS 全量划分成 ta@1/6..6/6 + tty@1/4..4/4 + golden contrib replay bench
+# 并发跑（各片合起来 = 全量），耗时从串行一轮降到最慢一片。
+# 日志 .build/test-par/<tag>.log；TEST_PAR_GROUPS 可覆盖；细节见 scripts/test_par.sh。
+.PHONY: test_par
+test_par: test-deps
+	@echo "  TEST  parallel (ta@1/6..6/6 tty@1/4..4/4 golden contrib replay bench) — TINYACTOR=$(TA_CLI)"
+	@$(TEST_ENV) sh scripts/test_par.sh
+
 test_m1: test-deps
 	@echo "  TEST  group m1 (M1 vertical slice: 7 ta + 7 tty + 2 replay) — TINYACTOR=$(TA_CLI)"
 	@$(TEST_ENV) $(RUN_ALL) m1
@@ -424,6 +434,7 @@ help:
 	@echo "  make vendor       只重链 vendor/ 下的工具链树（import 单根契约的落点）"
 	@echo "  make test         全套测试 = $(TEST_GROUPS)（无需环境变量；TINYACTOR=... 可覆盖）"
 	@echo "  make test_ta      单元测试：test/*_test.ta"
+	@echo "  make test_par     本地并行全套（同 test 的分组切片并发；TEST_PAR_GROUPS= 可调）"
 	@echo "  make test_m1      M1 竖切一条命令：7 个 m1 .ta + 7 条真 pty（含 e2e）+ 2 条 m1 replay"
 	@echo "  make test_golden  Screen 结构 golden：test/screen_test.ta vs test/golden/*.txt"
 	@echo "  make test_tty     真 pty 脚本（就绪握手，无固定 sleep）"

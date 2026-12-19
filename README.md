@@ -237,6 +237,10 @@ fid 与挂起读，重连是全新 fid 表。
 
 
 - `make test`：全套（单元 + golden + 真 pty + replay + bench）。
+- `make test_par`：本地并行全套 —— 同 `make test` 的全量分组切成
+  `ta@1/6..6/6` + `tty@1/4..4/4` + `golden contrib replay bench` 并发跑
+  （`TEST_PAR_GROUPS=` 可调；日志 `.build/test-par/`）。串行 `make test` 本地约
+  45 分钟，并行后 ≈ 最慢一片（~10 分钟）。
 - `make test_m1`：M1 竖切一条命令 = 7 个 `test/m1_*_test.ta` +
   7 条真 pty 脚本（含 `tty_m1_e2e.sh` 端到端闭环）+ 2 条 M1 replay fixture。
 - `make test_ta` / `test_golden` / `test_tty` / `test_replay` / `test_bench`：单组。
