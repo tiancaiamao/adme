@@ -7,6 +7,7 @@
 #   sh test/run_all.sh                # all groups (same as `make test`)
 #   sh test/run_all.sh ta golden      # only the named groups
 #   sh test/run_all.sh 'ta@1/3'       # ta 组切片 I/N（CI 矩阵并行用；切片合起来 = 全量）
+#   sh test/run_all.sh 'tty@1/4'      # tty 组切片 I/N（同上；可和 ta@ 一起给）
 #
 # Groups are an EXCLUSIVE partition (every case runs exactly once):
 #   ta      test/*_test.ta minus the golden one
@@ -64,26 +65,38 @@ for g in $SELECTED; do
         [ "$g" = "$k" ] && ok=1
     done
     [ "$g" = "m1" ] && ok=1    # meta-group: the M1 subset, selected alone
-    case "$g" in ta@*) ok=1 ;; esac    # ta@I/N: ta 组切片（下面解析，非法值在 ta 块前报错）
+    case "$g" in ta@*|tty@*) ok=1 ;; esac    # ta@I/N、tty@I/N: 组切片（下面解析，非法值 fail-loud）
     if [ "$ok" -eq 0 ]; then
         echo "error: unknown group '$g' (known: $ALL_GROUPS)" >&2
         exit 2
     fi
 done
-# 解析 ta@I/N 切片（CI 矩阵把 ta 组拆到多个 job 并行；本地缺省不切片）。
-# round-robin（idx % N）而非连续切块：ta 里单文件耗时重尾，轮转分摊更匀。
+# 解析 ta@I/N、tty@I/N 切片（CI 矩阵把组拆到多个 job 并行；本地缺省不切片）。
+# 切片分配 = 体积降序的 round-robin（见 by_size_desc）：两类组的单文件耗时都是
+# 重尾，先摊重的再轮转轻的，各片总耗时比按名字轮转匀得多。
 # 非法值（非数字、越界）fail-loud，静默全跑会让 CI 假装并行了。
-TA_CHUNK_I="" TA_CHUNK_N=""
+TA_CHUNK_I="" TA_CHUNK_N="" TTY_CHUNK_I="" TTY_CHUNK_N=""
 for g in $SELECTED; do
     case "$g" in
-        ta@*)
-            i="${g#ta@}"; n="${i#*/}"; i="${i%%/*}"
-            case "$i$n" in *[!0-9]*) echo "error: bad slice '$g' (want ta@I/N, I=1..N)" >&2; exit 2 ;; esac
+        ta@*|tty@*)
+            kind="${g%%@*}"
+            i="${g#*@}"; n="${i#*/}"; i="${i%%/*}"
+            case "$i$n" in *[!0-9]*) echo "error: bad slice '$g' (want $kind@I/N, I=1..N)" >&2; exit 2 ;; esac
             [ "$n" -ge 1 ] && [ "$i" -ge 1 ] && [ "$i" -le "$n" ] || { echo "error: bad slice '$g' (want 1<=I<=N)" >&2; exit 2; }
-            TA_CHUNK_I="$i" TA_CHUNK_N="$n"
+            if [ "$kind" = ta ]; then TA_CHUNK_I="$i" TA_CHUNK_N="$n"
+            else TTY_CHUNK_I="$i" TTY_CHUNK_N="$n"; fi
             ;;
     esac
 done
+
+# by_size_desc <file...>：按字节数降序（同尺寸按名字）打印文件。切片用 LPT：
+# 大的先摊（shard 分配 idx % N），小的补位。
+by_size_desc() {
+    for bs_f in "$@"; do
+        [ -f "$bs_f" ] || continue
+        printf '%s\t%s\n' "$(wc -c < "$bs_f" | tr -d ' ')" "$bs_f"
+    done | sort -k1,1nr -k2,2 | awk -F'\t' '{print $2}'
+}
 selected() { for g in $SELECTED; do [ "$g" = "$1" ] && return 0; done; return 1; }
 
 KNOWN_RED_FILE=test/known_red.txt
@@ -265,14 +278,13 @@ case_replay() { # $1 = fixture, $2 = case id
 if selected ta || [ -n "$TA_CHUNK_N" ]; then
     echo "== group ta: tinyactor unit tests (test/*_test.ta)${TA_CHUNK_N:+ [shard $TA_CHUNK_I/$TA_CHUNK_N]}"
     idx=0
-    for t in test/*_test.ta; do
-        [ -f "$t" ] || continue
-        idx=$((idx + 1))
-        if [ -n "$TA_CHUNK_N" ] && [ $((idx % TA_CHUNK_N)) -ne $((TA_CHUNK_I - 1)) ]; then
-            continue    # 切片：轮转分配（列表 = glob 排序，各 shard 一致）
-        fi
+    for t in $(by_size_desc test/*_test.ta); do
         if [ "$t" = "test/screen_test.ta" ]; then
             continue    # golden group
+        fi
+        idx=$((idx + 1))
+        if [ -n "$TA_CHUNK_N" ] && [ $((idx % TA_CHUNK_N)) -ne $((TA_CHUNK_I - 1)) ]; then
+            continue    # 切片：体积降序轮转（列表 = 同一 by_size_desc，各 shard 一致）
         fi
         echo "== $t"
         case_ta "$t" "ta:$t"
@@ -287,23 +299,30 @@ if selected golden; then
 fi
 
 # ---- tty: real-pty scripts (readiness handshake, no fixed sleeps) --------
-if selected tty; then
-    echo "== group tty: real-pty scripts (outer hard timeout, TTY_HARD_TMO=${TTY_HARD_TMO:-240}s)"
+if selected tty || [ -n "$TTY_CHUNK_N" ]; then
+    echo "== group tty: real-pty scripts (outer hard timeout, TTY_HARD_TMO=${TTY_HARD_TMO:-240}s)${TTY_CHUNK_N:+ [shard $TTY_CHUNK_I/$TTY_CHUNK_N]}"
     # T2-FIX2 §C：就绪/重试的可观测性 + 就绪耗时分布（pty_drive 追加一行/session）
     ADME_PTY_STATS="${TMPDIR:-/tmp}/adme-pty-stats-$$.log"
     export ADME_PTY_STATS
     : > "$ADME_PTY_STATS"
-    for s in tty_frame.sh tty_frame_full.sh tty_tab_frame.sh \
-             frame_bytes_oracle.sh tty_u_after_open.sh term_restore.sh \
-             tty_b4_pan.sh tty_m1_win.sh tty_m1_t1b.sh tty_m1_sel.sh \
-             tty_m1_exec.sh tty_m1_pipe.sh tty_m1_e2e.sh \
-                                                    tty_m1_sel_ops.sh tty_m2_t2.sh tty_m2_t3.sh tty_m2_t4.sh \
-                                                                                                        tty_m2_t5.sh tty_m3_9p.sh tty_m35_display.sh tty_c2_theme.sh \
-                                                                                                                                                                                                                                                                                                                                                                                                                                tty_c3_hl.sh tty_b3_2.sh tty_b3_3.sh tty_b3_5.sh tty_b3_6.sh tty_b3_7.sh \
-                                                                                                                                                                                                                tty_b3_8.sh tty_launcher_cwd.sh tty_exec_cwd.sh tty_paste_crlf.sh tty_emoji_sel.sh tty_dir_view.sh; do
-
-        echo "== test/$s"
-        case_sh_tmo "test/$s" "tty:test/$s"
+    TTY_LIST="test/tty_frame.sh test/tty_frame_full.sh test/tty_tab_frame.sh
+              test/frame_bytes_oracle.sh test/tty_u_after_open.sh test/term_restore.sh
+              test/tty_b4_pan.sh test/tty_m1_win.sh test/tty_m1_t1b.sh test/tty_m1_sel.sh
+              test/tty_m1_exec.sh test/tty_m1_pipe.sh test/tty_m1_e2e.sh
+              test/tty_m1_sel_ops.sh test/tty_m2_t2.sh test/tty_m2_t3.sh test/tty_m2_t4.sh
+              test/tty_m2_t5.sh test/tty_m3_9p.sh test/tty_m35_display.sh test/tty_c2_theme.sh
+              test/tty_c3_hl.sh test/tty_b3_2.sh test/tty_b3_3.sh test/tty_b3_5.sh
+              test/tty_b3_6.sh test/tty_b3_7.sh test/tty_b3_8.sh test/tty_launcher_cwd.sh
+              test/tty_exec_cwd.sh test/tty_paste_crlf.sh test/tty_emoji_sel.sh
+              test/tty_dir_view.sh"
+    idx=0
+    for s in $(by_size_desc $TTY_LIST); do
+        idx=$((idx + 1))
+        if [ -n "$TTY_CHUNK_N" ] && [ $((idx % TTY_CHUNK_N)) -ne $((TTY_CHUNK_I - 1)) ]; then
+            continue    # 切片：体积降序轮转
+        fi
+        echo "== $s"
+        case_sh_tmo "$s" "tty:$s"
     done
     pty_ready_summary "$ADME_PTY_STATS"
     rm -f "$ADME_PTY_STATS"

@@ -9,8 +9,8 @@
 #      退化成「全 0」或明文模式）。
 #   2. 把 app/main.tabc 现编成插桩版（tty driver 镜像由 test/lib/driver_image.sh
 #      的既有缓存路径现编，缓存落到 coverage/ta/work/tty-drivers ⇒ 也是插桩版）。
-#   3. 跑分组：默认 `ta@1/6 … ta@6/6`（6 shard **并发**）+ `golden` + `replay`
-#      + `tty`（顺序）。`COV_TA_GROUPS` 可覆盖（空格分隔）。
+#   3. 跑分组：默认 `ta@1/6 … ta@6/6` + `tty@1/4 … tty@4/4` + `golden` + `replay`
+#      （**全部并发**，每组一条日志/rc）。`COV_TA_GROUPS` 可覆盖（空格分隔）。
 #   4. 成功后合并、出 coverage/ta/report.txt 与 coverage/ta/misses.txt。
 #   5. **无论成功/失败/中断**（EXIT/INT/TERM/HUP）都还原明文 app/main.tabc 与
 #      .build/main.tabc.src，并清掉 app//test/ 里的 *.covmap / 临时镜像。
@@ -18,7 +18,7 @@
 # 除 coverage/（已 .gitignore）外，工作树不留任何痕迹。
 #
 # 环境变量：
-#   COV_TA_GROUPS  覆盖分组列表（默认 "ta@1/6 ta@2/6 ta@3/6 ta@4/6 ta@5/6 ta@6/6 golden replay tty"）
+#   COV_TA_GROUPS  覆盖分组列表（默认 "ta@1/6 … ta@6/6 tty@1/4 … tty@4/4 golden replay"）
 #   COV_TA_MIN     app/ 函数覆盖率下限（百分比，如 95）；不设 = 只报告不卡
 #   TINYACTOR      真工具链（树根或 <root>/tinyactor；默认 = lock sha 的安装根）
 #
@@ -29,7 +29,7 @@ _sh=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 3
 . "$_sh/common.sh"
 REPO=$(CDPATH= cd -- "$_sh/../.." && pwd) || exit 3
 OUT=$REPO/coverage/ta          # 唯一的输出根（固定：只许写这里）
-COV_SEL=${COV_TA_GROUPS:-"ta@1/6 ta@2/6 ta@3/6 ta@4/6 ta@5/6 ta@6/6 golden replay tty"}
+COV_SEL=${COV_TA_GROUPS:-"ta@1/6 ta@2/6 ta@3/6 ta@4/6 ta@5/6 ta@6/6 tty@1/4 tty@2/4 tty@3/4 tty@4/4 golden replay"}
 cd "$REPO" || exit 3
 
 command -v python3 >/dev/null 2>&1 || cov_die "需要 python3（合并/报告用；只依赖标准库）"
@@ -172,8 +172,8 @@ fi
     cov_die "插桩镜像 $REPO/app/main.tabc 没有配套插桩表 —— 构建退化成了明文？"
 
 # ---- 5. 分组 ---------------------------------------------------------------
-# 每个分组独立进程：ta@<i>/<n> 并发（各自一把 TA_SIG_CACHE_DIR —— tinyactor
-# CLI 的签名缓存默认落在工具链安装根里，并发写会打架），其余顺序跑。
+# 每个分组独立进程、**全部并发**（各自一把 TA_SIG_CACHE_DIR —— tinyactor
+# CLI 的签名缓存默认落在工具链安装根里，并发写会打架）。
 # TINYACTOR 传 shim 树根形态里的 CLI（= test/run_all.sh 与会话 launcher 的约定）；
 # scripts/adme 会自己从它取树根（shim）⇒ 起的 VM 也是插桩的。
 # ADME_TTY_DRIVER_DIR 必须**相对路径**（driver_image.sh 会拼 $PWD）。
@@ -199,14 +199,10 @@ note_group() { # $1 = token, $2 = 日志名, $3 = rc
 PAR_PIDS=""
 PAR_TOKENS=""
 for g in $COV_SEL; do
-    case "$g" in
-    ta@*)
-        t=$(tag_of "$g")
-        one_group "$g" "$t" &
-        PAR_PIDS="$PAR_PIDS $!"
-        PAR_TOKENS="$PAR_TOKENS $g"
-        ;;
-    esac
+    t=$(tag_of "$g")
+    one_group "$g" "$t" &
+    PAR_PIDS="$PAR_PIDS $!"
+    PAR_TOKENS="$PAR_TOKENS $g"
 done
 KIDS=$PAR_PIDS
 set -- $PAR_TOKENS
@@ -217,15 +213,6 @@ for p in $PAR_PIDS; do
     shift
 done
 KIDS=""
-
-for g in $COV_SEL; do
-    case "$g" in
-    ta@*) continue ;;
-    esac
-    t=$(tag_of "$g")
-    one_group "$g" "$t"
-    note_group "$g" "$t" "$?"
-done
 
 # ---- 6. 还原工作树，再出报告 ----------------------------------------------
 # 先还原（明文镜像必须在上报之前就位：报告失败也不许把工作树留在插桩态）。
