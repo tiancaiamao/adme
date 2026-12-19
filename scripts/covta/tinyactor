@@ -1,0 +1,100 @@
+#!/bin/sh
+# scripts/covta/tinyactor — TA 程序覆盖率 shim，包住锁定的 tinyactor CLI。
+#
+# 只拦两条路径，其余**原样透传**（vendor / fmt / --version / build 带 flag …）：
+#
+#   build <src.ta> [out.tabc]        （无 flag 的构造形态 = Makefile 的 $(IMAGE) 规则
+#                                     和 test/lib/driver_image.sh 的调法）
+#       ⇒ 给真 CLI 加 `--cov`（编译期插桩），把副作用 <out>.covmap 归档进
+#         $TA_COV_DIR/maps/<md5(镜像)>.covmap 并删掉原件（工作树不留 *.covmap）
+#   run <src.ta|img.tabc> [args...]  ⇒ 插桩镜像 + 真 tavm（**exec**，理由见 common.sh）
+#
+# TA_COV_DIR 未设 ⇒ 全部透传（本文件对不测覆盖率的场景是零影响的）。
+set -u
+_sh=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 3
+. "$_sh/common.sh"
+
+REAL_TREE=$(cov_real_tree) || cov_die "找不到锁定的工具链（TA_COV_REAL_TREE 未设，且 $0 附近没有 tinyactor.lock）"
+REAL=$REAL_TREE/tinyactor
+TAVM=$REAL_TREE/tavm
+OUT=${TA_COV_DIR:-}
+[ -x "$REAL" ] || cov_die "锁定的 tinyactor 不可执行: $REAL"
+[ -x "$TAVM" ] || cov_die "锁定的 tavm 不可执行: $TAVM"
+
+# register_map <image> <covmap>：按 md5(镜像字节) 归档插桩表，然后删掉原件。
+# 先写同目录临时名再 mv（并发跑多个 shard 时别人的读到的要么没有、要么是完整的表）。
+register_map() {
+    _tag=$(cov_md5 "$1") || cov_die "算不出 $1 的 md5"
+    mkdir -p "$OUT/maps" || cov_die "写不了 $OUT/maps"
+    _tmp=$OUT/maps/.$_tag.$$
+    if cp -f "$2" "$_tmp" && mv -f "$_tmp" "$OUT/maps/$_tag.covmap"; then
+        rm -f "$2"
+    else
+        rm -f "$_tmp"
+        cov_die "归档不了插桩表 $2（并发在跑同一个镜像？磁盘满？）"
+    fi
+}
+
+# cov_build <src> <out>：真 CLI 的 `build --cov`，并把「不许静默退化」立成硬错误：
+# 退出码非 0、或退回 0 但没写 <out>.covmap（= 该 CLI 不真的支持编译期插桩）都响亮失败。
+cov_build() {
+    "$REAL" build --cov "$1" "$2" || exit $?
+    [ -s "$2.covmap" ] || cov_die "'$REAL build --cov' 没有写出 $2.covmap —— 这个工具链不支持编译期插桩（拒绝出假覆盖数字）"
+    register_map "$2" "$2.covmap"
+}
+
+case "${1:-}" in
+build)
+    # 只认「无 flag」的构造形态（src 与 out 都不以 - 开头）：`build --emit-kl …` /
+    # `build --cov …` 这类显式调用一律透传，绝不二次加 --cov。
+    if [ $# -eq 2 ] || [ $# -eq 3 ]; then
+        src=$2
+        if [ $# -eq 3 ]; then out=$3; else out=${src%.ta}.tabc; fi
+        case "$src$out" in
+        -*) ;;
+        *)
+            [ -n "$OUT" ] || cov_die "TA_COV_DIR 未设 —— 覆盖率 shim 没有输出根"
+            cov_build "$src" "$out"
+            exit 0
+            ;;
+        esac
+    fi
+    exec "$REAL" "$@"
+    ;;
+run)
+    if [ $# -ge 2 ]; then
+        src=$2
+        shift 2
+        case "$src" in
+        *.tabc)
+            if dd=$(cov_dump_dir "$src"); then
+                TA_COV_DUMP_DIR=$dd
+                export TA_COV_DUMP_DIR
+            fi
+            exec "$TAVM" -q "$src" "$@"
+            ;;
+        *)
+            [ -n "$OUT" ] || cov_die "TA_COV_DIR 未设 —— 覆盖率 shim 没有输出根"
+            abs=$(CDPATH= cd -- "$(dirname -- "$src")" 2>/dev/null && \
+                  printf '%s/%s' "$(pwd)" "$(basename -- "$src")") || cov_die "找不到源文件: $src"
+            key=$(printf '%s' "$abs" | cksum | awk '{ print $1 }')
+            img=$OUT/img/$key.tabc
+            if [ ! -f "$img" ]; then
+                mkdir -p "$OUT/img" || cov_die "写不了 $OUT/img"
+                tmp=$OUT/img/.$key.$$.tabc
+                cov_build "$abs" "$tmp"
+                mv -f "$tmp" "$img" || cov_die "装不上插桩镜像 $img"
+            fi
+            dd=$(cov_dump_dir "$img") || cov_die "插桩镜像 $img 没有插桩表（$OUT/maps 被人删了？）"
+            TA_COV_DUMP_DIR=$dd
+            export TA_COV_DUMP_DIR
+            exec "$TAVM" -q "$img" "$@"
+            ;;
+        esac
+    fi
+    exec "$REAL" "$@"
+    ;;
+*)
+    exec "$REAL" "$@"
+    ;;
+esac

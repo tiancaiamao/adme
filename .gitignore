@@ -1,5 +1,7 @@
 .pge/
 .build/
+# `make coverage-ta` 的全部输出（报告 + 插桩镜像/插桩表/计数 dump + 日志）
+coverage/
 *.img
 *.o
 *.dylib

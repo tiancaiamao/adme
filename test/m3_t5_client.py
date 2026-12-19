@@ -178,8 +178,20 @@ def main():
         time.sleep(0.02)
     if not os.path.exists(SOCK):
         raise RuntimeError("socket never appeared: " + SOCK)
-    smode = stat.S_IMODE(os.stat(SOCK).st_mode)
-    dmode = stat.S_IMODE(os.stat(os.path.dirname(SOCK)).st_mode)
+    # The listener installs the socket with bind(2) and only then chmods it
+    # 0600 (src/unixsock.c), so a path that exists can still be mid-install.
+    # Sample the mode until it settles instead of asserting on that window.
+    smode = dmode = 0
+    end = time.monotonic() + 5.0
+    while True:
+        try:
+            smode = stat.S_IMODE(os.stat(SOCK).st_mode)
+            dmode = stat.S_IMODE(os.stat(os.path.dirname(SOCK)).st_mode)
+        except OSError:
+            smode = dmode = 0
+        if (smode == 0o600 and dmode == 0o700) or time.monotonic() >= end:
+            break
+        time.sleep(0.02)
     if smode != 0o600 or dmode != 0o700:
         raise RuntimeError("bad socket/dir mode: %o/%o" % (smode, dmode))
 
