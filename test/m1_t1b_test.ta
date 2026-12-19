@@ -190,7 +190,7 @@ fn mk(rows, cols) {
 
 fn inj(ed, txt) { send(ed, editor.EdExec(txt)) }
 
-fn main() {
+pub fn main() {
   // ---- C1: an unlinked editor refuses, loudly and without a window ----
   let q = mk(24, 80)
   inj(support.p_ed(q), "printf NL1")

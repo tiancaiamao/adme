@@ -259,7 +259,7 @@ fn dot_len(s, i) {
   if i >= str.length(s) { 0 } else if str.char_at(s, i) == 32 { i - 4 } else { dot_len(s, i + 1) }
 }
 
-fn main() {
+pub fn main() {
   let body = "alpha\nbeta\ngamma\ndelta\nepsilon\n"
   let fpath = "/tmp/adme_m3t3_f.txt"
   let tpath = "/tmp/adme_m3t3_renamed.md"

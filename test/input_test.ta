@@ -117,7 +117,7 @@ fn rep(s, n, acc) {
   }
 }
 
-fn main() {
+pub fn main() {
   // ---- import assertion: Event usable from another module -----------------
   let ok1 = support.check_str_diff("import: KeyCh roundtrip", ev_str(input.KeyCh("z")), "ch:z")
   let ok2 = support.check_str_diff("import: Key roundtrip", ev_str(input.Key("esc")), "key:esc")

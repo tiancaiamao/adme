@@ -78,7 +78,7 @@ fn wait_count_n(fx, want, n) {
   }
 }
 
-fn main() {
+pub fn main() {
   let me = self()
   let fx = spawn(fn { fx_loop(0, "", -1, me, nil, 0) })
   let rl = rules.start(me, fx)

@@ -35,7 +35,7 @@ fn names_acc(p, i, acc) {
     names_acc(p, e + 1, list.append(acc, cons(str.substr(p, i, e - i), nil)))
   }
 }
-fn main() {
+pub fn main() {
   let pid = unixsock.pid()
   let uid = unixsock.uid()
   let c1 = support.check_int_comma("pid() is a positive process id", support.b2i(pid > 0), 1)

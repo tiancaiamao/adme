@@ -55,7 +55,7 @@ fn fx() {
     _ -> fx()
   }
 }
-fn main() {
+pub fn main() {
   let b = buffer.start()
   let _s = seed(b, "echo HELLO\n")
   let snk = spawn(fn { dump(screen.Screen(0, 0, nil, "", screen.Cursor(0, 0), screen.Row("", nil), screen.Row("", nil), "", screen.Disp(nil, screen.Cursor(0, 0))), 0, 0) })

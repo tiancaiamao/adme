@@ -383,7 +383,7 @@ fn parent() {
   }
 }
 
-fn main() {
+pub fn main() {
   if has_arg(os.args(), "probe") {
     probe()
   } else {

@@ -86,7 +86,7 @@ fn inv_of_rows(rows, idx) {
 }
 fn inv(scr) { inv_of_rows(screen.disp_rows(scr), 1) }
 
-fn main() {
+pub fn main() {
   let b = buffer.start()
   let _s = seed(b, "echo HELLO\nabcdefghij\nsecond line here\n")
   let snk = spawn(fn { sink(screen.Screen(0, 0, nil, "", screen.Cursor(0, 0), screen.Row("", nil), screen.Row("", nil), "", screen.Disp(nil, screen.Cursor(0, 0))), 0) })

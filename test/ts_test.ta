@@ -34,7 +34,7 @@ fn cap_count(r) {
 fn cap_at(r, n) { list.nth(str.split(field(r, 2), ";"), n) }
 
 
-fn main() {
+pub fn main() {
   let fails = 0
   let src = file.read(SAMPLE)
 

@@ -28,7 +28,7 @@ type ProbeCmd {
 
 const N = 2500
 
-fn main() {
+pub fn main() {
   let buf = spawn(fn { fake_buf() })
   let snk = spawn(fn { sink(0) })
   let ed = editor.start(buf, snk, "f.txt", 0, 24, 80)

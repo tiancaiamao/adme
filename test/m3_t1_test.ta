@@ -150,7 +150,7 @@ fn conn(lfd, cfd, got, parked, probe_done, echo_ack, echo2_ack, errpath) {
 }
 
 // ---- main ---------------------------------------------------------------
-fn main() {
+pub fn main() {
   let base = "/tmp/adme_t1_" <> str.from_int(time.now_ms())
   let sock = base <> "/s.sock"
   let long_path = "/tmp/" <> repeat("x", 120, "")

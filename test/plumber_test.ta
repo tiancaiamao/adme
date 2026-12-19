@@ -36,7 +36,7 @@ fn err_join(es, acc) {
     cons(e, t) -> err_join(t, if str.eq(acc, "") { e } else { cat(cat(acc, " | "), e) })
   }
 }
-fn main() {
+pub fn main() {
   let root = cat("/tmp/adme_plumber_", str.from_int(vm.time_us()))
   let _m0 = file.mkdir_p(root)
   let buf = path.join(root, "buf")

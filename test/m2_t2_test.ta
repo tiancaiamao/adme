@@ -235,7 +235,7 @@ fn cur_walk(ls) {
 // 只能用 const（`let x = "..."` 这个位置会把字符串字面量当 Symbol）。
 const CMDT = "printf NX1\nprintf ER2 1>&2\nfor i in 7 8; do\nprintf \"Q$i\"; done\nprintf Z3; exit 3\nprintf WT4\nsleep 30\n"
 
-fn main() {
+pub fn main() {
   // =====================================================================
   // A. `d` —— 删 range、单事务、dot = 删除点
   // =====================================================================

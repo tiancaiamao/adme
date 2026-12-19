@@ -118,7 +118,7 @@ fn chunk(a, b) {
     s <> chunk(a + 1, b)
   }
 }
-fn main() {
+pub fn main() {
   let b = buffer.start()
   let _s = seed(b, "f00\nf01\nf02\nf03\nf04")
   let snk = spawn(fn { sink("", 0, 0) })

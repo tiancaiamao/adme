@@ -76,7 +76,7 @@ fn row1(d) {
 }
 fn row_start(s) { str.eq(str.substr(s, 0, 5), "row \"") }
 
-fn main() {
+pub fn main() {
   let ok1 = support.ck_eq("gutter width 1", screen.gutter_width(1, 40), 2)
   let ok2 = support.ck_eq("gutter width 10", screen.gutter_width(10, 40), 3)
   let ok3 = support.ck_eq("gutter hidden", screen.gutter_width(1, 2), 0)

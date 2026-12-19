@@ -106,7 +106,7 @@ fn cell(txt, before, after, row, col) {
   }
 }
 
-fn main() {
+pub fn main() {
   // start of "alpha" -> last byte of alpha (byte 4)
   let ok1 = cell("alpha beta", "", "e", 1, 4)
   // already at a word end -> next word's end (byte 9)

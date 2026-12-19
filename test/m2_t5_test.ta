@@ -279,7 +279,7 @@ fn dcol_after(r, needle) {
 // ---- check helpers (pure; the verdict sums the results) ----
 
 
-fn main() {
+pub fn main() {
   // ================= S. split =================
 
   // S1: `SPC w s` — the focus KEEPS the top pane; the new window below shows

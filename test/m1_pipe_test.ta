@@ -342,7 +342,7 @@ fn up_str(n) {
   }
 }
 
-fn main() {
+pub fn main() {
   // ---- F1–F3: the exact bytes of the request — cmd and stdin both ----------
   let p1 = mkfx(24, 80, FIXE)
   let ed1 = support.p_ed(p1)

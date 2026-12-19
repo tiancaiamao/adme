@@ -97,7 +97,7 @@ fn grow(n, s) {
   if n == 0 { s } else { grow(n - 1, s <> s) }
 }
 
-fn main() {
+pub fn main() {
   let payload = "i:\n\t\x1bZ中文"
   let base = "AB\n"
   let want = payload <> base

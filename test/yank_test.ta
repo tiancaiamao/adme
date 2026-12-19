@@ -109,7 +109,7 @@ fn cur_walk(ls) {
   }
 }
 
-fn main() {
+pub fn main() {
   // 1-4: yw — register "one ", document / undo / dot unchanged, p pastes it.
   let p1 = mkpair("one two\nthree four\n")
   let b1 = support.p_buf(p1); let e1 = support.p_ed(p1); let s1 = support.p_snk(p1)

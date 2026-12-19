@@ -312,7 +312,7 @@ fn ctl_case() {
   f1 + f2 + f2b + f3 + f4 + f4b + f5 + f6 + f7 + f8 + f9 + f10 + f10b + f11 + f11b + f12 + f13 + f14 + f14b + f15 + f16 + f17
 }
 
-fn main() {
+pub fn main() {
   let _a = file.remove(PF)
   let _b = file.remove(PN)
   let _c = file.remove(PS)

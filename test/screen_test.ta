@@ -476,7 +476,7 @@ fn sameshape(mode) {
     screen.Row("X", nil), screen.Row("", nil), mode, screen.Disp(nil, screen.Cursor(1, 0)))
 }
 
-fn main() {
+pub fn main() {
   // ================= view.ta units =================
   let ok1 = support.check_int_comma("clamp hi", view.clamp(5, 0, 3), 3)
   let ok2 = support.check_int_comma("clamp lo", view.clamp(-2, 0, 3), 0)

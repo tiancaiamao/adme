@@ -99,9 +99,9 @@ jobs:
           echo "hw.ncpu=$(sysctl -n hw.ncpu) TA_PAR=$TA_PAR"
           make test SHARD="${{ matrix.shard }}"
         env:
-          # ta 组片内并发度（test/run_all.sh 的 TA_PAR）：一个 job 只拿一个 ta
-          # 片，串行会把每个案例里 quiesce 的等待（全套 ≈1000 次 × 250ms）串联
-          # 起来；并发让一个案例的等待与另一个案例的编译互相重叠。案例之间无
-          # 共享状态（各起各的 actor），且实测 run 段几乎不吃 CPU（b4 墙钟 74s
-          # 对 user 1.07s）⇒ 并发度按 vCPU 数给，不是按墙钟给。
+          # ta 组：默认 TA_MERGE=1 —— 一个片的 12 个 test/*_test.ta 合并编译成
+          # 一个 runner image（typecheck adme 的 ~21s 固定成本只付一次），然后
+          # 每案一个进程同时跑；组间默认 GROUP_PAR=1 —— 同一 job 的 ta/tty 各起
+          # 子进程并行，replay 排在最后（帧数契约怕 CPU 抢满，见 GR_DEFER_GROUPS）。
+          # TA_PAR 现在只在 TA_MERGE=0 的回退路径里起作用（逐案编译时的片内并发）。
           TA_PAR: 6

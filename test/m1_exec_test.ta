@@ -324,7 +324,7 @@ fn mknx(rows, cols, txt) {
 
 fn p_fx(p) { car(cdr(cdr(cdr(p)))) }
 
-fn main() {
+pub fn main() {
   // ---- E1–E5b: the exact bytes of [sel_lo, sel_hi), one actor, one editor ----
   let p = mkfx(24, 80, FIXE)
   let ed = support.p_ed(p)

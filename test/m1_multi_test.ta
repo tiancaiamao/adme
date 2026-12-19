@@ -127,7 +127,7 @@ fn mkex(rows, cols, txt, pth) {
   cons(buf, cons(ed, cons(snk, nil)))
 }
 
-fn main() {
+pub fn main() {
   let _rm = file.remove(PATH)
   let pm = mkex(24, 80, FIXM, PATH)
   let edm = support.p_ed(pm)

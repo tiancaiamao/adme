@@ -20,7 +20,7 @@ fn tok_str(xs) {
   }
 }
 
-fn main() {
+pub fn main() {
   let text = "[keys.normal]\r\n\"<space> f f\" = { run = \"open\" }\n\"N\" = { send_keys = \"gg\" }\n\"C-f\" = { run = \"forward\" }\n\"<space> x y\" = { send_keys = \"<page-down>\" }\n\">\" = { run = \"indent\" }\n\"<space> bad\" = { run = \"\" }\n\"?\" = { bogus = \"x\" }\n\"<nope>\" = { run = \"x\" }\n\"!\" = { run = 1, send_keys = \"gg\" }\n"
   let c = keyscfg.from_text(text)
   let fails = 0

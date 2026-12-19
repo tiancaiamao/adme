@@ -226,7 +226,7 @@ fn wait_msg_at(snk, sub, n) {
   }
 }
 
-fn main() {
+pub fn main() {
   let t0 = "one two\nthree\nfour\n"
 
   // -----------------------------------------------------------------

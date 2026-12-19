@@ -101,7 +101,7 @@ fn wait_mtime(path, old, data) {
   if mtime(path) != old { 1 } else { 0 }
 }
 
-fn main() {
+pub fn main() {
   let path = "/tmp/adme_wconflict_" <> str.from_int(vm.time_us()) <> ".txt"
   let initial = "alpha\nbeta\n"
   let _mk = file.write(path, initial)

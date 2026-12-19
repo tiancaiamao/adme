@@ -91,7 +91,7 @@ fn cell(txt, before, after, row, col) {
   }
 }
 
-fn main() {
+pub fn main() {
   let three = "aa bb\ncc dd\nee ff"
   let ok1 = cell(three, "", "w", 1, 3)
   let ok2 = cell(three, "w", "w", 2, 0)

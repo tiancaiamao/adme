@@ -197,7 +197,7 @@ fn cur_walk(ls) {
 // check helpers (buffer_test style)
 
 
-fn main() {
+pub fn main() {
   // ================= 1. iabc Esc h + undo =================
   let p1 = mkpair("", "f.txt")
   let b1 = support.p_buf(p1)

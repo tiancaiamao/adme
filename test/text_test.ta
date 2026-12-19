@@ -102,7 +102,7 @@ fn build_big(s, i, acc) {
   }
 }
 
-fn main() {
+pub fn main() {
   // ---- new / empty buffer ----
   let h = text.new()
   let ok1 = support.check_int_comma("new: length", text.length(h), 0)
