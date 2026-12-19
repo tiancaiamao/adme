@@ -1,0 +1,27 @@
+#!/bin/sh
+# scripts/covta/tavm — TA 程序覆盖率 shim，包住锁定的 tavm。
+#
+# 唯一的活：在 argv 里找**已存在**的 *.tabc；它若在 $TA_COV_DIR/maps 里有插桩表，
+# 就给它一个全新的 TA_COV_DUMP_DIR，然后 **exec** 真 tavm（exec 的理由见
+# common.sh：信号必须直达 VM，进程 pid 不能被中间层占掉）。
+# 找不到插桩镜像 ⇒ 原样 exec（零影响）。
+set -u
+_sh=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 3
+. "$_sh/common.sh"
+
+REAL_TREE=$(cov_real_tree) || exit 3
+REAL=$REAL_TREE/tavm
+[ -x "$REAL" ] || cov_die "锁定的 tavm 不可执行: $REAL"
+
+for a in "$@"; do
+    case "$a" in
+    *.tabc)
+        if dd=$(cov_dump_dir "$a"); then
+            TA_COV_DUMP_DIR=$dd
+            export TA_COV_DUMP_DIR
+            break
+        fi
+        ;;
+    esac
+done
+exec "$REAL" "$@"

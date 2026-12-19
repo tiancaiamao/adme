@@ -400,6 +400,15 @@ test_ta test_golden test_tty test_contrib test_replay test_bench: test-deps
 	@echo "  TEST  group $(@:test_%=%) — TINYACTOR=$(TA_CLI)"
 	@$(TEST_ENV) $(RUN_ALL) $(@:test_%=%)
 
+# TA 程序覆盖率（一条命令）：**不属于** `make test`（不在 TEST_GROUPS 里，也不
+# 挂在 test-deps 上）——它现编插桩镜像（`tinyactor build --cov`）、跑完整套件、
+# 再还原明文镜像，输出只在 coverage/ta/（已 .gitignore）。细节见 scripts/covta/run.sh
+# 头注释：COV_TA_GROUPS 换分组，COV_TA_MIN=<n> 卡 app/ 函数覆盖率下限（默认不卡），
+# 结果 coverage/ta/report.txt + coverage/ta/misses.txt。
+.PHONY: coverage-ta
+coverage-ta:
+	@sh scripts/covta/run.sh
+
 # M1 专属目标（task T5b）：一条命令跑完 M1 竖切 = M1 的 7 个 .ta + 7 条真 pty
 # 脚本（含 tty_m1_e2e.sh）+ 2 条 M1 replay fixture。m1 是 run_all.sh 的
 # META 组（不进 `make test` 的全量互斥划分，单独选中才跑）；组内有 16 案的
@@ -421,6 +430,7 @@ help:
 	@echo "  make test_contrib contrib 脚本（fake CLI/ai/pbcopy shim）"
 	@echo "  make test_replay  回放 fixture：test/replay/*.jsonl（plain）"
 	@echo "  make test_bench   性能入口：bench-1mb --bench + test/bench_10mb.sh"
+	@echo "  make coverage-ta  TA 程序覆盖率（**不属于** make test；COV_TA_GROUPS= / COV_TA_MIN= 可调）"
 	@echo "  make help         本清单"
 	@echo "  make help_check   自检：上面列出的 test_* 与真实目标集一致"
 	@echo "  make ta-status    工具链状态一行（报告为主）：MISSING/DRIFT/PASS"
