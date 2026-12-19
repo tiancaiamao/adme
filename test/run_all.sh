@@ -343,12 +343,28 @@ GR_DEFER_GROUPS="${GR_DEFER_GROUPS-replay bench}"
 case "$GROUP_PAR" in
     ''|*[!0-9]*) echo "error: GROUP_PAR must be 0 or 1 (got '$GROUP_PAR')" >&2; exit 2 ;;
 esac
+GR_GATE_WAIT="${GR_GATE_WAIT-tty}"
+
+# _gr_wait_gate <gate 文件> <ta 子壳 pid>：等到 gate 出现（ta 的编译段结束），
+# 或 ta 子壳已经退出（编译失败/提前退出不该把别的组挂住）；上限 900×0.2s。
+_gr_wait_gate() {
+    [ -n "$2" ] || return 0
+    _gw=0
+    while [ ! -f "$1" ] && [ "$_gw" -lt 900 ]; do
+        kill -0 "$2" 2>/dev/null || return 0
+        _gw=$((_gw + 1))
+        sleep 0.2
+    done
+    return 0
+}
+
 if [ "$GROUP_PAR" -eq 1 ] && [ -z "${ADME_GROUP_CHILD:-}" ]; then
     _n_grp=0
     for g in $SELECTED; do _n_grp=$((_n_grp + 1)); done
     if [ "$_n_grp" -ge 2 ]; then
         GR_DIR=.build/groups-par-$$
         mkdir -p "$GR_DIR" || exit 3
+        GR_GATE="$GR_DIR/build.gate"      # ta 子壳编译段结束的信号（见下）
         GR_PAR_LIST=""
         GR_SERIAL_LIST=""
         for g in $SELECTED; do
@@ -357,9 +373,37 @@ if [ "$GROUP_PAR" -eq 1 ] && [ -z "${ADME_GROUP_CHILD:-}" ]; then
                 *) GR_PAR_LIST="$GR_PAR_LIST $g" ;;
             esac
         done
+        # 起子壳的次序：先 gate 写者（ta 组），再其余组；GR_GATE_WAIT 里的组
+        # （默认 tty）等 gate 出现（或 ta 子壳已退出）才起。
+        # 理由：一片的那 ~120s **编译段**吃满 1 核，而 pty 会话是时序敏感的
+        # （ready 握手一命中就发键）；3 核被抢满时实测会话会卡到
+        # session-timeout 判死（#26 的 tty_c3_hl 30s、#27 的 tty_exec_cwd 120s，
+        # 各一次）。编译之后的**执行段**基本不占核（12 进程 49s 墙钟 / 1.1s
+        # user，全在等 quiesce），所以 tty 与执行段照旧重叠。
         GR_PIDS=""
+        GR_TA_PID=""
         for g in $GR_PAR_LIST; do
+            case "$g" in
+                ta|ta@*) ;;
+                *) continue ;;
+            esac
             _tg=$(printf '%s' "$g" | tr '/@' '__')
+            date +%s > "$GR_DIR/$_tg.t0"
+            ADME_GROUP_CHILD=1 ADME_RESULTS_FILE="$GR_DIR/$_tg.results" \
+            ADME_BUILD_GATE="$GR_GATE" \
+                sh "$ROOT/test/run_all.sh" "$g" > "$GR_DIR/$_tg.log" 2>&1 &
+            GR_TA_PID="$!"
+            GR_PIDS="$GR_PIDS $GR_TA_PID"
+        done
+        for g in $GR_PAR_LIST; do
+            case "$g" in
+                ta|ta@*) continue ;;          # 上面已经起了
+            esac
+            case " $GR_GATE_WAIT " in
+                *" ${g%%@*} "*) _gr_wait_gate "$GR_GATE" "$GR_TA_PID" ;;
+            esac
+            _tg=$(printf '%s' "$g" | tr '/@' '__')
+            date +%s > "$GR_DIR/$_tg.t0"
             ADME_GROUP_CHILD=1 ADME_RESULTS_FILE="$GR_DIR/$_tg.results" \
                 sh "$ROOT/test/run_all.sh" "$g" > "$GR_DIR/$_tg.log" 2>&1 &
             GR_PIDS="$GR_PIDS $!"
@@ -367,11 +411,17 @@ if [ "$GROUP_PAR" -eq 1 ] && [ -z "${ADME_GROUP_CHILD:-}" ]; then
         for p in $GR_PIDS; do wait "$p" || true; done
         for g in $GR_SERIAL_LIST; do
             _tg=$(printf '%s' "$g" | tr '/@' '__')
+            date +%s > "$GR_DIR/$_tg.t0"
             ADME_GROUP_CHILD=1 ADME_RESULTS_FILE="$GR_DIR/$_tg.results" \
                 sh "$ROOT/test/run_all.sh" "$g" > "$GR_DIR/$_tg.log" 2>&1 || true
         done
         for g in $GR_PAR_LIST $GR_SERIAL_LIST; do
             _tg=$(printf '%s' "$g" | tr '/@' '__')
+            if [ -f "$GR_DIR/$_tg.t0" ]; then
+                echo "== group $g [$(( $(date +%s) - $(cat "$GR_DIR/$_tg.t0") ))s]"
+            else
+                echo "== group $g"
+            fi
             cat "$GR_DIR/$_tg.log" 2>/dev/null || true
             if [ ! -f "$GR_DIR/$_tg.results" ]; then
                 echo "FAIL group '$g' exited without reporting results — 见它上面的输出"
@@ -380,12 +430,19 @@ if [ "$GROUP_PAR" -eq 1 ] && [ -z "${ADME_GROUP_CHILD:-}" ]; then
             fi
             RESULTS="$RESULTS$(cat "$GR_DIR/$_tg.results")"
         done
-        rm -f "$GR_DIR"/*.log "$GR_DIR"/*.results
+        rm -f "$GR_DIR"/*.log "$GR_DIR"/*.results "$GR_DIR"/*.t0
         ADME_GROUPS_DONE=1
     fi
 fi
 
 if [ "${ADME_GROUPS_DONE:-0}" != 1 ]; then
+
+# gate_open：ta 组的「编译段结束」信号，父壳的 _gr_wait_gate 等它（只有
+# 组间并发且本壳是 ta 子壳时会设 ADME_BUILD_GATE；否则空操作）。
+gate_open() {
+    [ -n "${ADME_BUILD_GATE:-}" ] && : > "$ADME_BUILD_GATE"
+    return 0
+}
 
 # ---- ta: every test/*_test.ta except the golden one ----------------------
 if selected ta || [ -n "$TA_CHUNK_N" ]; then
@@ -417,11 +474,13 @@ if selected ta || [ -n "$TA_CHUNK_N" ]; then
             > "$TA_DIR/build.log" 2>&1
         _brc=$?
         if [ "$_brc" -ne 0 ]; then
+            gate_open
             echo "FAIL ta: merged runner build failed (rc=$_brc) — TA_MERGE=0 可走逐案编译"
             sed 's/^/   /' "$TA_DIR/build.log"
             for t in $TA_LIST; do record red "ta:$t"; done
         else
             echo "== ta runner: $TA_DIR/runner.tabc built in $(( $(date +%s) - _t0 ))s"
+            gate_open      # 编译段结束：等 gate 的组（tty）可以起了
             for t in $TA_LIST; do
                 b=$(basename "$t" .ta)
                 (
@@ -441,6 +500,7 @@ if selected ta || [ -n "$TA_CHUNK_N" ]; then
         rm -f "$TA_DIR"/*.out "$TA_DIR"/*.rc "$TA_DIR"/*.time "$TA_DIR"/runner.ta \
               "$TA_DIR"/build.log "$TA_DIR"/runner.tabc
     elif [ "$TA_PAR" -le 1 ]; then
+        gate_open          # 回退路径没有集中的编译段，不等（见 GR_GATE_WAIT）
         for t in $TA_LIST; do
             echo "== $t"
             case_ta "$t" "ta:$t"
@@ -449,6 +509,7 @@ if selected ta || [ -n "$TA_CHUNK_N" ]; then
         # 片内并发：每案一个后台子壳，输出/退出码落 $TA_DIR/<base>.{out,rc}；
         # 滚动窗口（等最老的那个）而不是按批等，长短案例互相补位。收齐后按
         # 原列表顺序回放输出并判定（输出顺序与串行一致，可读性不变）。
+        gate_open          # 回退路径同上：逐案编译，不等
         TA_DIR=.build/ta-par-$$
         mkdir -p "$TA_DIR" || exit 3
         TA_PIDS=""
