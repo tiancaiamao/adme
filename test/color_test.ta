@@ -49,7 +49,7 @@ fn style(fg, bg, bold, italic, underline) {
   }
 }
 
-fn main() {
+pub fn main() {
   let fails = 0
   let d = color.default_scheme()
 

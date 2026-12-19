@@ -65,7 +65,7 @@ fn rect(gs, i) {
 }
 fn rf(gs, i, f) { list.nth(rect(gs, i), f) }
 
-fn main() {
+pub fn main() {
   let s = draw3(2, 2)
   let d = screen.dump(s)
   let dd = screen.dump_disp(s)

@@ -137,7 +137,7 @@ fn want_rows() {
       <> "wide:" <> WIDE <> " " <> "x"
 }
 
-fn main() {
+pub fn main() {
   // ================= view.ta: the tab stop is one named constant ==========
   let ok1 = support.check_int_comma("TAB_STOP is 8 columns", view.TAB_STOP, 8)
   let ok2 = support.check_int_comma("tab advance from col 0", view.tabw(0), 8)

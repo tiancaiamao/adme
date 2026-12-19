@@ -98,7 +98,7 @@ fn gen_text(n) { str.join(gen_rev(1, n, nil), "\n") }
 fn dbl(s, n) { if n <= 0 { s } else { dbl(s <> s, n - 1) } }
 fn big_text() { dbl(dbl("x", 10) <> "\n", 11) }
 
-fn main() {
+pub fn main() {
   let b = buffer.start()
   let _s = seed(b, "f00\nf01\nf02")
   let snk = spawn(fn { sink("", 0) })

@@ -436,7 +436,7 @@ fn delete_last_case() {
   f1 + f2 + f3 + f4 + f5
 }
 
-fn main() {
+pub fn main() {
   let _a = file.remove(PF)
   let _b = file.remove(PN)
   let fails = open_here_case() + decouple_case() + close_case() + output_case() + twin_case() + gate_case() +

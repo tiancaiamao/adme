@@ -210,7 +210,7 @@ fn upper_at(s, i, acc) {
   }
 }
 
-fn main() {
+pub fn main() {
   let line1 = "你好世界 alpha\n"
   let line2 = "second line\n"
   let body = line1 <> line2

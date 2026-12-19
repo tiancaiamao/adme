@@ -177,7 +177,7 @@ fn cur_walk(ls) {
 // ---- check helpers (buffer_test style) ----
 
 
-fn main() {
+pub fn main() {
   // =========== group 1: V d -> p round-trip + single-u undo (accept 1-3) ===========
   let p1 = mkseed("a\nb\nc\n")
   let b1 = support.p_buf(p1)

@@ -104,7 +104,7 @@ fn out_top(ed) { field(leaf_line(1, lines(layout(ed))), "top=") }
 fn out_h(ed) { field(leaf_line(1, lines(layout(ed))), "h=") }
 fn out_dot(ed) { row_dot(find_row(1, snap_rows(support.snap(ed)))) }
 
-fn main() {
+pub fn main() {
   let b = buffer.start()
   let _s = seed(b, fx())
   let snk = spawn(fn { sink("", 0, 0) })

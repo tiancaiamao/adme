@@ -8,7 +8,7 @@ import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "adme:test/support"
 
-fn main() {
+pub fn main() {
   let fails = 0
   let t = "# leading\r\n\r\n[a.b]\r\nq = \"a\\\"b\\\\c\\n\\t#\\u0041\" # trailing\r\nflag = true\nn = -4\r\narr = [\"x\", \"y\",]\r\n\"q.k\" = \"v\"\r\nr = { k = 1, }\r\ndotted.k = { }\r\n"
   let doc = toml.parse(t)

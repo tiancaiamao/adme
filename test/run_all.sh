@@ -9,6 +9,9 @@
 #   sh test/run_all.sh 'ta@1/3'       # ta 组切片 I/N（CI 矩阵并行用；切片合起来 = 全量）
 #   sh test/run_all.sh 'tty@1/4'      # tty 组切片 I/N（同上；可和 ta@ 一起给）
 #   TA_PAR=4 sh test/run_all.sh ta@1/5  # ta 片内并发 4（CI 用；默认 1 = 串行）
+#   TA_MERGE=0 sh test/run_all.sh ta    # ta 逐案编译（默认 1 = 合并编译成一个 image）
+#   GROUP_PAR=0 sh test/run_all.sh ta tty replay   # 组间串行（默认 1 = 并行的组件各起子进程）
+#   GR_DEFER_GROUPS='replay bench'                  # 不进并发批的低负载组（默认 replay bench）
 #
 # Groups are an EXCLUSIVE partition (every case runs exactly once):
 #   ta      test/*_test.ta minus the golden one
@@ -63,6 +66,19 @@ case "$TA_PAR" in
 esac
 [ "$TA_PAR" -ge 1 ] || { echo "error: TA_PAR must be >= 1 (got '$TA_PAR')" >&2; exit 2; }
 
+# TA_MERGE：ta 组合并编译（默认 1）。每个 test/*_test.ta 都是独立程序，逐案
+# `tinyactor run` 等于把 adme 模块 typecheck 一遍又一遍（固定成本 ~21s，实测
+# 与测试文件大小无关）。测试文件只有 fn/type/import/pub/const、没有顶层语句
+# ⇒ 可以把整片合成一个 runner（import 每个测试模块，argv 选案例），编译一次
+# 得到一个 image，再用参数逐个跑；每案仍是独立进程，隔离与判据都不变。
+# =0 退回逐案编译的老路（编译是单线程的，合并后每片只付一次）。
+# 测试文件的 main 必须是 `pub fn main()`（61 个 test/*_test.ta 已全是）—— 跨模块
+# 调用只认 pub 导出。
+TA_MERGE="${TA_MERGE:-1}"
+case "$TA_MERGE" in
+    ''|*[!0-9]*) echo "error: TA_MERGE must be 0 or 1 (got '$TA_MERGE')" >&2; exit 2 ;;
+esac
+
 ALL_GROUPS="ta golden tty contrib replay bench"
 if [ "$#" -eq 0 ]; then
     SELECTED="$ALL_GROUPS"
@@ -116,6 +132,29 @@ is_known() { printf '%s\n' "$KNOWN" | grep -qxF "$1"; }
 RESULTS=""
 record() { RESULTS="$RESULTS$1 $2
 "; }
+
+# ta_gen_runner <out.ta> <test file>... ：生成合并 runner 的源码。
+# 形状：import 每个测试模块（adme:<path without .ta>）+ main() 按 argv[1] 分派，
+# 命中就调该模块的 main() 再 os.exit(0)（不然会落到后面的分支 / 报未知案例）。
+ta_gen_runner() {
+    _out="$1"; shift
+    {
+        printf 'import "tinyactor:lib/os"\n'
+        printf 'import "tinyactor:lib/str"\n'
+        for f in "$@"; do
+            printf 'import "adme:%s"\n' "${f%.ta}"
+        done
+        printf 'fn main() {\n'
+        printf '  let sel = match os.args() { cons(_, cons(x, _)) -> x; _ -> "" }\n'
+        for f in "$@"; do
+            _b=$(basename "$f" .ta)
+            printf '  if str.eq(sel, "%s") {\n    %s.main()\n    os.exit(0)\n  }\n' "$_b" "$_b"
+        done
+        printf '  print("ta-runner: unknown case " <> sel)\n'
+        printf '  os.exit(2)\n'
+        printf '}\n'
+    } > "$_out"
+}
 
 # ---- case runners --------------------------------------------------------
 # .ta: exit 0 AND a bare PASS line (tinyactor harness convention: FAIL detail
@@ -291,9 +330,68 @@ case_replay() { # $1 = fixture, $2 = case id
     fi
 }
 
+# ---- 组间并发（GROUP_PAR，默认 1）----------------------------------------
+# 切片之后一个 job 通常同时带着几个组（ta@3/5 + tty@3/4 + replay）：组与组之间
+# 不共享状态（各起进程、各自的临时目录和 HOME、各自的结果行），串行只是历史
+# 写法 —— 结果 tty 的 ~90s 全长在 ta 的后面。这里每组一个子进程并行跑，日志
+# 落盘、收齐后回放（打印顺序 = 先并发批、再尾段），结果行经 $ADME_RESULTS_FILE
+# 交回父壳，父壳按同一份 known-red 基线算总账。
+# replay/bench 不进并发批（GR_DEFER_GROUPS，同 scripts/test_par.sh 的 PAR_DEFER
+# 理由）：replay 是帧数契约（burst-1k 1002 帧），CPU 抢满时帧合并会变。
+GROUP_PAR="${GROUP_PAR:-1}"
+GR_DEFER_GROUPS="${GR_DEFER_GROUPS-replay bench}"
+case "$GROUP_PAR" in
+    ''|*[!0-9]*) echo "error: GROUP_PAR must be 0 or 1 (got '$GROUP_PAR')" >&2; exit 2 ;;
+esac
+if [ "$GROUP_PAR" -eq 1 ] && [ -z "${ADME_GROUP_CHILD:-}" ]; then
+    _n_grp=0
+    for g in $SELECTED; do _n_grp=$((_n_grp + 1)); done
+    if [ "$_n_grp" -ge 2 ]; then
+        GR_DIR=.build/groups-par-$$
+        mkdir -p "$GR_DIR" || exit 3
+        GR_PAR_LIST=""
+        GR_SERIAL_LIST=""
+        for g in $SELECTED; do
+            case " $GR_DEFER_GROUPS " in
+                *" $g "*) GR_SERIAL_LIST="$GR_SERIAL_LIST $g" ;;
+                *) GR_PAR_LIST="$GR_PAR_LIST $g" ;;
+            esac
+        done
+        GR_PIDS=""
+        for g in $GR_PAR_LIST; do
+            _tg=$(printf '%s' "$g" | tr '/@' '__')
+            ADME_GROUP_CHILD=1 ADME_RESULTS_FILE="$GR_DIR/$_tg.results" \
+                sh "$ROOT/test/run_all.sh" "$g" > "$GR_DIR/$_tg.log" 2>&1 &
+            GR_PIDS="$GR_PIDS $!"
+        done
+        for p in $GR_PIDS; do wait "$p" || true; done
+        for g in $GR_SERIAL_LIST; do
+            _tg=$(printf '%s' "$g" | tr '/@' '__')
+            ADME_GROUP_CHILD=1 ADME_RESULTS_FILE="$GR_DIR/$_tg.results" \
+                sh "$ROOT/test/run_all.sh" "$g" > "$GR_DIR/$_tg.log" 2>&1 || true
+        done
+        for g in $GR_PAR_LIST $GR_SERIAL_LIST; do
+            _tg=$(printf '%s' "$g" | tr '/@' '__')
+            cat "$GR_DIR/$_tg.log" 2>/dev/null || true
+            if [ ! -f "$GR_DIR/$_tg.results" ]; then
+                echo "FAIL group '$g' exited without reporting results — 见它上面的输出"
+                echo "SUITE RED: group '$g' did not report"
+                exit 2
+            fi
+            RESULTS="$RESULTS$(cat "$GR_DIR/$_tg.results")"
+        done
+        rm -f "$GR_DIR"/*.log "$GR_DIR"/*.results
+        ADME_GROUPS_DONE=1
+    fi
+fi
+
+if [ "${ADME_GROUPS_DONE:-0}" != 1 ]; then
+
 # ---- ta: every test/*_test.ta except the golden one ----------------------
 if selected ta || [ -n "$TA_CHUNK_N" ]; then
-    echo "== group ta: tinyactor unit tests (test/*_test.ta)${TA_CHUNK_N:+ [shard $TA_CHUNK_I/$TA_CHUNK_N]}${TA_PAR:+ [par $TA_PAR]}"
+            if [ "$TA_MERGE" -eq 1 ]; then _tamode="merge: 1 build"
+    else _tamode="par $TA_PAR"; fi
+    echo "== group ta: tinyactor unit tests (test/*_test.ta)${TA_CHUNK_N:+ [shard $TA_CHUNK_I/$TA_CHUNK_N]} [$_tamode]"
     TA_LIST=""
     idx=0
     for t in $(by_size_desc test/*_test.ta); do
@@ -306,7 +404,43 @@ if selected ta || [ -n "$TA_CHUNK_N" ]; then
         fi
         TA_LIST="$TA_LIST $t"
     done
-    if [ "$TA_PAR" -le 1 ]; then
+    if [ "$TA_MERGE" -eq 1 ] && [ -n "$TA_LIST" ]; then
+        # 合并编译：整片 build 一次，然后每个案例一个进程同时跑。跑段几乎不吃
+        # CPU（实测 49s 墙钟 / 0.07s user，全是 quiesce 的等待）⇒ 窗口不设限。
+        TA_DIR=.build/ta-merge-$$
+        mkdir -p "$TA_DIR" || exit 3
+        ta_gen_runner "$TA_DIR/runner.ta" $TA_LIST
+        SIGD="${TA_SIG_CACHE_DIR:-$ROOT/.build/ta-sig}/merge"
+        mkdir -p "$SIGD" || exit 3
+        _t0=$(date +%s)
+        TA_SIG_CACHE_DIR="$SIGD" "$TINYACTOR" build "$TA_DIR/runner.ta" "$TA_DIR/runner.tabc" \
+            > "$TA_DIR/build.log" 2>&1
+        _brc=$?
+        if [ "$_brc" -ne 0 ]; then
+            echo "FAIL ta: merged runner build failed (rc=$_brc) — TA_MERGE=0 可走逐案编译"
+            sed 's/^/   /' "$TA_DIR/build.log"
+            for t in $TA_LIST; do record red "ta:$t"; done
+        else
+            echo "== ta runner: $TA_DIR/runner.tabc built in $(( $(date +%s) - _t0 ))s"
+            for t in $TA_LIST; do
+                b=$(basename "$t" .ta)
+                (
+                    _ts0=$(date +%s)
+                    "$TINYACTOR" run "$TA_DIR/runner.tabc" "$b" > "$TA_DIR/$b.out" 2>&1
+                    echo $? > "$TA_DIR/$b.rc"
+                    echo $(( $(date +%s) - _ts0 )) > "$TA_DIR/$b.time"
+                ) &
+            done
+            wait
+            for t in $TA_LIST; do
+                b=$(basename "$t" .ta)
+                echo "== $t  [$(cat "$TA_DIR/$b.time" 2>/dev/null)s]"
+                ta_verdict "ta:$t" "$TA_DIR/$b.out" "$(cat "$TA_DIR/$b.rc" 2>/dev/null || echo 1)"
+            done
+        fi
+        rm -f "$TA_DIR"/*.out "$TA_DIR"/*.rc "$TA_DIR"/*.time "$TA_DIR"/runner.ta \
+              "$TA_DIR"/build.log "$TA_DIR"/runner.tabc
+    elif [ "$TA_PAR" -le 1 ]; then
         for t in $TA_LIST; do
             echo "== $t"
             case_ta "$t" "ta:$t"
@@ -464,7 +598,14 @@ if selected bench; then
     case_sh test/bench_10mb.sh "bench:test/bench_10mb.sh"
 fi
 
+fi   # if [ "${ADME_GROUPS_DONE:-0}" != 1 ]
+
 # ---- summary: known red / new red ---------------------------------------
+# 组间并发时子壳只交结果行：判定/退出码由父壳按合并后的 RESULTS 算（同一份基线）。
+if [ -n "${ADME_RESULTS_FILE:-}" ]; then
+    printf '%s' "$RESULTS" > "$ADME_RESULTS_FILE"
+    exit 0
+fi
 n_pass=0
 n_known=0
 n_new=0

@@ -317,7 +317,7 @@ fn parked_twin_case() {
   f1 + f2 + f3
 }
 
-fn main() {
+pub fn main() {
   let _a = file.remove(PF)
   let fails = parse_case() + discard_case() + external_case() + dir_case() +
     refuse_case() + no_default_case() + parked_twin_case()

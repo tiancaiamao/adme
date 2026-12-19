@@ -41,7 +41,7 @@ fn pline(line) {
   cmd_repr(cmd.parse(line))
 }
 
-fn main() {
+pub fn main() {
   // ============ core commands ============
   let ok1 = support.check_str_q("w alone", pline("w"), "Write()")
   let ok2 = support.check_str_q(":w alone", pline(":w"), "Write()")

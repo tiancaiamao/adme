@@ -56,7 +56,7 @@ fn check_line(label, got, want) {
   }
 }
 
-fn main() {
+pub fn main() {
   let base = "/tmp/adme_a9_" <> str.from_int(time.now_ms())
   let dir_ready = file.mkdir_p(base)
   let sock = base <> "/s.sock"

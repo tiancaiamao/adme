@@ -10,7 +10,7 @@ import "tinyactor:lib/os"
 import "tinyactor:lib/str"
 import "adme:test/support"
 
-fn main() {
+pub fn main() {
   let fails = 0
 
   // 1. ad's data/config.toml, whole file, inline [colorscheme]. The unrelated

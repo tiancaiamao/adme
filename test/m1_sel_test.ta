@@ -205,7 +205,7 @@ fn again(ed, snk, s) {
   sdump(snk)
 }
 
-fn main() {
+pub fn main() {
   // ============ G: the fixture, and the no-selection frame ============
   let p = mk(24, 80)
   let ed = support.p_ed(p)

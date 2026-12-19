@@ -156,7 +156,7 @@ fn wait_dump(snk, needle, ms) {
   }
 }
 
-fn main() {
+pub fn main() {
   // ---- A: i + Esc, then j. ; one u removes only the replay ----
   let pA = mkpair("abc\ndef\n")
   let bA = b_buf(pA)

@@ -133,7 +133,7 @@ fn lastq(h, i) {
 fn labnum(row) { str.to_int(str.substr(row, 1, 2)) }
 
 // ---- checks ----
-fn main() {
+pub fn main() {
   let fails = 0
 
   // ============ one-shot motion frames: 3j / 50j / 999j / 10j ============

@@ -74,7 +74,7 @@ fn cleanup(paths) {
   }
 }
 
-fn main() {
+pub fn main() {
   let root = "/tmp/adme_fileio_" <> str.from_int(vm.time_us())
   let ok0 = support.check_int_comma("mkdir fixture root", file.mkdir_p(root), 1)
 

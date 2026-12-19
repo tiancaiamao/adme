@@ -312,7 +312,7 @@ fn stress(pid, i, ok) {
   }
 }
 
-fn main() {
+pub fn main() {
   // ============ b1/b2: insert/delete/BSlice round trip + isolation ============
   let b1 = buffer.start()
   let b2 = buffer.start()

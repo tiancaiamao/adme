@@ -107,7 +107,7 @@ fn ck_frame_at(top, fails) {
 
 const CFG = "[tree_sitter]\nparser_dir = \"~/.adme/p\"\nsyntax_query_dir = \"~/.adme/q\"\n[filetypes.rust]\nextensions = [\"rs\"]\nfilenames = [\"Rakefile\"]\n[filetypes.shebang]\nfirst_lines = [\"#!/\"]\n"
 
-fn main() {
+pub fn main() {
   let fails = 0
   let cfg = syntax.from_text(CFG, "/home/u", "/home/u/.adme")
   let def = syntax.from_text("", "/home/u", "/home/u/.adme")

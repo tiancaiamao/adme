@@ -405,7 +405,7 @@ fn split_share(a, b, wa, wb, avail, dir) {
 
 // ============================ checks ============================
 
-fn main() {
+pub fn main() {
   // ================= A. leader pending (§2.1) =================
 
   let pA = mk(30, 24, 80)

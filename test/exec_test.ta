@@ -102,7 +102,7 @@ fn n_lines_from(s, i, n) {
   }
 }
 
-fn main() {
+pub fn main() {
   // start() returns the ExecLink (pid + this VM's kill-flag path, M1.1-FIX1);
   // these tests talk to the actor directly, so they need the pid half.
   let ex = exec.link_pid(exec.start())

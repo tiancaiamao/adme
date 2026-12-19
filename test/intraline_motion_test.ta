@@ -130,7 +130,7 @@ fn row(c) { car(c) }
 fn col(c) { car(cdr(c)) }
 fn not(b) { if b { false } else { true } }
 
-fn main() {
+pub fn main() {
   let fails = 0
 
   // ============ f: forward on this line only; target on cursor = next ======

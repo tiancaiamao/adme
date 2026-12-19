@@ -147,7 +147,7 @@ fn no_runs(d) {
       and(str.eq(runs_i(d, 2), "-"), str.eq(runs_i(d, 3), "-"))))
 }
 
-fn main() {
+pub fn main() {
   // R: one editor for the frame assertions, a second for V j j, and a third
   //    for the delete — a mutation must never leak into a later assertion.
   let pR = mk(FIX)

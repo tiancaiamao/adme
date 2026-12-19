@@ -343,7 +343,7 @@ fn type_esc(ed, s) {
 // the "+output" fixture: the internal append interface of §2.6 (no key, no `:`)
 fn inj(ed, txt) { send(ed, editor.EdOutput(txt)) }
 
-fn main() {
+pub fn main() {
   // ============ A: empty selection = the one-character selection ============
   let pA = mk(FIX)
   let bA = support.p_buf(pA)

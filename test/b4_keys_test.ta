@@ -307,7 +307,7 @@ fn bfix() {
             <> "     \n" <> "tail"
 }
 
-fn main() {
+pub fn main() {
   // =========== group A: INSERT Tab (A.1) ===========
 
   let pA = mkseed("ab\n")

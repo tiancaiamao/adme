@@ -250,10 +250,18 @@ fid 与挂起读，重连是全新 fid 表。
   `COV_TA_GROUPS=` 换分组，`COV_TA_MIN=<n>` 卡 `app/` 函数覆盖率下限。
 - `make test SHARD='ta@1/4'`（或 `tty@1/4`）：组切片（CI 矩阵按它拆 job；
   各片合起来 = 全量，不跳过任何案例）。
-- `TA_PAR=4 make test SHARD='ta@1/5'`：ta 组**片内**并发（默认 1 = 串行）。
-  一个案例的墙钟大半是 `quiesce()` 的等待（run 段几乎不吃 CPU：b4 墙钟 74s
-  对 user 1.07s），串行就把这些等待全串起来；置 TA_PAR>1 让一个案例的等待
-  与另一个案例的编译重叠。CI 每个 job 就设 `TA_PAR=4`。
+- `TA_MERGE=0 make test SHARD='ta@1/5'`：ta 组退回**逐案编译**（默认 1 = 合并编译）。
+  每个 `test/*_test.ta` 都是一次 `tinyactor run`，而每次都要把 adme 模块 typecheck
+  一遍（固定 ~21s，与测试文件大小无关）；测试文件只有 `fn/type/const`、没有顶层
+  语句 ⇒ 把整片合成一个 runner（import 各测试模块、argv 选案例）编译**一次**，
+  再用参数逐个跑 —— 每案仍是独立进程，隔离与判据都不变（片内 12 案：编译 12 遍
+  → 1 遍，实测 240s → 95s）。
+- `TA_PAR=4 make test SHARD='ta@1/5'`：片内并发度（默认 1）。run 段几乎不吃 CPU
+  （b4 墙钟 74s 对 user 1.07s，全是 `quiesce()` 的等待），并发让等待互相重叠；
+  合并编译后它只在 `TA_MERGE=0` 的回退路径里起作用。
+- `GROUP_PAR=0 make test SHARD='ta@1/5 tty@1/4'`：组间串行（默认 1 = 每组一个子
+  进程并行）。切片后一个 job 通常同时带几个组，它们互不共享状态，串行只是历史
+  写法；`replay`/`bench` 不进并发批（`GR_DEFER_GROUPS`，帧数契约怕 CPU 抢满）。
 
 ## 工具链钉版本（上游标准钉法）
 

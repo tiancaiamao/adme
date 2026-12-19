@@ -77,7 +77,7 @@ fn first_row_after_sep(ls, seen) {
 fn starts(s, p) { str.eq(str.substr(s, 0, str.length(p)), p) }
 fn gutter3(s) { if starts(s, "row \" 1 ") { 1 } else { 0 } }
 
-fn main() {
+pub fn main() {
   let buf = buffer.start()
   send(buf, buffer.BLoad(mktext(0, "")))
   send(buf, buffer.BSlice(0, 0, self()))

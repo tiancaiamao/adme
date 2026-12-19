@@ -128,7 +128,7 @@ fn row(c) { car(c) }
 fn col(c) { car(cdr(c)) }
 
 // ---- checks: 0 on pass, 1 on failure ----
-fn main() {
+pub fn main() {
   let fails = 0
 
   // ============ I: first non-blank, blank lines, insertion, undo ============
