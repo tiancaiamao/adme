@@ -48,6 +48,16 @@ jobs:
     # （CI runner 自身有 ±1m 噪声：同一个 4 片矩阵两次跑出 17.0m / 18.9m；
     #   片间抖动也不小，所以 5 片均衡能拿到的就是 ≈17m 这个量级 —— 5 job
     #   并发上限下理论地板 = (ta 3840 + 其余 480)/5 + bootstrap 145 ≈ 16.8m。）
+    # PR #25（TA_PAR=6 片内并发）：墙钟 9m12s，job 537s 最慢。
+    # PR #26（TA_MERGE=1 一片一次 typecheck + GROUP_PAR=1 组间各起子进程）：
+    #   墙钟 **6m06s**，job 317/328/364/361/242s（片内 runner build 实测
+    #   93/158/124/121/123s —— 片间差是噪声+模块集差异）。剩下的账：
+    #   bootstrap ≈122s（其中 make：5 个 C dylib + 整份 app/main.tabc ≈96s）
+    #   + ta 片 build(~120s) + ta run(~50s) ‖ tty + 尾段 replay/bench。
+    # PR #27（本矩阵，按 PR#26 实测重排）：ta@3/5 背的 replay(38s) 和 ta@4/5 背的
+    #   bench(40s) 挪到最闲的 ta@5/5（242s）—— 该 job 只有 golden，且 replay/bench
+    #   在 GR_DEFER_GROUPS 里本就排尾段，挂哪儿都不进并发批（不碰帧数契约）。
+    #   预计 max job ≈ 328s ⇒ 墙钟 ≈5.5m。
     # 切片语义见 test/run_all.sh（ta@I/N / tty@I/N；SHARD 可给多个 token，
     # 逐组顺序跑，各片合起来 = 全量，不跳过任何案例）。
     strategy:
@@ -56,9 +66,9 @@ jobs:
         shard:
           - "ta@1/5 tty@4/4"
           - "ta@2/5 tty@1/4"
-          - "ta@3/5 tty@3/4 replay"
-          - "ta@4/5 tty@2/4 contrib bench"
-          - "ta@5/5 golden"
+          - "ta@3/5 tty@3/4"
+          - "ta@4/5 tty@2/4 contrib"
+          - "ta@5/5 golden replay bench"
     name: "test (${{ matrix.shard }})"
     steps:
       - uses: actions/checkout@v4
