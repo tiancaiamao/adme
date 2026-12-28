@@ -61,7 +61,20 @@ if [ -z "$wid" ]; then
 fi
 
 # dot selection = the focus window's xdata; empty means "nothing selected".
+# FALLBACK: the focus pane is not the only source. `run` output lands in the
+# +output pane and focus legitimately rests there (SPC w w, mouse), which made
+# a focus-only read permanently answer empty even with a selection live in the
+# editing buffer. If the focus window answers empty, try the other file windows
+# (skip the +output row: derived content, never the editing target).
 dot="$("$CLI" -9p read "/$wid/xdata" 2>/dev/null)"
+if [ -z "$dot" ]; then
+  for w in "$("$CLI" -9p read /index 2>/dev/null | awk '
+    NF >= 3 && $1 ~ /^[0-9]+$/ && $(NF-1) ~ /^[0-9]$/ && $2 != "+output" { print $1 }')"; do
+    [ "$w" = "$wid" ] && continue
+    dot="$("$CLI" -9p read "/$w/xdata" 2>/dev/null)"
+    [ -n "$dot" ] && break
+  done
+fi
 if [ -z "$dot" ]; then
   err "no text selected. Press 'v' to enter visual mode, then select text with hjkl"
 fi
@@ -79,7 +92,11 @@ if [ -z "$AI_ID" ] || [ "$AI_ID" = "null" ]; then
 fi
 
 send_err_file="$(mktemp "/tmp/adme-ai-send.err.XXXXXX")"
-if ! printf "%s\n" "$dot" | ai send --id "$AI_ID" >/dev/null 2>"$send_err_file"; then
+# ai6 send takes the message as a POSITIONAL ARGUMENT and does NOT read stdin
+# (the old Go `ai send` read stdin — this script's original `printf | ai send`
+# pipe silently sent an EMPTY prompt: fire-and-forget still printed "message
+# sent", the selection never reached the AI). Pass "$dot" explicitly.
+if ! ai send --id "$AI_ID" "$dot" >/dev/null 2>"$send_err_file"; then
   err_msg="$(tr '\n' ' ' < "$send_err_file" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
   rm -f "$send_err_file"
   if [ -z "$err_msg" ]; then

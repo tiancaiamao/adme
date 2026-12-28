@@ -53,6 +53,17 @@ trap 'rm -f "$tmp"' EXIT
 if ! "$CLI" -9p read "/$wid/xdata" > "$tmp" 2>/dev/null; then
   err "cannot read selection from /$wid/xdata"
 fi
+# FALLBACK (same shape as adme-ai-send): focus may rest on the +output pane
+# while the live selection sits in an editing buffer, so an empty focus read
+# must try the other file windows before reporting "no text selected".
+if [ ! -s "$tmp" ]; then
+  for w in "$("$CLI" -9p read /index 2>/dev/null | awk '
+    NF >= 3 && $1 ~ /^[0-9]+$/ && $(NF-1) ~ /^[0-9]$/ && $2 != "+output" { print $1 }')"; do
+    [ "$w" = "$wid" ] && continue
+    "$CLI" -9p read "/$w/xdata" > "$tmp" 2>/dev/null || continue
+    [ -s "$tmp" ] && break
+  done
+fi
 [ -s "$tmp" ] || err "no text selected. Press 'v' to enter visual mode, then select text with hjkl"
 
 if ! pbcopy < "$tmp"; then
